@@ -622,10 +622,16 @@ impl StubBackend {
         state.model.extensions.clear();
         state.model.extension_commands.clear();
         state.model.pending_extension_prompt = None;
+        state.model.conversations.clear();
+        state.model.active_conversations.clear();
+        state.model.agents.clear();
+        state.model.models.clear();
+        state.model.models_by_agent.clear();
+        state.model.default_agent_id = None;
         for svc in &mut state.model.services {
             if svc.service == ServiceId::PluginHost {
                 svc.status = ServiceStatus::Running;
-            } else if svc.service == ServiceId::ExtensionServer {
+            } else if matches!(svc.service, ServiceId::ExtensionServer | ServiceId::AgentServer) {
                 svc.status = ServiceStatus::Starting;
             }
         }
@@ -1136,6 +1142,14 @@ impl StubBackend {
                     self.apply_service_status(service, ServiceStatus::Restarting);
                     source.restart_service()?;
                     self.show_toast("Restarting ExtensionServer…".to_string(), None, Some(2200));
+                    return Ok(());
+                }
+                if service == ServiceId::AgentServer
+                    && let Some(source) = self.current_agent_source()
+                {
+                    self.apply_service_status(service, ServiceStatus::Restarting);
+                    source.restart_service()?;
+                    self.show_toast("Restarting AgentServer…".to_string(), None, Some(2200));
                     return Ok(());
                 }
                 self.apply_service_status(service, ServiceStatus::Running);

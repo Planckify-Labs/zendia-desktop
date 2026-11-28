@@ -55,6 +55,10 @@ pub struct HubTabAdapter {
     next_request_id: AtomicU64,
     /// Automation World requests sent without the runtime, kept until answered in case the page has none yet.
     automation_requests: Mutex<HashMap<u64, (u64, AutomationRequest)>>,
+    /// Synchronous callers (e.g. `AgentAdapter` tool invocations) waiting for a specific `request_id` reply.
+    sync_automation_waiters: Mutex<HashMap<u64, std::sync::mpsc::Sender<AutomationResponse>>>,
+    /// Auxiliary views hosting sandboxed agent `ui_show` HTML pages, mapped to their owning conversation id.
+    agent_ui_views: Mutex<HashMap<u64, u64>>,
     pointer_worker: Mutex<Option<std::sync::mpsc::Sender<QueuedPointerAction>>>,
 }
 
@@ -78,6 +82,8 @@ impl HubTabAdapter {
             embedder_focus_reported: Mutex::new(HashSet::new()),
             next_request_id: AtomicU64::new(1),
             automation_requests: Mutex::new(HashMap::new()),
+            sync_automation_waiters: Mutex::new(HashMap::new()),
+            agent_ui_views: Mutex::new(HashMap::new()),
             pointer_worker: Mutex::new(None),
         }
     }
@@ -153,10 +159,15 @@ impl HubTabAdapter {
     }
 
     /// Takes an Automation World reply from the Hub's embedder channel. A document that has no runtime yet gets the
-    /// request again with it; any other answer goes to the core.
+    /// request again with it; replies for synchronous waiters go straight to the waiter; any other answer goes to core.
     pub fn on_embedder_reply(&self, view_id: u64, request_id: u64, result_json: &str) {
         let request = self
             .automation_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&request_id);
+        let waiter = self
+            .sync_automation_waiters
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&request_id);
@@ -169,8 +180,12 @@ impl HubTabAdapter {
         };
         if response == AutomationResponse::NeedRuntime {
             if let Some((view_id, request)) = request {
-                self.post_automation(view_id, request, true);
+                self.post_automation_with_waiter(view_id, request, true, waiter);
             }
+            return;
+        }
+        if let Some(tx) = waiter {
+            let _ = tx.send(response);
             return;
         }
         if matches!(response, AutomationResponse::EditableFocus { .. }) {
@@ -193,8 +208,23 @@ impl HubTabAdapter {
     }
 
     /// Eagerly installs the Automation World runtime once `view_id` finishes loading so focus, scroll, resize, and
-    /// copy listeners are active before the first vim command (`INS-02`, `JMP-04`, `SL-02`, `YNK-02`).
+    /// copy listeners are active before the first vim command (`INS-02`, `JMP-04`, `SL-02`, `YNK-02`), and installs
+    /// the `window.zendia` bridge on sandboxed agent `ui_show` auxiliary views.
     pub fn on_load_finish(&self, view_id: u64) {
+        if let Some(conversation_id) = self
+            .agent_ui_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&view_id)
+            .copied()
+        {
+            self.post_automation(
+                view_id,
+                AutomationRequest::InstallAgentUiBridge { conversation_id },
+                true,
+            );
+            return;
+        }
         if self.has_view(view_id) {
             self.post_automation(view_id, AutomationRequest::Init { watch_mutations: false }, true);
         }
@@ -207,6 +237,188 @@ impl HubTabAdapter {
         }
     }
 
+    /// Evaluates `request` in `tab_id`'s Automation World and blocks the calling worker thread until a reply arrives
+    /// or `timeout` elapses. Transparently retries with the runtime injected if the page reports `NeedRuntime`.
+    pub fn eval_automation_sync(
+        &self,
+        tab_id: TabId,
+        request: AutomationRequest,
+        timeout: std::time::Duration,
+    ) -> Result<AutomationResponse, String> {
+        let view_id = self
+            .view_id_for_tab(tab_id, "agent.automation")
+            .map_err(|e| e.to_string())?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let request_id = self
+            .post_automation_with_waiter(view_id, request, false, Some(tx))
+            .ok_or_else(|| "failed to build automation script".to_string())?;
+        match rx.recv_timeout(timeout) {
+            Ok(resp) => Ok(resp),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.sync_automation_waiters
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&request_id);
+                Err("page automation timed out".to_string())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("page automation channel closed".to_string()),
+        }
+    }
+
+    /// Keeps a background tab's Hub view visible while an AI agent is actively driving it, and restores `Hidden`
+    /// when done if the tab is not currently active.
+    pub fn set_tab_keep_awake(&self, tab_id: TabId, awake: bool) {
+        let Ok(view_id) = self.view_id_for_tab(tab_id, "agent.keep_awake") else {
+            return;
+        };
+        if awake {
+            hub::connection().post_or_log(server::ViewSetSystemVisibilityState {
+                view_id,
+                visibility_state: Web_HTML_VisibilityState::Visible,
+            });
+        } else if self.core.model().active_tab != Some(tab_id) {
+            hub::connection().post_or_log(server::ViewSetSystemVisibilityState {
+                view_id,
+                visibility_state: Web_HTML_VisibilityState::Hidden,
+            });
+        }
+    }
+
+    /// Sends a real trusted Hub key press (`KeyDown` + `KeyUp`) to `tab_id`'s WebContent view so user-activation-gated
+    /// APIs (such as `HTMLMediaElement::play()` via YouTube's `k`/`Space` shortcuts) succeed.
+    pub fn send_trusted_key(
+        &self,
+        tab_id: TabId,
+        key_name: &str,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        meta: bool,
+    ) -> CommandResult {
+        let view_id = self.view_id_for_tab(tab_id, "agent.press")?;
+        let mut modifiers = Web_UIEvents_KeyModifier::Mod_None;
+        if shift {
+            modifiers = modifiers | Web_UIEvents_KeyModifier::Mod_Shift;
+        }
+        if ctrl {
+            modifiers = modifiers | Web_UIEvents_KeyModifier::Mod_Ctrl;
+        }
+        if alt {
+            modifiers = modifiers | Web_UIEvents_KeyModifier::Mod_Alt;
+        }
+        if meta {
+            modifiers = modifiers | Web_UIEvents_KeyModifier::Mod_Super;
+        }
+        let (key, code_point, should_insert_text) = match key_name {
+            "Enter" => (Web_UIEvents_KeyCode::Key_Return, 0x0d_u32, false),
+            "Escape" => (Web_UIEvents_KeyCode::Key_Escape, 0x1b, false),
+            "Tab" => (Web_UIEvents_KeyCode::Key_Tab, 0x09, false),
+            "Backspace" => (Web_UIEvents_KeyCode::Key_Backspace, 0x08, false),
+            "Delete" => (Web_UIEvents_KeyCode::Key_Delete, 0x7f, false),
+            " " | "Space" => (Web_UIEvents_KeyCode::Key_Space, 0x20, !ctrl && !alt && !meta),
+            "ArrowUp" => (Web_UIEvents_KeyCode::Key_Up, 0, false),
+            "ArrowDown" => (Web_UIEvents_KeyCode::Key_Down, 0, false),
+            "ArrowLeft" => (Web_UIEvents_KeyCode::Key_Left, 0, false),
+            "ArrowRight" => (Web_UIEvents_KeyCode::Key_Right, 0, false),
+            "Home" => (Web_UIEvents_KeyCode::Key_Home, 0, false),
+            "End" => (Web_UIEvents_KeyCode::Key_End, 0, false),
+            "PageUp" => (Web_UIEvents_KeyCode::Key_PageUp, 0, false),
+            "PageDown" => (Web_UIEvents_KeyCode::Key_PageDown, 0, false),
+            "F1" => (Web_UIEvents_KeyCode::Key_F1, 0, false),
+            "F2" => (Web_UIEvents_KeyCode::Key_F2, 0, false),
+            "F3" => (Web_UIEvents_KeyCode::Key_F3, 0, false),
+            "F4" => (Web_UIEvents_KeyCode::Key_F4, 0, false),
+            "F5" => (Web_UIEvents_KeyCode::Key_F5, 0, false),
+            "F6" => (Web_UIEvents_KeyCode::Key_F6, 0, false),
+            "F7" => (Web_UIEvents_KeyCode::Key_F7, 0, false),
+            "F8" => (Web_UIEvents_KeyCode::Key_F8, 0, false),
+            "F9" => (Web_UIEvents_KeyCode::Key_F9, 0, false),
+            "F10" => (Web_UIEvents_KeyCode::Key_F10, 0, false),
+            "F11" => (Web_UIEvents_KeyCode::Key_F11, 0, false),
+            "F12" => (Web_UIEvents_KeyCode::Key_F12, 0, false),
+            single => {
+                let mut chars = single.chars();
+                let ch = chars.next().unwrap_or(' ');
+                let key_code = match ch.to_ascii_uppercase() {
+                    'A' => Web_UIEvents_KeyCode::Key_A,
+                    'B' => Web_UIEvents_KeyCode::Key_B,
+                    'C' => Web_UIEvents_KeyCode::Key_C,
+                    'D' => Web_UIEvents_KeyCode::Key_D,
+                    'E' => Web_UIEvents_KeyCode::Key_E,
+                    'F' => Web_UIEvents_KeyCode::Key_F,
+                    'G' => Web_UIEvents_KeyCode::Key_G,
+                    'H' => Web_UIEvents_KeyCode::Key_H,
+                    'I' => Web_UIEvents_KeyCode::Key_I,
+                    'J' => Web_UIEvents_KeyCode::Key_J,
+                    'K' => Web_UIEvents_KeyCode::Key_K,
+                    'L' => Web_UIEvents_KeyCode::Key_L,
+                    'M' => Web_UIEvents_KeyCode::Key_M,
+                    'N' => Web_UIEvents_KeyCode::Key_N,
+                    'O' => Web_UIEvents_KeyCode::Key_O,
+                    'P' => Web_UIEvents_KeyCode::Key_P,
+                    'Q' => Web_UIEvents_KeyCode::Key_Q,
+                    'R' => Web_UIEvents_KeyCode::Key_R,
+                    'S' => Web_UIEvents_KeyCode::Key_S,
+                    'T' => Web_UIEvents_KeyCode::Key_T,
+                    'U' => Web_UIEvents_KeyCode::Key_U,
+                    'V' => Web_UIEvents_KeyCode::Key_V,
+                    'W' => Web_UIEvents_KeyCode::Key_W,
+                    'X' => Web_UIEvents_KeyCode::Key_X,
+                    'Y' => Web_UIEvents_KeyCode::Key_Y,
+                    'Z' => Web_UIEvents_KeyCode::Key_Z,
+                    '0' => Web_UIEvents_KeyCode::Key_0,
+                    '1' => Web_UIEvents_KeyCode::Key_1,
+                    '2' => Web_UIEvents_KeyCode::Key_2,
+                    '3' => Web_UIEvents_KeyCode::Key_3,
+                    '4' => Web_UIEvents_KeyCode::Key_4,
+                    '5' => Web_UIEvents_KeyCode::Key_5,
+                    '6' => Web_UIEvents_KeyCode::Key_6,
+                    '7' => Web_UIEvents_KeyCode::Key_7,
+                    '8' => Web_UIEvents_KeyCode::Key_8,
+                    '9' => Web_UIEvents_KeyCode::Key_9,
+                    '/' => Web_UIEvents_KeyCode::Key_Slash,
+                    '.' => Web_UIEvents_KeyCode::Key_Period,
+                    ',' => Web_UIEvents_KeyCode::Key_Comma,
+                    '-' => Web_UIEvents_KeyCode::Key_Minus,
+                    '=' => Web_UIEvents_KeyCode::Key_Equal,
+                    _ => Web_UIEvents_KeyCode::Key_Invalid,
+                };
+                (key_code, ch as u32, !ctrl && !alt && !meta)
+            }
+        };
+        for r#type in [Web_KeyEvent_Type::KeyDown, Web_KeyEvent_Type::KeyUp] {
+            hub::connection().post_or_log(server::ViewEnqueueKeyEvent {
+                view_id,
+                input_id: 0,
+                event: Web_KeyEvent {
+                    r#type,
+                    key,
+                    modifiers,
+                    code_point,
+                    repeat: false,
+                    should_insert_text: should_insert_text && r#type == Web_KeyEvent_Type::KeyDown,
+                    async_scroll_performed_default_action: false,
+                    user_input_scroll_count_with_nothing_to_scroll: None,
+                    id: 0,
+                    native_editing_binding_resolved: false,
+                    editing_commands: Vec::new(),
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// Creates an auxiliary Hub view for a sandboxed agent `ui_show` HTML page, registering `conversation_id` so the
+    /// `window.zendia` bridge is automatically installed when the document finishes loading.
+    pub fn create_agent_ui_view(&self, url: &str, conversation_id: u64) -> Option<u64> {
+        let view_id = self.create_auxiliary_view(url)?;
+        self.agent_ui_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id, conversation_id);
+        Some(view_id)
+    }
+
     /// The page counted find in page's matches, or moved to one.
     pub fn on_find_in_page(&self, view_id: u64, current: usize, total: Option<usize>) {
         self.core
@@ -214,14 +426,30 @@ impl HubTabAdapter {
     }
 
     fn post_automation(&self, view_id: u64, request: AutomationRequest, with_runtime: bool) {
+        let _ = self.post_automation_with_waiter(view_id, request, with_runtime, None);
+    }
+
+    fn post_automation_with_waiter(
+        &self,
+        view_id: u64,
+        request: AutomationRequest,
+        with_runtime: bool,
+        waiter: Option<std::sync::mpsc::Sender<AutomationResponse>>,
+    ) -> Option<u64> {
         let script = match zendia_automation::build_eval_script(&request, with_runtime) {
             Ok(script) => script,
             Err(error) => {
                 eprintln!("zendia: failed to build automation script: {error}");
-                return;
+                return None;
             }
         };
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        if let Some(tx) = waiter {
+            self.sync_automation_waiters
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(request_id, tx);
+        }
         if !with_runtime {
             self.automation_requests
                 .lock()
@@ -234,6 +462,7 @@ impl HubTabAdapter {
             world: libipc_rust::wire::Utf8String::from(zendia_automation::AUTOMATION_WORLD_NAME),
             script: libipc_rust::wire::Utf8String::from(script),
         });
+        Some(request_id)
     }
 
     /// Creates a persistent non-tab Hub view (used by Web chat sites) and navigates it to `url`.
@@ -336,6 +565,10 @@ impl HubTabAdapter {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
         self.auxiliary_loading
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        self.agent_ui_views
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);

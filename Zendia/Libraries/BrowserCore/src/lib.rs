@@ -15,6 +15,7 @@
 
 pub mod address_bar;
 pub mod agent;
+pub mod agent_source;
 pub mod captcha;
 pub mod chrome_actions;
 pub mod commands;

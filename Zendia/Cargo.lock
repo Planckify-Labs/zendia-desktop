@@ -5473,6 +5473,16 @@ dependencies = [
 [[package]]
 name = "zendia-agent-server"
 version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "rand",
+ "regex",
+ "serde",
+ "serde_json",
+ "url",
+ "zendia-service",
+]
 
 [[package]]
 name = "zendia-automation"

@@ -7,6 +7,7 @@
 //! Shared library for Zendia's Freya UI, used by both the `zendia` browser binary and the standalone
 //! `zendia-gallery` component viewer.
 
+pub mod agents;
 pub mod browser;
 pub mod extensions;
 pub mod frames;

@@ -12,6 +12,7 @@
 
 use crate::BrowserCore;
 use crate::address_bar::{SearchEngine, builtin_palette_entries, resolve_navigation_url};
+use crate::agent_source::AgentSource;
 use crate::commands::{Command, CommandDescriptor, CommandError, CommandResult, builtin_command_descriptors};
 use crate::contributions::{
     ContributionId, ContributionSource, Contributions, MenuEntryKind, SidePanelEntry, SidePanelId, SidePanelLayout,
@@ -112,6 +113,7 @@ pub struct StubBackend {
     state: Mutex<StubState>,
     tab_source: Mutex<Option<Arc<dyn TabSource>>>,
     extension_source: Mutex<Option<Arc<dyn ExtensionSource>>>,
+    agent_source: Mutex<Option<Arc<dyn AgentSource>>>,
     clipboard_reader: Mutex<Option<ClipboardReader>>,
     bus: EventBus,
 }
@@ -177,6 +179,7 @@ impl StubBackend {
             }),
             tab_source: Mutex::new(None),
             extension_source: Mutex::new(None),
+            agent_source: Mutex::new(None),
             clipboard_reader: Mutex::new(None),
             bus: EventBus::new(),
         }
@@ -402,6 +405,186 @@ impl StubBackend {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    /// Attaches a real [`AgentSource`] backed by `AgentServer`.
+    pub fn attach_agent_source(&self, source: Arc<dyn AgentSource>) {
+        *self.agent_source.lock().unwrap_or_else(|error| error.into_inner()) = Some(source);
+    }
+
+    pub(crate) fn current_agent_source(&self) -> Option<Arc<dyn AgentSource>> {
+        self.agent_source
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// Updates `ServiceId::AgentServer`'s health status.
+    pub fn feed_agent_service_status(&self, status: ServiceStatus) {
+        self.apply_service_status_pub(ServiceId::AgentServer, status);
+    }
+
+    /// Replaces the live detected agent catalog, per-agent models, versions, install commands, and selections pushed
+    /// from `AgentServer`.
+    pub fn feed_agents_catalog(
+        &self,
+        agents: Vec<Agent>,
+        models_by_agent: BTreeMap<AgentId, Vec<ModelInfo>>,
+        agent_versions: BTreeMap<AgentId, String>,
+        agent_install_cmds: BTreeMap<AgentId, String>,
+        default_agent_id: Option<AgentId>,
+        selections: BTreeMap<AgentId, crate::agent::AgentSelection>,
+    ) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.agents = agents.clone();
+            state.model.models_by_agent = models_by_agent.clone();
+            state.model.agent_versions = agent_versions.clone();
+            state.model.agent_install_cmds = agent_install_cmds.clone();
+            state.model.default_agent_id = default_agent_id.clone();
+            state.model.agent_selections = selections.clone();
+            if let Some(def_id) = &default_agent_id
+                && let Some(list) = models_by_agent.get(def_id)
+            {
+                state.model.models = list.clone();
+            } else if let Some(first) = models_by_agent.values().find(|l| !l.is_empty()) {
+                state.model.models = first.clone();
+            }
+        }
+        self.bus.publish(Event::AgentsCatalogChanged {
+            agents,
+            models_by_agent,
+            agent_versions,
+            agent_install_cmds,
+            default_agent_id,
+            selections,
+        });
+    }
+
+    /// Updates the default agent and per-agent model/effort/context selections pushed from `AgentServer`.
+    pub fn feed_agent_settings(
+        &self,
+        default_agent_id: Option<AgentId>,
+        selections: BTreeMap<AgentId, crate::agent::AgentSelection>,
+    ) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.default_agent_id = default_agent_id.clone();
+            state.model.agent_selections = selections.clone();
+            if let Some(def_id) = &default_agent_id
+                && let Some(list) = state.model.models_by_agent.get(def_id).cloned()
+                && !list.is_empty()
+            {
+                state.model.models = list;
+            }
+        }
+        self.bus.publish(Event::AgentSettingsChanged {
+            default_agent_id,
+            selections,
+        });
+    }
+
+    /// Replaces the saved agent instructions pushed from `AgentServer`.
+    pub fn feed_agent_instructions(&self, instructions: Vec<crate::agent::AgentInstruction>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.agent_instructions = instructions.clone();
+        }
+        self.bus.publish(Event::AgentInstructionsChanged { instructions });
+    }
+
+    /// Inserts or updates a live conversation pushed from `AgentServer`.
+    pub fn feed_conversation_updated(&self, conversation: Conversation) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(existing) = state.model.conversations.iter_mut().find(|c| c.id == conversation.id) {
+                *existing = conversation.clone();
+            } else {
+                state.model.conversations.push(conversation.clone());
+            }
+        }
+        self.bus.publish(Event::ConversationUpdated { conversation });
+        self.bus.publish(Event::AgentRosterChanged);
+    }
+
+    /// Updates auxiliary conversation metadata (touched tabs, unsent composer text, trace log path, work summary).
+    pub fn feed_conversation_meta(
+        &self,
+        conversation_id: ConversationId,
+        tabs: Vec<TabId>,
+        unsent: Option<String>,
+        log_path: Option<String>,
+        work: Option<crate::agent::WorkSummary>,
+    ) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.conversation_tabs.insert(conversation_id, tabs.clone());
+            if let Some(text) = &unsent {
+                state.model.conversation_unsent.insert(conversation_id, text.clone());
+            } else {
+                state.model.conversation_unsent.remove(&conversation_id);
+            }
+            if let Some(path) = &log_path {
+                state.model.conversation_log_paths.insert(conversation_id, path.clone());
+            } else {
+                state.model.conversation_log_paths.remove(&conversation_id);
+            }
+            if let Some(summary) = &work {
+                state.model.conversation_work.insert(conversation_id, summary.clone());
+            } else {
+                state.model.conversation_work.remove(&conversation_id);
+            }
+        }
+        self.bus.publish(Event::ConversationMetaChanged {
+            conversation_id,
+            tabs,
+            unsent,
+            log_path,
+            work,
+        });
+    }
+
+    /// Removes a conversation dismissed or reset in `AgentServer`.
+    pub fn feed_conversation_removed(&self, conversation_id: ConversationId) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.conversations.retain(|c| c.id != conversation_id);
+            state.model.active_conversations.retain(|_, id| *id != conversation_id);
+            state.model.conversation_tabs.remove(&conversation_id);
+            state.model.conversation_unsent.remove(&conversation_id);
+            state.model.conversation_log_paths.remove(&conversation_id);
+            state.model.conversation_work.remove(&conversation_id);
+        }
+        self.bus.publish(Event::ConversationRemoved { conversation_id });
+        self.bus.publish(Event::AgentRosterChanged);
+    }
+
+    /// Updates which conversation is active on `tab_id`.
+    pub fn feed_active_conversation_changed(&self, tab_id: TabId, conversation_id: Option<ConversationId>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(id) = conversation_id {
+                state.model.active_conversations.insert(tab_id, id);
+            } else {
+                state.model.active_conversations.remove(&tab_id);
+            }
+        }
+        self.bus.publish(Event::ActiveConversationChanged {
+            tab_id,
+            conversation_id,
+        });
+    }
+
+    /// Updates the map of tabs currently being driven by an active AI agent.
+    pub fn feed_agent_driving_tabs(&self, driving_tabs: BTreeMap<TabId, AgentId>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.driving_tabs == driving_tabs {
+                return;
+            }
+            state.model.driving_tabs = driving_tabs.clone();
+        }
+        self.bus.publish(Event::AgentDrivingTabsChanged { driving_tabs });
     }
 
     /// Synchronously asks the attached [`ExtensionSource`] for page context-menu items matching `target_json`.
@@ -813,6 +996,9 @@ impl StubBackend {
                 self.bus.publish(Event::TabActivated { tab_id: None });
             }
             self.on_tab_closed_vim(tab_id);
+            if let Some(source) = self.current_agent_source() {
+                source.on_tab_closed(tab_id);
+            }
             self.sync_explorer_cursor_after_mutation();
         }
         next_tab
@@ -5627,6 +5813,14 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         agent_instructions: Vec::new(),
         tab_captcha_findings: BTreeMap::new(),
         models,
+        models_by_agent: BTreeMap::new(),
+        agent_versions: BTreeMap::new(),
+        agent_install_cmds: BTreeMap::new(),
+        driving_tabs: BTreeMap::new(),
+        conversation_tabs: BTreeMap::new(),
+        conversation_unsent: BTreeMap::new(),
+        conversation_log_paths: BTreeMap::new(),
+        conversation_work: BTreeMap::new(),
         chat_sites,
         active_chat_site_id,
         webchat_pending_prompt: None,

@@ -14,19 +14,24 @@
 //! - Linked rows honor `row.tab_id` first (`Command::TabActivate`), then safe `http(s)://` `row.url` (`Command::TabNew`),
 //!   with keyboard `Enter`/`Space` activation, `:focus-visible` ring, hover tint, and `1.6 s` fresh-row accent flash.
 
+use crate::hub_adapter::HubTabAdapter;
 use crate::ui::agent::markdown::copy_to_clipboard;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{DeclaredUi, Icon, TextField, focus_ring_border, mix_color, use_interactive_feedback};
-use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
+use crate::ui::page::PageSurface;
+use crate::ui::theme::{ResolvedScheme, ResolvedTheme, ThemeRole, motion, use_theme};
+use base64::Engine as _;
 use freya::animation::*;
 use freya::prelude::*;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use zendia_browser_core::agent::{
-    AgentDeclaredPage, AgentTable, AgentTableRow, TableSort, filter_and_sort_rows, is_empty_cell, is_number_column,
-    table_to_csv,
+    AgentDeclaredPage, AgentHtmlPage, AgentTable, AgentTableRow, TableSort, filter_and_sort_rows, is_empty_cell,
+    is_number_column, table_to_csv,
 };
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::model::TabId;
+use zendia_browser_core::model::{ConversationId, TabId};
 
 fn is_safe_http_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
@@ -681,6 +686,435 @@ impl Component for AgentDeclaredPageCard {
                     .padding(Gaps::new(10.0, 10.0, 10.0, 10.0))
                     .child(DeclaredUi::new(self.page.root.clone())),
             )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+// ============================================================================
+// Sandboxed HTML `ui_show` view (`ZendiaAgentUi.sys.mjs` + `ZendiaAgentUiView`)
+// ============================================================================
+
+const UI_CDNS: &str = "https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com";
+
+const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
+
+const PREVIEW_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:";
+
+const IMPORTMAP_JSON: &str = r#"{"imports":{"three":"https://esm.sh/three","three/":"https://esm.sh/three/","gsap":"https://esm.sh/gsap","gsap/":"https://esm.sh/gsap/","d3":"https://esm.sh/d3","d3/":"https://esm.sh/d3/","chart.js":"https://esm.sh/chart.js","chart.js/":"https://esm.sh/chart.js/"}}"#;
+
+const SVG_HUES: &[(&str, &str)] = &[
+    ("purple", "purple"),
+    ("teal", "teal"),
+    ("coral", "orange"),
+    ("pink", "pink"),
+    ("gray", "muted"),
+    ("blue", "blue"),
+    ("green", "green"),
+    ("amber", "yellow"),
+    ("red", "red"),
+];
+
+fn svg_classes_css() -> String {
+    let mut out = String::new();
+    for (name, hue) in SVG_HUES {
+        let c = format!("c-{name}");
+        let color = format!("var(--zendia-{hue})");
+        out.push_str(&format!(
+            "\n.{c} {{ --c-fill: color-mix(in srgb, {color} 16%, var(--zendia-base)); --c-stroke: {color}; --c-text: color-mix(in srgb, {color} 55%, var(--zendia-text)); }}\n\
+             svg .{c} > rect, svg .{c} > circle, svg .{c} > ellipse, svg .{c} > path, svg .{c} > polygon,\n\
+             svg rect.{c}, svg circle.{c}, svg ellipse.{c}, svg path.{c}, svg polygon.{c} {{ fill: var(--c-fill); stroke: var(--c-stroke); }}\n\
+             svg .{c} text.th, svg .{c} text.t {{ fill: var(--c-text); }}\n\
+             svg .{c} text.ts {{ fill: var(--c-stroke); }}"
+        ));
+    }
+    out
+}
+
+fn base_css() -> String {
+    format!(
+        r#"
+:root {{
+  color-scheme: light dark;
+  --color-background-primary: var(--zendia-base);
+  --color-background-secondary: var(--zendia-raised);
+  --color-background-tertiary: color-mix(in srgb, var(--zendia-raised) 55%, var(--zendia-base));
+  --color-background-info: color-mix(in srgb, var(--zendia-blue) 16%, var(--zendia-base));
+  --color-background-danger: color-mix(in srgb, var(--zendia-red) 16%, var(--zendia-base));
+  --color-background-success: color-mix(in srgb, var(--zendia-green) 16%, var(--zendia-base));
+  --color-background-warning: color-mix(in srgb, var(--zendia-yellow) 16%, var(--zendia-base));
+  --color-text-primary: var(--zendia-text);
+  --color-text-secondary: var(--zendia-muted);
+  --color-text-tertiary: color-mix(in srgb, var(--zendia-muted) 75%, var(--zendia-base));
+  --color-text-info: var(--zendia-blue);
+  --color-text-danger: var(--zendia-red);
+  --color-text-success: var(--zendia-green);
+  --color-text-warning: var(--zendia-yellow);
+  --color-border-primary: color-mix(in srgb, var(--zendia-text) 45%, transparent);
+  --color-border-secondary: var(--zendia-border);
+  --color-border-tertiary: color-mix(in srgb, var(--zendia-border) 70%, transparent);
+  --color-border-info: var(--zendia-blue);
+  --color-border-danger: var(--zendia-red);
+  --color-border-success: var(--zendia-green);
+  --color-border-warning: var(--zendia-yellow);
+  --color-accent: var(--zendia-accent);
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-serif: Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, "SF Mono", "Fira Code", monospace;
+  --border-radius-md: 8px;
+  --border-radius-lg: 12px;
+  --border-radius-xl: 16px;
+  --p: var(--color-text-primary);
+  --s: var(--color-text-secondary);
+  --t: var(--color-text-tertiary);
+  --bg2: var(--color-background-secondary);
+  --b: var(--color-border-tertiary);
+}}
+* {{ box-sizing: border-box; margin: 0; }}
+html {{ background: var(--color-background-primary); scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--zendia-scrollbar) 45%, transparent) transparent; }}
+body {{ padding: 12px 14px; font: 14px/1.55 var(--font-sans); color: var(--color-text-primary); overflow-wrap: break-word; }}
+h1, h2, h3, h4 {{ font-size: 1em; font-weight: 600; line-height: 1.3; margin-bottom: 6px; }}
+p, ul, ol, table, figure {{ margin-bottom: 8px; }}
+ul, ol {{ padding-inline-start: 1.4em; }}
+small, .muted {{ color: var(--color-text-secondary); }}
+code, pre {{ font-family: var(--font-mono); font-size: 0.92em; }}
+img, svg, canvas, video {{ max-width: 100%; height: auto; }}
+button {{
+  font: inherit; font-size: 13px; padding: 5px 14px;
+  border: 0.5px solid var(--color-border-secondary); border-radius: var(--border-radius-md);
+  background: transparent; color: var(--color-text-primary); cursor: pointer;
+  transition: background 0.15s, transform 0.1s;
+}}
+button:hover {{ background: var(--color-background-secondary); }}
+button:active {{ transform: scale(0.98); }}
+button:disabled {{ opacity: 0.5; cursor: default; }}
+input[type="text"], input[type="number"], input[type="email"], input[type="search"], input[type="date"], textarea, select {{
+  font: inherit; font-size: 13px; padding: 5px 10px; height: 32px;
+  border: 0.5px solid var(--color-border-tertiary); border-radius: var(--border-radius-md);
+  background: var(--color-background-primary); color: var(--color-text-primary);
+}}
+input:hover, textarea:hover, select:hover {{ border-color: var(--color-border-secondary); }}
+:focus-visible {{ outline: 2px solid var(--color-accent); outline-offset: 1px; }}
+textarea {{ height: auto; min-height: 72px; resize: vertical; }}
+input::placeholder, textarea::placeholder {{ color: var(--color-text-tertiary); }}
+input[type="range"], input[type="checkbox"], input[type="radio"], progress {{ accent-color: var(--color-accent); }}
+label {{ color: var(--color-text-secondary); font-size: 13px; }}
+a {{ color: var(--color-text-info); text-decoration: none; }}
+a:hover {{ text-decoration: underline; }}
+table {{ border-collapse: collapse; font-size: 13px; }}
+th, td {{ padding: 4px 8px; border-bottom: 0.5px solid var(--color-border-tertiary); text-align: start; }}
+th {{ color: var(--color-text-secondary); font-weight: 600; }}
+svg text.t {{ font: 400 14px var(--font-sans); fill: var(--p); }}
+svg text.ts {{ font: 400 12px var(--font-sans); fill: var(--s); }}
+svg text.th {{ font: 500 14px var(--font-sans); fill: var(--p); }}
+svg .box > rect, svg .box > circle, svg .box > ellipse {{ fill: var(--bg2); stroke: var(--b); }}
+svg .node {{ cursor: pointer; }}
+svg .node:hover {{ opacity: 0.8; }}
+svg .arr {{ stroke: var(--s); stroke-width: 1.5; fill: none; }}
+svg .leader {{ stroke: var(--t); stroke-width: 0.5; stroke-dasharray: 4 4; fill: none; }}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{ animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition: none !important; }}
+}}
+{}
+"#,
+        svg_classes_css()
+    )
+}
+
+fn color_hex(c: Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+fn theme_css_variables(theme: &ResolvedTheme) -> String {
+    let dark = theme.scheme == ResolvedScheme::Dark;
+    let pairs: [(&str, String); 14] = [
+        ("--zendia-base", color_hex(theme.color(ThemeRole::Surface))),
+        ("--zendia-raised", color_hex(theme.color(ThemeRole::SurfaceRaised))),
+        ("--zendia-text", color_hex(theme.color(ThemeRole::Text))),
+        ("--zendia-muted", color_hex(theme.color(ThemeRole::TextMuted))),
+        ("--zendia-border", color_hex(theme.color(ThemeRole::Border))),
+        ("--zendia-accent", color_hex(theme.color(ThemeRole::Accent))),
+        ("--zendia-scrollbar", color_hex(theme.color(ThemeRole::TextMuted))),
+        ("--zendia-blue", if dark { "#89b4fa".into() } else { "#1e66f5".into() }),
+        ("--zendia-teal", if dark { "#94e2d5".into() } else { "#179299".into() }),
+        ("--zendia-green", if dark { "#a6e3a1".into() } else { "#40a02b".into() }),
+        (
+            "--zendia-yellow",
+            if dark { "#f9e2af".into() } else { "#df8e1d".into() },
+        ),
+        (
+            "--zendia-orange",
+            if dark { "#fab387".into() } else { "#fe640b".into() },
+        ),
+        ("--zendia-red", if dark { "#f38ba8".into() } else { "#d20f39".into() }),
+        (
+            "--zendia-purple",
+            if dark { "#cba6f7".into() } else { "#8839ef".into() },
+        ),
+    ];
+    let pink = if dark { "#f5c2e7" } else { "#ea76cb" };
+    let mut vars = pairs
+        .iter()
+        .map(|(k, v)| format!("{k}: {v};"))
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    vars.push_str(&format!("\n  --zendia-pink: {pink};"));
+    vars
+}
+
+fn escape_end_tag(text: &str, tag: &str) -> String {
+    let needle = format!("</{tag}");
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(&needle) {
+        let idx = pos + rel;
+        out.push_str(&text[pos..idx]);
+        out.push_str("<\\/");
+        out.push_str(&text[idx + 2..idx + needle.len()]);
+        pos = idx + needle.len();
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+fn escape_attr(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+fn strip_partial_html(html: &str) -> String {
+    let mut s = html.to_string();
+    if let Some(last_lt) = s.rfind('<')
+        && !s[last_lt..].contains('>')
+    {
+        s.truncate(last_lt);
+    }
+    for tag in ["style", "script", "head"] {
+        loop {
+            let lower = s.to_ascii_lowercase();
+            let open_pat = format!("<{tag}");
+            let Some(start) = lower.find(&open_pat) else {
+                break;
+            };
+            let close_pat = format!("</{tag}>");
+            if let Some(rel_end) = lower[start..].find(&close_pat) {
+                s.replace_range(start..start + rel_end + close_pat.len(), "");
+            } else {
+                s.truncate(start);
+                break;
+            }
+        }
+    }
+    s
+}
+
+/// Builds the sandboxed `data:text/html;charset=utf-8;base64,...` document for an agent `ui_show` HTML page,
+/// matching `ZendiaAgentUi.sys.mjs`'s `pageDocument` / `frameDocument` / `dataAddress`.
+pub fn build_agent_html_data_url(page: &AgentHtmlPage, theme: &ResolvedTheme) -> String {
+    let _ = UI_CDNS;
+    let preview = page.draft;
+    let csp = if preview { PREVIEW_CSP } else { PAGE_CSP };
+    let vars = theme_css_variables(theme);
+    let importmap = if preview {
+        String::new()
+    } else {
+        format!("<script type=\"importmap\">{IMPORTMAP_JSON}</script>")
+    };
+    let extra_css = if page.css.is_empty() {
+        String::new()
+    } else {
+        format!("<style>{}</style>", escape_end_tag(&page.css, "style"))
+    };
+    let body = if preview {
+        strip_partial_html(&page.html)
+    } else {
+        page.html.clone()
+    };
+    let script = if !preview && !page.js.is_empty() {
+        format!("<script>{}</script>", escape_end_tag(&page.js, "script"))
+    } else {
+        String::new()
+    };
+    let frame_doc = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><meta name=\"color-scheme\" content=\"light dark\">{importmap}<style>:root {{\n  {vars}\n}}{}</style>{extra_css}</head><body>{body}{script}</body></html>",
+        base_css()
+    );
+    let shell_doc = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><style>html, body {{ margin: 0; height: 100%; overflow: hidden; }} iframe {{ display: block; width: 100%; height: 100%; border: 0; }}</style></head><body><iframe sandbox=\"allow-scripts\" srcdoc=\"{}\"></iframe></body></html>",
+        escape_attr(&frame_doc)
+    );
+    let encoded = base64::engine::general_purpose::STANDARD.encode(shell_doc.as_bytes());
+    format!("data:text/html;charset=utf-8;base64,{encoded}")
+}
+
+type AgentUiViewMap = HashMap<(ConversationId, String), (u64, u64, ResolvedScheme)>;
+
+/// Window-local registry mapping each `(ConversationId, page_id)` to its auxiliary Hub view id and last rendered
+/// `(revision, scheme)` so sandboxed `ui_show` pages stay live and reload only when updated.
+#[derive(Clone, Copy)]
+pub struct AgentUiViewRegistry {
+    adapter: State<Option<Arc<HubTabAdapter>>>,
+    views: State<AgentUiViewMap>,
+}
+
+impl PartialEq for AgentUiViewRegistry {
+    fn eq(&self, other: &Self) -> bool {
+        self.views == other.views
+    }
+}
+
+impl AgentUiViewRegistry {
+    /// Ensures an auxiliary Hub view exists for `(conversation_id, page.id)` and navigates it whenever `page.revision`
+    /// or `theme.scheme` changes. Returns `None` in `zendia-gallery` where no Hub adapter is connected.
+    pub fn ensure_view(
+        &mut self,
+        conversation_id: ConversationId,
+        page: &AgentHtmlPage,
+        theme: &ResolvedTheme,
+    ) -> Option<u64> {
+        let adapter = self.adapter.peek().clone()?;
+        let key = (conversation_id, page.id.clone());
+        let existing = self.views.peek().get(&key).copied();
+        if let Some((view_id, last_rev, last_scheme)) = existing {
+            if last_rev != page.revision || last_scheme != theme.scheme {
+                let url = build_agent_html_data_url(page, theme);
+                adapter.navigate_auxiliary_view(view_id, &url);
+                let mut map = self.views.peek().clone();
+                map.insert(key, (view_id, page.revision, theme.scheme));
+                self.views.set(map);
+            }
+            return Some(view_id);
+        }
+        let url = build_agent_html_data_url(page, theme);
+        let view_id = adapter.create_agent_ui_view(&url, conversation_id.0)?;
+        let mut map = self.views.peek().clone();
+        map.insert(key, (view_id, page.revision, theme.scheme));
+        self.views.set(map);
+        Some(view_id)
+    }
+}
+
+/// Installs [`AgentUiViewRegistry`] into Freya context for the current window.
+pub fn use_provide_agent_ui_views(adapter: Option<Arc<HubTabAdapter>>) -> AgentUiViewRegistry {
+    let adapter_state = use_state(move || adapter);
+    let views_state = use_state(HashMap::<(ConversationId, String), (u64, u64, ResolvedScheme)>::new);
+    let registry = AgentUiViewRegistry {
+        adapter: adapter_state,
+        views: views_state,
+    };
+    use_provide_context(move || registry);
+    registry
+}
+
+/// Retrieves [`AgentUiViewRegistry`] if installed in the current Freya tree.
+pub fn try_use_agent_ui_views() -> Option<AgentUiViewRegistry> {
+    try_consume_context::<AgentUiViewRegistry>()
+}
+
+/// Card rendering an agent-published sandboxed HTML/CSS/JS `ui_show` page inside an auxiliary Hub `PageSurface`
+/// (with a graceful fallback preview in `zendia-gallery`).
+#[derive(Clone, PartialEq)]
+pub struct AgentHtmlPageCard {
+    pub conversation_id: ConversationId,
+    pub page: AgentHtmlPage,
+    key: DiffKey,
+}
+
+impl KeyExt for AgentHtmlPageCard {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl AgentHtmlPageCard {
+    pub fn new(conversation_id: ConversationId, page: AgentHtmlPage) -> Self {
+        Self {
+            conversation_id,
+            page,
+            key: DiffKey::None,
+        }
+    }
+}
+
+impl Component for AgentHtmlPageCard {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let views = try_use_agent_ui_views();
+        let view_id = views.and_then(|mut reg| reg.ensure_view(self.conversation_id, &self.page, &theme));
+
+        let card_bg = match theme.scheme {
+            ResolvedScheme::Dark => Color::from_argb(18, 255, 255, 255),
+            ResolvedScheme::Light => Color::from_argb(190, 255, 255, 255),
+        };
+        let border_col = theme.color(ThemeRole::BorderSubtle);
+        let height_px = (self.page.height.clamp(48, 900)) as f32;
+
+        let body_el: Element = if let Some(vid) = view_id {
+            rect()
+                .width(Size::fill())
+                .height(Size::px(height_px))
+                .overflow(Overflow::Clip)
+                .child(PageSurface::for_view(vid).key(format!("agent-ui-view:{vid}")))
+                .into_element()
+        } else {
+            rect()
+                .width(Size::fill())
+                .height(Size::px(height_px.min(220.0)))
+                .padding(Gaps::new(12.0, 12.0, 12.0, 12.0))
+                .center()
+                .child(
+                    label()
+                        .text(format!("Interactive HTML view ({}×{}px)", "100%", self.page.height))
+                        .font_size(12.0)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                )
+                .into_element()
+        };
+
+        rect()
+            .width(Size::fill())
+            .corner_radius(CornerRadius::new_all(12.0))
+            .overflow(Overflow::Clip)
+            .background(card_bg)
+            .border(
+                Border::new()
+                    .width(1.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(border_col),
+            )
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .main_align(Alignment::SpaceBetween)
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .child(Icon::new("sparkles").size(12.0).role(ThemeRole::Accent))
+                            .child(
+                                label()
+                                    .text(self.page.title.clone())
+                                    .font_size(12.5)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(theme.color(ThemeRole::Text))
+                                    .max_lines(1),
+                            ),
+                    )
+                    .maybe_child(self.page.draft.then(|| {
+                        label()
+                            .text("building…")
+                            .font_size(11.0)
+                            .color(theme.color(ThemeRole::TextMuted))
+                    })),
+            )
+            .child(rect().width(Size::fill()).height(Size::px(1.0)).background(border_col))
+            .child(body_el)
     }
 
     fn render_key(&self) -> DiffKey {

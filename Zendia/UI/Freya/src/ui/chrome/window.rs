@@ -178,10 +178,11 @@ impl Component for WindowShell {
             let swipe_target_app = swipe_target_id.and_then(|id| model.space_appearances.get(&id).cloned());
             let active_in_split = model.active_split_group().is_some();
             let agent_driving_active = model.active_tab.is_some_and(|tab_id| {
-                model
-                    .conversations
-                    .iter()
-                    .any(|conv| conv.tab_id == Some(tab_id) && conv.status == ConversationStatus::Working)
+                model.driving_tabs.contains_key(&tab_id)
+                    || model
+                        .conversations
+                        .iter()
+                        .any(|conv| conv.tab_id == Some(tab_id) && conv.status == ConversationStatus::Working)
             });
             (
                 model.layout.clone(),

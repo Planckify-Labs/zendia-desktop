@@ -284,14 +284,18 @@ impl StubBackend {
                 state,
             } => {
                 let now_ms = crate::yank_webchat_actions::now_unix_ms();
-                let published = {
+                let (published, handoff) = {
                     let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let (record, _changed) =
                         st.captcha_watch
                             .report(tab_id, &url, &detections, &state, frame_id, top, now_ms);
+                    let handoff = match &record {
+                        Some(r) => (Some(r.state.clone()), r.how.clone(), !r.detections.is_empty()),
+                        None => (None, None, false),
+                    };
                     let next_finding = record.as_ref().map(|r| r.text.clone());
                     let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
-                    if next_finding != prev_finding {
+                    let published = if next_finding != prev_finding {
                         if let Some(ref text) = next_finding {
                             st.model.tab_captcha_findings.insert(tab_id, text.clone());
                         } else {
@@ -300,20 +304,28 @@ impl StubBackend {
                         Some(next_finding)
                     } else {
                         None
-                    }
+                    };
+                    (published, handoff)
                 };
                 if let Some(finding) = published {
                     self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
                 }
+                if let Some(source) = self.current_agent_source() {
+                    source.on_captcha_state_changed(tab_id, handoff.0, handoff.1, handoff.2);
+                }
             }
             AutomationResponse::CaptchaWatchGone { frame_id } => {
                 let now_ms = crate::yank_webchat_actions::now_unix_ms();
-                let published = {
+                let (published, handoff) = {
                     let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let (record, _changed) = st.captcha_watch.drop_frame(tab_id, frame_id, now_ms);
+                    let handoff = match &record {
+                        Some(r) => (Some(r.state.clone()), r.how.clone(), !r.detections.is_empty()),
+                        None => (None, None, false),
+                    };
                     let next_finding = record.as_ref().map(|r| r.text.clone());
                     let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
-                    if next_finding != prev_finding {
+                    let published = if next_finding != prev_finding {
                         if let Some(ref text) = next_finding {
                             st.model.tab_captcha_findings.insert(tab_id, text.clone());
                         } else {
@@ -322,10 +334,14 @@ impl StubBackend {
                         Some(next_finding)
                     } else {
                         None
-                    }
+                    };
+                    (published, handoff)
                 };
                 if let Some(finding) = published {
                     self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
+                }
+                if let Some(source) = self.current_agent_source() {
+                    source.on_captcha_state_changed(tab_id, handoff.0, handoff.1, handoff.2);
                 }
             }
             AutomationResponse::ReaderMode { active: _, message } => {
@@ -357,6 +373,47 @@ impl StubBackend {
                     );
                 }
             }
+            AutomationResponse::AgentResult { .. } | AutomationResponse::UserInput => {}
+            AutomationResponse::AgentUiBridge {
+                conversation_id,
+                action,
+                text,
+                url,
+                tab,
+            } => match action.as_str() {
+                "prompt" => {
+                    if let Some(msg) = text
+                        && !msg.trim().is_empty()
+                        && let Some(source) = self.current_agent_source()
+                    {
+                        let _ = source.ui_bridge_prompt(crate::model::ConversationId(conversation_id), msg);
+                    }
+                }
+                "open" => {
+                    if let Some(u) = url
+                        && (u.starts_with("https://") || u.starts_with("http://"))
+                    {
+                        let _ = self.invoke(Command::TabNew {
+                            url: Some(u),
+                            after: None,
+                            activate: true,
+                        });
+                    }
+                }
+                "focus" => {
+                    if let Some(t) = tab
+                        && let Ok(id) = t.trim_start_matches('t').parse::<u64>()
+                    {
+                        let _ = self.invoke(Command::TabActivate { tab_id: TabId(id) });
+                    }
+                }
+                "copy" => {
+                    if let Some(clip) = text {
+                        self.bus.publish(Event::ClipboardCopyRequested { text: clip });
+                    }
+                }
+                _ => {}
+            },
             AutomationResponse::NeedRuntime | AutomationResponse::Ok => {}
             AutomationResponse::Message { text } => eprintln!("zendia: automation: {text}"),
         }

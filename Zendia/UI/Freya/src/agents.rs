@@ -1,0 +1,1361 @@
+/*
+ * Copyright (c) 2026-present, the Zendia developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! Supervision and IPC adapter for the `zendia-agent-server` process.
+//!
+//! Spawns `zendia-agent-server` with an inherited UI IPC socket pair (`ZENDIA_UI_FD`), verifies the version handshake,
+//! forwards [`AgentSource`] commands from [`StubBackend`], translates incoming state/conversation events into core
+//! updates, and handles `host_call` browser/page automation requests from `AgentServer`'s MCP toolbox.
+
+use crate::hub::startup;
+use crate::hub_adapter::HubTabAdapter;
+use base64::Engine as _;
+use freya::elements::image::ImageHandle;
+use freya::engine::prelude::{
+    EncodedImageFormat, FilterMode, MipmapMode, Paint, SamplingOptions, SkRect, raster_n32_premul,
+};
+use hub_protocol::URL_URL;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+use zendia_automation::{AutomationRequest, AutomationResponse};
+use zendia_browser_core::BrowserCore;
+use zendia_browser_core::agent::{
+    AgentHtmlPage, AgentInstruction, AgentSelection, AgentTable, AgentTableRow, AttachmentKind, ContextChoice,
+    InstructionAttachment, InstructionId, SteerStatus, WorkSummary,
+};
+use zendia_browser_core::agent_source::AgentSource;
+use zendia_browser_core::commands::{Command, CommandError, CommandResult};
+use zendia_browser_core::model::{
+    Agent, AgentId, Conversation, ConversationId, ConversationStatus, ConversationStep, ModelEffort, ModelId,
+    ModelInfo, ServiceStatus, StepId, StepKind, StepStatus, TabId, TabKind,
+};
+use zendia_browser_core::stub::StubBackend;
+use zendia_browser_core::tab_source::TabSource;
+use zendia_service::{
+    Frame, FrameKind, ServiceConnection, find_service_executable, spawn_service, verify_service_handshake,
+};
+
+const AGENT_SERVICE_NAME: &str = "agent_server";
+const AGENT_PROTOCOL_VERSION: u32 = 1;
+const AGENT_BIN_NAME: &str = "zendia-agent-server";
+const AUTOMATION_TIMEOUT: Duration = Duration::from_secs(20);
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_SCREENSHOT_WIDTH: i32 = 1280;
+
+/// Events pushed from `AgentServer` that require UI-thread execution (Skia frame screenshot capture, opening log tabs,
+/// toasts, and restart supervision).
+#[derive(Debug)]
+pub enum AgentUiEvent {
+    ScreenshotRequest {
+        tab_id: TabId,
+        reply: mpsc::Sender<Result<(String, u32, u32), String>>,
+    },
+    OpenLogFile {
+        path: String,
+    },
+    Toast {
+        message: String,
+    },
+    ServiceDisconnected {
+        reason: String,
+    },
+}
+
+struct LiveService {
+    conn: Option<Arc<ServiceConnection>>,
+    child: Option<Child>,
+    shutting_down: bool,
+    generation: u64,
+}
+
+/// Manages the `zendia-agent-server` child process and bridges it to [`StubBackend`] and [`HubTabAdapter`].
+pub struct AgentAdapter {
+    core: Arc<StubBackend>,
+    hub_adapter: Arc<HubTabAdapter>,
+    tx_ui: async_channel::Sender<AgentUiEvent>,
+    rx_ui: async_channel::Receiver<AgentUiEvent>,
+    live: Mutex<LiveService>,
+}
+
+impl AgentAdapter {
+    pub fn new(core: Arc<StubBackend>, hub_adapter: Arc<HubTabAdapter>) -> Arc<Self> {
+        let (tx_ui, rx_ui) = async_channel::unbounded();
+        Arc::new(Self {
+            core,
+            hub_adapter,
+            tx_ui,
+            rx_ui,
+            live: Mutex::new(LiveService {
+                conn: None,
+                child: None,
+                shutting_down: false,
+                generation: 0,
+            }),
+        })
+    }
+
+    pub fn receiver(&self) -> async_channel::Receiver<AgentUiEvent> {
+        self.rx_ui.clone()
+    }
+
+    /// Spawns (or respawns) `zendia-agent-server`, verifies the protocol handshake, and sends `init`.
+    pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        self.stop_child(false);
+        self.core.feed_agent_service_status(ServiceStatus::Starting);
+
+        let exe_path = find_agent_server_executable()?;
+        let spawned = spawn_service(&exe_path, &[], false)
+            .map_err(|e| format!("failed to spawn `{}`: {e}", exe_path.display()))?;
+        let mut child = spawned.child;
+        let ui_stream = spawned.ui_stream;
+
+        let generation = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.generation = live.generation.wrapping_add(1);
+            live.generation
+        };
+
+        let weak_self = Arc::downgrade(self);
+        let conn = ServiceConnection::start(
+            ui_stream,
+            "zendia-agent-ui",
+            {
+                let weak_self = weak_self.clone();
+                move |frame| {
+                    if let Some(adapter) = weak_self.upgrade() {
+                        adapter.on_service_frame(frame);
+                    }
+                }
+            },
+            move || {
+                if let Some(adapter) = weak_self.upgrade() {
+                    adapter.on_service_disconnected(generation);
+                }
+            },
+        )
+        .map_err(|e| {
+            let _ = child.kill();
+            let _ = child.wait();
+            let reason = format!("failed to attach AgentServer socket: {e}");
+            self.core.feed_agent_service_status(ServiceStatus::Stopped {
+                reason: Some(reason.clone()),
+            });
+            reason
+        })?;
+
+        if let Err(err) = verify_service_handshake(&conn, AGENT_SERVICE_NAME, AGENT_PROTOCOL_VERSION) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let reason = format!("AgentServer handshake failed: {err}");
+            self.core.feed_agent_service_status(ServiceStatus::Stopped {
+                reason: Some(reason.clone()),
+            });
+            return Err(reason);
+        }
+
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.conn = Some(Arc::clone(&conn));
+            live.child = Some(child);
+        }
+
+        let init_payload = json!({
+            "op": "init",
+            "dataDir": startup().data_directory.to_string_lossy(),
+        });
+        if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
+            let reason = format!("AgentServer init failed: {err}");
+            self.stop_child(false);
+            self.core.feed_agent_service_status(ServiceStatus::Stopped {
+                reason: Some(reason.clone()),
+            });
+            return Err(reason);
+        }
+
+        self.core.feed_agent_service_status(ServiceStatus::Running);
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_child(true);
+    }
+
+    fn stop_child(&self, permanent: bool) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if permanent {
+            live.shutting_down = true;
+        }
+        live.conn = None;
+        if let Some(mut child) = live.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn connection(&self) -> Result<Arc<ServiceConnection>, CommandError> {
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .conn
+            .clone()
+            .ok_or_else(|| CommandError::BackendUnavailable("AgentServer is not running".to_string()))
+    }
+
+    fn send_op(&self, payload: Value) -> CommandResult {
+        let conn = self.connection()?;
+        conn.send_event(payload)
+            .map_err(|e| CommandError::Failed(format!("AgentServer send failed: {e}")))
+    }
+
+    fn on_service_disconnected(&self, generation: u64) {
+        let should_notify = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.shutting_down || live.generation != generation {
+                false
+            } else {
+                live.conn = None;
+                if let Some(mut child) = live.child.take() {
+                    let _ = child.try_wait();
+                }
+                true
+            }
+        };
+        if should_notify {
+            let reason = "AgentServer process exited unexpectedly".to_string();
+            self.core.feed_agent_driving_tabs(BTreeMap::new());
+            self.core.feed_agent_service_status(ServiceStatus::Stopped {
+                reason: Some(reason.clone()),
+            });
+            let _ = self.tx_ui.send_blocking(AgentUiEvent::ServiceDisconnected { reason });
+        }
+    }
+
+    fn on_service_frame(self: &Arc<Self>, frame: Frame) {
+        if frame.kind == FrameKind::Request && frame.op() == Some("host_call") {
+            let adapter = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("zendia-agent-host-call".to_string())
+                .spawn(move || adapter.handle_host_call_request(frame));
+            return;
+        }
+
+        let Some(event) = frame.json.get("event").and_then(Value::as_str) else {
+            return;
+        };
+        match event {
+            "agents_catalog" => self.handle_agents_catalog(&frame.json),
+            "agent_settings" => self.handle_agent_settings(&frame.json),
+            "agent_instructions" => self.handle_agent_instructions(&frame.json),
+            "conversation_updated" => self.handle_conversation_updated(&frame.json),
+            "conversation_removed" => {
+                if let Some(cid) = frame.json.get("conversationId").and_then(Value::as_u64) {
+                    self.core.feed_conversation_removed(ConversationId(cid));
+                }
+            }
+            "active_conversation_changed" => {
+                if let Some(tid) = frame.json.get("tabId").and_then(Value::as_u64) {
+                    let cid = frame
+                        .json
+                        .get("conversationId")
+                        .and_then(Value::as_u64)
+                        .map(ConversationId);
+                    self.core.feed_active_conversation_changed(TabId(tid), cid);
+                }
+            }
+            "driving_tabs_changed" => {
+                let mut map = BTreeMap::new();
+                if let Some(obj) = frame.json.get("drivingTabs").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        if let (Ok(tid), Some(aid)) = (k.parse::<u64>(), v.as_str()) {
+                            map.insert(TabId(tid), AgentId::new(aid));
+                        }
+                    }
+                }
+                self.core.feed_agent_driving_tabs(map);
+            }
+            "keep_awake" => {
+                if let Some(tid) = frame.json.get("tabId").and_then(Value::as_u64) {
+                    let awake = frame.json.get("awake").and_then(Value::as_bool).unwrap_or(false);
+                    self.hub_adapter.set_tab_keep_awake(TabId(tid), awake);
+                }
+            }
+            "open_log_file" => {
+                if let Some(path) = frame.json.get("path").and_then(Value::as_str) {
+                    let _ = self
+                        .tx_ui
+                        .send_blocking(AgentUiEvent::OpenLogFile { path: path.to_string() });
+                }
+            }
+            "toast" => {
+                if let Some(message) = frame.json.get("message").and_then(Value::as_str) {
+                    let _ = self.tx_ui.send_blocking(AgentUiEvent::Toast {
+                        message: message.to_string(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_agents_catalog(&self, json: &Value) {
+        let mut agents = Vec::new();
+        let mut versions = BTreeMap::new();
+        let mut install_cmds = BTreeMap::new();
+
+        if let Some(arr) = json.get("agents").and_then(Value::as_array) {
+            for item in arr {
+                let Some(id_str) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let id = AgentId::new(id_str);
+                let rgb = item
+                    .get("accentRgb")
+                    .and_then(Value::as_array)
+                    .filter(|a| a.len() >= 3)
+                    .map(|a| {
+                        (
+                            a[0].as_u64().unwrap_or(130) as u8,
+                            a[1].as_u64().unwrap_or(170) as u8,
+                            a[2].as_u64().unwrap_or(255) as u8,
+                        )
+                    })
+                    .unwrap_or((130, 170, 255));
+                agents.push(Agent {
+                    id: id.clone(),
+                    name: item.get("name").and_then(Value::as_str).unwrap_or(id_str).to_string(),
+                    description: item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    icon: item
+                        .get("icon")
+                        .and_then(Value::as_str)
+                        .unwrap_or("sparkles")
+                        .to_string(),
+                    accent_rgb: rgb,
+                    available: item.get("available").and_then(Value::as_bool).unwrap_or(false),
+                });
+                if let Some(ver) = item.get("version").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    versions.insert(id.clone(), ver.to_string());
+                }
+                if let Some(cmd) = item.get("install").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    install_cmds.insert(id, cmd.to_string());
+                }
+            }
+        }
+
+        let mut models_by_agent: BTreeMap<AgentId, Vec<ModelInfo>> = BTreeMap::new();
+        if let Some(obj) = json.get("modelsByAgent").and_then(Value::as_object) {
+            for (aid, val) in obj {
+                if let Some(arr) = val.as_array() {
+                    let parsed: Vec<ModelInfo> = arr.iter().filter_map(parse_model_info).collect();
+                    models_by_agent.insert(AgentId::new(aid), parsed);
+                }
+            }
+        }
+
+        let default_agent_id = json
+            .get("defaultAgentId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(AgentId::new);
+        let selections = parse_selections(json.get("selections"));
+
+        self.core.feed_agents_catalog(
+            agents,
+            models_by_agent,
+            versions,
+            install_cmds,
+            default_agent_id,
+            selections,
+        );
+    }
+
+    fn handle_agent_settings(&self, json: &Value) {
+        let default_agent_id = json
+            .get("defaultAgentId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(AgentId::new);
+        let selections = parse_selections(json.get("selections"));
+        self.core.feed_agent_settings(default_agent_id, selections);
+    }
+
+    fn handle_agent_instructions(&self, json: &Value) {
+        let items: Vec<AgentInstruction> = json
+            .get("instructions")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(parse_instruction).collect())
+            .unwrap_or_default();
+        self.core.feed_agent_instructions(items);
+    }
+
+    fn handle_conversation_updated(&self, json: &Value) {
+        let Some(conv_val) = json.get("conversation") else {
+            return;
+        };
+        let Some((conv, tabs, unsent, log_path, work)) = parse_conversation(conv_val) else {
+            return;
+        };
+        let cid = conv.id;
+        self.core.feed_conversation_updated(conv);
+        self.core.feed_conversation_meta(cid, tabs, unsent, log_path, work);
+    }
+
+    fn handle_host_call_request(&self, frame: Frame) {
+        let func = frame.json.get("fn").and_then(Value::as_str).unwrap_or("");
+        let args = frame.json.get("args").cloned().unwrap_or_else(|| json!({}));
+        let res = self.dispatch_host_call(func, &args);
+        if let Ok(conn) = self.connection() {
+            let reply = match res {
+                Ok(data) => Frame::response_ok(frame.id, data),
+                Err(err) => Frame::response_err(frame.id, err),
+            };
+            let _ = conn.send(&reply);
+        }
+    }
+
+    fn dispatch_host_call(&self, func: &str, args: &Value) -> Result<Value, String> {
+        match func {
+            "tabs_list" => {
+                let model = self.core.model();
+                let list: Vec<Value> = model
+                    .tabs
+                    .iter()
+                    .map(|t| {
+                        let active = model.active_tab == Some(t.id);
+                        let pinned = matches!(t.kind, TabKind::Pinned | TabKind::Essential);
+                        let unloaded = model.is_tab_unloaded(t.id);
+                        json!({
+                            "id": t.id.0,
+                            "title": t.display_title(),
+                            "url": t.url,
+                            "active": active,
+                            "pinned": pinned,
+                            "unloaded": unloaded,
+                            "loading": t.is_loading,
+                            "audible": t.is_audible,
+                            "muted": t.is_muted,
+                        })
+                    })
+                    .collect();
+                Ok(Value::Array(list))
+            }
+            "tab_open" => {
+                let url = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| URL_URL::from_serialization(s.to_string()));
+                let background = args.get("background").and_then(Value::as_bool).unwrap_or(false);
+                let after = args.get("afterTab").and_then(Value::as_u64).map(TabId);
+                let tab_id = self
+                    .hub_adapter
+                    .open_url_tab_returning_id(url, after, !background)
+                    .map_err(|e| e.to_string())?;
+                let model = self.core.model();
+                let tab = model.tab(tab_id);
+                Ok(json!({
+                    "id": tab_id.0,
+                    "title": tab.map(|t| t.display_title()).unwrap_or_default(),
+                    "url": tab.map(|t| t.url.clone()).unwrap_or_default(),
+                    "active": model.active_tab == Some(tab_id),
+                    "pinned": tab.is_some_and(|t| matches!(t.kind, TabKind::Pinned | TabKind::Essential)),
+                    "unloaded": model.is_tab_unloaded(tab_id),
+                    "loading": tab.is_some_and(|t| t.is_loading),
+                    "audible": tab.is_some_and(|t| t.is_audible),
+                    "muted": tab.is_some_and(|t| t.is_muted),
+                }))
+            }
+            "tab_switch" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let show = args.get("show").and_then(Value::as_bool).unwrap_or(true);
+                if show {
+                    self.core
+                        .invoke(Command::TabActivate { tab_id })
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(json!({ "ok": true }))
+            }
+            "tab_close" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                self.core
+                    .invoke(Command::TabClose {
+                        tab_id: Some(tab_id),
+                        force: true,
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
+            "page_navigate" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let url = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "missing url".to_string())?
+                    .to_string();
+                self.core
+                    .invoke(Command::NavigationLoadUrl {
+                        tab_id: Some(tab_id),
+                        input: url,
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
+            "tab_reload" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                self.core
+                    .invoke(Command::NavigationReload {
+                        tab_id: Some(tab_id),
+                        bypass_cache: false,
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
+            "browser_action" => {
+                let command_name = args
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "missing command".to_string())?;
+                let mut pairs: Vec<(String, String)> = Vec::new();
+                if let Some(obj) = args.get("args").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        let s = match v {
+                            Value::String(s) => s.clone(),
+                            Value::Bool(b) => b.to_string(),
+                            Value::Number(n) => n.to_string(),
+                            Value::Null => continue,
+                            other => other.to_string(),
+                        };
+                        pairs.push((k.clone(), s));
+                    }
+                }
+                if !pairs.iter().any(|(k, _)| k == "tab_id")
+                    && let Some(tid) = args.get("tabId").and_then(Value::as_u64)
+                {
+                    pairs.push(("tab_id".to_string(), tid.to_string()));
+                }
+                let cmd = Command::from_name_and_args(command_name, &pairs).map_err(|e| e.to_string())?;
+                self.core.invoke(cmd).map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
+            "agent_observe" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let outline = args.get("outline").and_then(Value::as_bool).unwrap_or(false);
+                let scope = args.get("scope").and_then(Value::as_str).map(str::to_string);
+                self.eval_agent_result(tab_id, AutomationRequest::AgentObserve { outline, scope })
+            }
+            "agent_act" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("").to_string();
+                let element = args.get("element").and_then(Value::as_str).map(str::to_string);
+                let text = args.get("text").and_then(Value::as_str).map(str::to_string);
+                let agent_color = args.get("agentColor").and_then(Value::as_str).map(str::to_string);
+                let quiet = args.get("quiet").and_then(Value::as_bool).unwrap_or(false);
+                let mut res = self.eval_agent_result(
+                    tab_id,
+                    AutomationRequest::AgentAct {
+                        action,
+                        element,
+                        text,
+                        agent_color,
+                        quiet,
+                    },
+                )?;
+                let trusted_click = res
+                    .get("trusted_click")
+                    .and_then(Value::as_object)
+                    .and_then(|o| Some((o.get("x")?.as_f64()?, o.get("y")?.as_f64()?)));
+                let trusted_key = res.get("trusted_key").and_then(Value::as_object).and_then(|o| {
+                    Some((
+                        o.get("key")?.as_str()?.to_string(),
+                        o.get("shift").and_then(Value::as_bool).unwrap_or(false),
+                        o.get("ctrl").and_then(Value::as_bool).unwrap_or(false),
+                        o.get("alt").and_then(Value::as_bool).unwrap_or(false),
+                        o.get("meta").and_then(Value::as_bool).unwrap_or(false),
+                    ))
+                });
+                if let Some((x, y)) = trusted_click {
+                    let before_ver = res.get("before_version").and_then(Value::as_u64).unwrap_or(0);
+                    let before_href = res.get("before_href").and_then(Value::as_str).unwrap_or("").to_string();
+                    self.hub_adapter.set_tab_keep_awake(tab_id, true);
+                    self.hub_adapter.click_at(tab_id, x, y).map_err(|e| e.to_string())?;
+                    thread::sleep(Duration::from_millis(160));
+                    let (navigated, changed) = match self.hub_adapter.eval_automation_sync(
+                        tab_id,
+                        AutomationRequest::AgentVersion,
+                        Duration::from_secs(3),
+                    ) {
+                        Ok(AutomationResponse::AgentResult { data }) => {
+                            let after_ver = data.get("version").and_then(Value::as_u64).unwrap_or(before_ver);
+                            let after_href = data.get("url").and_then(Value::as_str).unwrap_or("");
+                            let loading = data.get("loading").and_then(Value::as_bool).unwrap_or(false);
+                            let nav = if loading {
+                                Some("document")
+                            } else if !after_href.is_empty() && after_href != before_href {
+                                Some("same-document")
+                            } else {
+                                None
+                            };
+                            (nav, nav.is_some() || after_ver != before_ver)
+                        }
+                        _ => (Some("document"), true),
+                    };
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.remove("trusted_click");
+                        obj.remove("before_version");
+                        obj.remove("before_href");
+                        obj.insert("navigated".to_string(), json!(navigated));
+                        obj.insert("changed".to_string(), json!(changed));
+                    }
+                } else if let Some((key, shift, ctrl, alt, meta)) = trusted_key {
+                    let before_ver = res.get("before_version").and_then(Value::as_u64).unwrap_or(0);
+                    let before_href = res.get("before_href").and_then(Value::as_str).unwrap_or("").to_string();
+                    self.hub_adapter.set_tab_keep_awake(tab_id, true);
+                    self.hub_adapter
+                        .send_trusted_key(tab_id, &key, shift, ctrl, alt, meta)
+                        .map_err(|e| e.to_string())?;
+                    thread::sleep(Duration::from_millis(140));
+                    let (navigated, changed) = match self.hub_adapter.eval_automation_sync(
+                        tab_id,
+                        AutomationRequest::AgentVersion,
+                        Duration::from_secs(3),
+                    ) {
+                        Ok(AutomationResponse::AgentResult { data }) => {
+                            let after_ver = data.get("version").and_then(Value::as_u64).unwrap_or(before_ver);
+                            let after_href = data.get("url").and_then(Value::as_str).unwrap_or("");
+                            let loading = data.get("loading").and_then(Value::as_bool).unwrap_or(false);
+                            let nav = if loading {
+                                Some("document")
+                            } else if !after_href.is_empty() && after_href != before_href {
+                                Some("same-document")
+                            } else {
+                                None
+                            };
+                            (nav, nav.is_some() || after_ver != before_ver)
+                        }
+                        _ => (Some("document"), true),
+                    };
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.remove("trusted_key");
+                        obj.remove("before_version");
+                        obj.remove("before_href");
+                        obj.insert("navigated".to_string(), json!(navigated));
+                        obj.insert("changed".to_string(), json!(changed));
+                    }
+                }
+                Ok(res)
+            }
+            "agent_extract" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let id = args.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let offset = args.get("offset").and_then(Value::as_u64).map(|v| v as u32);
+                let limit = args.get("limit").and_then(Value::as_u64).map(|v| v as u32);
+                self.eval_agent_result(tab_id, AutomationRequest::AgentExtract { id, offset, limit })
+            }
+            "agent_fetch" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                let method = args.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                let mut headers = BTreeMap::new();
+                if let Some(obj) = args.get("headers").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        if let Some(s) = v.as_str() {
+                            headers.insert(k.clone(), s.to_string());
+                        }
+                    }
+                }
+                let body = args.get("body").and_then(Value::as_str).map(str::to_string);
+                self.eval_agent_result(
+                    tab_id,
+                    AutomationRequest::AgentFetch {
+                        url,
+                        method,
+                        headers,
+                        body,
+                    },
+                )
+            }
+            "agent_version" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                self.eval_agent_result(tab_id, AutomationRequest::AgentVersion)
+            }
+            "agent_network_start" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkStart)
+            }
+            "agent_network_drain" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkDrain)
+            }
+            "agent_media_check" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let sample_ms = args.get("sampleMs").and_then(Value::as_u64).unwrap_or(1000) as u32;
+                self.eval_agent_result(tab_id, AutomationRequest::AgentMediaCheck { sample_ms })
+            }
+            "page_screenshot" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let (tx, rx) = mpsc::channel();
+                self.tx_ui
+                    .send_blocking(AgentUiEvent::ScreenshotRequest { tab_id, reply: tx })
+                    .map_err(|_| "UI thread unavailable for screenshot".to_string())?;
+                let (data, width, height) = rx
+                    .recv_timeout(SCREENSHOT_TIMEOUT)
+                    .map_err(|_| "screenshot timed out".to_string())??;
+                Ok(json!({ "data": data, "width": width, "height": height }))
+            }
+            other => Err(format!("unknown host_call `{other}`")),
+        }
+    }
+
+    fn eval_agent_result(&self, tab_id: TabId, request: AutomationRequest) -> Result<Value, String> {
+        let resp = self
+            .hub_adapter
+            .eval_automation_sync(tab_id, request, AUTOMATION_TIMEOUT)?;
+        match resp {
+            AutomationResponse::AgentResult { data } => Ok(data),
+            other => Err(format!("unexpected automation response: {other:?}")),
+        }
+    }
+}
+
+impl AgentSource for AgentAdapter {
+    fn send(
+        &self,
+        conversation_id: Option<ConversationId>,
+        tab_id: Option<TabId>,
+        agent_id: Option<AgentId>,
+        prompt: String,
+        files: Vec<String>,
+    ) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_send",
+            "conversationId": conversation_id.map(|c| c.0),
+            "tabId": tab_id.map(|t| t.0),
+            "agentId": agent_id.map(|a| a.0),
+            "prompt": prompt,
+            "files": files,
+        }))
+    }
+
+    fn stop(&self, conversation_id: Option<ConversationId>, tab_id: Option<TabId>) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_stop",
+            "conversationId": conversation_id.map(|c| c.0),
+            "tabId": tab_id.map(|t| t.0),
+        }))
+    }
+
+    fn new_conversation(&self, tab_id: Option<TabId>) -> CommandResult {
+        if !self.core.model().agents.iter().any(|a| a.available) {
+            let _ = self.refresh_agents();
+        }
+        self.send_op(json!({
+            "op": "agent_new",
+            "tabId": tab_id.map(|t| t.0),
+        }))
+    }
+
+    fn select_agent(&self, agent_id: &AgentId) -> CommandResult {
+        let tab_id = self.core.model().active_tab.map(|t| t.0);
+        self.send_op(json!({
+            "op": "agent_select",
+            "agentId": agent_id.0,
+            "tabId": tab_id,
+        }))
+    }
+
+    fn set_model(&self, agent_id: &AgentId, model_id: Option<ModelId>) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_set_model",
+            "agentId": agent_id.0,
+            "modelId": model_id.map(|m| m.0),
+        }))
+    }
+
+    fn set_effort(&self, agent_id: &AgentId, effort: Option<ModelEffort>) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_set_effort",
+            "agentId": agent_id.0,
+            "effort": effort.map(ModelEffort::as_str),
+        }))
+    }
+
+    fn set_context(&self, agent_id: &AgentId, context_id: Option<String>) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_set_context",
+            "agentId": agent_id.0,
+            "contextId": context_id,
+        }))
+    }
+
+    fn confirm(&self, conversation_id: ConversationId, step_id: StepId, allow: bool) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_confirm",
+            "conversationId": conversation_id.0,
+            "stepId": step_id.0,
+            "allow": allow,
+        }))
+    }
+
+    fn switch_conversation(&self, conversation_id: ConversationId) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_switch_conversation",
+            "conversationId": conversation_id.0,
+        }))
+    }
+
+    fn mark_seen(&self, conversation_id: ConversationId) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_mark_seen",
+            "conversationId": conversation_id.0,
+        }))
+    }
+
+    fn dismiss(&self, conversation_id: ConversationId) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_dismiss",
+            "conversationId": conversation_id.0,
+        }))
+    }
+
+    fn instruction_add(&self) -> CommandResult {
+        self.send_op(json!({ "op": "instruction_add" }))
+    }
+
+    fn instruction_update(
+        &self,
+        id: InstructionId,
+        enabled: Option<bool>,
+        title: Option<String>,
+        text: Option<String>,
+    ) -> CommandResult {
+        self.send_op(json!({
+            "op": "instruction_update",
+            "id": id.0,
+            "enabled": enabled,
+            "title": title,
+            "text": text,
+        }))
+    }
+
+    fn instruction_remove(&self, id: InstructionId) -> CommandResult {
+        self.send_op(json!({
+            "op": "instruction_remove",
+            "id": id.0,
+        }))
+    }
+
+    fn instruction_set_file(&self, id: InstructionId, file: Option<InstructionAttachment>) -> CommandResult {
+        let file_json = file.map(|f| json!({ "name": f.name, "path": f.path }));
+        self.send_op(json!({
+            "op": "instruction_set_file",
+            "id": id.0,
+            "file": file_json,
+        }))
+    }
+
+    fn open_log(&self, tab_id: Option<TabId>) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_open_log",
+            "tabId": tab_id.map(|t| t.0),
+        }))
+    }
+
+    fn refresh_agents(&self) -> CommandResult {
+        self.send_op(json!({ "op": "agent_refresh_agents" }))
+    }
+
+    fn refresh_models(&self, agent_id: Option<&AgentId>) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_refresh_models",
+            "agentId": agent_id.map(|a| a.0.as_str()),
+        }))
+    }
+
+    fn restart_service(&self) -> CommandResult {
+        self.stop_child(false);
+        self.core.feed_agent_service_status(ServiceStatus::Restarting);
+        let _ = self.tx_ui.send_blocking(AgentUiEvent::ServiceDisconnected {
+            reason: "Restarting AgentServer".to_string(),
+        });
+        Ok(())
+    }
+
+    fn ui_bridge_prompt(&self, conversation_id: ConversationId, text: String) -> CommandResult {
+        self.send_op(json!({
+            "op": "ui_bridge_prompt",
+            "conversationId": conversation_id.0,
+            "text": text,
+        }))
+    }
+
+    fn on_tab_closed(&self, tab_id: TabId) {
+        let _ = self.send_op(json!({
+            "op": "tab_closed",
+            "tabId": tab_id.0,
+        }));
+    }
+
+    fn on_captcha_state_changed(
+        &self,
+        tab_id: TabId,
+        state: Option<String>,
+        how: Option<String>,
+        has_detections: bool,
+    ) {
+        let _ = self.send_op(json!({
+            "op": "captcha_state",
+            "tabId": tab_id.0,
+            "state": state,
+            "how": how,
+            "hasDetections": has_detections,
+        }));
+    }
+}
+
+/// Scales a painted Skia page frame to at most [`MAX_SCREENSHOT_WIDTH`] pixels wide and encodes it as a base64 JPEG
+/// (quality 80), returning `(base64_jpeg, width, height)`.
+pub fn encode_screenshot_jpeg(frame: &ImageHandle) -> Result<(String, u32, u32), String> {
+    let src = &frame.image;
+    let sw = src.width();
+    let sh = src.height();
+    if sw <= 0 || sh <= 0 {
+        return Err("painted frame has empty dimensions".to_string());
+    }
+    let (dw, dh) = if sw > MAX_SCREENSHOT_WIDTH {
+        let scale = f64::from(MAX_SCREENSHOT_WIDTH) / f64::from(sw);
+        (MAX_SCREENSHOT_WIDTH, ((f64::from(sh) * scale).round() as i32).max(1))
+    } else {
+        (sw, sh)
+    };
+    let img = if dw != sw || dh != sh {
+        let mut surface =
+            raster_n32_premul((dw, dh)).ok_or_else(|| "failed to allocate screenshot raster surface".to_string())?;
+        let dst_rect = SkRect::from_wh(dw as f32, dh as f32);
+        let paint = Paint::default();
+        surface.canvas().draw_image_rect_with_sampling_options(
+            src,
+            None,
+            dst_rect,
+            SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear),
+            &paint,
+        );
+        surface.image_snapshot()
+    } else {
+        src.clone()
+    };
+    let encoded = img
+        .encode(None, EncodedImageFormat::JPEG, Some(80))
+        .ok_or_else(|| "failed to encode screenshot as JPEG".to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(encoded.as_bytes());
+    Ok((b64, dw as u32, dh as u32))
+}
+
+fn find_agent_server_executable() -> Result<PathBuf, String> {
+    find_service_executable(AGENT_BIN_NAME, Some("ZENDIA_AGENT_SERVER")).map_err(|e| e.to_string())
+}
+
+fn parse_selections(val: Option<&Value>) -> BTreeMap<AgentId, AgentSelection> {
+    let mut map = BTreeMap::new();
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return map;
+    };
+    for (aid, entry) in obj {
+        let model_id = entry
+            .get("model_id")
+            .or_else(|| entry.get("modelId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ModelId::new);
+        let effort = entry.get("effort").and_then(Value::as_str).and_then(ModelEffort::parse);
+        let context_id = entry
+            .get("context_id")
+            .or_else(|| entry.get("contextId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        map.insert(
+            AgentId::new(aid),
+            AgentSelection {
+                model_id,
+                effort,
+                context_id,
+            },
+        );
+    }
+    map
+}
+
+fn parse_model_info(val: &Value) -> Option<ModelInfo> {
+    let id = val.get("id").and_then(Value::as_str)?;
+    let name = val.get("name").and_then(Value::as_str).unwrap_or(id);
+    let provider = val
+        .get("section")
+        .or_else(|| val.get("provider"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let efforts: Vec<ModelEffort> = val
+        .get("efforts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter_map(ModelEffort::parse)
+                .collect()
+        })
+        .unwrap_or_default();
+    let default_effort = val
+        .get("defaultEffort")
+        .and_then(Value::as_str)
+        .and_then(ModelEffort::parse)
+        .or_else(|| efforts.first().copied())
+        .unwrap_or(ModelEffort::Medium);
+    let context_choices: Vec<ContextChoice> = val
+        .get("contexts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(idx, c)| {
+                    let cid = c.get("id").and_then(Value::as_str)?.to_string();
+                    let label = c.get("label").and_then(Value::as_str).unwrap_or(&cid).to_string();
+                    let tokens = c.get("tokens").and_then(Value::as_u64).unwrap_or(200_000) as u32;
+                    let is_default = c.get("default").and_then(Value::as_bool).unwrap_or(idx == 0);
+                    Some(ContextChoice {
+                        id: cid,
+                        label,
+                        tokens,
+                        is_default,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let context_window = context_choices
+        .iter()
+        .find(|c| c.is_default)
+        .or_else(|| context_choices.first())
+        .map(|c| c.tokens)
+        .unwrap_or(200_000);
+    let inputs: Vec<&str> = val
+        .get("input")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let (supports_images, supports_video, supports_pdf) = if inputs.is_empty() {
+        (true, false, true)
+    } else {
+        (
+            inputs.contains(&"image"),
+            inputs.contains(&"video"),
+            inputs.contains(&"pdf"),
+        )
+    };
+    Some(ModelInfo {
+        id: ModelId::new(id),
+        name: name.to_string(),
+        provider,
+        context_window,
+        effort: default_effort,
+        section: val.get("section").and_then(Value::as_str).map(str::to_string),
+        detail: val.get("detail").and_then(Value::as_str).map(str::to_string),
+        efforts,
+        context_choices,
+        supports_images,
+        supports_video,
+        supports_pdf,
+    })
+}
+
+fn parse_instruction(val: &Value) -> Option<AgentInstruction> {
+    let id = val.get("id").and_then(Value::as_u64)?;
+    let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let title = val.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+    let text = val.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+    let file = val.get("file").and_then(Value::as_object).and_then(|f| {
+        let name = f.get("name").and_then(Value::as_str)?.to_string();
+        let path = f.get("path").and_then(Value::as_str)?.to_string();
+        let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let kind = AttachmentKind::from_filename(&name);
+        Some(InstructionAttachment {
+            name,
+            path,
+            size_bytes,
+            kind,
+        })
+    });
+    Some(AgentInstruction {
+        id: InstructionId(id),
+        enabled,
+        title,
+        text,
+        file,
+    })
+}
+
+type ParsedConversation = (
+    Conversation,
+    Vec<TabId>,
+    Option<String>,
+    Option<String>,
+    Option<WorkSummary>,
+);
+
+fn parse_conversation(val: &Value) -> Option<ParsedConversation> {
+    let id = ConversationId(val.get("id").and_then(Value::as_u64)?);
+    let agent_id = AgentId::new(val.get("agentId").and_then(Value::as_str).unwrap_or("claude"));
+    let tab_id = val.get("tabId").and_then(Value::as_u64).map(TabId);
+    let tabs: Vec<TabId> = val
+        .get("tabs")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_u64).map(TabId).collect())
+        .unwrap_or_default();
+    let title = val.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+    let model_id = ModelId::new(val.get("modelId").and_then(Value::as_str).unwrap_or(""));
+    let status = match val.get("status").and_then(Value::as_str).unwrap_or("idle") {
+        "working" => ConversationStatus::Working,
+        "waiting_for_user" => ConversationStatus::WaitingForUser,
+        "finished" => ConversationStatus::Finished,
+        "stopped" => ConversationStatus::Stopped,
+        _ => ConversationStatus::Idle,
+    };
+    let steps: Vec<ConversationStep> = val
+        .get("steps")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(parse_step).collect())
+        .unwrap_or_default();
+    let unseen = val.get("unseen").and_then(Value::as_bool).unwrap_or(false);
+    let elapsed_secs = val.get("elapsedSecs").and_then(Value::as_u64).unwrap_or(0);
+    let unsent = val
+        .get("unsent")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let log_path = val
+        .get("logPath")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let work = val.get("work").and_then(Value::as_object).map(|w| WorkSummary {
+        done: w.get("done").and_then(Value::as_u64).unwrap_or(0) as u32,
+        total: w.get("total").and_then(Value::as_u64).unwrap_or(0) as u32,
+        blocked: w.get("blocked").and_then(Value::as_u64).unwrap_or(0) as u32,
+        paused_reason: w.get("pausedReason").and_then(Value::as_str).map(str::to_string),
+    });
+
+    Some((
+        Conversation {
+            id,
+            agent_id,
+            tab_id,
+            title,
+            model_id,
+            status,
+            steps,
+            unseen,
+            elapsed_secs,
+        },
+        tabs,
+        unsent,
+        log_path,
+        work,
+    ))
+}
+
+fn parse_step(val: &Value) -> Option<ConversationStep> {
+    let id = StepId(val.get("id").and_then(Value::as_u64)?);
+    let kind_obj = val.get("kind")?;
+    let kind_tag = kind_obj.get("kind").and_then(Value::as_str)?;
+    let kind = match kind_tag {
+        "user_prompt" => StepKind::UserPrompt,
+        "thinking" => StepKind::Thinking,
+        "tool_call" => StepKind::ToolCall {
+            tool: kind_obj
+                .get("tool")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_string(),
+        },
+        "response" => StepKind::Response,
+        "confirmation" => StepKind::Confirmation {
+            prompt: kind_obj.get("prompt").and_then(Value::as_str).unwrap_or("").to_string(),
+            resolved: kind_obj.get("resolved").and_then(Value::as_bool),
+        },
+        "agent_table" => {
+            let title = kind_obj
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Table")
+                .to_string();
+            let columns: Vec<String> = kind_obj
+                .get("columns")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let rows: Vec<AgentTableRow> = kind_obj
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|r| {
+                            let cells = r
+                                .get("cells")
+                                .and_then(Value::as_array)
+                                .map(|ca| {
+                                    ca.iter()
+                                        .map(|c| match c {
+                                            Value::String(s) => s.clone(),
+                                            Value::Number(n) => n.to_string(),
+                                            Value::Bool(b) => b.to_string(),
+                                            _ => String::new(),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let url = r
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            let tab_id = r
+                                .get("tab")
+                                .and_then(Value::as_str)
+                                .and_then(|s| s.strip_prefix('t').unwrap_or(s).parse::<u64>().ok())
+                                .or_else(|| r.get("tab").and_then(Value::as_u64))
+                                .map(TabId);
+                            AgentTableRow { cells, url, tab_id }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let note = kind_obj
+                .get("note")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            StepKind::AgentTable(AgentTable {
+                title,
+                columns,
+                rows,
+                note,
+            })
+        }
+        "html_page" => StepKind::HtmlPage(AgentHtmlPage {
+            id: kind_obj.get("id").and_then(Value::as_str).unwrap_or("page").to_string(),
+            title: kind_obj
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("View")
+                .to_string(),
+            height: kind_obj.get("height").and_then(Value::as_u64).unwrap_or(200) as u32,
+            css: kind_obj.get("css").and_then(Value::as_str).unwrap_or("").to_string(),
+            html: kind_obj.get("html").and_then(Value::as_str).unwrap_or("").to_string(),
+            js: kind_obj.get("js").and_then(Value::as_str).unwrap_or("").to_string(),
+            draft: kind_obj.get("draft").and_then(Value::as_bool).unwrap_or(false),
+            revision: kind_obj.get("revision").and_then(Value::as_u64).unwrap_or(1),
+        }),
+        "note" => StepKind::Note,
+        "error" => StepKind::Error,
+        _ => return None,
+    };
+
+    let summary = val.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
+    let detail = val
+        .get("detail")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let status = match val.get("status").and_then(Value::as_str).unwrap_or("completed") {
+        "pending" => StepStatus::Pending,
+        "running" => StepStatus::Running,
+        "failed" => StepStatus::Failed,
+        "waiting_for_user" => StepStatus::WaitingForUser,
+        _ => StepStatus::Completed,
+    };
+    let files: Vec<String> = val
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let steer = match val.get("steer").and_then(Value::as_str) {
+        Some("queued") => Some(SteerStatus::Queued),
+        Some("steering") => Some(SteerStatus::Steering),
+        Some("delivered") => Some(SteerStatus::Delivered),
+        _ => None,
+    };
+    let streaming = val.get("streaming").and_then(Value::as_bool).unwrap_or(false);
+
+    Some(ConversationStep {
+        id,
+        kind,
+        summary,
+        detail,
+        status,
+        files,
+        steer,
+        streaming,
+    })
+}

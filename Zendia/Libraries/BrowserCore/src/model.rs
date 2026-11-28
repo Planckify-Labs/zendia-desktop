@@ -11,7 +11,8 @@
 
 use crate::address_bar::SearchEngine;
 use crate::agent::{
-    AgentDeclaredPage, AgentInstruction, AgentSelection, AgentTable, ContextChoice, SidePanelPrefs, SteerStatus,
+    AgentDeclaredPage, AgentHtmlPage, AgentInstruction, AgentSelection, AgentTable, ContextChoice, SidePanelPrefs,
+    SteerStatus, WorkSummary,
 };
 use crate::contributions::{
     Contributions, SidePanelId, ToolbarArea, ToolbarItem, ToolbarPlacement, ToolbarPlacementRules,
@@ -373,6 +374,7 @@ pub enum StepKind {
     Confirmation { prompt: String, resolved: Option<bool> },
     AgentTable(AgentTable),
     DeclaredPage(AgentDeclaredPage),
+    HtmlPage(AgentHtmlPage),
     Note,
     Error,
 }
@@ -857,6 +859,22 @@ pub struct BrowserModel {
     pub agent_instructions: Vec<AgentInstruction>,
     pub tab_captcha_findings: BTreeMap<TabId, String>,
     pub models: Vec<ModelInfo>,
+    /// Per-agent model catalogs populated by `AgentServer`.
+    pub models_by_agent: BTreeMap<AgentId, Vec<ModelInfo>>,
+    /// Detected CLI version strings keyed by agent ID.
+    pub agent_versions: BTreeMap<AgentId, String>,
+    /// Install command hints keyed by agent ID.
+    pub agent_install_cmds: BTreeMap<AgentId, String>,
+    /// Tabs currently driven by an active AI agent (supports multi-tab driving).
+    pub driving_tabs: BTreeMap<TabId, AgentId>,
+    /// All tabs touched by each conversation (for multi-tab ownership & tab picker).
+    pub conversation_tabs: BTreeMap<ConversationId, Vec<TabId>>,
+    /// Unsent steer text restored into the composer when a turn is stopped.
+    pub conversation_unsent: BTreeMap<ConversationId, String>,
+    /// JSONL trace log file paths keyed by conversation ID.
+    pub conversation_log_paths: BTreeMap<ConversationId, String>,
+    /// Work-list progress summaries keyed by conversation ID.
+    pub conversation_work: BTreeMap<ConversationId, WorkSummary>,
     pub chat_sites: Vec<ChatSite>,
     pub active_chat_site_id: Option<ChatSiteId>,
     pub webchat_pending_prompt: Option<(ChatSiteId, String)>,
@@ -1279,11 +1297,17 @@ impl BrowserModel {
             .or_else(|| self.agents.iter().find(|agent| agent.available))
     }
 
-    /// Returns all conversations scoped to `tab_id`.
+    /// Returns all conversations scoped to `tab_id` (primary tab or any tab touched by the conversation).
     pub fn conversations_for_tab(&self, tab_id: TabId) -> Vec<&Conversation> {
         self.conversations
             .iter()
-            .filter(|conv| conv.tab_id == Some(tab_id))
+            .filter(|conv| {
+                conv.tab_id == Some(tab_id)
+                    || self
+                        .conversation_tabs
+                        .get(&conv.id)
+                        .is_some_and(|tabs| tabs.contains(&tab_id))
+            })
             .collect()
     }
 
@@ -1294,18 +1318,35 @@ impl BrowserModel {
         {
             return Some(conv);
         }
-        self.conversations.iter().rev().find(|conv| conv.tab_id == Some(tab_id))
+        self.conversations.iter().rev().find(|conv| {
+            conv.tab_id == Some(tab_id)
+                || self
+                    .conversation_tabs
+                    .get(&conv.id)
+                    .is_some_and(|tabs| tabs.contains(&tab_id))
+        })
+    }
+
+    /// Returns the model catalog for `agent_id`, falling back to the flat sample `models` list.
+    pub fn models_for_agent(&self, agent_id: &AgentId) -> &[ModelInfo] {
+        if let Some(list) = self.models_by_agent.get(agent_id)
+            && !list.is_empty()
+        {
+            return list.as_slice();
+        }
+        &self.models
     }
 
     /// Returns the selected model metadata for `agent_id` (or the default model).
     pub fn effective_model_for_agent(&self, agent_id: &AgentId) -> Option<&ModelInfo> {
+        let list = self.models_for_agent(agent_id);
         if let Some(sel) = self.agent_selections.get(agent_id)
             && let Some(model_id) = &sel.model_id
-            && let Some(model) = self.models.iter().find(|m| &m.id == model_id)
+            && let Some(model) = list.iter().find(|m| &m.id == model_id)
         {
             return Some(model);
         }
-        self.models.first()
+        list.first()
     }
 
     /// Count of enabled agent instruction guidelines.
@@ -1386,6 +1427,11 @@ impl BrowserModel {
                 self.unloaded_tabs.remove(tab_id);
                 self.tab_zoom.remove(tab_id);
                 self.tab_captcha_findings.remove(tab_id);
+                self.driving_tabs.remove(tab_id);
+                self.active_conversations.remove(tab_id);
+                for tabs in self.conversation_tabs.values_mut() {
+                    tabs.retain(|id| id != tab_id);
+                }
                 if self.keyed_page == Some(*tab_id) {
                     self.keyed_page = None;
                 }
@@ -1641,6 +1687,10 @@ impl BrowserModel {
                 let before = self.conversations.len();
                 self.conversations.retain(|conv| conv.id != *conversation_id);
                 self.active_conversations.retain(|_, id| id != conversation_id);
+                self.conversation_tabs.remove(conversation_id);
+                self.conversation_unsent.remove(conversation_id);
+                self.conversation_log_paths.remove(conversation_id);
+                self.conversation_work.remove(conversation_id);
                 self.conversations.len() != before
             }
             Event::ActiveConversationChanged {
@@ -1664,6 +1714,58 @@ impl BrowserModel {
             } => {
                 self.default_agent_id = default_agent_id.clone();
                 self.agent_selections = selections.clone();
+                true
+            }
+            Event::AgentsCatalogChanged {
+                agents,
+                models_by_agent,
+                agent_versions,
+                agent_install_cmds,
+                default_agent_id,
+                selections,
+            } => {
+                self.agents = agents.clone();
+                self.models_by_agent = models_by_agent.clone();
+                self.agent_versions = agent_versions.clone();
+                self.agent_install_cmds = agent_install_cmds.clone();
+                self.default_agent_id = default_agent_id.clone();
+                self.agent_selections = selections.clone();
+                if let Some(def_id) = default_agent_id
+                    && let Some(list) = models_by_agent.get(def_id)
+                {
+                    self.models = list.clone();
+                } else if let Some(first) = models_by_agent.values().find(|l| !l.is_empty()) {
+                    self.models = first.clone();
+                }
+                true
+            }
+            Event::AgentDrivingTabsChanged { driving_tabs } => {
+                self.driving_tabs = driving_tabs.clone();
+                true
+            }
+            Event::ConversationMetaChanged {
+                conversation_id,
+                tabs,
+                unsent,
+                log_path,
+                work,
+            } => {
+                self.conversation_tabs.insert(*conversation_id, tabs.clone());
+                if let Some(text) = unsent {
+                    self.conversation_unsent.insert(*conversation_id, text.clone());
+                } else {
+                    self.conversation_unsent.remove(conversation_id);
+                }
+                if let Some(path) = log_path {
+                    self.conversation_log_paths.insert(*conversation_id, path.clone());
+                } else {
+                    self.conversation_log_paths.remove(conversation_id);
+                }
+                if let Some(summary) = work {
+                    self.conversation_work.insert(*conversation_id, summary.clone());
+                } else {
+                    self.conversation_work.remove(conversation_id);
+                }
                 true
             }
             Event::AgentInstructionsChanged { instructions } => {

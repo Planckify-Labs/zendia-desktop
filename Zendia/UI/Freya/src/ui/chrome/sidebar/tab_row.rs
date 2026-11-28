@@ -208,9 +208,11 @@ impl Component for VerticalTabRow {
             } else {
                 Border::new().width(0.0).fill(Color::TRANSPARENT)
             };
-            let driving = model.conversations.iter().any(|conv| {
-                conv.tab_id == Some(tab_id) && conv.status == zendia_browser_core::model::ConversationStatus::Working
-            });
+            let driving = model.driving_tabs.contains_key(&tab_id)
+                || model.conversations.iter().any(|conv| {
+                    conv.tab_id == Some(tab_id)
+                        && conv.status == zendia_browser_core::model::ConversationStatus::Working
+                });
             let glance_favicon = model
                 .glance
                 .as_ref()

@@ -7,16 +7,16 @@
 //! Event bus for notifying views and services when browser state changes.
 
 use crate::address_bar::SearchEngine;
-use crate::agent::{AgentInstruction, AgentSelection, SidePanelPrefs};
+use crate::agent::{AgentInstruction, AgentSelection, SidePanelPrefs, WorkSummary};
 use crate::contributions::{Contributions, SidePanelId};
 use crate::focus::FocusState;
 use crate::input_state::{StatuslineAnnouncement, StatuslineSettings};
 use crate::library::LibrarySection;
 use crate::library_media::LibraryMediaItem;
 use crate::model::{
-    AgentId, Bookmark, ChatSite, ChatSiteId, Conversation, ConversationId, Download, DownloadId, Essential, Folder,
-    FolderId, HistoryEntry, InputMode, LayoutSettings, LibraryMediaId, MediaSession, NotificationId, PinnedTab,
-    ServiceState, SidebarNotification, Space, SpaceId, SplitGroup, SplitGroupId, Tab, TabId, ThemeSettings,
+    Agent, AgentId, Bookmark, ChatSite, ChatSiteId, Conversation, ConversationId, Download, DownloadId, Essential,
+    Folder, FolderId, HistoryEntry, InputMode, LayoutSettings, LibraryMediaId, MediaSession, ModelInfo, NotificationId,
+    PinnedTab, ServiceState, SidebarNotification, Space, SpaceId, SplitGroup, SplitGroupId, Tab, TabId, ThemeSettings,
     WhichKeyState, WindowId,
 };
 use crate::modules::{ExtensionCommand, ExtensionId, ExtensionInfo, ExtensionInstall, ExtensionPrompt, PluginInfo};
@@ -157,6 +157,27 @@ pub enum Event {
     AgentSettingsChanged {
         default_agent_id: Option<AgentId>,
         selections: BTreeMap<AgentId, AgentSelection>,
+    },
+    /// Detected agent CLI catalog, per-agent models, versions, and selections updated from `AgentServer`.
+    AgentsCatalogChanged {
+        agents: Vec<Agent>,
+        models_by_agent: BTreeMap<AgentId, Vec<ModelInfo>>,
+        agent_versions: BTreeMap<AgentId, String>,
+        agent_install_cmds: BTreeMap<AgentId, String>,
+        default_agent_id: Option<AgentId>,
+        selections: BTreeMap<AgentId, AgentSelection>,
+    },
+    /// Set of tabs currently driven by an active AI agent changed.
+    AgentDrivingTabsChanged {
+        driving_tabs: BTreeMap<TabId, AgentId>,
+    },
+    /// Auxiliary metadata for a conversation changed (touched tabs, restored unsent prompt, log path, work progress).
+    ConversationMetaChanged {
+        conversation_id: ConversationId,
+        tabs: Vec<TabId>,
+        unsent: Option<String>,
+        log_path: Option<String>,
+        work: Option<WorkSummary>,
     },
     /// Saved agent instruction guidelines changed.
     AgentInstructionsChanged {

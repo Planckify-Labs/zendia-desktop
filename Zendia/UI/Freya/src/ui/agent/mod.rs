@@ -24,7 +24,10 @@ pub use markdown::MarkdownView;
 pub use model_card::AgentModelCard;
 pub use motion::{RollingText, WorkingRing, WorkingRow};
 pub use panel::AgentPanel;
-pub use ui_view::{AgentDeclaredPageCard, AgentTableCard};
+pub use ui_view::{
+    AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard, AgentUiViewRegistry, try_use_agent_ui_views,
+    use_provide_agent_ui_views,
+};
 
 use crate::ui::kit::Icon;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, ThemeRole};

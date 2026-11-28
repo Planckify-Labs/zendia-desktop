@@ -13,6 +13,7 @@
 //! See `Zendia/Documentation/Architecture.md`, "Features".
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The isolated world identifier used inside `WebContent` for Zendia's Automation World.
 pub const AUTOMATION_WORLD_NAME: &str = "zendia-automation";
@@ -302,6 +303,66 @@ pub enum AutomationRequest {
     RefocusTop,
     /// Toggles clean reader view on the current document (`<leader>uz`).
     ToggleReaderMode,
+    /// Reads the page's visible controls, text, outline, pagers, data regions, and visible frames for an AI agent.
+    AgentObserve {
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        outline: bool,
+    },
+    /// Performs one agent action (`click`, `fill`, `select`, `press`, `scroll`) on the page or a child frame.
+    AgentAct {
+        action: String,
+        #[serde(default)]
+        element: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        agent_color: Option<String>,
+        #[serde(default)]
+        quiet: bool,
+    },
+    /// Extracts rows of a table or list region as tab-separated lines for an AI agent.
+    AgentExtract {
+        id: String,
+        #[serde(default)]
+        offset: Option<u32>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    /// Runs `window.fetch` in the page's origin/cookie context for `network_fetch`.
+    AgentFetch {
+        url: String,
+        #[serde(default = "default_get")]
+        method: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        #[serde(default)]
+        body: Option<String>,
+    },
+    /// Queries the page's DOM mutation version counter, child-frame versions, and last user input age.
+    AgentVersion,
+    /// Enables page-side fetch/XHR/resource recording for `network_list` / `network_read`.
+    AgentNetworkStart,
+    /// Drains newly recorded page-side network entries since the last drain.
+    AgentNetworkDrain,
+    /// Samples `<video>`/`<audio>` playback over `sample_ms` milliseconds to verify real, advancing, non-ad playback.
+    AgentMediaCheck {
+        #[serde(default = "default_media_sample_ms")]
+        sample_ms: u32,
+    },
+    /// Installs the `window.zendia` bridge inside an agent `ui_show` auxiliary view.
+    InstallAgentUiBridge {
+        conversation_id: u64,
+    },
+}
+
+fn default_media_sample_ms() -> u32 {
+    1000
+}
+
+fn default_get() -> String {
+    "GET".to_string()
 }
 
 fn default_count() -> u32 {
@@ -420,6 +481,23 @@ pub enum AutomationResponse {
         #[serde(default)]
         message: Option<String>,
     },
+    /// Arbitrary structured JSON payload returned by an `Agent*` automation request.
+    AgentResult {
+        data: serde_json::Value,
+    },
+    /// Unsolicited bridge action invoked by a user click inside an agent `ui_show` HTML page.
+    AgentUiBridge {
+        conversation_id: u64,
+        action: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        tab: Option<String>,
+    },
+    /// Unsolicited timestamp report when the user performs real input on a page.
+    UserInput,
     /// The runtime is not in this document yet: the request goes again with it.
     NeedRuntime,
     Message {
@@ -478,6 +556,59 @@ mod tests {
             !build_eval_script(&AutomationRequest::Caret, false)
                 .unwrap()
                 .contains("deepElements")
+        );
+    }
+
+    #[test]
+    fn agent_requests_and_responses_round_trip_json() {
+        let obs = AutomationRequest::AgentObserve {
+            outline: true,
+            scope: Some("e12".to_string()),
+        };
+        let script = build_eval_script(&obs, true).unwrap();
+        assert!(script.contains("agent_observe"));
+        assert!(script.contains("agentObserve"));
+
+        let act = AutomationRequest::AgentAct {
+            action: "fill".to_string(),
+            element: Some("e5".to_string()),
+            text: Some("hello".to_string()),
+            agent_color: Some("#d97757".to_string()),
+            quiet: false,
+        };
+        let act_script = build_eval_script(&act, false).unwrap();
+        assert!(act_script.contains("agent_act"));
+
+        let media = AutomationRequest::AgentMediaCheck { sample_ms: 1000 };
+        let media_script = build_eval_script(&media, true).unwrap();
+        assert!(media_script.contains("agent_media_check"));
+        assert!(media_script.contains("agentMediaCheck"));
+
+        let resp = parse_response(r#"{"kind":"agent_result","data":{"ok":true,"url":"https://example.com"}}"#).unwrap();
+        match resp {
+            AutomationResponse::AgentResult { data } => {
+                assert_eq!(data["ok"], serde_json::json!(true));
+                assert_eq!(data["url"], serde_json::json!("https://example.com"));
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+
+        let bridge =
+            parse_response(r#"{"kind":"agent_ui_bridge","conversation_id":7,"action":"prompt","text":"next"}"#)
+                .unwrap();
+        assert_eq!(
+            bridge,
+            AutomationResponse::AgentUiBridge {
+                conversation_id: 7,
+                action: "prompt".to_string(),
+                text: Some("next".to_string()),
+                url: None,
+                tab: None,
+            }
+        );
+        assert_eq!(
+            parse_response(r#"{"kind":"user_input"}"#).unwrap(),
+            AutomationResponse::UserInput
         );
     }
 }

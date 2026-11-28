@@ -705,6 +705,28 @@ pub struct AgentDeclaredPage {
     pub root: UiNode,
 }
 
+/// Interactive HTML/CSS/JS page emitted by an agent's `ui_show` tool and rendered in a sandboxed Hub view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentHtmlPage {
+    pub id: String,
+    pub title: String,
+    pub height: u32,
+    pub css: String,
+    pub html: String,
+    pub js: String,
+    pub draft: bool,
+    pub revision: u64,
+}
+
+/// Summary of an agent's tracked work list (`work_plan` / `work_update`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkSummary {
+    pub done: u32,
+    pub total: u32,
+    pub blocked: u32,
+    pub paused_reason: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Conversation follow-scroll & working motion math (pure, unit-tested)
 // ---------------------------------------------------------------------------
@@ -1337,6 +1359,13 @@ pub fn recent_roster_activity(steps: &[crate::model::ConversationStep], max_item
                 });
             }
             crate::model::StepKind::DeclaredPage(page) => {
+                items.push(RosterActivityItem {
+                    kind: RosterActivityKind::Note,
+                    status: step.status,
+                    text: strip_one_line(&page.title, 100),
+                });
+            }
+            crate::model::StepKind::HtmlPage(page) => {
                 items.push(RosterActivityItem {
                     kind: RosterActivityKind::Note,
                     status: step.status,

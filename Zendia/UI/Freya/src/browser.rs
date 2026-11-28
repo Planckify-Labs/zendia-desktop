@@ -6,10 +6,12 @@
 
 //! The browser window: its tabs, its toolbar, and the page stage hosting one or more [`PageSurface`]s.
 
+use crate::agents::{AgentAdapter, AgentUiEvent, encode_screenshot_jpeg};
 use crate::extensions::{ExtensionAdapter, ExtensionUiEvent};
 use crate::hub::{self, startup};
 use crate::hub_adapter::HubTabAdapter;
 use crate::input;
+use crate::ui::agent::use_provide_agent_ui_views;
 use crate::ui::chrome::WindowShell;
 use crate::ui::chrome::address_bar::{AddressBarLayer, use_provide_address_bar_state};
 use crate::ui::chrome::menus::{
@@ -52,6 +54,7 @@ fn cached_rich_clipboard() -> &'static Mutex<Option<Web_Clipboard_SystemClipboar
     RICH_CLIPBOARD.get_or_init(|| Mutex::new(None))
 }
 use zendia_browser_core::BrowserCore;
+use zendia_browser_core::agent_source::AgentSource;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::events::{Event as CoreEvent, ViewRequest};
 use zendia_browser_core::extension_source::ExtensionSource;
@@ -419,7 +422,7 @@ fn handle_message(
 }
 
 pub fn app() -> impl IntoElement {
-    let (stub_core, hub_adapter, ext_adapter) = use_hook(|| {
+    let (stub_core, hub_adapter, ext_adapter, agent_adapter) = use_hook(|| {
         let device_pixel_ratio = *Platform::get().current_window().scale_factor.peek();
         let stub = Arc::new(StubBackend::new_for_external_tabs());
         let adapter = Arc::new(HubTabAdapter::new(Arc::clone(&stub), device_pixel_ratio));
@@ -428,6 +431,11 @@ pub fn app() -> impl IntoElement {
         stub.attach_extension_source(Arc::clone(&ext) as Arc<dyn ExtensionSource>);
         if let Err(err) = ext.start() {
             eprintln!("zendia: ExtensionServer failed to start: {err}");
+        }
+        let agent = AgentAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
+        stub.attach_agent_source(Arc::clone(&agent) as Arc<dyn AgentSource>);
+        if let Err(err) = agent.start() {
+            eprintln!("zendia: AgentServer failed to start: {err}");
         }
         stub.attach_clipboard_reader(Arc::new(|| freya::clipboard::Clipboard::get().ok()));
         if let Some(path) = zendia_browser_core::yank_webchat_actions::yank_ring_profile_path()
@@ -458,12 +466,14 @@ pub fn app() -> impl IntoElement {
         }
         let prev_session = zendia_browser_core::session::rotate_session_on_startup();
         stub.set_last_session(prev_session);
-        (stub, adapter, ext)
+        (stub, adapter, ext, agent)
     });
 
     use_drop({
         let ext_adapter = Arc::clone(&ext_adapter);
+        let agent_adapter = Arc::clone(&agent_adapter);
         move || {
+            agent_adapter.shutdown();
             ext_adapter.shutdown();
         }
     });
@@ -563,6 +573,7 @@ pub fn app() -> impl IntoElement {
     });
     let find_bar = crate::ui::page::find_bar::use_provide_find_bar();
     let webchat_views = use_provide_webchat_views(Some(Arc::clone(&hub_adapter)));
+    let _agent_ui_views = use_provide_agent_ui_views(Some(Arc::clone(&hub_adapter)));
     let onboarding_state = use_provide_onboarding_state(false);
     use_hook({
         let stub_core = Arc::clone(&stub_core);
@@ -1585,6 +1596,82 @@ pub fn app() -> impl IntoElement {
                             } else {
                                 eprintln!(
                                     "zendia: ExtensionServer crashed too many times; keeping paused until manual restart"
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    // NB: AgentServer events requiring UI-thread access (screenshots from Skia frames, opening trace logs, toasts,
+    //     and service restarts) execute on the UI thread here.
+    use_hook({
+        let stub_core = Arc::clone(&stub_core);
+        let agent_adapter = Arc::clone(&agent_adapter);
+        let page_ctx = page_ctx.clone();
+        move || {
+            spawn_in_window(async move {
+                let rx = agent_adapter.receiver();
+                let mut consecutive_restarts = 0u32;
+                while let Ok(event) = rx.recv().await {
+                    match event {
+                        AgentUiEvent::ScreenshotRequest { tab_id, reply } => {
+                            let view_id = stub_core
+                                .model()
+                                .tab(tab_id)
+                                .and_then(|t| t.view_id)
+                                .unwrap_or(tab_id.0);
+                            let res = {
+                                let surfaces = page_ctx.surfaces();
+                                let map = surfaces.peek();
+                                match map.get(&view_id).and_then(|s| s.frame.as_ref()) {
+                                    Some(frame) => encode_screenshot_jpeg(frame),
+                                    None => Err("no painted frame available for this tab yet".to_string()),
+                                }
+                            };
+                            let _ = reply.send(res);
+                        }
+                        AgentUiEvent::OpenLogFile { path } => {
+                            let url = if path.starts_with("file://") {
+                                path
+                            } else {
+                                format!("file://{path}")
+                            };
+                            let _ = stub_core.invoke(Command::TabNew {
+                                url: Some(url),
+                                after: None,
+                                activate: true,
+                            });
+                        }
+                        AgentUiEvent::Toast { message } => {
+                            let _ = stub_core.invoke(Command::ToastShow {
+                                message,
+                                action_label: None,
+                                action_command: None,
+                                timeout_ms: Some(4000),
+                            });
+                        }
+                        AgentUiEvent::ServiceDisconnected { reason } => {
+                            let is_manual = reason == "Restarting AgentServer";
+                            if is_manual {
+                                consecutive_restarts = 0;
+                            } else {
+                                consecutive_restarts = consecutive_restarts.saturating_add(1);
+                            }
+                            if consecutive_restarts <= 5 {
+                                if !is_manual {
+                                    eprintln!(
+                                        "zendia: {reason}; restarting AgentServer (attempt {consecutive_restarts})"
+                                    );
+                                }
+                                if let Err(err) = agent_adapter.start() {
+                                    eprintln!("zendia: AgentServer restart failed: {err}");
+                                }
+                            } else {
+                                eprintln!(
+                                    "zendia: AgentServer crashed too many times; keeping paused until manual restart"
                                 );
                             }
                         }

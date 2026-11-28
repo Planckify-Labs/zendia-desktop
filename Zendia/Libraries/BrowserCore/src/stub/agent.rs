@@ -118,13 +118,13 @@ impl StubBackend {
         self.ensure_known_panel(&panel_id, "panel.open")?;
         self.enforce_panel_open_rules(&panel_id);
         if panel_id.as_str() == AGENT_PANEL_ID {
-            let updated_conv = {
+            let (updated_conv, seen_id) = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let active_conv_id = state
                     .model
                     .active_tab
                     .and_then(|tab_id| state.model.active_conversations.get(&tab_id).copied());
-                active_conv_id.and_then(|conv_id| {
+                let conv = active_conv_id.and_then(|conv_id| {
                     let conv = state.model.conversations.iter_mut().find(|c| c.id == conv_id)?;
                     if conv.unseen {
                         conv.unseen = false;
@@ -132,10 +132,16 @@ impl StubBackend {
                     } else {
                         None
                     }
-                })
+                });
+                (conv, active_conv_id)
             };
             if let Some(conversation) = updated_conv {
                 self.bus.publish(Event::ConversationUpdated { conversation });
+            }
+            if let Some(cid) = seen_id
+                && let Some(source) = self.current_agent_source()
+            {
+                let _ = source.mark_seen(cid);
             }
         }
         self.request_view(ViewRequest::PanelOpen { panel_id, focus });
@@ -199,6 +205,11 @@ impl StubBackend {
                 command: "agent.send".to_string(),
                 message: "prompt must not be empty".to_string(),
             });
+        }
+
+        if let Some(source) = self.current_agent_source() {
+            let tab_id = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab;
+            return source.send(conversation_id, tab_id, agent_id, prompt, files);
         }
 
         let (updated, active_changed) = {
@@ -384,6 +395,10 @@ impl StubBackend {
     }
 
     fn handle_agent_stop(&self, conversation_id: Option<ConversationId>) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            let tab_id = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab;
+            return source.stop(conversation_id, tab_id);
+        }
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let target_id = conversation_id.or_else(|| {
@@ -420,46 +435,85 @@ impl StubBackend {
     }
 
     fn handle_agent_new(&self, tab_id: Option<TabId>) -> CommandResult {
-        let (conv, active_tab) = {
+        if let Some(source) = self.current_agent_source() {
+            let target_tab = tab_id.or_else(|| self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab);
+            return source.new_conversation(target_tab);
+        }
+        let (conv, active_tab, removed_ids, reused) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let target_tab = tab_id.or(state.model.active_tab);
-            let agent_id = state
-                .model
-                .default_agent()
-                .map(|a| a.id.clone())
-                .or_else(|| state.model.agents.first().map(|a| a.id.clone()))
-                .unwrap_or_else(|| AgentId::new("claude-code"));
-            let model_id = state
-                .model
-                .effective_model_for_agent(&agent_id)
-                .map(|m| m.id.clone())
-                .unwrap_or_else(|| ModelId::new("claude-sonnet-4"));
-            let conv_id = ConversationId(state.next_conversation_id);
-            state.next_conversation_id += 1;
-            let conv = Conversation {
-                id: conv_id,
-                agent_id,
-                tab_id: target_tab,
-                title: String::new(),
-                model_id,
-                status: ConversationStatus::Idle,
-                steps: Vec::new(),
-                unseen: false,
-                elapsed_secs: 0,
+            let is_empty_idle = |c: &Conversation| -> bool {
+                c.status != ConversationStatus::Working && c.steps.iter().all(|s| s.kind == StepKind::Note)
             };
-            state.model.conversations.push(conv.clone());
-            if let Some(tid) = target_tab {
-                state.model.active_conversations.insert(tid, conv_id);
+            if let Some(tid) = target_tab
+                && let Some(cur) = state.model.active_conversation_for_tab(tid).cloned()
+                && is_empty_idle(&cur)
+            {
+                let mut removed = Vec::new();
+                state.model.conversations.retain(|c| {
+                    let drop_it = c.id != cur.id && c.tab_id == Some(tid) && is_empty_idle(c);
+                    if drop_it {
+                        removed.push(c.id);
+                    }
+                    !drop_it
+                });
+                (cur, target_tab, removed, true)
+            } else {
+                let mut removed = Vec::new();
+                if let Some(tid) = target_tab {
+                    state.model.conversations.retain(|c| {
+                        let drop_it = c.tab_id == Some(tid) && is_empty_idle(c);
+                        if drop_it {
+                            removed.push(c.id);
+                        }
+                        !drop_it
+                    });
+                }
+                let agent_id = state
+                    .model
+                    .default_agent()
+                    .map(|a| a.id.clone())
+                    .or_else(|| state.model.agents.first().map(|a| a.id.clone()))
+                    .unwrap_or_else(|| AgentId::new("claude-code"));
+                let model_id = state
+                    .model
+                    .effective_model_for_agent(&agent_id)
+                    .map(|m| m.id.clone())
+                    .unwrap_or_else(|| ModelId::new("claude-sonnet-4"));
+                let conv_id = ConversationId(state.next_conversation_id);
+                state.next_conversation_id += 1;
+                let conv = Conversation {
+                    id: conv_id,
+                    agent_id,
+                    tab_id: target_tab,
+                    title: String::new(),
+                    model_id,
+                    status: ConversationStatus::Idle,
+                    steps: Vec::new(),
+                    unseen: false,
+                    elapsed_secs: 0,
+                };
+                state.model.conversations.push(conv.clone());
+                if let Some(tid) = target_tab {
+                    state.model.active_conversations.insert(tid, conv_id);
+                }
+                (conv, target_tab, removed, false)
             }
-            (conv, target_tab)
         };
-        let conv_id = conv.id;
-        self.bus.publish(Event::ConversationUpdated { conversation: conv });
-        if let Some(tid) = active_tab {
-            self.bus.publish(Event::ActiveConversationChanged {
-                tab_id: tid,
-                conversation_id: Some(conv_id),
+        for removed_id in removed_ids {
+            self.bus.publish(Event::ConversationRemoved {
+                conversation_id: removed_id,
             });
+        }
+        if !reused {
+            let conv_id = conv.id;
+            self.bus.publish(Event::ConversationUpdated { conversation: conv });
+            if let Some(tid) = active_tab {
+                self.bus.publish(Event::ActiveConversationChanged {
+                    tab_id: tid,
+                    conversation_id: Some(conv_id),
+                });
+            }
         }
         Ok(())
     }
@@ -471,6 +525,9 @@ impl StubBackend {
                 request_id: None,
             });
         };
+        if let Some(source) = self.current_agent_source() {
+            return source.select_agent(&agent_id);
+        }
         let (default_agent_id, selections, updated_conv) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(agent) = state.model.agent(&agent_id) else {
@@ -565,10 +622,13 @@ impl StubBackend {
             return Ok(());
         }
         let target_agent = self.resolve_target_agent_id(agent_id);
+        if let Some(source) = self.current_agent_source() {
+            return source.set_model(&target_agent, model_id);
+        }
         let (default_agent_id, selections, updated_conv) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mid) = &model_id
-                && !state.model.models.iter().any(|m| &m.id == mid)
+                && !state.model.models_for_agent(&target_agent).iter().any(|m| &m.id == mid)
             {
                 return Err(CommandError::TargetNotFound {
                     command: "agent.model".to_string(),
@@ -609,6 +669,9 @@ impl StubBackend {
 
     fn handle_agent_set_effort(&self, agent_id: Option<AgentId>, effort: Option<ModelEffort>) -> CommandResult {
         let target_agent = self.resolve_target_agent_id(agent_id);
+        if let Some(source) = self.current_agent_source() {
+            return source.set_effort(&target_agent, effort);
+        }
         let (default_agent_id, selections) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let entry = state.model.agent_selections.entry(target_agent).or_default();
@@ -627,6 +690,10 @@ impl StubBackend {
 
     fn handle_agent_set_context(&self, agent_id: Option<AgentId>, context_id: String) -> CommandResult {
         let target_agent = self.resolve_target_agent_id(agent_id);
+        if let Some(source) = self.current_agent_source() {
+            let ctx = if context_id.is_empty() { None } else { Some(context_id) };
+            return source.set_context(&target_agent, ctx);
+        }
         let (default_agent_id, selections) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let entry = state.model.agent_selections.entry(target_agent).or_default();
@@ -644,6 +711,9 @@ impl StubBackend {
     }
 
     fn handle_agent_confirm(&self, conversation_id: ConversationId, step_id: StepId, allow: bool) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.confirm(conversation_id, step_id, allow);
+        }
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(conv) = state.model.conversations.iter_mut().find(|c| c.id == conversation_id) else {
@@ -685,6 +755,9 @@ impl StubBackend {
     }
 
     fn handle_agent_switch_conversation(&self, conversation_id: ConversationId) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.switch_conversation(conversation_id);
+        }
         let (tab_id, updated) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let fallback_tab = state.model.active_tab;
@@ -713,6 +786,9 @@ impl StubBackend {
     }
 
     fn handle_agent_mark_seen(&self, conversation_id: ConversationId) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.mark_seen(conversation_id);
+        }
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(conv) = state.model.conversations.iter_mut().find(|c| c.id == conversation_id) else {
@@ -729,6 +805,9 @@ impl StubBackend {
     }
 
     fn handle_instruction_add(&self) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.instruction_add();
+        }
         let instructions = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let next_id = state
@@ -759,6 +838,9 @@ impl StubBackend {
         title: Option<String>,
         text: Option<String>,
     ) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.instruction_update(id, enabled, title, text);
+        }
         let instructions = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = state.model.agent_instructions.iter_mut().find(|i| i.id == id) else {
@@ -783,6 +865,9 @@ impl StubBackend {
     }
 
     fn handle_instruction_remove(&self, id: InstructionId) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.instruction_remove(id);
+        }
         let instructions = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let before = state.model.agent_instructions.len();
@@ -800,6 +885,9 @@ impl StubBackend {
     }
 
     fn handle_instruction_set_file(&self, id: InstructionId, file: Option<InstructionAttachment>) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.instruction_set_file(id, file);
+        }
         let instructions = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = state.model.agent_instructions.iter_mut().find(|i| i.id == id) else {
@@ -826,7 +914,11 @@ impl StubBackend {
         self.handle_agent_send_with_files(None, None, format!("Summarize CAPTCHA: {summary}"), Vec::new())
     }
 
-    fn handle_agent_log(&self, _tab_id: Option<TabId>) -> CommandResult {
+    fn handle_agent_log(&self, tab_id: Option<TabId>) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            let target_tab = tab_id.or_else(|| self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab);
+            return source.open_log(target_tab);
+        }
         let toast = crate::toasts::Toast {
             id: crate::toasts::ToastId(9001),
             message: "Agent trace log is available once AgentServer is running.".to_string(),
@@ -844,6 +936,9 @@ impl StubBackend {
     }
 
     fn handle_agent_dismiss(&self, conversation_id: ConversationId) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            return source.dismiss(conversation_id);
+        }
         let removed = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let before = state.model.conversations.len();

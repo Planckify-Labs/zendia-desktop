@@ -16,7 +16,7 @@ use crate::ui::agent::instructions::{AgentInstructionsPage, estimate_autogrow_he
 use crate::ui::agent::markdown::{MarkdownView, copy_to_clipboard};
 use crate::ui::agent::model_card::{AgentModelCard, short_model_name};
 use crate::ui::agent::motion::{RollingText, WorkingRing, WorkingRow};
-use crate::ui::agent::ui_view::{AgentDeclaredPageCard, AgentTableCard};
+use crate::ui::agent::ui_view::{AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard};
 use crate::ui::agent::{
     agent_badge_emblem, agent_badge_emblem_with_glow, agent_input_colors, agent_logo_element, chevron_down_icon,
     chevron_right_icon, colored_zen_icon, dashed_rounded_box_fill, paperclip_icon,
@@ -125,7 +125,9 @@ impl Component for AgentPanel {
             active_agent_name,
             all_agents,
             available_agents,
+            agent_install_cmds,
             active_conv,
+            active_unsent,
             same_tab_convs,
             other_convs,
             models,
@@ -149,6 +151,9 @@ impl Component for AgentPanel {
             let conv = active_tab_id
                 .and_then(|tid| model.active_conversation_for_tab(tid))
                 .cloned();
+            let active_unsent = conv
+                .as_ref()
+                .and_then(|c| model.conversation_unsent.get(&c.id).cloned());
             let agent_id = conv
                 .as_ref()
                 .map(|c| c.agent_id.clone())
@@ -160,19 +165,35 @@ impl Component for AgentPanel {
                 .unwrap_or_else(|| "Claude Code".to_string());
             let all_agents = model.agents.clone();
             let available_agents: Vec<_> = model.agents.iter().filter(|a| a.available).cloned().collect();
-            // AP-03: Scope other chats strictly to the active tab (`chatsOn(browser)`).
-            let same_tab_convs: Vec<_> = model
-                .conversations
-                .iter()
-                .filter(|c| active_tab_id.is_some() && c.tab_id == active_tab_id)
-                .cloned()
-                .collect();
+            let agent_install_cmds = model.agent_install_cmds.clone();
+            // AP-03: Scope history strictly to the active tab, shown chat first, newest history next, dropping stale
+            // non-active empty conversations so "New conversation" ghosts never clutter the list.
+            let is_empty_idle = |c: &Conversation| -> bool {
+                c.status != ConversationStatus::Working && c.steps.iter().all(|s| s.kind == StepKind::Note)
+            };
+            let active_cid = conv.as_ref().map(|c| c.id);
+            let mut same_tab_convs: Vec<_> = active_tab_id
+                .map(|tid| {
+                    model
+                        .conversations_for_tab(tid)
+                        .into_iter()
+                        .filter(|c| Some(c.id) == active_cid || !is_empty_idle(c))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Shown chat first (matching ZendiaAgents.chatsOn), then most recent conversations first.
+            same_tab_convs.sort_by(|a, b| {
+                let a_cur = Some(a.id) == active_cid;
+                let b_cur = Some(b.id) == active_cid;
+                b_cur.cmp(&a_cur).then_with(|| b.id.0.cmp(&a.id.0))
+            });
             let other_convs: Vec<_> = same_tab_convs
                 .iter()
-                .filter(|c| conv.as_ref().is_none_or(|cur| cur.id != c.id))
+                .filter(|c| active_cid.is_none_or(|cur| cur != c.id))
                 .cloned()
                 .collect();
-            let models = model.models.clone();
+            let models = model.models_for_agent(&agent_id).to_vec();
             let selected_model = model.effective_model_for_agent(&agent_id).cloned().unwrap_or_else(|| {
                 ModelInfo::simple(
                     ModelId::new("claude-sonnet-4"),
@@ -204,7 +225,9 @@ impl Component for AgentPanel {
                 agent_name,
                 all_agents,
                 available_agents,
+                agent_install_cmds,
                 conv,
+                active_unsent,
                 same_tab_convs,
                 other_convs,
                 models,
@@ -220,6 +243,23 @@ impl Component for AgentPanel {
                 agent_accent,
             )
         };
+
+        // Restore undelivered steer text into the composer when a run stops with queued messages.
+        let mut last_restored_unsent = use_state(|| None::<(ConversationId, String)>);
+        let unsent_pair = active_conv
+            .as_ref()
+            .and_then(|c| active_unsent.as_ref().map(|t| (c.id, t.clone())));
+        if let Some((cid, text)) = unsent_pair.clone() {
+            if *last_restored_unsent.peek() != Some((cid, text.clone())) {
+                last_restored_unsent.set(Some((cid, text.clone())));
+                let mut ct = composer_text;
+                if ct.peek().trim().is_empty() {
+                    ct.set(text);
+                }
+            }
+        } else if last_restored_unsent.peek().is_some() {
+            last_restored_unsent.set(None);
+        }
 
         // AP-14: Save and restore per-conversation composer drafts when switching tabs or chats.
         let current_conv_key = active_conv.as_ref().map(|c| c.id);
@@ -364,27 +404,19 @@ impl Component for AgentPanel {
         let core_close = core.clone();
 
         let others_trigger = (!other_convs.is_empty()).then(|| {
-            let core_sw = core.clone();
             let others_clone = other_convs.clone();
             let agent_names_map: HashMap<String, String> =
                 all_agents.iter().map(|a| (a.id.0.clone(), a.name.clone())).collect();
             OtherChatsButton {
-                others: others_clone.clone(),
+                others: others_clone,
                 agent_names: agent_names_map,
                 on_press: EventHandler::new(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    if others_clone.len() == 1 {
-                        others_picker_open.set_if_modified(false);
-                        core_sw.invoke_or_log(Command::AgentSwitchConversation {
-                            conversation_id: others_clone[0].id,
-                        });
-                    } else {
-                        let next = !*others_picker_open.peek();
-                        others_picker_open.set(next);
-                        agent_picker_open.set_if_modified(false);
-                        if let Some(mut ds) = dock_state {
-                            ds.model_card_open.set_if_modified(false);
-                        }
+                    let next = !*others_picker_open.peek();
+                    others_picker_open.set(next);
+                    agent_picker_open.set_if_modified(false);
+                    if let Some(mut ds) = dock_state {
+                        ds.model_card_open.set_if_modified(false);
                     }
                 }),
                 key: DiffKey::None,
@@ -548,7 +580,9 @@ impl Component for AgentPanel {
                     primary: false,
                     on_press: EventHandler::new(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        core_restart.invoke_or_log(Command::DebugToggleAgentService);
+                        core_restart.invoke_or_log(Command::ServiceRestart {
+                            service: ServiceId::AgentServer,
+                        });
                     }),
                     key: DiffKey::None,
                 })
@@ -557,22 +591,40 @@ impl Component for AgentPanel {
         // --- Main Body (No agents `AP-04` / Empty `AP-05` / Conversation log `AP-06..08`, `AP-15`) ---
         let body: Element = if available_agents.is_empty() {
             let core_rescan = core.clone();
-            let install_agents: Vec<(String, String, &'static str)> = if all_agents.is_empty() {
+            let install_agents: Vec<(String, String, String)> = if all_agents.is_empty() {
                 vec![
                     (
                         "claude-code".into(),
                         "Claude Code".into(),
-                        agent_install_command("claude-code"),
+                        agent_install_command("claude-code").to_string(),
                     ),
-                    ("codex".into(), "Codex".into(), agent_install_command("codex")),
-                    ("cursor".into(), "Cursor".into(), agent_install_command("cursor")),
-                    ("opencode".into(), "OpenCode".into(), agent_install_command("opencode")),
-                    ("kiro".into(), "Kiro".into(), agent_install_command("kiro")),
+                    (
+                        "codex".into(),
+                        "Codex".into(),
+                        agent_install_command("codex").to_string(),
+                    ),
+                    (
+                        "cursor".into(),
+                        "Cursor".into(),
+                        agent_install_command("cursor").to_string(),
+                    ),
+                    (
+                        "opencode".into(),
+                        "OpenCode".into(),
+                        agent_install_command("opencode").to_string(),
+                    ),
+                    ("kiro".into(), "Kiro".into(), agent_install_command("kiro").to_string()),
                 ]
             } else {
                 all_agents
                     .iter()
-                    .map(|a| (a.id.0.clone(), a.name.clone(), agent_install_command(&a.id.0)))
+                    .map(|a| {
+                        let cmd = agent_install_cmds
+                            .get(&a.id)
+                            .cloned()
+                            .unwrap_or_else(|| agent_install_command(&a.id.0).to_string());
+                        (a.id.0.clone(), a.name.clone(), cmd)
+                    })
                     .collect()
             };
 
@@ -685,6 +737,7 @@ impl Component for AgentPanel {
             let scroll_view = ScrollView::new_controlled(scroll_controller)
                 .width(Size::fill())
                 .height(Size::fill())
+                .show_scrollbar(false)
                 .child(
                     rect()
                         .width(Size::fill())
@@ -1393,9 +1446,14 @@ impl Component for AgentPanel {
             key: DiffKey::None,
         };
 
-        // AP-03: "Chats on this tab" popover when >1 other chat exists on the active tab.
+        // Close the tab chat history popover automatically if dismissing/switching leaves no other chats.
+        if other_convs.is_empty() && *others_picker_open.peek() {
+            others_picker_open.set(false);
+        }
+
+        // AP-03: "Chats on this tab" history popover whenever another chat exists on the active tab.
         let others_picker_overlay = OtherChatsPopover {
-            open: *others_picker_open.read() && other_convs.len() > 1,
+            open: *others_picker_open.read() && !other_convs.is_empty(),
             convs: same_tab_convs.clone(),
             active_conv_id: current_conv_key,
             agents: all_agents.clone(),
@@ -1405,6 +1463,12 @@ impl Component for AgentPanel {
                     others_picker_open.set(false);
                     core_sw.invoke_or_log(Command::AgentSwitchConversation { conversation_id: cid });
                     composer_a11y_id.request_focus();
+                }
+            }),
+            on_dismiss: EventHandler::new({
+                let core_dim = core.clone();
+                move |cid: ConversationId| {
+                    core_dim.invoke_or_log(Command::AgentDismiss { conversation_id: cid });
                 }
             }),
             on_close: EventHandler::new({
@@ -1626,6 +1690,14 @@ fn render_conversation_steps(
                 elements.push(AgentDeclaredPageCard::new(page.clone()).key(step.id.0).into_element());
                 i += 1;
             }
+            StepKind::HtmlPage(page) => {
+                elements.push(
+                    AgentHtmlPageCard::new(conv.id, page.clone())
+                        .key(step.id.0)
+                        .into_element(),
+                );
+                i += 1;
+            }
             StepKind::Error => {
                 elements.push(
                     rect()
@@ -1811,6 +1883,7 @@ impl Component for StepGroupView {
                 ScrollView::new()
                     .width(Size::fill())
                     .height(Size::px(240.0))
+                    .show_scrollbar(false)
                     .child(list)
                     .into_element()
             } else {
@@ -2403,6 +2476,7 @@ impl Component for OtherChatsButton {
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| on_press.call(e));
 
+        let cutout_col = theme.color(ThemeRole::Surface);
         for (idx, other) in self.others.iter().take(2).enumerate() {
             let is_work = other.status == ConversationStatus::Working;
             let ring_col = theme.agent_color(&other.agent_id.0);
@@ -2412,18 +2486,23 @@ impl Component for OtherChatsButton {
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(Color::WHITE)
                 .opacity(logo_opacity)
-                .center()
-                .child(agent_logo_element(&other.agent_id.0, 12.0, false));
-            if idx > 0 {
-                badge = badge.margin(Gaps::new(0.0, 0.0, 0.0, -6.0));
-            }
-            if is_work {
-                badge = badge.border(
+                .border(
                     Border::new()
                         .width(1.5)
                         .alignment(BorderAlignment::Outer)
-                        .fill(ring_col),
-                );
+                        .fill(if is_work { ring_col } else { cutout_col }),
+                )
+                .shadow(
+                    Shadow::new()
+                        .y(0.0)
+                        .blur(1.0)
+                        .spread(0.5)
+                        .color(Color::from_argb(32, 0, 0, 0)),
+                )
+                .center()
+                .child(agent_logo_element(&other.agent_id.0, 11.5, false));
+            if idx > 0 {
+                badge = badge.margin(Gaps::new(0.0, 0.0, 0.0, -4.0));
             }
             stack = stack.child(badge);
         }
@@ -2733,6 +2812,7 @@ struct OtherChatsPopover {
     active_conv_id: Option<ConversationId>,
     agents: Vec<Agent>,
     on_select: EventHandler<ConversationId>,
+    on_dismiss: EventHandler<ConversationId>,
     on_close: EventHandler<()>,
     key: DiffKey,
 }
@@ -2772,15 +2852,27 @@ impl Component for OtherChatsPopover {
         let on_close_key = self.on_close.clone();
 
         let mut rows = rect().width(Size::fill()).spacing(2.0).child(
-            rect().padding(Gaps::new(2.0, 8.0, 4.0, 8.0)).child(
-                label()
-                    .text("Chats on this tab")
-                    .font_size(10.5)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            ),
+            rect()
+                .width(Size::fill())
+                .padding(Gaps::new(2.0, 8.0, 4.0, 8.0))
+                .direction(Direction::Horizontal)
+                .main_align(Alignment::SpaceBetween)
+                .cross_align(Alignment::center())
+                .child(
+                    label()
+                        .text("Chats on this tab")
+                        .font_size(10.5)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                )
+                .child(
+                    label()
+                        .text(format!("{}", self.convs.len()))
+                        .font_size(10.0)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                ),
         );
-        let active_cursor = *cursor.read();
+        let active_cursor = (*cursor.read()).min(self.convs.len().saturating_sub(1));
         for (idx, conv) in self.convs.iter().enumerate() {
             let agent_name = self
                 .agents
@@ -2788,40 +2880,74 @@ impl Component for OtherChatsPopover {
                 .find(|a| a.id == conv.agent_id)
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| conv.agent_id.0.clone());
+            let turns = conv.steps.iter().filter(|s| s.kind == StepKind::UserPrompt).count();
             let mut detail_parts = vec![agent_name];
-            if conv.status == ConversationStatus::Working {
-                detail_parts.push("working".to_string());
+            if turns == 1 {
+                detail_parts.push("1 turn".to_string());
+            } else if turns > 1 {
+                detail_parts.push(format!("{turns} turns"));
             }
-            if Some(conv.id) == self.active_conv_id {
+            match conv.status {
+                ConversationStatus::Working => detail_parts.push("working".to_string()),
+                ConversationStatus::WaitingForUser => detail_parts.push("needs you".to_string()),
+                ConversationStatus::Stopped => detail_parts.push("stopped".to_string()),
+                _ => {}
+            }
+            let is_current = Some(conv.id) == self.active_conv_id;
+            if is_current {
                 detail_parts.push("shown".to_string());
             }
+            let title = if !conv.title.trim().is_empty() {
+                conv.title.clone()
+            } else if let Some(first_user) = conv.steps.iter().find(|s| s.kind == StepKind::UserPrompt) {
+                first_user.summary.clone()
+            } else {
+                "New conversation".to_string()
+            };
+            let can_dismiss = conv.status != ConversationStatus::Working && !is_current;
             let cid = conv.id;
             let on_sel = self.on_select.clone();
+            let on_dim = self.on_dismiss.clone();
             rows = rows.child(OtherChatRow {
                 agent_id: conv.agent_id.0.clone(),
-                title: if conv.title.trim().is_empty() {
-                    "New conversation".to_string()
-                } else {
-                    conv.title.clone()
-                },
+                title,
                 detail: detail_parts.join(" \u{00b7} "),
                 highlighted: idx == active_cursor,
-                is_current: Some(conv.id) == self.active_conv_id,
+                is_current,
+                can_dismiss,
+                on_hover: EventHandler::new(move |_| {
+                    cursor.set_if_modified(idx);
+                }),
                 on_press: EventHandler::new(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     on_sel.call(cid);
+                }),
+                on_dismiss: EventHandler::new(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    on_dim.call(cid);
                 }),
                 key: DiffKey::from(&format!("other-chat-{}", conv.id.0)),
             });
         }
 
+        let list_el: Element = if self.convs.len() > 6 {
+            ScrollView::new()
+                .width(Size::fill())
+                .max_height(Size::px(300.0))
+                .show_scrollbar(false)
+                .child(rows)
+                .into_element()
+        } else {
+            rows.into_element()
+        };
+
         rect()
             .layer(Layer::OverlayLevel(crate::ui::theme::POPUP_OVERLAY_LEVEL))
-            .position(Position::new_absolute().top(44.0).left(120.0))
+            .position(Position::new_absolute().top(44.0).left(100.0))
             .child(
                 PopupPresence::inline(self.open).child(
                     rect()
-                        .width(Size::px(250.0))
+                        .width(Size::px(270.0))
                         .padding(Gaps::new_all(6.0))
                         .corner_radius(CornerRadius::new_all(12.0))
                         .overflow(Overflow::Clip)
@@ -2877,7 +3003,7 @@ impl Component for OtherChatsPopover {
                                 _ => {}
                             }
                         })
-                        .child(rows),
+                        .child(list_el),
                 ),
             )
     }
@@ -2894,7 +3020,10 @@ struct OtherChatRow {
     detail: String,
     highlighted: bool,
     is_current: bool,
+    can_dismiss: bool,
+    on_hover: EventHandler<()>,
     on_press: EventHandler<Event<PressEventData>>,
+    on_dismiss: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
 
@@ -2908,17 +3037,20 @@ impl Component for OtherChatRow {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
-        let rest_bg = if self.highlighted {
-            theme.rgba(ThemeRole::Accent).with_alpha(0.16).to_color()
+        let bg = if self.highlighted {
+            fb.background(
+                theme.rgba(ThemeRole::Accent).with_alpha(0.14).to_color(),
+                theme.rgba(ThemeRole::Accent).with_alpha(0.16).to_color(),
+                theme.rgba(ThemeRole::Accent).with_alpha(0.24).to_color(),
+            )
         } else {
             Color::TRANSPARENT
         };
-        let bg = fb.background(
-            rest_bg,
-            theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color(),
-            theme.rgba(ThemeRole::Accent).with_alpha(0.26).to_color(),
-        );
+        let on_hover = self.on_hover.clone();
         let on_press = self.on_press.clone();
+        let on_dismiss = self.on_dismiss.clone();
+        let mut fb_enter = fb.on_pointer_enter();
+        let show_dismiss = self.can_dismiss && self.highlighted;
 
         rect()
             .a11y_role(AccessibilityRole::Button)
@@ -2932,7 +3064,10 @@ impl Component for OtherChatRow {
             .cross_align(Alignment::center())
             .spacing(8.0)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
+            .on_pointer_enter(move |e: Event<PointerEventData>| {
+                fb_enter(e);
+                on_hover.call(());
+            })
             .on_pointer_leave(fb.on_pointer_leave())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
@@ -2962,6 +3097,17 @@ impl Component for OtherChatRow {
                             .max_lines(1),
                     ),
             )
+            .maybe_child(
+                self.is_current
+                    .then(|| Icon::new("check").size(12.0).role(ThemeRole::Accent)),
+            )
+            .maybe_child(show_dismiss.then(|| {
+                IconButton::new("close", "Remove chat")
+                    .tooltip("Remove chat")
+                    .size(20.0)
+                    .icon_size(11.0)
+                    .on_press(move |e: Event<PressEventData>| on_dismiss.call(e))
+            }))
     }
 
     fn render_key(&self) -> DiffKey {
