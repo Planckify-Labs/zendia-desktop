@@ -286,6 +286,8 @@ pub struct TextField {
     select_all_seq: u64,
     multiline: bool,
     enabled: bool,
+    read_only: bool,
+    selection_out: Option<State<(usize, usize)>>,
     width: Size,
     height: Size,
     padding: Gaps,
@@ -324,6 +326,8 @@ impl TextField {
             select_all_seq: 0,
             multiline: false,
             enabled: true,
+            read_only: false,
+            selection_out: None,
             width: Size::fill(),
             height: Size::Inner,
             padding: Gaps::new(2.0, 4.0, 2.0, 4.0),
@@ -381,6 +385,18 @@ impl TextField {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// Keeps the field focusable (so `on_pre_key_down` still receives `Enter`/`Esc`), while blocking user edits.
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// Mirrors the field's live `(start, end)` UTF-8 byte selection range into `selection`.
+    pub fn selection_state(mut self, selection: State<(usize, usize)>) -> Self {
+        self.selection_out = Some(selection);
         self
     }
 
@@ -644,8 +660,30 @@ impl Component for TextField {
             multiline: self.multiline,
         };
         let multiline = self.multiline;
+        let read_only = self.read_only;
+        let selection_out = self.selection_out;
+        let publish_selection = move |editable: UseEditable| {
+            let Some(mut out) = selection_out else {
+                return;
+            };
+            let editor = editable.editor().peek();
+            let text = editor.committed_text();
+            let (utf16_start, utf16_end) = editor
+                .get_selection_range()
+                .unwrap_or_else(|| {
+                    let pos = editor.cursor_pos();
+                    (pos, pos)
+                });
+            let byte_start = utf16_to_byte_offset(&text, utf16_start);
+            let byte_end = utf16_to_byte_offset(&text, utf16_end);
+            let next = (byte_start.min(byte_end), byte_start.max(byte_end));
+            out.set_if_modified(next);
+        };
 
         let on_ime_preedit = move |e: Event<ImePreeditEventData>| {
+            if read_only {
+                return;
+            }
             let mut editor = editable.editor_mut().write();
             if e.data().text.is_empty() {
                 editor.clear_preedit();
@@ -677,6 +715,10 @@ impl Component for TextField {
                         e.prevent_default();
                     }
                 }
+            }
+
+            if read_only {
+                return;
             }
 
             // 1. Enter on single-line submits.
@@ -763,27 +805,34 @@ impl Component for TextField {
                     handler.call(text);
                 }
             }
+            publish_selection(editable);
             follower.run();
         };
 
         let on_key_up = move |e: Event<KeyboardEventData>| {
             e.stop_propagation();
-            editable.process_event(EditableEvent::KeyUp { key: &e.key });
+            if !read_only {
+                editable.process_event(EditableEvent::KeyUp { key: &e.key });
+                publish_selection(editable);
+            }
         };
 
         let on_input_focus_press = move |e: Event<FocusPressEventData>| {
             e.stop_propagation();
             e.prevent_default();
-            is_dragging.set_if_modified(true);
-            if !display_placeholder {
-                let area = text_area.read().to_f64();
-                let global_loc = e.global_location().clamp(area.min(), area.max());
-                let location = (global_loc - area.min()).to_point();
-                editable.process_event(EditableEvent::Down {
-                    location,
-                    editor_line: EditorLine::SingleParagraph,
-                    holder: &holder.read(),
-                });
+            if !read_only {
+                is_dragging.set_if_modified(true);
+                if !display_placeholder {
+                    let area = text_area.read().to_f64();
+                    let global_loc = e.global_location().clamp(area.min(), area.max());
+                    let location = (global_loc - area.min()).to_point();
+                    editable.process_event(EditableEvent::Down {
+                        location,
+                        editor_line: EditorLine::SingleParagraph,
+                        holder: &holder.read(),
+                    });
+                    publish_selection(editable);
+                }
             }
             a11y_id.request_focus();
         };
@@ -791,19 +840,22 @@ impl Component for TextField {
         let on_para_focus_press = move |e: Event<FocusPressEventData>| {
             e.stop_propagation();
             e.prevent_default();
-            is_dragging.set_if_modified(true);
-            if !display_placeholder {
-                editable.process_event(EditableEvent::Down {
-                    location: e.element_location(),
-                    editor_line: EditorLine::SingleParagraph,
-                    holder: &holder.read(),
-                });
+            if !read_only {
+                is_dragging.set_if_modified(true);
+                if !display_placeholder {
+                    editable.process_event(EditableEvent::Down {
+                        location: e.element_location(),
+                        editor_line: EditorLine::SingleParagraph,
+                        holder: &holder.read(),
+                    });
+                    publish_selection(editable);
+                }
             }
             a11y_id.request_focus();
         };
 
         let on_global_pointer_move = move |e: Event<PointerEventData>| {
-            if a11y_id.is_focused() && *is_dragging.read() {
+            if !read_only && a11y_id.is_focused() && *is_dragging.read() {
                 let area = text_area.read().to_f64();
                 let location = (e.global_location() - area.min()).to_point();
                 editable.process_event(EditableEvent::Move {
@@ -811,6 +863,7 @@ impl Component for TextField {
                     editor_line: EditorLine::SingleParagraph,
                     holder: &holder.read(),
                 });
+                publish_selection(editable);
                 follower.run();
             }
         };

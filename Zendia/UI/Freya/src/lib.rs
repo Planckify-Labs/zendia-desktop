@@ -9,6 +9,7 @@
 
 pub mod agents;
 pub mod browser;
+pub mod dictation;
 pub mod extensions;
 pub mod frames;
 pub mod gallery;

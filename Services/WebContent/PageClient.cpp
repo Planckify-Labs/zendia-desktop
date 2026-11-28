@@ -3239,6 +3239,27 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
         &realm);
     realm.global_object().define_direct_property("__zendiaCut"_utf16_fly_string, cut_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
 
+    auto stop_mic_fn = JS::NativeFunction::create(
+        realm,
+        GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
+            realm.heap(),
+            GC::captures(*this),
+            [](PageClient& self, JS::VM&) -> JS::ThrowCompletionOr<JS::Value> {
+                bool stopped = false;
+                for (auto const& navigable : self.page().hosted_navigables()) {
+                    auto document = navigable->active_document();
+                    if (!document || !document->window())
+                        continue;
+                    if (document->stop_all_media_capture_sources())
+                        stopped = true;
+                }
+                return JS::Value(stopped);
+            }),
+        0,
+        "__zendiaStopMicrophone"_utf16_fly_string,
+        &realm);
+    realm.global_object().define_direct_property("__zendiaStopMicrophone"_utf16_fly_string, stop_mic_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
+
     return world;
 }
 

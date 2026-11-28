@@ -5170,6 +5170,27 @@
           installAgentUiBridge(request.conversation_id || 0);
           response = { kind: "ok" };
           break;
+        case "dictation_probe":
+          response = { kind: "dictation_result", data: dictationProbe(request.site) };
+          break;
+        case "dictation_start":
+          response = { kind: "dictation_result", data: dictationStart(request.site) };
+          break;
+        case "dictation_check_login":
+          response = { kind: "dictation_result", data: dictationCheckLogin(request.site) };
+          break;
+        case "dictation_stop":
+          response = { kind: "dictation_result", data: dictationStop(request.site) };
+          break;
+        case "dictation_cancel":
+          response = { kind: "dictation_result", data: dictationCancel(request.site, !!request.live) };
+          break;
+        case "dictation_finish":
+          response = { kind: "dictation_result", data: dictationFinish(request.site) };
+          break;
+        case "dictation_revoke":
+          response = { kind: "dictation_result", data: dictationRevoke() };
+          break;
         default:
           response = { kind: "message", text: "Unknown automation request: " + request.op };
       }
@@ -7395,5 +7416,575 @@
     }
     overlay.focus();
     return { kind: "reader_mode", active: true };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Web Chat Speech-to-Text Dictation (ported 1:1 from ZendiaDictationChild.sys.mjs)
+  // ---------------------------------------------------------------------------------------------------------------
+
+  const DICTATION_MAX_TEXT = 20000;
+  const DICTATION_REPORT_DELAY_MS = 60;
+  const DICTATION_REPORT_EVERY_MS = 500;
+
+  // What dictation is called, in the languages the sites speak most, and the names of the microphone icon.
+  const DICTATION_MIC_WORDS =
+    /dictat|dikte|diktier|dicter|dictar|dettat|\bmic\b|microphone|micr[oó]fono|microfone|mikrofon|микрофон|マイク|麦克风|麥克風|마이크|voice input|voice typing/i;
+  // The site's other voice buttons: a spoken conversation is not dictation.
+  const DICTATION_NOT_MIC_WORDS =
+    /mode|start voice|\blive\b|speech-button|send|kirim|submit|cancel|stop|batal|berhenti/i;
+  // A button that would send the message to the site.
+  const DICTATION_SEND_WORDS =
+    /\bsend\b|kirim|enviar|envoyer|senden|invia|verzend|отправ|送信|发送|傳送|전송/i;
+
+  const DICTATION_SITES = {
+    gemini: {
+      loginHosts: ["accounts.google.com"],
+      composer: [
+        "rich-textarea .ql-editor[contenteditable='true']",
+        ".ql-editor[contenteditable='true']",
+        "rich-textarea [contenteditable='true']",
+        "[role='textbox'][contenteditable='true']",
+      ],
+      // Where what was said is read from: the box, even while the site makes it read-only or hides it to listen.
+      text: [
+        "rich-textarea .ql-editor",
+        ".ql-editor",
+        "rich-textarea [contenteditable]",
+        "[role='textbox'][contenteditable]",
+      ],
+      mic: [
+        "speech-dictation-mic-button button",
+        "button.speech_dictation_mic_button",
+        "button[data-test-id*='mic' i]",
+        "[data-test-id*='speech' i] button",
+        "button:has(mat-icon[fonticon='mic'])",
+        "button:has(mat-icon[data-mat-icon-name='mic'])",
+      ],
+      // Its microphone button stops what it starts.
+      submit: [
+        "speech-dictation-mic-button button",
+        "button.speech_dictation_mic_button",
+      ],
+      cancel: [],
+      signIn: [
+        "a[href*='ServiceLogin']",
+        "a[href*='accounts.google.com/signin']",
+        "a[href*='accounts.google.com/v3/signin']",
+      ],
+      signedIn: [
+        "a[href*='SignOutOptions']",
+        "a[href*='accounts.google.com/SignOut']",
+      ],
+      loginDialog: [],
+    },
+    chatgpt: {
+      loginHosts: ["auth.openai.com", "auth0.openai.com"],
+      composer: [
+        "#prompt-textarea[contenteditable='true']",
+        "form[data-chatgpt-composer] .ProseMirror[contenteditable='true']",
+        ".ProseMirror[contenteditable='true']",
+        "textarea#prompt-textarea",
+      ],
+      text: [
+        "#prompt-textarea",
+        "form[data-chatgpt-composer] .ProseMirror",
+        ".ProseMirror",
+      ],
+      mic: [
+        "button[aria-label='Start dictation']",
+        "button[aria-label='Dictate button']",
+        "button[aria-label='Dictate']",
+        "button[data-testid*='dictat' i]",
+      ],
+      submit: [
+        "button[aria-label='Submit dictation']",
+        "button[data-testid*='submit-dictation' i]",
+      ],
+      cancel: [
+        "button[aria-label='Cancel dictation']",
+        "button[aria-label='Stop dictation']",
+        "button[data-testid*='cancel-dictation' i]",
+      ],
+      signIn: [
+        "[data-testid='login-button']",
+        "[data-testid='mobile-login-button']",
+        "a[href*='auth.openai.com']",
+      ],
+      signedIn: [
+        "[data-testid='accounts-profile-button']",
+        "[data-testid='profile-button']",
+      ],
+      loginDialog: [
+        "[role='dialog'] [data-testid='login-button']",
+        "[role='dialog'] a[href*='auth']",
+        "[data-testid='modal-no-auth-login']",
+      ],
+    },
+  };
+
+  let dictationSite = null;
+  let dictationComposer = null;
+  let dictationBefore = new Set();
+  let dictationMicAt = null;
+  let dictationBaseline = "";
+  let dictationLast = null;
+  let dictationObserver = null;
+  let dictationInterval = null;
+  let dictationReportTimer = null;
+
+  function dictationIsShown(element) {
+    if (!element || !element.isConnected || element.disabled) {
+      return false;
+    }
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function dictationQueryAll(root, selector) {
+    if (!root) return [];
+    let list = [];
+    try {
+      list = [...root.querySelectorAll(selector)];
+    } catch (_) {
+      list = [];
+    }
+    if (list.length > 0) return list;
+    // Edge-case fallback: also inspect shadow roots under root when light DOM has no match.
+    const found = [];
+    for (const el of deepElements(root)) {
+      const shadow = shadowRootOf(el);
+      if (!shadow) continue;
+      try {
+        for (const match of shadow.querySelectorAll(selector)) {
+          found.push(match);
+        }
+      } catch (_) {}
+    }
+    return found;
+  }
+
+  function dictationFindAny(root, selectors) {
+    let hiddenOne = null;
+    for (const selector of selectors) {
+      for (const element of dictationQueryAll(root, selector)) {
+        if (dictationIsShown(element)) {
+          return element;
+        }
+        if (!hiddenOne) hiddenOne = element;
+      }
+    }
+    return hiddenOne;
+  }
+
+  function dictationFindShown(root, selectors) {
+    for (const selector of selectors) {
+      for (const element of dictationQueryAll(root, selector)) {
+        if (dictationIsShown(element)) {
+          return element;
+        }
+      }
+    }
+    return null;
+  }
+
+  function dictationDescribe(element) {
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    const attributes = ["id", "aria-label", "title", "data-testid", "data-test-id"]
+      .map(name => [name, element.getAttribute(name)])
+      .filter(([, value]) => value)
+      .map(([name, value]) => `${name}="${String(value).slice(0, 60)}"`);
+    const rawClass =
+      element.className && typeof element.className === "object" && "baseVal" in element.className
+        ? element.className.baseVal
+        : element.className;
+    const className = String(rawClass || "").trim().slice(0, 80);
+    if (className) {
+      attributes.push(`class="${className}"`);
+    }
+    const icon = element.querySelector ? element.querySelector("mat-icon") : null;
+    if (icon) {
+      attributes.push(`icon="${icon.getAttribute("fonticon") || (icon.textContent || "").trim()}"`);
+    }
+    const parent = element.parentElement ? element.parentElement.localName : "none";
+    return `<${element.localName} ${attributes.join(" ")}> in <${parent}> at ${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+  }
+
+  function dictationLabelOf(element) {
+    const rawClass =
+      element.className && typeof element.className === "object" && "baseVal" in element.className
+        ? element.className.baseVal
+        : element.className;
+    const parts = [
+      element.getAttribute("aria-label"),
+      element.getAttribute("title"),
+      element.getAttribute("data-testid"),
+      element.getAttribute("data-test-id"),
+      element.getAttribute("mattooltip"),
+      rawClass,
+    ];
+    for (const icon of element.querySelectorAll("mat-icon")) {
+      parts.push(
+        icon.getAttribute("fonticon"),
+        icon.getAttribute("data-mat-icon-name"),
+        icon.textContent
+      );
+    }
+    return parts.filter(part => typeof part === "string" && part).join(" ");
+  }
+
+  function dictationIsSendLike(element) {
+    const testId = element.getAttribute("data-testid") || "";
+    return (
+      element.id === "composer-submit-button" ||
+      /send-button/i.test(testId) ||
+      /send-button/i.test(element.getAttribute("data-test-id") || "") ||
+      element.classList.contains("send-button") ||
+      DICTATION_SEND_WORDS.test(element.getAttribute("aria-label") || "") ||
+      DICTATION_SEND_WORDS.test(element.getAttribute("title") || "")
+    );
+  }
+
+  function dictationButtonsIn(root) {
+    return dictationQueryAll(root, "button, [role='button']").filter(dictationIsShown);
+  }
+
+  function dictationWithoutControls(text) {
+    let out = "";
+    for (const char of text) {
+      const code = char.charCodeAt(0);
+      if (code === 9 || code === 10 || (code >= 32 && code !== 127)) {
+        out += char;
+      }
+    }
+    return out;
+  }
+
+  function dictationTextOf(element) {
+    const raw = element.localName === "textarea" ? element.value : element.innerText;
+    return dictationWithoutControls(String(raw || "").replace(/\u00a0/g, " "))
+      .replace(/[ \t]+\n/g, "\n")
+      .trim();
+  }
+
+  function dictationOnLoginHost(site) {
+    const host = (window.location && window.location.hostname) || "";
+    return site.loginHosts.some(login => host === login || host.endsWith("." + login));
+  }
+
+  function dictationBox(site) {
+    return (
+      dictationFindShown(document, site.composer) ||
+      dictationFindAny(document, site.text) ||
+      (dictationComposer && dictationComposer.isConnected ? dictationComposer : null)
+    );
+  }
+
+  function dictationScopeOf(composer) {
+    const form = composer.closest("form");
+    if (form) return form;
+    let node = composer.parentElement;
+    for (let depth = 0; node && depth < 8; depth++) {
+      if (dictationButtonsIn(node).length >= 2) {
+        return node;
+      }
+      node = node.parentElement;
+    }
+    return document.body || document.documentElement;
+  }
+
+  function dictationButtonsNear(site) {
+    const box = dictationBox(site);
+    const scope = box ? dictationScopeOf(box) : document.body;
+    return scope ? dictationButtonsIn(scope).map(dictationDescribe) : [];
+  }
+
+  function dictationFindMic(site, composer) {
+    const scope = dictationScopeOf(composer);
+    for (const root of [scope, document]) {
+      const known = dictationFindShown(root, site.mic);
+      if (known && !dictationIsSendLike(known)) {
+        return known;
+      }
+    }
+    return (
+      dictationButtonsIn(scope).find(button => {
+        const label = dictationLabelOf(button);
+        return (
+          DICTATION_MIC_WORDS.test(label) &&
+          !DICTATION_NOT_MIC_WORDS.test(label) &&
+          !dictationIsSendLike(button)
+        );
+      }) || null
+    );
+  }
+
+  function dictationSubmitButton(site) {
+    const known = dictationFindShown(document, site.submit);
+    if (known) return known;
+    const composer = dictationBox(site);
+    if (composer) {
+      // One the press showed, the last in reading order: a check mark after the recording's waveform.
+      const shown = dictationButtonsIn(dictationScopeOf(composer)).filter(
+        button =>
+          !dictationBefore.has(button) &&
+          !dictationIsSendLike(button) &&
+          !site.cancel.some(selector => {
+            try {
+              return button.matches(selector);
+            } catch (_) {
+              return false;
+            }
+          })
+      );
+      const last = shown.length ? shown[shown.length - 1] : null;
+      if (last) return last;
+    }
+    // The microphone button itself, turned into its stop button.
+    if (dictationMicAt) {
+      const hit = document.elementFromPoint(dictationMicAt.x, dictationMicAt.y);
+      const button = hit && hit.closest ? hit.closest("button, [role='button']") : null;
+      if (button && dictationIsShown(button) && !dictationIsSendLike(button)) {
+        return button;
+      }
+    }
+    return null;
+  }
+
+  // Press like a user would via real Hub mouse events when uncovered; plain element.click() when something lies over it.
+  function dictationPreparePress(element) {
+    const rect = element.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (hit && (hit === element || element.contains(hit))) {
+      return { how: "mouse", click_x: x, click_y: y };
+    }
+    element.click();
+    return { how: `click (covered by ${dictationDescribe(hit)})`, click_x: null, click_y: null };
+  }
+
+  // Empty the site's box without focusing it so keys stay in the agent panel.
+  function dictationClear(site) {
+    const composer = dictationBox(site);
+    if (!composer || !dictationTextOf(composer)) {
+      return;
+    }
+    try {
+      if (composer.localName === "textarea") {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        if (setter) {
+          setter.call(composer, "");
+        } else {
+          composer.value = "";
+        }
+      } else {
+        const paragraph = document.createElement("p");
+        paragraph.append(document.createElement("br"));
+        composer.replaceChildren(paragraph);
+      }
+      composer.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "deleteContent",
+        })
+      );
+    } catch (_) {}
+  }
+
+  function dictationReport() {
+    dictationReportTimer = null;
+    const site = dictationSite;
+    if (!site) return;
+    const composer = dictationBox(site);
+    let text = composer ? dictationTextOf(composer) : "";
+    if (dictationBaseline && text.startsWith(dictationBaseline)) {
+      text = text.slice(dictationBaseline.length).trim();
+    }
+    text = text.slice(0, DICTATION_MAX_TEXT);
+    if (text !== dictationLast) {
+      dictationLast = text;
+      postEvent({ kind: "dictation_text", text });
+    }
+  }
+
+  function dictationWatch() {
+    dictationUnwatch();
+    const schedule = () => {
+      if (dictationReportTimer === null) {
+        dictationReportTimer = setTimeout(() => dictationReport(), DICTATION_REPORT_DELAY_MS);
+      }
+    };
+    if (document.documentElement) {
+      dictationObserver = new MutationObserver(schedule);
+      dictationObserver.observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
+    }
+    // The site may swap its box for another one the observer misses.
+    dictationInterval = setInterval(() => dictationReport(), DICTATION_REPORT_EVERY_MS);
+  }
+
+  function dictationUnwatch() {
+    if (dictationObserver) {
+      try {
+        dictationObserver.disconnect();
+      } catch (_) {}
+      dictationObserver = null;
+    }
+    if (dictationInterval !== null) {
+      clearInterval(dictationInterval);
+      dictationInterval = null;
+    }
+    if (dictationReportTimer !== null) {
+      clearTimeout(dictationReportTimer);
+      dictationReportTimer = null;
+    }
+  }
+
+  function dictationProbe(siteId) {
+    const site = DICTATION_SITES[siteId];
+    if (!site || !document) {
+      return { state: "loading" };
+    }
+    const url = (window.location && window.location.href) || "";
+    if (dictationOnLoginHost(site)) {
+      return { state: "login", url };
+    }
+    const signedOut =
+      !!dictationFindShown(document, site.signIn) && !dictationFindShown(document, site.signedIn);
+    const composer = dictationFindShown(document, site.composer);
+    const mic = composer && dictationFindMic(site, composer);
+    const found = {
+      url,
+      signedOut,
+      composer: dictationDescribe(composer),
+      mic: dictationDescribe(mic),
+    };
+    if (mic) {
+      return { state: "ready", ...found };
+    }
+    if (signedOut && document.readyState === "complete") {
+      return { state: "login", ...found };
+    }
+    return { state: "loading", ...found };
+  }
+
+  function dictationStart(siteId) {
+    const site = DICTATION_SITES[siteId];
+    if (!site || !document) {
+      return { ok: false };
+    }
+    const composer = dictationFindShown(document, site.composer);
+    const mic = composer && dictationFindMic(site, composer);
+    if (!mic) {
+      return { ok: false };
+    }
+    dictationSite = site;
+    dictationComposer = composer;
+    dictationClear(site);
+    // A draft the site would not let go of is not part of what is said.
+    dictationBaseline = dictationTextOf(composer);
+    dictationBefore = new Set(dictationButtonsIn(dictationScopeOf(composer)));
+    const rect = mic.getBoundingClientRect();
+    dictationMicAt = {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+    dictationLast = null;
+    const pressed = dictationDescribe(mic);
+    const press = dictationPreparePress(mic);
+    dictationWatch();
+    return {
+      ok: true,
+      pressed,
+      how: press.how,
+      click_x: press.click_x,
+      click_y: press.click_y,
+      buttons: dictationButtonsNear(site),
+    };
+  }
+
+  function dictationCheckLogin(siteId) {
+    const site = DICTATION_SITES[siteId];
+    if (!site || !document) {
+      return { login: false };
+    }
+    const login = dictationOnLoginHost(site) || !!dictationFindShown(document, site.loginDialog);
+    if (login) {
+      dictationUnwatch();
+    }
+    return { login, buttons: dictationButtonsNear(site) };
+  }
+
+  function dictationStop(siteId) {
+    const site = DICTATION_SITES[siteId];
+    if (!site || !document) {
+      return { pressed: false };
+    }
+    const buttons = dictationButtonsNear(site);
+    const button = dictationSubmitButton(site);
+    if (!button) {
+      return { pressed: false, buttons };
+    }
+    const described = dictationDescribe(button);
+    const press = dictationPreparePress(button);
+    return {
+      pressed: true,
+      button: described,
+      how: press.how,
+      click_x: press.click_x,
+      click_y: press.click_y,
+      buttons,
+    };
+  }
+
+  function dictationCancel(siteId, live) {
+    const site = DICTATION_SITES[siteId];
+    if (!site || !document) {
+      return {};
+    }
+    let press = null;
+    const button = dictationFindShown(document, site.cancel);
+    if (button && !dictationIsSendLike(button)) {
+      press = dictationPreparePress(button);
+    } else if (live && !site.cancel.length) {
+      // A site whose microphone button is its only control: pressed while it does not listen, it would start.
+      const stop = dictationSubmitButton(site);
+      if (stop) {
+        press = dictationPreparePress(stop);
+      }
+    }
+    dictationUnwatch();
+    dictationClear(site);
+    return {
+      click_x: press ? press.click_x : null,
+      click_y: press ? press.click_y : null,
+    };
+  }
+
+  function dictationFinish(siteId) {
+    const site = DICTATION_SITES[siteId];
+    if (site && document) {
+      // Flush any trailing word in the debounce window before unwatching and clearing.
+      dictationReport();
+      dictationUnwatch();
+      dictationClear(site);
+    } else {
+      dictationUnwatch();
+    }
+    return {};
+  }
+
+  function dictationRevoke() {
+    let stopped = false;
+    if (typeof globalThis.__zendiaStopMicrophone === "function") {
+      try {
+        stopped = !!globalThis.__zendiaStopMicrophone();
+      } catch (_) {}
+    }
+    return { stopped };
   }
 })();

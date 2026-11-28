@@ -265,6 +265,8 @@ pub struct BrowserSettings {
     pub agent_steal_focus: bool,
     pub agent_loop_enabled: bool,
     pub dictation_hold_key: String,
+    pub dictation_debug: bool,
+    pub dictation_preload: bool,
 
     // Plugins
     pub plugins_auto_update: bool,
@@ -303,6 +305,8 @@ impl Default for BrowserSettings {
             agent_steal_focus: false,
             agent_loop_enabled: true,
             dictation_hold_key: "<A-Space>".to_string(),
+            dictation_debug: false,
+            dictation_preload: true,
 
             plugins_auto_update: true,
         }
@@ -1137,6 +1141,8 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
                 settings.dictation_hold_key = trimmed.to_string();
             }
         }
+        "agent.dictation_debug" | "zendia.dictation.debug" => settings.dictation_debug = bool_val(value)?,
+        "agent.dictation_preload" | "zendia.dictation.preload" => settings.dictation_preload = bool_val(value)?,
         "plugins.auto_update" => settings.plugins_auto_update = bool_val(value)?,
         _ => return Err(format!("unknown setting key `{key}`")),
     }
@@ -1183,6 +1189,8 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.agent_steal_focus = defaults.agent_steal_focus;
             settings.agent_loop_enabled = defaults.agent_loop_enabled;
             settings.dictation_hold_key = defaults.dictation_hold_key;
+            settings.dictation_debug = defaults.dictation_debug;
+            settings.dictation_preload = defaults.dictation_preload;
         }
         SettingsGroupId::Plugins => {
             settings.plugins_auto_update = defaults.plugins_auto_update;

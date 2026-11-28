@@ -10,7 +10,9 @@
 //! composer with `72×72` media tiles & media compatibility warning/nudge, 4-state dictation UI (`<A-Space>` hold),
 //! floating model card, and animated slide-in instructions overlay.
 
+use crate::dictation::{DictationPhase, hold_key_label};
 use crate::ui::agent::confirm_card::AgentConfirmCard;
+use crate::ui::agent::dictation_ui::try_use_dictation_ui;
 use crate::ui::agent::follow::{ConversationFollow, JumpToLatest, use_conversation_follow};
 use crate::ui::agent::instructions::{AgentInstructionsPage, estimate_autogrow_height};
 use crate::ui::agent::markdown::{MarkdownView, copy_to_clipboard};
@@ -96,12 +98,27 @@ impl Component for AgentPanel {
         let core = use_core();
         let theme = use_theme();
         let dock_state = try_use_dock_state();
+        let dictation_ui = try_use_dictation_ui();
+        let has_live_dictation = dictation_ui.is_some_and(|d| d.has_live_controller());
         let page_ctx = try_consume_context::<crate::ui::page::PageSurfaceContext>();
         let scroll_controller = use_scroll_controller(ScrollConfig::default);
         let composer_a11y_id = use_a11y();
         let composer_focus = use_focus(composer_a11y_id);
         let fallback_composer = use_state(String::new);
+        let fallback_selection = use_state(|| (0usize, 0usize));
         let composer_text = dock_state.map(|ds| ds.composer_text).unwrap_or(fallback_composer);
+        let composer_selection = dictation_ui
+            .map(|d| d.composer_selection)
+            .unwrap_or(fallback_selection);
+
+        // Preload Gemini dictation page when the agent panel first opens so the mic is ready immediately.
+        use_hook(move || {
+            if let Some(mut d) = dictation_ui
+                && d.has_live_controller()
+            {
+                d.warm_up();
+            }
+        });
         let mut agent_picker_open = use_state(|| false);
         let mut others_picker_open = use_state(|| false);
         let mut composer_width = use_state(|| 360.0f32);
@@ -360,8 +377,19 @@ impl Component for AgentPanel {
             .is_some_and(|c| c.status == ConversationStatus::Working);
 
         // Compute 4-state dictation phase (`DC-01`).
+        let hold_key_spec = core.model().read().settings.dictation_hold_key.clone();
+        let hold_key_display = hold_key_label(&hold_key_spec);
         let dock_dictation = dock_state.map(|ds| *ds.dictation.read()).unwrap_or_default();
-        let dictation_phase = if *dictation_connecting.read() {
+        let dictation_phase = if let Some(d) = dictation_ui
+            && has_live_dictation
+        {
+            match d.phase() {
+                DictationPhase::Idle => AgentDictationPhase::Idle,
+                DictationPhase::Connecting => AgentDictationPhase::Connecting,
+                DictationPhase::Listening => AgentDictationPhase::Listening,
+                DictationPhase::Finishing => AgentDictationPhase::Finishing,
+            }
+        } else if *dictation_connecting.read() {
             AgentDictationPhase::Connecting
         } else {
             match dock_dictation {
@@ -371,6 +399,13 @@ impl Component for AgentPanel {
             }
         };
         let dictation_active = dictation_phase != AgentDictationPhase::Idle;
+        let effective_send_after_dictation = if let Some(d) = dictation_ui
+            && has_live_dictation
+        {
+            *d.send_after_dictation.read()
+        } else {
+            *send_after_dictation.read()
+        };
 
         let staged_files = dock_state
             .map(|ds| ds.staged_attachments.read().clone())
@@ -914,6 +949,22 @@ impl Component for AgentPanel {
             }
         };
 
+        // Auto-send once real dictation finishes writing down what was heard after Enter was pressed mid-dictation.
+        let auto_send_seq = dictation_ui
+            .filter(|_| has_live_dictation)
+            .map(|d| *d.auto_send_seq.read())
+            .unwrap_or(0);
+        let mut last_auto_send_seq = use_state(|| 0u64);
+        use_side_effect_with_deps(&auto_send_seq, {
+            let mut do_send = dispatch_send.clone();
+            move |&seq| {
+                if seq > 0 && *last_auto_send_seq.peek() != seq {
+                    last_auto_send_seq.set(seq);
+                    do_send();
+                }
+            }
+        });
+
         let send_action = {
             let mut do_send = dispatch_send.clone();
             let mut finish_dict = finish_dictation.clone();
@@ -921,7 +972,13 @@ impl Component for AgentPanel {
             let issue_model = media_issue.as_ref().map(|i| i.model_name.clone());
             move || {
                 // DC-01: Enter while dictating finishes dictation and auto-sends.
-                if *dictation_connecting.peek() {
+                if let Some(mut d) = dictation_ui
+                    && has_live_dictation
+                {
+                    if d.intercept_send() {
+                        return;
+                    }
+                } else if *dictation_connecting.peek() {
                     cancel_dictation();
                 } else if dock_state.is_some_and(|ds| *ds.dictation.peek() != DictationState::Idle) {
                     send_after_dictation.set(true);
@@ -1058,7 +1115,8 @@ impl Component for AgentPanel {
                 TextField::new(composer_text)
                     .a11y_id(composer_a11y_id)
                     .auto_focus(true)
-                    .enabled(!dictation_active)
+                    .read_only(dictation_active)
+                    .selection_state(composer_selection)
                     .multiline(true)
                     .placeholder(placeholder_str)
                     .width(Size::fill())
@@ -1071,6 +1129,14 @@ impl Component for AgentPanel {
                     .padding(Gaps::new(2.0, 0.0, 2.0, 0.0))
                     .corner_radius(CornerRadius::new_all(4.0))
                     .on_pre_key_down(move |e: Event<KeyboardEventData>| {
+                        if let Some(mut d) = dictation_ui
+                            && has_live_dictation
+                        {
+                            d.clear_idle_status();
+                        }
+                        if notice_text.peek().is_some() {
+                            notice_text.set(None);
+                        }
                         let shift = e.modifiers.contains(Modifiers::SHIFT);
                         let ctrl = e.modifiers.contains(Modifiers::CONTROL);
                         let alt = e.modifiers.contains(Modifiers::ALT);
@@ -1147,6 +1213,29 @@ impl Component for AgentPanel {
                             Key::Named(NamedKey::Escape) => {
                                 e.stop_propagation();
                                 e.prevent_default();
+                                if let Some(d) = dictation_ui
+                                    && has_live_dictation
+                                {
+                                    let prompts = d.pending_prompts.peek();
+                                    if !prompts.is_empty() {
+                                        let dict_vid = d.status.peek().active_view_id;
+                                        let active_vid = core_key.model().peek().active_tab().and_then(|t| t.view_id);
+                                        if let Some(prompt) = prompts
+                                            .iter()
+                                            .find(|p| dict_vid == Some(p.view_id))
+                                            .or_else(|| prompts.iter().find(|p| active_vid == Some(p.view_id)))
+                                            .cloned()
+                                        {
+                                            drop(prompts);
+                                            d.answer_permission_prompt(
+                                                prompt.view_id,
+                                                prompt.answer_id,
+                                                hub_protocol::Web_Permissions_PromptOutcome::Dismissed,
+                                            );
+                                            return false;
+                                        }
+                                    }
+                                }
                                 if *agent_picker_open.peek() {
                                     agent_picker_open.set(false);
                                     return false;
@@ -1208,31 +1297,51 @@ impl Component for AgentPanel {
         } else {
             format!("Enter send \u{00b7} Shift+Enter new line \u{00b7} Tab switch agent \u{00b7} Esc {esc_label}")
         };
-        let dictation_hint = match dictation_phase {
-            AgentDictationPhase::Idle => None,
-            AgentDictationPhase::Connecting => Some("Connecting to microphone…".to_string()),
-            AgentDictationPhase::Listening => {
-                let base = if *hold_active.read() {
-                    "Speak now \u{00b7} let go of Alt+Space to finish"
+        let live_dictation_hint = if let Some(d) = dictation_ui
+            && has_live_dictation
+        {
+            d.effective_status_hint(&hold_key_spec)
+        } else {
+            None
+        };
+        let fallback_dictation_hint = if has_live_dictation {
+            None
+        } else {
+            match dictation_phase {
+                AgentDictationPhase::Idle => None,
+                AgentDictationPhase::Connecting => Some("Connecting to Gemini dictation\u{2026}".to_string()),
+                AgentDictationPhase::Listening => {
+                    let base = if *hold_active.read() {
+                        format!("Speak now \u{00b7} let go of {hold_key_display} to finish")
+                    } else {
+                        "Speak now \u{00b7} mic finishes \u{00b7} Enter sends".to_string()
+                    };
+                    Some(if effective_send_after_dictation {
+                        format!("{base} \u{00b7} sends when done")
+                    } else {
+                        base
+                    })
+                }
+                AgentDictationPhase::Finishing => Some(if effective_send_after_dictation {
+                    "Writing it down\u{2026} \u{00b7} sends when done".to_string()
                 } else {
-                    "Speak now \u{00b7} mic finishes \u{00b7} Enter sends"
-                };
-                Some(if *send_after_dictation.read() {
-                    format!("{base} \u{00b7} sends when done")
-                } else {
-                    base.to_string()
-                })
+                    "Writing it down\u{2026}".to_string()
+                }),
             }
-            AgentDictationPhase::Finishing => Some(if *send_after_dictation.read() {
-                "Writing it down… \u{00b7} sends when done".to_string()
-            } else {
-                "Writing it down…".to_string()
-            }),
         };
         let active_notice = notice_text.read().clone();
         let (hint_text, hint_role) = if let Some(warn) = active_notice {
             (warn, ThemeRole::Warning)
-        } else if let Some(dmsg) = dictation_hint {
+        } else if let Some((dmsg, is_warn)) = live_dictation_hint {
+            (
+                dmsg,
+                if is_warn {
+                    ThemeRole::Warning
+                } else {
+                    ThemeRole::Accent
+                },
+            )
+        } else if let Some(dmsg) = fallback_dictation_hint {
             (dmsg, ThemeRole::Accent)
         } else {
             (default_hint, ThemeRole::TextMuted)
@@ -1363,14 +1472,26 @@ impl Component for AgentPanel {
                                     })
                                     .child(ComposerMicButton {
                                         phase: dictation_phase,
+                                        hold_key_label: hold_key_display.clone(),
                                         static_snapshot,
-                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                            e.stop_propagation();
-                                            match dictation_phase {
-                                                AgentDictationPhase::Idle => start_dictation(),
-                                                AgentDictationPhase::Connecting => cancel_dictation(),
-                                                AgentDictationPhase::Listening => finish_for_mic(),
-                                                AgentDictationPhase::Finishing => cancel_dictation(),
+                                        on_press: EventHandler::new({
+                                            let has_agent_for_mic = !available_agents.is_empty() || active_conv.is_some();
+                                            move |e: Event<PressEventData>| {
+                                                e.stop_propagation();
+                                                if let Some(mut d) = dictation_ui
+                                                    && has_live_dictation
+                                                {
+                                                    let cur = composer_text.peek().clone();
+                                                    d.toggle_from_mic(has_agent_for_mic, &cur);
+                                                    composer_a11y_id.request_focus();
+                                                } else {
+                                                    match dictation_phase {
+                                                        AgentDictationPhase::Idle => start_dictation(),
+                                                        AgentDictationPhase::Connecting => cancel_dictation(),
+                                                        AgentDictationPhase::Listening => finish_for_mic(),
+                                                        AgentDictationPhase::Finishing => {}
+                                                    }
+                                                }
                                             }
                                         }),
                                         key: DiffKey::None,
@@ -1379,7 +1500,7 @@ impl Component for AgentPanel {
                                         is_stop: is_stop_mode,
                                         is_steering: is_working && has_sendable,
                                         is_dictating: dictating_sendable,
-                                        send_after_dictation: *send_after_dictation.read(),
+                                        send_after_dictation: effective_send_after_dictation,
                                         enabled: send_enabled,
                                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
                                             e.stop_propagation();
@@ -1533,6 +1654,9 @@ impl Component for AgentPanel {
             .content(Content::Flex)
             .on_pointer_down(on_panel_press)
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                if has_live_dictation {
+                    return;
+                }
                 let hold_spec = core_dict_key.model().peek().settings.dictation_hold_key.clone();
                 if matches_dictation_hold_key(&e, &hold_spec) {
                     e.stop_propagation();
@@ -1544,7 +1668,7 @@ impl Component for AgentPanel {
                 }
             })
             .on_global_key_up(move |e: Event<KeyboardEventData>| {
-                if !*hold_active.peek() {
+                if has_live_dictation || !*hold_active.peek() {
                     return;
                 }
                 let released = matches!(
@@ -3762,6 +3886,7 @@ impl Component for ComposerInstructionsButton {
 #[derive(Clone, PartialEq)]
 struct ComposerMicButton {
     phase: AgentDictationPhase,
+    hold_key_label: String,
     static_snapshot: bool,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
@@ -3821,21 +3946,25 @@ impl Component for ComposerMicButton {
                 (
                     fb.background(Color::TRANSPARENT, hover_bg, press_bg),
                     fg,
-                    "Dictate (hold Alt+Space)",
+                    format!("Dictate (hold {})", self.hold_key_label),
                 )
             }
             AgentDictationPhase::Connecting => {
                 let bg = theme.rgba(ThemeRole::Accent).with_alpha(0.24).to_color();
-                (bg, accent, "Cancel dictation")
+                (bg, accent, "Cancel dictation".to_string())
             }
             AgentDictationPhase::Listening => {
                 let hover = mix_color(accent, theme.color(ThemeRole::Text), 0.15);
                 let press = mix_color(accent, Color::BLACK, 0.12);
-                (fb.background(accent, hover, press), on_accent, "Finish dictation")
+                (
+                    fb.background(accent, hover, press),
+                    on_accent,
+                    "Finish dictation".to_string(),
+                )
             }
             AgentDictationPhase::Finishing => {
                 let bg = theme.rgba(ThemeRole::Accent).with_alpha(0.36).to_color();
-                (bg, accent, "Writing it down…")
+                (bg, accent, "Writing it down\u{2026}".to_string())
             }
         };
 
@@ -3873,7 +4002,7 @@ impl Component for ComposerMicButton {
 
         const MIC_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>"#;
 
-        KitTooltip::new(tip).child(
+        KitTooltip::new(tip.clone()).child(
             rect()
                 .width(Size::px(32.0))
                 .height(Size::px(32.0))

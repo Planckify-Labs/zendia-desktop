@@ -414,7 +414,10 @@ impl StubBackend {
                 }
                 _ => {}
             },
-            AutomationResponse::NeedRuntime | AutomationResponse::Ok => {}
+            AutomationResponse::NeedRuntime
+            | AutomationResponse::Ok
+            | AutomationResponse::DictationResult { .. }
+            | AutomationResponse::DictationText { .. } => {}
             AutomationResponse::Message { text } => eprintln!("zendia: automation: {text}"),
         }
     }

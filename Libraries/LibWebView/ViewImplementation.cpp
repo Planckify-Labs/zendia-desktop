@@ -3607,7 +3607,10 @@ void ViewImplementation::update_microphone_capture()
             check_pages_of(view);
         return IterationDecision::Continue;
     });
+    auto was_capturing = is_capturing_audio();
     m_tab_indicators.set_active(TabIndicator::UsingMicrophone, capturing, MonotonicTime::now());
+    if (was_capturing != capturing)
+        did_change_state();
 }
 
 void ViewImplementation::did_release_page(Badge<CanonicalTraversable>)

@@ -9,6 +9,7 @@
 
 pub mod agents_panel;
 pub mod confirm_card;
+pub mod dictation_ui;
 pub mod follow;
 pub mod instructions;
 pub mod markdown;
@@ -19,6 +20,9 @@ pub mod ui_view;
 
 pub use agents_panel::AgentsPanel;
 pub use confirm_card::AgentConfirmCard;
+pub use dictation_ui::{
+    DictationDebugOverlay, DictationUiContext, PermissionPromptOverlay, try_use_dictation_ui, use_provide_dictation_ui,
+};
 pub use instructions::AgentInstructionsPage;
 pub use markdown::MarkdownView;
 pub use model_card::AgentModelCard;

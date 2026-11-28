@@ -6395,14 +6395,22 @@ void Document::run_unloading_cleanup_steps()
     // The User Agent MUST stop all sources of a globalObject in the following conditions:
     // 1. If globalObject is a Window object and the unloading document cleanup steps are executed for its associated
     //    document.
-    if (auto navigator = m_window ? m_window->navigator_if_created() : nullptr) {
-        if (auto media_devices = navigator->media_devices_if_created())
-            media_devices->stop_all_sources();
-    }
+    stop_all_media_capture_sources();
 
     // https://w3c.github.io/webdriver-bidi/#event-script-realmDestroyed
     if (WebDriver::BiDi::is_active())
         WebDriver::BiDi::unloading_document_cleanup_steps(*this);
+}
+
+bool Document::stop_all_media_capture_sources()
+{
+    if (auto navigator = m_window ? m_window->navigator_if_created() : nullptr) {
+        if (auto media_devices = navigator->media_devices_if_created()) {
+            media_devices->stop_all_sources();
+            return true;
+        }
+    }
+    return false;
 }
 
 // https://html.spec.whatwg.org/multipage/document-lifecycle.html#destroy-a-document

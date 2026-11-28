@@ -124,6 +124,15 @@ pub trait TabSource: Send + Sync {
     fn run_automation(&self, _tab_id: TabId, _request: zendia_automation::AutomationRequest) -> CommandResult {
         Ok(())
     }
+    /// Propagates a site permission change from the Site Data Panel into the underlying browser engine.
+    fn set_site_permission(
+        &self,
+        _origin: &str,
+        _permission: crate::site_info::SitePermissionKind,
+        _state: crate::site_info::PermissionState,
+    ) -> CommandResult {
+        Ok(())
+    }
     /// Starts or updates find-in-page on `tab_id`.
     fn find_in_page(&self, _tab_id: TabId, _query: &str) -> CommandResult {
         Ok(())

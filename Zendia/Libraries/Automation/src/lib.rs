@@ -355,6 +355,34 @@ pub enum AutomationRequest {
     InstallAgentUiBridge {
         conversation_id: u64,
     },
+    /// Probes a hidden chat site (`gemini` or `chatgpt`) to see whether its dictation mic button is ready or sign-in is required.
+    DictationProbe {
+        site: String,
+    },
+    /// Clears the site's composer, begins watching for dictated text, and locates the site's dictation mic button to press.
+    DictationStart {
+        site: String,
+    },
+    /// Checks after pressing the dictation button whether the site navigated to a login host or showed a login dialog.
+    DictationCheckLogin {
+        site: String,
+    },
+    /// Locates and presses the site's dictation submit/stop button so it writes down what it heard.
+    DictationStop {
+        site: String,
+    },
+    /// Cancels an active or connecting dictation on the site without keeping what was said.
+    DictationCancel {
+        site: String,
+        #[serde(default)]
+        live: bool,
+    },
+    /// Flushes any final dictated text, stops DOM watching, and clears the site's composer box.
+    DictationFinish {
+        site: String,
+    },
+    /// Stops all live MediaCapture microphone tracks on the page (exact equivalent of `webrtc:StopSharing`).
+    DictationRevoke,
 }
 
 fn default_media_sample_ms() -> u32 {
@@ -498,6 +526,14 @@ pub enum AutomationResponse {
     },
     /// Unsolicited timestamp report when the user performs real input on a page.
     UserInput,
+    /// Structured JSON payload returned by a `Dictation*` automation request.
+    DictationResult {
+        data: serde_json::Value,
+    },
+    /// Unsolicited incremental transcription pushed from a hidden dictation page (`ZendiaDictation:Text`).
+    DictationText {
+        text: String,
+    },
     /// The runtime is not in this document yet: the request goes again with it.
     NeedRuntime,
     Message {
@@ -610,5 +646,39 @@ mod tests {
             parse_response(r#"{"kind":"user_input"}"#).unwrap(),
             AutomationResponse::UserInput
         );
+    }
+
+    #[test]
+    fn dictation_requests_and_responses_round_trip_json() {
+        let probe = AutomationRequest::DictationProbe {
+            site: "gemini".to_string(),
+        };
+        let probe_script = build_eval_script(&probe, true).unwrap();
+        assert!(probe_script.contains("dictation_probe"));
+        assert!(probe_script.contains("DICTATION_SITES"));
+        assert!(probe_script.contains("speech-dictation-mic-button button"));
+
+        let cancel = AutomationRequest::DictationCancel {
+            site: "chatgpt".to_string(),
+            live: true,
+        };
+        let cancel_script = build_eval_script(&cancel, false).unwrap();
+        assert!(cancel_script.contains("dictation_cancel"));
+
+        let revoke_script = build_eval_script(&AutomationRequest::DictationRevoke, false).unwrap();
+        assert!(revoke_script.contains("dictation_revoke"));
+
+        assert_eq!(
+            parse_response(r#"{"kind":"dictation_text","text":"hello world"}"#).unwrap(),
+            AutomationResponse::DictationText {
+                text: "hello world".to_string()
+            }
+        );
+        match parse_response(r#"{"kind":"dictation_result","data":{"state":"ready"}}"#).unwrap() {
+            AutomationResponse::DictationResult { data } => {
+                assert_eq!(data["state"], serde_json::json!("ready"));
+            }
+            other => panic!("unexpected dictation response: {other:?}"),
+        }
     }
 }

@@ -35,11 +35,93 @@ pub struct ViewCapabilities {
     pub zoom_level: f32,
 }
 
+/// Live audio capture, URL, crash, and microphone permission snapshot cached per Hub view.
+#[derive(Clone, Debug, Default)]
+pub struct ViewMediaState {
+    pub url: String,
+    pub is_loading: bool,
+    pub is_capturing_audio: bool,
+    pub uses_microphone_indicator: bool,
+    pub microphone_blocked: bool,
+    pub permission_origin: Option<URL_Origin>,
+    pub crashed: bool,
+}
+
+/// Active Hub permission prompt waiting for a user decision (`ViewRequestPermission`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingPermissionPrompt {
+    pub view_id: u64,
+    pub answer_id: u64,
+    pub request: WebView_PermissionPromptRequest,
+    pub shown_reported: bool,
+}
+
+impl PendingPermissionPrompt {
+    /// Human-readable host or file label for displaying the requesting site in the permission prompt UI.
+    pub fn origin_label(&self) -> String {
+        if self.request.is_file {
+            return "this local file".to_string();
+        }
+        origin_host_display(&self.request.top_level_origin)
+    }
+
+    pub fn permission_label(&self) -> &'static str {
+        match self.request.name {
+            Web_Permissions_PermissionName::Microphone => "microphone",
+            Web_Permissions_PermissionName::Geolocation => "location",
+            Web_Permissions_PermissionName::Notifications => "notifications",
+        }
+    }
+}
+
+/// Extracts a readable host (with port when non-default) from a [`URL_Origin`].
+pub fn origin_host_display(origin: &URL_Origin) -> String {
+    match origin {
+        URL_Origin::Tuple(tuple) => {
+            let host = match &tuple.host {
+                URL_Host::Domain(s) | URL_Host::Opaque(s) => s.as_str().unwrap_or_default().to_string(),
+                URL_Host::Ipv4(ip) => std::net::Ipv4Addr::from(*ip).to_string(),
+                URL_Host::Ipv6(bytes) => {
+                    if bytes.len() == 16 {
+                        let mut arr = [0u8; 16];
+                        arr.copy_from_slice(bytes);
+                        format!("[{}]", std::net::Ipv6Addr::from(arr))
+                    } else {
+                        "this site".to_string()
+                    }
+                }
+            };
+            if host.is_empty() {
+                return "this site".to_string();
+            }
+            match tuple.port {
+                Some(port) => format!("{host}:{port}"),
+                None => host,
+            }
+        }
+        URL_Origin::Opaque(_) => "this site".to_string(),
+    }
+}
+
+fn origin_matches_url_string(origin: &URL_Origin, origin_str: &str) -> bool {
+    let trimmed = origin_str.trim().trim_end_matches('/');
+    let URL_Origin::Tuple(tuple) = origin else {
+        return false;
+    };
+    let scheme = tuple.scheme.as_ref().and_then(|s| s.as_str().ok()).unwrap_or("");
+    let host = origin_host_display(origin);
+    let serialized = format!("{scheme}://{host}");
+    serialized.eq_ignore_ascii_case(trimmed) || host.eq_ignore_ascii_case(trimmed)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ViewportState {
     size: (i32, i32),
     device_pixel_ratio: f64,
 }
+
+type PermissionPromptsObserver = Box<dyn Fn(Vec<PendingPermissionPrompt>) + Send + Sync>;
+type DictationTextSink = Box<dyn Fn(u64, String) + Send + Sync>;
 
 /// Bridges the Hub IPC connection to [`StubBackend`]: forwards core tab/navigation commands to the Hub and translates
 /// Hub view events into core tab updates.
@@ -47,9 +129,11 @@ pub struct HubTabAdapter {
     core: Arc<StubBackend>,
     viewport: Mutex<ViewportState>,
     capabilities: Mutex<HashMap<u64, ViewCapabilities>>,
+    view_media: Mutex<HashMap<u64, ViewMediaState>>,
     view_to_tab: Mutex<HashMap<u64, TabId>>,
     discarded_tabs: Mutex<HashMap<TabId, (Option<u64>, String)>>,
     auxiliary_views: Mutex<HashSet<u64>>,
+    dictation_views: Mutex<HashSet<u64>>,
     auxiliary_loading: Mutex<HashMap<u64, bool>>,
     embedder_focus_reported: Mutex<HashSet<u64>>,
     next_request_id: AtomicU64,
@@ -59,6 +143,12 @@ pub struct HubTabAdapter {
     sync_automation_waiters: Mutex<HashMap<u64, std::sync::mpsc::Sender<AutomationResponse>>>,
     /// Auxiliary views hosting sandboxed agent `ui_show` HTML pages, mapped to their owning conversation id.
     agent_ui_views: Mutex<HashMap<u64, u64>>,
+    /// Active permission prompts requested by Hub views (`ViewRequestPermission`).
+    pending_permission_prompts: Mutex<Vec<PendingPermissionPrompt>>,
+    /// Reactive UI observer notified whenever `pending_permission_prompts` changes.
+    permission_prompts_observer: Mutex<Option<PermissionPromptsObserver>>,
+    /// Sink receiving unsolicited `AutomationResponse::DictationText` pushes from hidden dictation views.
+    dictation_text_sink: Mutex<Option<DictationTextSink>>,
     pointer_worker: Mutex<Option<std::sync::mpsc::Sender<QueuedPointerAction>>>,
 }
 
@@ -75,15 +165,20 @@ impl HubTabAdapter {
                 device_pixel_ratio,
             }),
             capabilities: Mutex::new(HashMap::new()),
+            view_media: Mutex::new(HashMap::new()),
             view_to_tab: Mutex::new(HashMap::new()),
             discarded_tabs: Mutex::new(HashMap::new()),
             auxiliary_views: Mutex::new(HashSet::new()),
+            dictation_views: Mutex::new(HashSet::new()),
             auxiliary_loading: Mutex::new(HashMap::new()),
             embedder_focus_reported: Mutex::new(HashSet::new()),
             next_request_id: AtomicU64::new(1),
             automation_requests: Mutex::new(HashMap::new()),
             sync_automation_waiters: Mutex::new(HashMap::new()),
             agent_ui_views: Mutex::new(HashMap::new()),
+            pending_permission_prompts: Mutex::new(Vec::new()),
+            permission_prompts_observer: Mutex::new(None),
+            dictation_text_sink: Mutex::new(None),
             pointer_worker: Mutex::new(None),
         }
     }
@@ -145,6 +240,33 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(view_id, caps);
+        let mic_blocked = state.site_permission_rows.iter().any(|row| {
+            row.name == Web_Permissions_PermissionName::Microphone
+                && row.decision == Some(WebView_PermissionDecision::Block)
+        });
+        let media_url = {
+            let u = state.url.as_str();
+            if !u.is_empty() {
+                u.to_string()
+            } else {
+                state.displayed_url.as_str().to_string()
+            }
+        };
+        {
+            let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+            let entry = media.entry(view_id).or_default();
+            if !media_url.is_empty() {
+                entry.url = media_url;
+            }
+            entry.is_loading = state.is_loading;
+            entry.is_capturing_audio = state.is_capturing_audio;
+            entry.uses_microphone_indicator = state.uses_microphone_indicator_visible;
+            entry.microphone_blocked = mic_blocked;
+            entry.permission_origin = state.permission_origin.clone();
+            if !state.crash_overlay_active {
+                entry.crashed = false;
+            }
+        }
         self.core
             .feed_zoom_level_for_tab(self.tab_id_for_view(view_id), caps.zoom_level);
     }
@@ -188,6 +310,17 @@ impl HubTabAdapter {
             let _ = tx.send(response);
             return;
         }
+        if let AutomationResponse::DictationText { text } = response {
+            if let Some(sink) = self
+                .dictation_text_sink
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+            {
+                sink(view_id, text);
+            }
+            return;
+        }
         if matches!(response, AutomationResponse::EditableFocus { .. }) {
             self.embedder_focus_reported
                 .lock()
@@ -225,8 +358,350 @@ impl HubTabAdapter {
             );
             return;
         }
+        if self
+            .dictation_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&view_id)
+        {
+            // Hidden dictation views run only dictation probes/actions, never vim or CAPTCHA page watchers.
+            return;
+        }
         if self.has_view(view_id) {
             self.post_automation(view_id, AutomationRequest::Init { watch_mutations: false }, true);
+        }
+    }
+
+    /// Evaluates `request` in an arbitrary Hub `view_id`'s Automation World (including auxiliary/dictation views) and
+    /// blocks the calling worker thread until a reply arrives or `timeout` elapses.
+    pub fn eval_automation_view_sync(
+        &self,
+        view_id: u64,
+        request: AutomationRequest,
+        timeout: std::time::Duration,
+    ) -> Result<AutomationResponse, String> {
+        if !self.has_view(view_id) {
+            return Err("view does not exist".to_string());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let request_id = self
+            .post_automation_with_waiter(view_id, request, false, Some(tx))
+            .ok_or_else(|| "failed to build automation script".to_string())?;
+        match rx.recv_timeout(timeout) {
+            Ok(resp) => Ok(resp),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.sync_automation_waiters
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&request_id);
+                Err("no answer".to_string())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("page automation channel closed".to_string()),
+        }
+    }
+
+    /// Installs a sink for unsolicited `AutomationResponse::DictationText` pushes from hidden dictation views.
+    pub fn set_dictation_text_sink(&self, sink: impl Fn(u64, String) + Send + Sync + 'static) {
+        *self
+            .dictation_text_sink
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Box::new(sink));
+    }
+
+    /// Installs a UI observer notified whenever pending Hub permission prompts change.
+    pub fn set_permission_prompts_observer(&self, observer: impl Fn(Vec<PendingPermissionPrompt>) + Send + Sync + 'static) {
+        let snapshot = self
+            .pending_permission_prompts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        *self
+            .permission_prompts_observer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Box::new(observer));
+        self.notify_permission_prompts_with(snapshot);
+    }
+
+    fn notify_permission_prompts_with(&self, snapshot: Vec<PendingPermissionPrompt>) {
+        if let Some(observer) = self
+            .permission_prompts_observer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+        {
+            observer(snapshot);
+        }
+    }
+
+    /// Records a `ViewRequestPermission` prompt from Hub and notifies the UI overlay.
+    pub fn on_request_permission(&self, view_id: u64, answer_id: u64, request: WebView_PermissionPromptRequest) {
+        let snapshot = {
+            let mut list = self
+                .pending_permission_prompts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            list.retain(|p| !(p.view_id == view_id && p.answer_id == answer_id));
+            list.push(PendingPermissionPrompt {
+                view_id,
+                answer_id,
+                request,
+                shown_reported: false,
+            });
+            list.clone()
+        };
+        self.notify_permission_prompts_with(snapshot);
+    }
+
+    /// Removes a cancelled permission prompt (`ViewCancelPermissionPrompt`) from Hub.
+    pub fn on_cancel_permission_prompt(&self, view_id: u64, request: &WebView_PermissionPromptRequest) {
+        let snapshot = {
+            let mut list = self
+                .pending_permission_prompts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let before = list.len();
+            list.retain(|p| {
+                !(p.view_id == view_id
+                    && p.request.name == request.name
+                    && p.request.top_level_origin == request.top_level_origin
+                    && p.request.kind == request.kind)
+            });
+            if list.len() == before {
+                return;
+            }
+            list.clone()
+        };
+        self.notify_permission_prompts_with(snapshot);
+    }
+
+    /// Tells Hub that a pending permission prompt was shown on screen (`ViewDidShowPermissionPrompt`).
+    pub fn mark_permission_prompt_shown(&self, view_id: u64, answer_id: u64) {
+        let req = {
+            let mut list = self
+                .pending_permission_prompts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(entry) = list.iter_mut().find(|p| p.view_id == view_id && p.answer_id == answer_id) else {
+                return;
+            };
+            if entry.shown_reported {
+                return;
+            }
+            entry.shown_reported = true;
+            entry.request.clone()
+        };
+        hub::connection().post_or_log(server::ViewDidShowPermissionPrompt {
+            view_id,
+            request: req,
+        });
+    }
+
+    /// Sends the user's permission prompt answer to Hub (`ViewAnswerPermissionRequest`) and removes the prompt.
+    pub fn answer_permission_prompt(
+        &self,
+        view_id: u64,
+        answer_id: u64,
+        outcome: Web_Permissions_PromptOutcome,
+    ) {
+        let snapshot = {
+            let mut list = self
+                .pending_permission_prompts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let before = list.len();
+            list.retain(|p| !(p.view_id == view_id && p.answer_id == answer_id));
+            if list.len() == before {
+                return;
+            }
+            list.clone()
+        };
+        hub::connection().post_or_log(server::ViewAnswerPermissionRequest {
+            view_id,
+            answer_id,
+            outcome,
+        });
+        self.notify_permission_prompts_with(snapshot);
+    }
+
+    /// Dismisses/cancels any pending permission prompts belonging to `view_id`.
+    pub fn dismiss_permission_prompts_for_view(&self, view_id: u64) {
+        let (removed, snapshot) = {
+            let mut list = self
+                .pending_permission_prompts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut removed = Vec::new();
+            list.retain(|p| {
+                if p.view_id == view_id {
+                    removed.push(p.answer_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            if removed.is_empty() {
+                return;
+            }
+            (removed, list.clone())
+        };
+        for answer_id in removed {
+            hub::connection().post_or_log(server::ViewAnswerPermissionRequest {
+                view_id,
+                answer_id,
+                outcome: Web_Permissions_PromptOutcome::Cancelled,
+            });
+        }
+        self.notify_permission_prompts_with(snapshot);
+    }
+
+    /// Returns whether `view_id` currently has a pending microphone permission prompt waiting on the user.
+    pub fn has_microphone_prompt_for_view(&self, view_id: u64) -> bool {
+        self.pending_permission_prompts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .any(|p| p.view_id == view_id && p.request.name == Web_Permissions_PermissionName::Microphone)
+    }
+
+    /// Updates cached tab indicator state when Hub sends `ViewTabIndicatorChange`.
+    pub fn on_tab_indicator_change(&self, view_id: u64, indicator: WebView_TabIndicator, visible: bool) {
+        if indicator == WebView_TabIndicator::UsingMicrophone {
+            let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+            media.entry(view_id).or_default().uses_microphone_indicator = visible;
+        }
+    }
+
+    /// Marks `view_id` as crashed when Hub sends `ViewWebContentCrashed`.
+    pub fn on_web_content_crashed(&self, view_id: u64) {
+        let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = media.entry(view_id).or_default();
+        entry.crashed = true;
+        entry.is_capturing_audio = false;
+        entry.uses_microphone_indicator = false;
+    }
+
+    /// Returns a snapshot of cached media/capture/URL state for `view_id`.
+    pub fn view_media_state(&self, view_id: u64) -> ViewMediaState {
+        self.view_media
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&view_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Creates a hidden auxiliary Hub view for speech-to-text dictation (`440×620`, matching `.zendia-dictation-browser`).
+    pub fn create_dictation_view(&self, url: &str) -> Option<u64> {
+        let (_, device_pixel_ratio) = self.viewport();
+        let dpr = if device_pixel_ratio > 0.0 {
+            device_pixel_ratio
+        } else {
+            1.0
+        };
+        let hub = hub::connection();
+        let created = match hub.send_sync(server::CreateView {
+            request: Hub_NewViewRequest {
+                is_private: WebView_IsPrivate::No,
+                device_pixel_ratio: dpr,
+                maximum_frames_per_second: 60.0,
+                display_id: None,
+                screen_shows_high_dynamic_range: false,
+                system_theme: crate::page_style::system_theme(),
+                screen_rects: None,
+                owner_view_id: None,
+                websites_prefer_dark: false,
+                is_tab: false,
+            },
+        }) {
+            Ok(created) => created,
+            Err(error) => {
+                eprintln!("zendia: Unable to create dictation view for `{url}`: {error}");
+                return None;
+            }
+        };
+        let view_id = created.view_id;
+        self.auxiliary_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id);
+        self.dictation_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id);
+        self.auxiliary_loading
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id, true);
+        self.set_up_view(view_id);
+        // Set exact 440x620 viewport (about the web chat panel's size) so sites lay out as they do there.
+        hub.post_or_log(server::ViewSetViewport {
+            view_id,
+            size: Web_DevicePixelSize {
+                width: (440.0 * dpr).round() as i32,
+                height: (620.0 * dpr).round() as i32,
+            },
+            device_pixel_ratio: dpr,
+        });
+        // Keep active during initial load so timers/frameworks render the dictation button without background throttling.
+        hub.post_or_log(server::ViewSetSystemVisibilityState {
+            view_id,
+            visibility_state: Web_HTML_VisibilityState::Visible,
+        });
+        self.record_capabilities(view_id, &created.state);
+        load_in_hub(view_id, URL_URL::from_serialization(url.to_string()));
+        Some(view_id)
+    }
+
+    /// Activates or deactivates a hidden dictation view.
+    ///
+    /// While active, both `Visible` and `has_system_focus = true` are set so `navigator.mediaDevices.getUserMedia()`
+    /// passes Ladybird's `is_in_view() && document.has_focus()` check without stealing Freya's OS window focus.
+    pub fn set_dictation_view_active(&self, view_id: u64, active: bool) {
+        if !self.has_view(view_id) {
+            return;
+        }
+        let hub = hub::connection();
+        hub.post_or_log(server::ViewSetSystemVisibilityState {
+            view_id,
+            visibility_state: if active {
+                Web_HTML_VisibilityState::Visible
+            } else {
+                Web_HTML_VisibilityState::Hidden
+            },
+        });
+        hub.post_or_log(server::ViewSetHasSystemFocus {
+            view_id,
+            has_system_focus: active,
+        });
+    }
+
+    /// Sends a real trusted Hub mouse click (`MouseMove` + `MouseDown` + `MouseUp`) to an auxiliary view at CSS `(x, y)`.
+    pub fn click_auxiliary_view_at(&self, view_id: u64, x: f64, y: f64) {
+        if !self.has_view(view_id) {
+            return;
+        }
+        let (_, device_pixel_ratio) = self.viewport();
+        let dpr = if device_pixel_ratio > 0.0 {
+            device_pixel_ratio
+        } else {
+            1.0
+        };
+        let zoom = f64::from(self.view_capabilities(view_id).zoom_level.max(0.1));
+        let scale = dpr * zoom;
+        let position = Web_DevicePixelPoint {
+            x: (x * scale).round() as i32,
+            y: (y * scale).round() as i32,
+        };
+        for (r#type, held) in [
+            (Web_MouseEvent_Type::MouseMove, false),
+            (Web_MouseEvent_Type::MouseDown, true),
+            (Web_MouseEvent_Type::MouseUp, false),
+        ] {
+            hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
+                view_id,
+                input_id: 0,
+                event: click_event(r#type, position.clone(), held, Web_UIEvents_KeyModifier::Mod_None),
+            });
         }
     }
 
@@ -564,10 +1039,19 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.dictation_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
         self.auxiliary_loading
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.view_media
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        self.dismiss_permission_prompts_for_view(view_id);
         self.agent_ui_views
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -866,6 +1350,10 @@ impl HubTabAdapter {
     }
 
     pub fn on_url_changed(&self, view_id: u64, url: String) {
+        {
+            let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+            media.entry(view_id).or_default().url = url.clone();
+        }
         self.core.feed_tab_updated(
             self.tab_id_for_view(view_id),
             TabUpdate {
@@ -876,6 +1364,10 @@ impl HubTabAdapter {
     }
 
     pub fn on_loading_state_changed(&self, view_id: u64, is_loading: bool) {
+        {
+            let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+            media.entry(view_id).or_default().is_loading = is_loading;
+        }
         self.core.feed_tab_updated(
             self.tab_id_for_view(view_id),
             TabUpdate {
@@ -1133,6 +1625,47 @@ impl TabSource for HubTabAdapter {
     fn run_automation(&self, tab_id: TabId, request: AutomationRequest) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "automation")?;
         self.post_automation(view_id, request, false);
+        Ok(())
+    }
+
+    fn set_site_permission(
+        &self,
+        origin_str: &str,
+        permission: zendia_browser_core::site_info::SitePermissionKind,
+        state: zendia_browser_core::site_info::PermissionState,
+    ) -> CommandResult {
+        let name = match permission {
+            zendia_browser_core::site_info::SitePermissionKind::Microphone => Web_Permissions_PermissionName::Microphone,
+            zendia_browser_core::site_info::SitePermissionKind::Location => Web_Permissions_PermissionName::Geolocation,
+            zendia_browser_core::site_info::SitePermissionKind::Notifications => {
+                Web_Permissions_PermissionName::Notifications
+            }
+            _ => return Ok(()),
+        };
+        let decision = match state {
+            zendia_browser_core::site_info::PermissionState::Allow => Some(WebView_PermissionDecision::Allow),
+            zendia_browser_core::site_info::PermissionState::Block => Some(WebView_PermissionDecision::Block),
+            zendia_browser_core::site_info::PermissionState::Prompt => None,
+        };
+        let target = {
+            let media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+            media.iter().find_map(|(&vid, info)| {
+                let origin = info.permission_origin.as_ref()?;
+                if origin_matches_url_string(origin, origin_str) {
+                    Some((vid, origin.clone()))
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some((view_id, origin)) = target {
+            hub::connection().post_or_log(server::ViewSetSitePermission {
+                view_id,
+                origin,
+                name,
+                decision,
+            });
+        }
         Ok(())
     }
 

@@ -7,11 +7,14 @@
 //! The browser window: its tabs, its toolbar, and the page stage hosting one or more [`PageSurface`]s.
 
 use crate::agents::{AgentAdapter, AgentUiEvent, encode_screenshot_jpeg};
+use crate::dictation::DictationController;
 use crate::extensions::{ExtensionAdapter, ExtensionUiEvent};
 use crate::hub::{self, startup};
 use crate::hub_adapter::HubTabAdapter;
 use crate::input;
-use crate::ui::agent::use_provide_agent_ui_views;
+use crate::ui::agent::{
+    DictationDebugOverlay, PermissionPromptOverlay, use_provide_agent_ui_views, use_provide_dictation_ui,
+};
 use crate::ui::chrome::WindowShell;
 use crate::ui::chrome::address_bar::{AddressBarLayer, use_provide_address_bar_state};
 use crate::ui::chrome::menus::{
@@ -408,6 +411,26 @@ fn handle_message(
         }) => {
             adapter.on_find_in_page(view_id, current_match_index, total_match_count);
         }
+        HubMessage::ViewRequestPermission(client::ViewRequestPermission {
+            view_id,
+            answer_id,
+            request,
+        }) => {
+            adapter.on_request_permission(view_id, answer_id, request);
+        }
+        HubMessage::ViewCancelPermissionPrompt(client::ViewCancelPermissionPrompt { view_id, request }) => {
+            adapter.on_cancel_permission_prompt(view_id, &request);
+        }
+        HubMessage::ViewTabIndicatorChange(client::ViewTabIndicatorChange {
+            view_id,
+            indicator,
+            visible,
+        }) => {
+            adapter.on_tab_indicator_change(view_id, indicator, visible);
+        }
+        HubMessage::ViewWebContentCrashed(client::ViewWebContentCrashed { view_id, .. }) => {
+            adapter.on_web_content_crashed(view_id);
+        }
         HubMessage::ViewEmbedderReply(client::ViewEmbedderReply {
             view_id,
             request_id,
@@ -422,7 +445,7 @@ fn handle_message(
 }
 
 pub fn app() -> impl IntoElement {
-    let (stub_core, hub_adapter, ext_adapter, agent_adapter) = use_hook(|| {
+    let (stub_core, hub_adapter, ext_adapter, agent_adapter, dictation_controller) = use_hook(|| {
         let device_pixel_ratio = *Platform::get().current_window().scale_factor.peek();
         let stub = Arc::new(StubBackend::new_for_external_tabs());
         let adapter = Arc::new(HubTabAdapter::new(Arc::clone(&stub), device_pixel_ratio));
@@ -437,6 +460,7 @@ pub fn app() -> impl IntoElement {
         if let Err(err) = agent.start() {
             eprintln!("zendia: AgentServer failed to start: {err}");
         }
+        let dictation = DictationController::new(Arc::clone(&stub), Arc::clone(&adapter));
         stub.attach_clipboard_reader(Arc::new(|| freya::clipboard::Clipboard::get().ok()));
         if let Some(path) = zendia_browser_core::yank_webchat_actions::yank_ring_profile_path()
             && let Some(ring) = zendia_browser_core::yank_webchat_actions::load_yank_ring_from(&path)
@@ -466,13 +490,15 @@ pub fn app() -> impl IntoElement {
         }
         let prev_session = zendia_browser_core::session::rotate_session_on_startup();
         stub.set_last_session(prev_session);
-        (stub, adapter, ext, agent)
+        (stub, adapter, ext, agent, dictation)
     });
 
     use_drop({
         let ext_adapter = Arc::clone(&ext_adapter);
         let agent_adapter = Arc::clone(&agent_adapter);
+        let dictation_controller = Arc::clone(&dictation_controller);
         move || {
+            dictation_controller.shutdown();
             agent_adapter.shutdown();
             ext_adapter.shutdown();
         }
@@ -1712,29 +1738,40 @@ pub fn app() -> impl IntoElement {
                 .set_modifiers(input::key_modifiers(modifiers));
         }
     };
-    let mut window_dictation_held = use_state(|| false);
+    let mut dictation_ui = use_provide_dictation_ui(
+        Some(Arc::clone(&dictation_controller)),
+        Some(Arc::clone(&hub_adapter)),
+        dock_state,
+        core.clone(),
+    );
+
+    // Finish active dictation cleanly if the agent panel closes (`ZendiaAgentDock.close()` calls `dictation.stop()`).
+    let mut prev_agent_open = use_state(|| false);
+    let agent_open_now = dock_state.is_agent_open();
+    if *prev_agent_open.peek() && !agent_open_now && dictation_ui.is_active_peek() {
+        dictation_ui.stop();
+    }
+    prev_agent_open.set_if_modified(agent_open_now);
+
+    // Release an active hold-to-dictate session if the OS window loses focus (no keyup arrives from another window).
+    let mut prev_app_focused = use_state(|| true);
+    let app_focused_now = *Platform::get().current_window().is_app_focused.read();
+    if *prev_app_focused.peek() && !app_focused_now {
+        let hold_spec = core.model().peek().settings.dictation_hold_key.clone();
+        dictation_ui.release_hold(&hold_spec);
+    }
+    prev_app_focused.set_if_modified(app_focused_now);
+
     let track_modifiers_on_up = track_modifiers.clone();
-    let on_global_key_up = move |e: Event<KeyboardEventData>| {
-        track_modifiers_on_up(false, &e);
-        if *window_dictation_held.peek() {
-            window_dictation_held.set(false);
-            if *dock_state.dictation.peek() == crate::ui::panels::DictationState::Listening {
-                let mut ds = dock_state;
-                ds.dictation.set(crate::ui::panels::DictationState::Processing);
-                spawn(async move {
-                    timer(std::time::Duration::from_millis(450)).await;
-                    if *ds.dictation.peek() == crate::ui::panels::DictationState::Processing {
-                        let mut ct = ds.composer_text;
-                        let prev = ct.peek().clone();
-                        let next = if prev.trim().is_empty() {
-                            "Summarize the key takeaways on this page".to_string()
-                        } else {
-                            format!("{prev} and highlight action items")
-                        };
-                        ct.set(next);
-                        ds.dictation.set(crate::ui::panels::DictationState::Idle);
-                    }
-                });
+    let on_global_key_up = {
+        let core = core.clone();
+        let mut dictation_ui = dictation_ui;
+        move |e: Event<KeyboardEventData>| {
+            track_modifiers_on_up(false, &e);
+            let hold_spec = core.model().peek().settings.dictation_hold_key.clone();
+            if dictation_ui.on_hold_key_up(&e, &hold_spec) {
+                e.stop_propagation();
+                e.prevent_default();
             }
         }
     };
@@ -1762,22 +1799,35 @@ pub fn app() -> impl IntoElement {
             }
             // AGK-03: Window-wide configurable dictation hold key (`zendia.dictation.hold-key`), taken before vim keys.
             let dictation_hold_spec = core.model().peek().settings.dictation_hold_key.clone();
-            if crate::ui::agent::panel::matches_dictation_hold_key(&e, &dictation_hold_spec) {
+            if dictation_ui.on_hold_key_down(&e, &dictation_hold_spec, &core, &dock_state) {
                 e.stop_propagation();
                 e.prevent_default();
                 keymap.consume_key_up(e.code);
-                if !dock_state.is_agent_open() {
-                    core.invoke_or_log(Command::PanelOpen {
-                        panel_id: zendia_browser_core::contributions::SidePanelId::new(
-                            zendia_browser_core::agent::AGENT_PANEL_ID,
-                        ),
-                        focus: true,
-                    });
-                    window_dictation_held.set(true);
-                    let mut ds = dock_state;
-                    ds.dictation.set(crate::ui::panels::DictationState::Listening);
-                }
                 return;
+            }
+            // Escape dismisses any visible native permission prompt (including dictation microphone prompts).
+            if matches!(e.key, Key::Named(NamedKey::Escape)) {
+                let prompts = dictation_ui.pending_prompts.peek();
+                if !prompts.is_empty() {
+                    let dict_vid = dictation_ui.status.peek().active_view_id;
+                    let active_vid = core.model().peek().active_tab().and_then(|t| t.view_id);
+                    if let Some(prompt) = prompts
+                        .iter()
+                        .find(|p| dict_vid == Some(p.view_id))
+                        .or_else(|| prompts.iter().find(|p| active_vid == Some(p.view_id)))
+                        .cloned()
+                    {
+                        drop(prompts);
+                        e.stop_propagation();
+                        e.prevent_default();
+                        dictation_ui.answer_permission_prompt(
+                            prompt.view_id,
+                            prompt.answer_id,
+                            Web_Permissions_PromptOutcome::Dismissed,
+                        );
+                        return;
+                    }
+                }
             }
             // While the floating address bar is open, let Ctrl+N / Ctrl+P navigate its list instead of triggering
             // window.new / page.print.
@@ -1962,6 +2012,8 @@ pub fn app() -> impl IntoElement {
         .child(ShareConfirmOverlay)
         .child(ExtensionPopupOverlay)
         .child(ExtensionPromptOverlay)
+        .child(PermissionPromptOverlay::new())
+        .child(DictationDebugOverlay::new())
         .child(DownloadArcLayer { pinned_progress: None })
         .child(OnboardingOverlay)
 }

@@ -56,6 +56,10 @@ view_find_in_page
 view_find_in_page_next_match
 view_find_in_page_previous_match
 view_find_in_page_end
+view_answer_permission_request
+view_did_show_permission_prompt
+view_set_site_permission
+view_reset_site_permissions
 view_embedder_message
 connect_embedder_channel
 
@@ -96,6 +100,10 @@ view_request_context_menu
 view_request_select_dropdown
 view_selected_text
 view_find_in_page
+view_request_permission
+view_cancel_permission_prompt
+view_tab_indicator_change
+view_web_content_crashed
 view_embedder_reply
 
 # Declared types that only the types in src/ipc_types.rs carry.

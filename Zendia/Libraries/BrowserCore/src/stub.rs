@@ -1414,6 +1414,9 @@ impl StubBackend {
         perm_state: PermissionState,
     ) -> CommandResult {
         let (origin_key, url) = self.resolve_site_origin(origin, "site.permission.set")?;
+        if let Some(source) = self.current_tab_source() {
+            let _ = source.set_site_permission(&origin_key, permission, perm_state);
+        }
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let bookmarked = state.model.is_url_bookmarked(&url);
