@@ -142,8 +142,8 @@ impl Component for OverflowMenuRow {
             .spacing(12.0)
             .background(feedback.background(Color::TRANSPARENT, palette.surface_pill, palette.surface_pill_hover))
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
@@ -546,8 +546,8 @@ impl Component for ToolbarItemView {
                 } else {
                     CursorIcon::Default
                 })
-                .on_pointer_enter(feedback.on_pointer_enter())
-                .on_pointer_leave(feedback.on_pointer_leave())
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
                 .on_pointer_down(feedback.on_pointer_down())
                 .on_global_pointer_up(feedback.on_pointer_up())
                 .on_press(on_press)
@@ -773,8 +773,8 @@ impl Component for ToolbarItemView {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_mouse_down(on_mouse_down_ext)
@@ -908,13 +908,8 @@ impl Component for LocationBar {
         } else {
             URL_BAR_HEIGHT_TOP
         };
-        let radius = if self.compact_sidebar {
-            999.0
-        } else if toolbar_cursor_on_urlbar {
-            18.0
-        } else {
-            8.0
-        };
+        // Fully rounded in every layout, so the round hover pills of its buttons sit concentric inside it.
+        let radius = 999.0;
 
         let bg = if is_focused {
             palette.urlbar_focus_bg
@@ -967,7 +962,7 @@ impl Component for LocationBar {
                 .a11y_alt("Copy Current URL")
                 .width(Size::px(22.0))
                 .height(Size::px(22.0))
-                .corner_radius(CornerRadius::new_all(5.0))
+                .corner_radius(CornerRadius::new_all(999.0))
                 .background(if copy_hovered() {
                     palette.surface_pill_hover
                 } else {
@@ -975,8 +970,8 @@ impl Component for LocationBar {
                 })
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| copy_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| copy_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| copy_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| copy_hovered.set_if_modified(false))
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     copy_core.invoke_or_log(Command::AddressBarCopyCurrentUrl);
@@ -999,7 +994,7 @@ impl Component for LocationBar {
                 .a11y_alt("Site Data and Extensions")
                 .width(Size::px(22.0))
                 .height(Size::px(22.0))
-                .corner_radius(CornerRadius::new_all(5.0))
+                .corner_radius(CornerRadius::new_all(999.0))
                 .background(site_btn_bg)
                 .center()
                 .cursor(CursorIcon::Pointer)
@@ -1009,8 +1004,8 @@ impl Component for LocationBar {
                         anchor.set_if_modified(AnchorRect::from_area(e.area));
                     }
                 })
-                .on_pointer_enter(move |_| site_btn_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| site_btn_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| site_btn_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| site_btn_hovered.set_if_modified(false))
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     site_core.invoke_or_log(Command::SitePanelToggle);
@@ -1035,7 +1030,7 @@ impl Component for LocationBar {
                 .a11y_alt(format!("Site Identity: {}", site_info.security.label()))
                 .width(Size::px(20.0))
                 .height(Size::px(20.0))
-                .corner_radius(CornerRadius::new_all(5.0))
+                .corner_radius(CornerRadius::new_all(999.0))
                 .center()
                 .cursor(CursorIcon::Pointer)
                 .on_press(move |e: Event<PressEventData>| {
@@ -1081,8 +1076,13 @@ impl Component for LocationBar {
                     state.set_toolbar_item_anchor("builtin.url_bar", AnchorRect::from_area(e.area));
                 }
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| {
+                hovered.set_if_modified(false);
+                // The copy button unmounts with the bar's hover and never sees its own pointer-out.
+                copy_hovered.set_if_modified(false);
+                site_btn_hovered.set_if_modified(false);
+            })
             .on_press(move |_| {
                 open_bar_click();
             })
@@ -1261,8 +1261,8 @@ impl Component for WindowControlButton {
                         state.set_toolbar_item_anchor(item_id, AnchorRect::from_area(e.area));
                     }
                 })
-                .on_pointer_enter(feedback.on_pointer_enter())
-                .on_pointer_leave(feedback.on_pointer_leave())
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
                 .on_pointer_down(feedback.on_pointer_down())
                 .on_global_pointer_up(feedback.on_pointer_up())
                 .on_press(move |e| on_press.call(e))

@@ -29,6 +29,7 @@ pub struct SidebarDragState {
     pub tab_id: TabId,
     pub tab_title: String,
     pub tab_favicon: Option<String>,
+    pub tab_favicon_image: Option<zendia_browser_core::model::FaviconImage>,
     pub pointer_x: f32,
     pub pointer_y: f32,
     pub target: Option<TabMoveTarget>,

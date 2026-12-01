@@ -9,6 +9,7 @@
 //! card, space switcher, and interactive width resize handle.
 
 pub mod essentials;
+pub mod favicon;
 pub mod folder;
 pub mod media_controls;
 pub mod notification;
@@ -373,8 +374,8 @@ impl Component for SidebarFrame {
                             let area = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
                             top_overflow_button_area.set_if_modified(area);
                         })
-                        .on_pointer_enter(top_overflow_fb.on_pointer_enter())
-                        .on_pointer_leave(top_overflow_fb.on_pointer_leave())
+                        .on_pointer_over(top_overflow_fb.on_pointer_over())
+                        .on_pointer_out(top_overflow_fb.on_pointer_out())
                         .on_pointer_down(top_overflow_fb.on_pointer_down())
                         .on_global_pointer_up(top_overflow_fb.on_pointer_up())
                         // Keep the sidebar from closing the menu on the way down, so this press can toggle it.
@@ -884,8 +885,8 @@ impl Component for SidebarFrame {
                     .scale(overflow_btn_feedback.scale())
                     .center()
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(overflow_btn_feedback.on_pointer_enter())
-                    .on_pointer_leave(overflow_btn_feedback.on_pointer_leave())
+                    .on_pointer_over(overflow_btn_feedback.on_pointer_over())
+                    .on_pointer_out(overflow_btn_feedback.on_pointer_out())
                     .on_pointer_down(overflow_btn_feedback.on_pointer_down())
                     .on_global_pointer_up(overflow_btn_feedback.on_pointer_up())
                     .on_press(move |e: Event<PressEventData>| {
@@ -1143,7 +1144,7 @@ impl Component for SidebarFrame {
             rect()
                 .width(Size::fill())
                 .height(Size::px(8.0))
-                .on_pointer_enter(move |_| {
+                .on_pointer_over(move |_| {
                     if let Some(state) = sidebar_state {
                         state.set_drag_target(tail_target);
                     }
@@ -1161,7 +1162,7 @@ impl Component for SidebarFrame {
             rect()
                 .width(Size::fill())
                 .height(Size::px(12.0))
-                .on_pointer_enter(move |_| {
+                .on_pointer_over(move |_| {
                     if let Some(state) = sidebar_state {
                         state.set_drag_target(tail_target);
                     }
@@ -1345,13 +1346,13 @@ impl Component for SidebarFrame {
                     });
                 }
             })
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 if let Some(state) = sidebar_state {
                     let mut hov = state.sidebar_hovered;
                     hov.set_if_modified(true);
                 }
             })
-            .on_pointer_leave(move |_| {
+            .on_pointer_out(move |_| {
                 if let Some(state) = sidebar_state {
                     let mut hov = state.sidebar_hovered;
                     hov.set_if_modified(false);
@@ -1533,7 +1534,7 @@ impl Component for SidebarResizeHandle {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 let seq = hover_seq.peek().wrapping_add(1);
                 hover_seq.set(seq);
                 spawn(async move {
@@ -1543,7 +1544,7 @@ impl Component for SidebarResizeHandle {
                     }
                 });
             })
-            .on_pointer_leave(move |_| {
+            .on_pointer_out(move |_| {
                 let seq = hover_seq.peek().wrapping_add(1);
                 hover_seq.set(seq);
                 hover_revealed.set_if_modified(false);
@@ -1735,8 +1736,8 @@ impl Component for SidebarPinnedExtensionTile {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_mouse_down(move |e: Event<MouseEventData>| {

@@ -677,8 +677,8 @@ impl Component for SpaceCard {
                 rect()
                     .width(Size::fill())
                     .height(Size::flex(1.0))
-                    .on_pointer_enter(on_body_enter)
-                    .on_pointer_leave(move |_| body_hovered.set_if_modified(false))
+                    .on_pointer_over(on_body_enter)
+                    .on_pointer_out(move |_| body_hovered.set_if_modified(false))
                     .child(
                         ScrollView::new()
                             .width(Size::fill())
@@ -744,7 +744,7 @@ impl Component for SpaceCard {
                                             .width(Size::fill())
                                             .height(Size::px(64.0))
                                             .padding(Gaps::new_all(8.0))
-                                            .on_pointer_enter(move |_| {
+                                            .on_pointer_over(move |_| {
                                                 spaces_state.set_tab_drop_target(
                                                     space_id,
                                                     TabMoveTarget::Normal {
@@ -856,8 +856,8 @@ impl Component for SpaceCardHeader {
                 .on_sized(move |e: Event<SizedEventData>| {
                     icon_area.set_if_modified((e.area.min_x(), e.area.max_y() + 6.0));
                 })
-                .on_pointer_enter(move |_| icon_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| icon_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| icon_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| icon_hovered.set_if_modified(false))
                 .on_press(on_icon_press)
                 .maybe_child(has_icon.then(|| Icon::new(self.space.icon.clone()).size(15.0).role(ThemeRole::TextMuted)))
         });
@@ -918,8 +918,8 @@ impl Component for SpaceCardHeader {
             })
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| theme_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| theme_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| theme_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| theme_hovered.set_if_modified(false))
             .on_press(on_theme_press)
             .child(Icon::new("paintbrush-fill").size(14.0).role(if theme_hovered() {
                 ThemeRole::Text
@@ -953,8 +953,8 @@ impl Component for SpaceCardHeader {
             .corner_radius(CornerRadius::new_all(if is_renaming { 4.0 } else { 8.0 }))
             .background(header_bg)
             .border(header_border)
-            .on_pointer_enter(move |_| header_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| header_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| header_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| header_hovered.set_if_modified(false))
             .maybe_child(icon_button)
             .child(name_el)
             .child(theme_button);
@@ -1119,8 +1119,8 @@ impl Component for SpaceFolderGroup {
             .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
             .background(header_bg)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(on_enter)
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(on_enter)
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(on_toggle)
             .child(Icon::new("folder").size(15.0).role(ThemeRole::TextMuted))
             .child(
@@ -1334,8 +1334,8 @@ impl Component for SpaceTabRow {
                 })
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| close_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| close_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| close_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| close_hovered.set_if_modified(false))
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -1387,11 +1387,11 @@ impl Component for SpaceTabRow {
             .background(bg)
             .opacity(if is_being_dragged { 0.38 } else { 1.0 })
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 hovered.set_if_modified(true);
                 spaces_state.set_tab_drop_target(space_id, drop_target);
             })
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_pointer_down(on_pointer_down)
             .on_global_pointer_move(on_global_pointer_move)
             .on_global_pointer_up(on_global_pointer_up)
@@ -1557,8 +1557,8 @@ impl Component for SpaceCardFooter {
                     })
                     .center()
                     .cursor(CursorIcon::Grab)
-                    .on_pointer_enter(move |_| handle_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| handle_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| handle_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| handle_hovered.set_if_modified(false))
                     .on_pointer_down(on_handle_down)
                     .on_global_pointer_move(on_global_move)
                     .on_global_pointer_up(on_global_up)
@@ -1588,8 +1588,8 @@ impl Component for SpaceCardFooter {
                     .on_sized(move |e: Event<SizedEventData>| {
                         more_area.set_if_modified((e.area.min_x(), e.area.min_y()));
                     })
-                    .on_pointer_enter(move |_| more_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| more_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| more_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| more_hovered.set_if_modified(false))
                     .on_press(on_more_press)
                     .child(
                         rect()
@@ -1676,8 +1676,8 @@ impl Component for AddSpaceButton {
             )
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| {
                 core.invoke_or_log(Command::SpaceCreate { name: None, icon: None });
             })
@@ -1966,8 +1966,8 @@ impl Component for SpaceIconTile {
             })
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| {
                 core.invoke_or_log(Command::SpaceSetIcon {
                     space_id,

@@ -59,6 +59,7 @@ fn make_tab(id: u64, space_id: SpaceId, title: &str, url: &str, favicon: &str) -
         title: title.to_string(),
         custom_title: None,
         favicon: Some(favicon.to_string()),
+        favicon_image: None,
         is_loading: false,
         can_navigate_back: false,
         can_navigate_forward: false,
@@ -471,8 +472,8 @@ impl Component for GalleryPresetDot {
                     .fill(border_color),
             )
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 core.invoke_or_log(Command::SpaceAppearanceApplyPreset {

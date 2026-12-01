@@ -266,7 +266,7 @@ impl Component for ModePillButton {
         let active = self.active;
         let on_enter_pick = self.on_pick.clone();
         let on_click_pick = self.on_pick.clone();
-        let mut fb_enter = fb.on_pointer_enter();
+        let mut fb_enter = fb.on_pointer_over();
 
         let lift_y = -1.5 * hover_t + 1.0 * press_t;
         let scale = 1.0 - 0.03 * press_t;
@@ -293,14 +293,14 @@ impl Component for ModePillButton {
             .offset_y(lift_y)
             .scale(scale)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |e| {
+            .on_pointer_over(move |e| {
                 fb_enter(e);
                 if !active {
                     audio::play_mode(mode);
                     on_enter_pick.call(mode);
                 }
             })
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |_| {
@@ -503,8 +503,8 @@ impl Component for StageShell {
                             .scale(btn_scale)
                             .center()
                             .cursor(CursorIcon::Pointer)
-                            .on_pointer_enter(pause_fb.on_pointer_enter())
-                            .on_pointer_leave(pause_fb.on_pointer_leave())
+                            .on_pointer_over(pause_fb.on_pointer_over())
+                            .on_pointer_out(pause_fb.on_pointer_out())
                             .on_pointer_down(pause_fb.on_pointer_down())
                             .on_global_pointer_up(pause_fb.on_pointer_up())
                             .on_press(move |_| {

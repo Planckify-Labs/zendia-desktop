@@ -195,8 +195,8 @@ impl Component for SidebarNotificationCard {
             .opacity(card_opacity)
             .offset_y(card_y)
             .overflow(Overflow::Clip)
-            .on_pointer_enter(move |_| card_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| card_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| card_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| card_hovered.set_if_modified(false))
             .child(
                 rect()
                     .width(Size::fill())
@@ -243,8 +243,8 @@ impl Component for SidebarNotificationCard {
                             .opacity(if close_hovered() { 0.95 } else { 0.5 })
                             .center()
                             .cursor(CursorIcon::Pointer)
-                            .on_pointer_enter(move |_| close_hovered.set_if_modified(true))
-                            .on_pointer_leave(move |_| close_hovered.set_if_modified(false))
+                            .on_pointer_over(move |_| close_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| close_hovered.set_if_modified(false))
                             .on_press(on_dismiss)
                             .child(Icon::new("close").size(11.0).role(ThemeRole::Text)),
                     ),
@@ -365,8 +365,8 @@ impl Component for NotificationLinkRow {
             .corner_radius(CornerRadius::new_all(6.0))
             .background(if hovered() { hover_bg } else { Color::TRANSPARENT })
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(on_press)
             .child(Icon::new(self.link.icon.clone()).size(13.0).role(icon_role))
             .child(label_el)

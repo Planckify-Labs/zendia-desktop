@@ -16,7 +16,7 @@ use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::address_bar::SearchEngine;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult, MediaAction};
-use zendia_browser_core::model::{Tab, TabId, TabKind};
+use zendia_browser_core::model::{FaviconImage, Tab, TabId, TabKind};
 use zendia_browser_core::stub::StubBackend;
 use zendia_browser_core::tab_source::{PointerEventKind, PointerStep, TabSource, TabUpdate, TouchStage};
 use zendia_browser_core::vim_keys::{FieldEdit, VimCommand};
@@ -1248,6 +1248,7 @@ impl HubTabAdapter {
             custom_title: None,
             url: state.displayed_url.as_str().to_string(),
             favicon: None,
+            favicon_image: None,
             is_loading: state.is_loading,
             can_navigate_back: state.can_navigate_back,
             can_navigate_forward: state.can_navigate_forward,
@@ -1368,6 +1369,16 @@ impl HubTabAdapter {
             self.tab_id_for_view(view_id),
             TabUpdate {
                 title: Some(title),
+                ..TabUpdate::default()
+            },
+        );
+    }
+
+    pub fn on_favicon_changed(&self, view_id: u64, favicon: Option<FaviconImage>) {
+        self.core.feed_tab_updated(
+            self.tab_id_for_view(view_id),
+            TabUpdate {
+                favicon_image: Some(favicon),
                 ..TabUpdate::default()
             },
         );

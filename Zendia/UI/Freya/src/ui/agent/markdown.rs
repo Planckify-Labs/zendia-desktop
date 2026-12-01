@@ -569,8 +569,8 @@ impl Component for MarkdownLinkChip {
                 .border(border)
                 .scale(fb.scale())
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -808,8 +808,8 @@ impl Component for MarkdownCodeBlock {
             .corner_radius(CornerRadius::new_all(10.0))
             .overflow(Overflow::Clip)
             .background(bg)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .child(
                 rect()
                     .position(Position::new_absolute().left(0.0).top(0.0))
@@ -860,8 +860,8 @@ impl Component for MarkdownCodeBlock {
                                 .corner_radius(CornerRadius::new_all(6.0))
                                 .background(copy_bg)
                                 .cursor(CursorIcon::Pointer)
-                                .on_pointer_enter(copy_fb.on_pointer_enter())
-                                .on_pointer_leave(copy_fb.on_pointer_leave())
+                                .on_pointer_over(copy_fb.on_pointer_over())
+                                .on_pointer_out(copy_fb.on_pointer_out())
                                 .on_press(move |e: Event<PressEventData>| {
                                     e.stop_propagation();
                                     copy_to_clipboard(&code_for_copy);

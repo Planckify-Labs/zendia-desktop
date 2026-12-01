@@ -1139,7 +1139,7 @@ impl Component for WindowShell {
 
         // XCM-07: When the pointer leaves the window, hold any revealed compact edge open for Linux's 1000ms fallback
         // (`zen.view.compact.toolbar-hide-after-hover.duration`) before collapsing if it did not re-enter.
-        let on_pointer_leave = move |_: Event<PointerEventData>| {
+        let on_pointer_out = move |_: Event<PointerEventData>| {
             if compact_sidebar
                 && let Some(state) = sidebar_state
                 && *state.compact_revealed.peek()
@@ -1204,7 +1204,7 @@ impl Component for WindowShell {
                 }
             })
             .on_global_pointer_move(on_global_pointer_move)
-            .on_pointer_leave(on_pointer_leave)
+            .on_pointer_out(on_pointer_out)
             .maybe_child(third_stop_overlay)
             .maybe_child(texture_overlay)
             .maybe_child(top_drag_strip)

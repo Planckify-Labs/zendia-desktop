@@ -822,8 +822,8 @@ impl Component for AgentsHeaderButton {
                 .scale(fb.scale())
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -1032,11 +1032,11 @@ impl Component for NewAgentPopoverRow {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(move |e: Event<PointerEventData>| {
-                fb.on_pointer_enter()(e);
+            .on_pointer_over(move |e: Event<PointerEventData>| {
+                fb.on_pointer_over()(e);
                 on_hover.call(());
             })
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
@@ -1384,8 +1384,8 @@ impl Component for RosterRow {
             .background(card_bg)
             .border(card_border)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 cursor.set(index);
@@ -1785,8 +1785,8 @@ impl Component for RosterPeekButton {
                 .scale(fb.scale())
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -1851,8 +1851,8 @@ impl Component for RosterDismissButton {
                 } else {
                     CursorIcon::Pointer
                 })
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| {
@@ -1917,8 +1917,8 @@ impl Component for RosterStopButton {
                 .scale(scale)
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -2010,8 +2010,8 @@ impl Component for RosterPillButton {
             .cross_align(Alignment::center())
             .spacing(6.0)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| on_press.call(e))

@@ -82,14 +82,14 @@ impl InteractiveFeedback {
         mix_color(hovered_bg, pressed, self.press_t)
     }
 
-    /// Returns a pointer-enter handler that sets hover state.
-    pub fn on_pointer_enter(&self) -> impl FnMut(Event<PointerEventData>) + 'static {
+    /// Returns a pointer-over handler that sets hover state. It stays set while the pointer is over a child.
+    pub fn on_pointer_over(&self) -> impl FnMut(Event<PointerEventData>) + 'static {
         let mut hovered = self.hovered;
         move |_| hovered.set_if_modified(true)
     }
 
-    /// Returns a pointer-leave handler that clears both hover and pressed state.
-    pub fn on_pointer_leave(&self) -> impl FnMut(Event<PointerEventData>) + 'static {
+    /// Returns a pointer-out handler that clears both hover and pressed state.
+    pub fn on_pointer_out(&self) -> impl FnMut(Event<PointerEventData>) + 'static {
         let mut hovered = self.hovered;
         let mut pressed = self.pressed;
         move |_| {

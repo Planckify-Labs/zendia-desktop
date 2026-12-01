@@ -851,13 +851,13 @@ impl Component for PickerRow {
             .corner_radius(CornerRadius::new_all(8.0))
             .background(bg)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 hovered.set_if_modified(true);
                 if let Some(handler) = &on_hover {
                     handler.call(index);
                 }
             })
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if let Some(handler) = &on_select {
@@ -1045,13 +1045,13 @@ impl Component for VimPickerRow {
             } else {
                 CursorIcon::Pointer
             })
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 hovered.set_if_modified(true);
                 if let Some(handler) = &on_hover {
                     handler.call(index);
                 }
             })
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if !disabled && let Some(handler) = &on_select {
@@ -1608,13 +1608,13 @@ impl Component for PickerGridTile {
             } else {
                 CursorIcon::Pointer
             })
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 hovered.set_if_modified(true);
                 if let Some(handler) = &on_hover {
                     handler.call(index);
                 }
             })
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if !disabled && let Some(handler) = &on_select {

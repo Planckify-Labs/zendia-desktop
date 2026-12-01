@@ -325,8 +325,8 @@ impl Component for SpaceSummaryRow {
             .main_align(Alignment::SpaceBetween)
             .cross_align(Alignment::center())
             .spacing(10.0)
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .child(
                 rect()
                     .width(Size::flex(1.0))

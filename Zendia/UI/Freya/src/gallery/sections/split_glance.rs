@@ -119,6 +119,7 @@ fn configure_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar_state: 
             tab_id: RELEASES,
             tab_title: "Releases — Zendia".to_string(),
             tab_favicon: Some("flame".to_string()),
+            tab_favicon_image: None,
             pointer_x: 1180.0,
             pointer_y: 520.0,
             target: Some(TabMoveTarget::Normal {

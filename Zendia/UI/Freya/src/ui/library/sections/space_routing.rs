@@ -520,8 +520,8 @@ impl Component for NewRouteButton {
                 palette.surface_pill
             })
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| {
                 routing_state.start_new();
             })
@@ -600,8 +600,8 @@ impl Component for SpaceRouteRow {
                 })
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| up_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| up_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| up_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| up_hovered.set_if_modified(false))
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     up_core.invoke_or_log(Command::SpaceRoutingReorder {
@@ -627,8 +627,8 @@ impl Component for SpaceRouteRow {
                 })
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| down_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| down_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| down_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| down_hovered.set_if_modified(false))
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     down_core.invoke_or_log(Command::SpaceRoutingReorder {
@@ -654,8 +654,8 @@ impl Component for SpaceRouteRow {
                 })
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| del_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| del_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| del_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| del_hovered.set_if_modified(false))
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     del_core.invoke_or_log(Command::SpaceRoutingDelete { rule_id });
@@ -687,8 +687,8 @@ impl Component for SpaceRouteRow {
                 Color::TRANSPARENT
             })
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(on_row_press)
             .child(
                 rect()
@@ -1035,8 +1035,8 @@ impl Component for SpaceRouteForm {
                                         palette.surface_pill
                                     })
                                     .cursor(CursorIcon::Pointer)
-                                    .on_pointer_enter(move |_| cancel_hovered.set_if_modified(true))
-                                    .on_pointer_leave(move |_| cancel_hovered.set_if_modified(false))
+                                    .on_pointer_over(move |_| cancel_hovered.set_if_modified(true))
+                                    .on_pointer_out(move |_| cancel_hovered.set_if_modified(false))
                                     .on_press(move |_| {
                                         routing_state.close_form();
                                     })
@@ -1068,8 +1068,8 @@ impl Component for SpaceRouteForm {
                                     } else {
                                         CursorIcon::NotAllowed
                                     })
-                                    .on_pointer_enter(move |_| save_hovered.set_if_modified(true))
-                                    .on_pointer_leave(move |_| save_hovered.set_if_modified(false))
+                                    .on_pointer_over(move |_| save_hovered.set_if_modified(true))
+                                    .on_pointer_out(move |_| save_hovered.set_if_modified(false))
                                     .on_press(move |_| {
                                         if is_valid {
                                             commit_for_btn();
@@ -1140,8 +1140,8 @@ impl Component for MatchTypeChip {
             .background(bg)
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| {
                 let mut draft = routing_state.draft;
                 if let Some(current) = draft.write().as_mut() {
@@ -1228,8 +1228,8 @@ impl Component for SpaceTargetPickerButton {
                 };
                 area.set_if_modified((e.area.min_x(), y, e.area.width().max(220.0)));
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| {
                 let mut picker = routing_state.open_picker;
                 if picker.peek().is_some_and(|p| p.kind == kind) {
@@ -1410,8 +1410,8 @@ impl Component for SpaceTargetDropdownRow {
                 Color::TRANSPARENT
             })
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| {
                 match kind {
                     SpacePickerKind::DraftTarget => {

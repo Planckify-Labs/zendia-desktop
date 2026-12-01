@@ -110,6 +110,33 @@ impl BackingStore {
     }
 }
 
+/// Reads a small shared bitmap, such as a favicon, into straight RGBA bytes the UI owns: `(width, height, rgba)`.
+pub fn read_bitmap_as_rgba(bitmap: &SharedBitmap) -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height) = (bitmap.size.width, bitmap.size.height);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let mapping = Mapping::new(bitmap).ok()?;
+    let mut rgba = mapping.bytes().to_vec();
+    let bgr = matches!(bitmap.format, bitmap_format::BGRX8888 | bitmap_format::BGRA8888);
+    let opaque = matches!(bitmap.format, bitmap_format::BGRX8888 | bitmap_format::RGBX8888);
+    let premultiplied = !opaque && bitmap.alpha_type == alpha_type::PREMULTIPLIED;
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        if bgr {
+            pixel.swap(0, 2);
+        }
+        if opaque {
+            pixel[3] = 255;
+        } else if premultiplied && pixel[3] != 0 && pixel[3] != 255 {
+            let alpha = pixel[3] as u32;
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    Some((width as u32, height as u32, rgba))
+}
+
 /// What the UI does with a frame the Hub presents.
 pub struct Presentation {
     /// The frame to show now, unless it is in memory the UI cannot read.

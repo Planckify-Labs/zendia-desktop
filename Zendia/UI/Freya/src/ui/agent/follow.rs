@@ -481,8 +481,8 @@ impl Component for JumpToLatest {
             .shadow(Shadow::new().y(4.0).blur(12.0).color(Color::from_argb(46, 0, 0, 0)))
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {

@@ -149,8 +149,8 @@ impl Component for InstallCardBody {
             .cursor(CursorIcon::Pointer)
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt("Close")
-            .on_pointer_enter(close_fb.on_pointer_enter())
-            .on_pointer_leave(close_fb.on_pointer_leave())
+            .on_pointer_over(close_fb.on_pointer_over())
+            .on_pointer_out(close_fb.on_pointer_out())
             .on_pointer_down(close_fb.on_pointer_down())
             .on_global_pointer_up(close_fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
@@ -260,8 +260,8 @@ impl Component for InstallCardBody {
             } else {
                 AccessibilityRole::Status
             })
-            .on_pointer_enter(move |_| hovered.set(true))
-            .on_pointer_leave(move |_| {
+            .on_pointer_over(move |_| hovered.set(true))
+            .on_pointer_out(move |_| {
                 hovered.set(false);
                 if installed {
                     schedule_dismiss(timer_gen, hovered, leave_core.clone(), install_id);

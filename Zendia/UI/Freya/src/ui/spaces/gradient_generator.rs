@@ -676,8 +676,8 @@ impl Component for GradientGeneratorCard {
                     wave_area.set(next);
                 }
             })
-            .on_pointer_enter(move |_| wave_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| wave_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| wave_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| wave_hovered.set_if_modified(false))
             .on_pointer_down(move |e: Event<PointerEventData>| {
                 if is_default_empty || e.button() != Some(MouseButton::Left) {
                     return;
@@ -767,8 +767,8 @@ impl Component for GradientGeneratorCard {
                     dial_area.set(next);
                 }
             })
-            .on_pointer_enter(move |_| dial_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| dial_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| dial_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| dial_hovered.set_if_modified(false))
             .on_pointer_down(move |e: Event<PointerEventData>| {
                 if e.button() != Some(MouseButton::Left) {
                     return;
@@ -1184,8 +1184,8 @@ impl Component for PadActionButton {
             } else {
                 CursorIcon::Pointer
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
@@ -1309,8 +1309,8 @@ impl Component for PadColorDot {
             } else {
                 CursorIcon::Pointer
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_pointer_down(move |e: Event<PointerEventData>| {
                 e.stop_propagation();
                 if e.button() == Some(MouseButton::Right) {
@@ -1403,8 +1403,8 @@ impl Component for PresetSwatch {
                     .fill(ring_color),
             )
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| {
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| {
                 hovered.set_if_modified(false);
                 pressed.set_if_modified(false);
             })
@@ -1477,8 +1477,8 @@ impl Component for PageArrowButton {
             } else {
                 CursorIcon::Pointer
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if !disabled {

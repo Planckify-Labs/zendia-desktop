@@ -121,8 +121,8 @@ impl Component for SpaceHeader {
                     Color::TRANSPARENT
                 })
                 .center()
-                .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| hovered.set_if_modified(false))
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .on_mouse_down(on_mouse_down)
                 .child(glyph)
                 .into_element();
@@ -246,8 +246,8 @@ impl Component for SpaceHeader {
                 .on_sized(move |e: Event<SizedEventData>| {
                     actions_pos.set_if_modified((e.area.min_x(), e.area.max_y() + 4.0));
                 })
-                .on_pointer_enter(move |_| actions_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| actions_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| actions_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| actions_hovered.set_if_modified(false))
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -281,8 +281,8 @@ impl Component for SpaceHeader {
             } else {
                 Color::TRANSPARENT
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(on_press)
             .on_mouse_down(on_mouse_down)
             .maybe_child(leading_el)
@@ -308,25 +308,46 @@ impl Component for SpaceSwitcher {
         let core = use_core();
         let active_space = self.active_space;
         let compact = self.compact;
-        let base_size = if compact { 19.0 } else { 24.0 };
-        let normal_gap = if compact { 2.0 } else { 4.0 };
-        let full_needed_w =
-            self.spaces.len() as f32 * base_size + self.spaces.len().saturating_sub(1) as f32 * normal_gap;
-        let overflow_mode = !self.vertical
-            && (self.max_width.is_some_and(|limit| full_needed_w > limit)
-                || self.spaces.len() > 3
-                || (compact && self.spaces.len() > 2));
-        let active_w = if overflow_mode && compact { 18.0 } else { base_size };
-        let dot_w = if overflow_mode && self.spaces.len() > 1 {
-            if let Some(limit) = self.max_width {
-                ((limit - active_w) / (self.spaces.len() - 1) as f32)
-                    .floor()
-                    .clamp(6.0, 10.0)
-            } else {
-                10.0
-            }
+        let count = self.spaces.len();
+        let active_index = self
+            .spaces
+            .iter()
+            .position(|space| Some(space.id) == active_space)
+            .unwrap_or(0);
+
+        // NB: The collapsed sidebar stacks the switcher above its foot buttons, so it gets a height budget the same way
+        //     the foot row gives it a width budget. Past the budget, inactive spaces shrink to dots, and past what dots
+        //     can hold, only the spaces around the active one show; the wheel steps through all of them.
+        let layout = if self.vertical {
+            switcher_layout(SwitcherMetrics {
+                count,
+                active_index,
+                full: VERTICAL_ITEM_HEIGHT,
+                gap: VERTICAL_GAP,
+                min_dot: VERTICAL_MIN_DOT,
+                max_dot: VERTICAL_MAX_DOT,
+                budget: VERTICAL_BUDGET,
+                force_overflow: false,
+            })
         } else {
-            10.0
+            let base_size = if compact { 19.0 } else { 24.0 };
+            let gap = if compact { 2.0 } else { 4.0 };
+            let full = if compact { 18.0 } else { base_size };
+            let full_needed = count as f32 * base_size + count.saturating_sub(1) as f32 * gap;
+            let wants_dots =
+                self.max_width.is_some_and(|limit| full_needed > limit) || count > 3 || (compact && count > 2);
+            let mut layout = switcher_layout(SwitcherMetrics {
+                count,
+                active_index,
+                full: if wants_dots { full } else { base_size },
+                gap: if wants_dots { 0.0 } else { gap },
+                min_dot: 6.0,
+                max_dot: 10.0,
+                budget: self.max_width.unwrap_or(f32::INFINITY),
+                force_overflow: wants_dots,
+            });
+            layout.gap = if layout.overflow { 0.0 } else { gap };
+            layout
         };
 
         let wheel_core = core.clone();
@@ -351,7 +372,7 @@ impl Component for SpaceSwitcher {
             rect()
                 .direction(Direction::Vertical)
                 .cross_align(Alignment::center())
-                .spacing(3.0)
+                .spacing(layout.gap)
         } else {
             rect()
                 .width(Size::flex(1.0))
@@ -359,23 +380,107 @@ impl Component for SpaceSwitcher {
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::center())
                 .main_align(Alignment::center())
-                .spacing(if overflow_mode { 0.0 } else { normal_gap })
-                .on_wheel(on_wheel)
+                .spacing(layout.gap)
         };
 
-        container.children(self.spaces.iter().enumerate().map(|(idx, space)| {
-            SpaceSwitcherButton {
-                space: space.clone(),
-                index: idx,
-                active: active_space == Some(space.id),
-                compact,
-                overflow_mode,
-                active_w,
-                dot_w,
-                key: DiffKey::from(&space.id.0),
-            }
-            .into_element()
-        }))
+        let vertical = self.vertical;
+        let (start, end) = layout.window;
+        container
+            .on_wheel(on_wheel)
+            .children(
+                self.spaces
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(end - start)
+                    .map(|(idx, space)| {
+                        SpaceSwitcherButton {
+                            space: space.clone(),
+                            index: idx,
+                            active: active_space == Some(space.id),
+                            compact,
+                            vertical,
+                            overflow_mode: layout.overflow,
+                            active_w: layout.full,
+                            dot_w: layout.dot,
+                            key: DiffKey::from(&space.id.0),
+                        }
+                        .into_element()
+                    }),
+            )
+    }
+}
+
+/// Height of a space button in the collapsed sidebar's vertical switcher.
+const VERTICAL_ITEM_HEIGHT: f32 = 24.0;
+const VERTICAL_GAP: f32 = 2.0;
+/// Smallest dot row that is still easy to point at.
+const VERTICAL_MIN_DOT: f32 = 10.0;
+const VERTICAL_MAX_DOT: f32 = 14.0;
+/// Room for six full buttons; beyond that the switcher shrinks rather than pushing the tabs up.
+const VERTICAL_BUDGET: f32 = 6.0 * VERTICAL_ITEM_HEIGHT + 5.0 * VERTICAL_GAP;
+
+#[derive(Clone, Copy, Debug)]
+struct SwitcherMetrics {
+    count: usize,
+    active_index: usize,
+    /// Main-axis size of a full button.
+    full: f32,
+    gap: f32,
+    min_dot: f32,
+    max_dot: f32,
+    /// Main-axis room the switcher may take.
+    budget: f32,
+    /// Use dots even when full buttons would fit (the foot row's Zen rule for more than three spaces).
+    force_overflow: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SwitcherLayout {
+    /// Inactive spaces show as dots.
+    overflow: bool,
+    full: f32,
+    dot: f32,
+    gap: f32,
+    /// The spaces shown, as `start..end` indices; always holds the active space.
+    window: (usize, usize),
+}
+
+fn switcher_layout(m: SwitcherMetrics) -> SwitcherLayout {
+    let count = m.count;
+    let all = (0, count);
+    let full_needed = count as f32 * m.full + count.saturating_sub(1) as f32 * m.gap;
+    if count <= 1 || (!m.force_overflow && full_needed <= m.budget) {
+        return SwitcherLayout {
+            overflow: false,
+            full: m.full,
+            dot: m.max_dot,
+            gap: m.gap,
+            window: all,
+        };
+    }
+    // NB: One full button for the active space, dots for the rest, each dot with its gap after it.
+    let room_for_dots = (m.budget - m.full).max(0.0);
+    let per_dot = room_for_dots / (count - 1) as f32 - m.gap;
+    let dot = if per_dot.is_finite() {
+        per_dot.floor().clamp(m.min_dot, m.max_dot)
+    } else {
+        m.max_dot
+    };
+    let fitting_dots = if m.budget.is_finite() {
+        (room_for_dots / (dot + m.gap)).floor() as usize
+    } else {
+        count - 1
+    };
+    let shown = (fitting_dots + 1).clamp(1, count);
+    let active = m.active_index.min(count - 1);
+    let start = active.saturating_sub((shown - 1) / 2).min(count - shown);
+    SwitcherLayout {
+        overflow: true,
+        full: m.full,
+        dot,
+        gap: m.gap,
+        window: (start, start + shown),
     }
 }
 
@@ -385,7 +490,9 @@ struct SpaceSwitcherButton {
     index: usize,
     active: bool,
     compact: bool,
+    vertical: bool,
     overflow_mode: bool,
+    /// Main-axis size of the button: its width in the foot row, its height in the vertical switcher.
     active_w: f32,
     dot_w: f32,
     key: DiffKey,
@@ -518,7 +625,7 @@ impl Component for SpaceSwitcherButton {
 
         // DND-02: Dragging a tab over a space switcher icon immediately switches to that space!
         let drag_switch_core = core.clone();
-        let on_pointer_enter = move |_| {
+        let on_pointer_over = move |_| {
             hovered.set_if_modified(true);
             if let Some(state) = sidebar_state {
                 let mut ds = state.dragging_space;
@@ -590,12 +697,16 @@ impl Component for SpaceSwitcherButton {
             Border::new().width(0.0).fill(Color::TRANSPARENT)
         };
 
-        let rendered_w = if self.overflow_mode {
-            width_anim.get().value().clamp(dot_size, base_size)
+        let main_size = if self.overflow_mode {
+            width_anim.get().value().clamp(dot_size.min(base_size), base_size)
         } else {
             base_size
         };
-        let rendered_h = if self.compact { 20.0 } else { 24.0 };
+        let (rendered_w, rendered_h) = if self.vertical {
+            (28.0, main_size)
+        } else {
+            (main_size, if self.compact { 20.0 } else { 24.0 })
+        };
         let rendered_opacity = opacity_anim.get().value().clamp(0.15, 1.0);
 
         KitTooltip::new(self.space.name.clone()).enabled(!reorder_active).child(
@@ -612,8 +723,8 @@ impl Component for SpaceSwitcherButton {
                 .opacity(rendered_opacity)
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(on_pointer_enter)
-                .on_pointer_leave(move |_| hovered.set_if_modified(false))
+                .on_pointer_over(on_pointer_over)
+                .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .on_pointer_down(on_pointer_down)
                 .on_global_pointer_move(on_global_pointer_move)
                 .on_global_pointer_up(on_global_pointer_up)
@@ -625,5 +736,77 @@ impl Component for SpaceSwitcherButton {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vertical(count: usize, active_index: usize) -> SwitcherLayout {
+        switcher_layout(SwitcherMetrics {
+            count,
+            active_index,
+            full: VERTICAL_ITEM_HEIGHT,
+            gap: VERTICAL_GAP,
+            min_dot: VERTICAL_MIN_DOT,
+            max_dot: VERTICAL_MAX_DOT,
+            budget: VERTICAL_BUDGET,
+            force_overflow: false,
+        })
+    }
+
+    fn main_size(layout: &SwitcherLayout) -> f32 {
+        let shown = layout.window.1 - layout.window.0;
+        let dots = shown.saturating_sub(1) as f32;
+        let full = if layout.overflow {
+            layout.full + dots * layout.dot
+        } else {
+            shown as f32 * layout.full
+        };
+        full + shown.saturating_sub(1) as f32 * layout.gap
+    }
+
+    #[test]
+    fn few_spaces_show_full_buttons() {
+        let layout = vertical(3, 1);
+        assert!(!layout.overflow);
+        assert_eq!(layout.window, (0, 3));
+    }
+
+    #[test]
+    fn many_spaces_stay_inside_the_budget_and_keep_the_active_space() {
+        for count in [7, 12, 30, 200] {
+            for active in [0, count / 2, count - 1] {
+                let layout = vertical(count, active);
+                assert!(layout.overflow, "{count} spaces");
+                assert!(
+                    main_size(&layout) <= VERTICAL_BUDGET + 0.5,
+                    "{count} spaces: {layout:?}"
+                );
+                assert!(layout.dot >= VERTICAL_MIN_DOT);
+                assert!(
+                    layout.window.0 <= active && active < layout.window.1,
+                    "{count}/{active}: {layout:?}"
+                );
+                assert!(layout.window.1 <= count);
+            }
+        }
+    }
+
+    #[test]
+    fn foot_row_keeps_the_active_space_in_a_tight_budget() {
+        let layout = switcher_layout(SwitcherMetrics {
+            count: 50,
+            active_index: 49,
+            full: 18.0,
+            gap: 0.0,
+            min_dot: 6.0,
+            max_dot: 10.0,
+            budget: 80.0,
+            force_overflow: true,
+        });
+        assert!(main_size(&layout) <= 80.0);
+        assert_eq!(layout.window.1, 50);
     }
 }

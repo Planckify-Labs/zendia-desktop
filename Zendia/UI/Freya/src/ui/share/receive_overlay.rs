@@ -344,8 +344,8 @@ impl Component for ShareReceiveCard {
                     .opacity(if *importing.read() { 0.5 } else { 1.0 })
                     .center()
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| add_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| add_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| add_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| add_hovered.set_if_modified(false))
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         click_import();
@@ -461,8 +461,8 @@ impl Component for SharePreviewItemView {
                             .cursor(CursorIcon::Pointer)
                             .a11y_role(AccessibilityRole::Button)
                             .a11y_alt(format!("Toggle folder {name}"))
-                            .on_pointer_enter(move |_| folder_hovered.set_if_modified(true))
-                            .on_pointer_leave(move |_| folder_hovered.set_if_modified(false))
+                            .on_pointer_over(move |_| folder_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| folder_hovered.set_if_modified(false))
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 let next = !*collapsed.peek();
@@ -532,8 +532,8 @@ impl Component for SharePreviewTabRow {
             .cursor(CursorIcon::Pointer)
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(self.title.clone())
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 core.invoke_or_log(Command::GlanceOpen {

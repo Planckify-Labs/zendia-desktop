@@ -311,8 +311,8 @@ impl Component for ShareConfirmDialog {
                     .cross_align(Alignment::center())
                     .spacing(8.0)
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| check_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| check_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| check_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| check_hovered.set_if_modified(false))
                     .on_key_down(move |e: Event<KeyboardEventData>| {
                         if matches!(&e.key, Key::Named(NamedKey::Enter))
                             || matches!(&e.key, Key::Character(c) if c == " ")
@@ -382,8 +382,8 @@ impl Component for ShareConfirmDialog {
                             .border(cancel_ring)
                             .center()
                             .cursor(CursorIcon::Pointer)
-                            .on_pointer_enter(move |_| cancel_hovered.set_if_modified(true))
-                            .on_pointer_leave(move |_| cancel_hovered.set_if_modified(false))
+                            .on_pointer_over(move |_| cancel_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| cancel_hovered.set_if_modified(false))
                             .on_key_down(move |e: Event<KeyboardEventData>| {
                                 if matches!(&e.key, Key::Named(NamedKey::Enter))
                                     || matches!(&e.key, Key::Character(c) if c == " ")
@@ -419,8 +419,8 @@ impl Component for ShareConfirmDialog {
                             .border(share_ring)
                             .center()
                             .cursor(CursorIcon::Pointer)
-                            .on_pointer_enter(move |_| share_hovered.set_if_modified(true))
-                            .on_pointer_leave(move |_| share_hovered.set_if_modified(false))
+                            .on_pointer_over(move |_| share_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| share_hovered.set_if_modified(false))
                             .on_key_down(move |e: Event<KeyboardEventData>| {
                                 if matches!(&e.key, Key::Named(NamedKey::Enter))
                                     || matches!(&e.key, Key::Character(c) if c == " ")

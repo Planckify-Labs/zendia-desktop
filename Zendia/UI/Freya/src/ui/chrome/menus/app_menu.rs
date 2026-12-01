@@ -620,8 +620,8 @@ impl Component for AppMenuInteractive {
                 .scale(back_fb.scale())
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(back_fb.on_pointer_enter())
-                .on_pointer_leave(back_fb.on_pointer_leave())
+                .on_pointer_over(back_fb.on_pointer_over())
+                .on_pointer_out(back_fb.on_pointer_out())
                 .on_pointer_down(back_fb.on_pointer_down())
                 .on_global_pointer_up(back_fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| {
@@ -901,7 +901,7 @@ fn app_menu_row(
         } else {
             CursorIcon::Default
         })
-        .on_pointer_enter(on_hover)
+        .on_pointer_over(on_hover)
         .on_press(on_press)
         .child(
             rect()

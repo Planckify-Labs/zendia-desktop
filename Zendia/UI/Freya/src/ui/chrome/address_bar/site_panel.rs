@@ -509,8 +509,8 @@ impl Component for SiteDataPanelCard {
                                     .cursor(CursorIcon::Pointer)
                                     .a11y_role(AccessibilityRole::Button)
                                     .a11y_alt("Manage extensions")
-                                    .on_pointer_enter(move |_| manage_hovered.set_if_modified(true))
-                                    .on_pointer_leave(move |_| manage_hovered.set_if_modified(false))
+                                    .on_pointer_over(move |_| manage_hovered.set_if_modified(true))
+                                    .on_pointer_out(move |_| manage_hovered.set_if_modified(false))
                                     .on_press(move |e: Event<PressEventData>| {
                                         e.stop_propagation();
                                         manage_ext_core.invoke_or_log(Command::SettingsOpen {
@@ -647,8 +647,8 @@ impl Component for SiteDataPanelCard {
                             .cursor(CursorIcon::Pointer)
                             .a11y_role(AccessibilityRole::Button)
                             .a11y_alt("More site settings")
-                            .on_pointer_enter(move |_| settings_more_hovered.set_if_modified(true))
-                            .on_pointer_leave(move |_| settings_more_hovered.set_if_modified(false))
+                            .on_pointer_over(move |_| settings_more_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| settings_more_hovered.set_if_modified(false))
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 settings_more_core.invoke_or_log(Command::SettingsOpen { group: None });
@@ -766,8 +766,8 @@ impl Component for SiteDataPanelCard {
                 .scale(if *security_pressed.read() { 0.95 } else { 1.0 })
                 .border(focus_ring_border(sec_focus() == Focus::Keyboard, &theme, Border::new()))
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| security_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| {
+                .on_pointer_over(move |_| security_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| {
                     security_hovered.set_if_modified(false);
                     security_pressed.set_if_modified(false);
                 })
@@ -829,8 +829,8 @@ impl Component for SiteDataPanelCard {
                     ))
                     .center()
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| reader_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| {
+                    .on_pointer_over(move |_| reader_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| {
                         reader_hovered.set_if_modified(false);
                         reader_pressed.set_if_modified(false);
                     })
@@ -871,8 +871,8 @@ impl Component for SiteDataPanelCard {
             .on_sized(move |e: Event<SizedEventData>| {
                 more_anchor.set_if_modified(AnchorRect::from_area(e.area));
             })
-            .on_pointer_enter(move |_| more_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| {
+            .on_pointer_over(move |_| more_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| {
                 more_hovered.set_if_modified(false);
                 more_pressed.set_if_modified(false);
             })
@@ -1553,8 +1553,8 @@ impl Component for SitePopupMenuRow {
             .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
             .cursor(CursorIcon::Pointer)
             .scale(feedback.scale())
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
@@ -1707,8 +1707,8 @@ impl Component for SiteActionTile {
                     } else {
                         CursorIcon::Default
                     })
-                    .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| {
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| {
                         hovered.set_if_modified(false);
                         pressed.set_if_modified(false);
                     })
@@ -1925,8 +1925,8 @@ impl Component for SiteExtensionTile {
                 .on_sized(move |e: Event<SizedEventData>| {
                     tile_area.set_if_modified(AnchorRect::from_area(e.area));
                 })
-                .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| {
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| {
                     hovered.set_if_modified(false);
                     pressed.set_if_modified(false);
                 })
@@ -2041,8 +2041,8 @@ impl Component for SiteAddExtensionTile {
                 .scale(tile_scale)
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| {
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| {
                     hovered.set_if_modified(false);
                     pressed.set_if_modified(false);
                 })
@@ -2151,8 +2151,8 @@ impl Component for SiteSettingRow {
             .corner_radius(CornerRadius::new_all(8.0))
             .border(border)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| {
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| {
                 hovered.set_if_modified(false);
                 pressed.set_if_modified(false);
             })

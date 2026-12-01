@@ -240,8 +240,8 @@ impl Component for SettingsCheckboxRow {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |_| {
@@ -356,8 +356,8 @@ impl Component for SettingsToggleRow {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |_| {
@@ -623,8 +623,8 @@ impl Component for SettingsDropdownRow {
                             .cross_align(Alignment::center())
                             .spacing(10.0)
                             .cursor(CursorIcon::Pointer)
-                            .on_pointer_enter(feedback.on_pointer_enter())
-                            .on_pointer_leave(feedback.on_pointer_leave())
+                            .on_pointer_over(feedback.on_pointer_over())
+                            .on_pointer_out(feedback.on_pointer_out())
                             .on_pointer_down(feedback.on_pointer_down())
                             .on_global_pointer_up(feedback.on_pointer_up())
                             .on_press(move |e: Event<PressEventData>| {
@@ -720,7 +720,7 @@ impl Component for SettingsDropdownOptionRow {
             .cross_align(Alignment::center())
             .spacing(8.0)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| on_hover.call(()))
+            .on_pointer_over(move |_| on_hover.call(()))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 on_press.call(());
@@ -975,8 +975,8 @@ impl Component for SettingsButton {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {

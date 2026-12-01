@@ -430,8 +430,8 @@ impl Component for LibrarySearchBar {
                 .main_align(Alignment::center())
                 .cross_align(Alignment::center())
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| done_btn_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| done_btn_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| done_btn_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| done_btn_hovered.set_if_modified(false))
                 .on_press(move |_| open_state.set(false))
                 .child(
                     label()
@@ -494,8 +494,8 @@ impl Component for LibrarySearchBar {
                     .cross_align(Alignment::center())
                     .spacing(6.0)
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| filter_btn_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| filter_btn_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| filter_btn_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| filter_btn_hovered.set_if_modified(false))
                     .on_press(move |_| open_state.set(true))
                     .child(Icon::new("circle-bars-filter").size(15.0).role(role))
                     .child(
@@ -684,8 +684,8 @@ impl Component for FilterChipButton {
             } else {
                 CursorIcon::Pointer
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| {
                 if !disabled && let Some(handler) = &on_toggle {
                     handler.call((group_id.clone(), option_id.clone()));

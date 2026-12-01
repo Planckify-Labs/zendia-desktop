@@ -456,8 +456,8 @@ impl Component for MediaFocusButton {
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt("Switch to playing tab")
             .a11y_focusable(true)
-            .on_pointer_enter(move |_| btn_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| btn_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| btn_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| btn_hovered.set_if_modified(false))
             .on_press(move |_| {
                 focus_core.invoke_or_log(Command::MediaSessionControl {
                     session_id,
@@ -579,8 +579,8 @@ impl Component for MediaButton {
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(self.label)
             .a11y_focusable(!disabled)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| run())
             .on_key_down(move |e: Event<KeyboardEventData>| {
                 if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
@@ -711,8 +711,8 @@ impl Component for MediaProgress {
                             bar_area.set(next);
                         }
                     })
-                    .on_pointer_enter(move |_| bar_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| bar_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| bar_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| bar_hovered.set_if_modified(false))
                     .on_pointer_down(move |e: Event<PointerEventData>| {
                         if e.button() != Some(MouseButton::Left) {
                             return;

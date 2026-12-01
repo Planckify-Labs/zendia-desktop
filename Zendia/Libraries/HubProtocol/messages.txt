@@ -85,6 +85,7 @@ view_accept_presented_backing_store
 view_clear_backing_stores
 view_state_changed
 view_title_change
+view_favicon_change
 view_url_change
 view_loading_state_change
 view_load_start

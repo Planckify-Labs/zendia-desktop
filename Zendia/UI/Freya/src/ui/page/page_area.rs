@@ -730,8 +730,8 @@ impl Component for SplitPaneView {
             .height(height)
             .opacity(if is_being_rearranged { 0.4 } else { 1.0 })
             .overflow(Overflow::Clip)
-            .on_pointer_enter(move |_| pane_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| pane_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| pane_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| pane_hovered.set_if_modified(false))
             .on_mouse_down(on_mouse_down)
             .child(clipped_page);
 
@@ -1026,8 +1026,8 @@ impl Component for SplitPaneTopHandle {
             .width(Size::px(zone_w))
             .min_height(Size::px(if expanded { 32.0 } else { 20.0 }))
             .cross_align(Alignment::center())
-            .on_pointer_enter(on_zone_enter)
-            .on_pointer_leave(on_zone_leave)
+            .on_pointer_over(on_zone_enter)
+            .on_pointer_out(on_zone_leave)
             .maybe_child(nub)
             .maybe_child(chip)
     }
@@ -1074,8 +1074,8 @@ impl Component for SplitChipButton {
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(self.label)
             .a11y_focusable(true)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
@@ -1186,8 +1186,8 @@ impl Component for SplitHandleView {
             })
             .a11y_role(AccessibilityRole::Splitter)
             .a11y_alt("Resize split view")
-            .on_pointer_enter(move |_| hovered.set(true))
-            .on_pointer_leave(move |_| hovered.set(false))
+            .on_pointer_over(move |_| hovered.set(true))
+            .on_pointer_out(move |_| hovered.set(false))
             .on_pointer_down(move |e: Event<PointerEventData>| {
                 e.stop_propagation();
                 let now = Instant::now();

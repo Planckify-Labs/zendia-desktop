@@ -215,4 +215,6 @@ pub struct TabUpdate {
     pub is_audible: Option<bool>,
     pub is_muted: Option<bool>,
     pub closing: Option<bool>,
+    /// `Some(None)` clears the favicon, as a new document does.
+    pub favicon_image: Option<Option<crate::model::FaviconImage>>,
 }

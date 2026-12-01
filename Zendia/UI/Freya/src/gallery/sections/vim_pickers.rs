@@ -61,6 +61,7 @@ fn tabs_fixture_model(vim_enabled: bool) -> BrowserModel {
         custom_title: None,
         url: url.to_string(),
         favicon: Some(icon.to_string()),
+        favicon_image: None,
         is_loading: false,
         can_navigate_back: true,
         can_navigate_forward: false,

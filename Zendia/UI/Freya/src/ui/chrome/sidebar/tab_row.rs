@@ -10,6 +10,7 @@ use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::fade_text::FadeText;
 use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
+use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, favicon_badge_colors, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::icons::prepared_icon_bytes;
@@ -315,6 +316,7 @@ impl Component for VerticalTabRow {
 
         let drag_title = self.tab.display_title();
         let drag_favicon = self.tab.favicon.clone();
+        let drag_favicon_image = self.tab.favicon_image.clone();
         let mut fb_down = feedback.on_pointer_down();
         let on_pointer_down = move |e: Event<PointerEventData>| {
             let is_left = e.button() == Some(MouseButton::Left);
@@ -354,6 +356,7 @@ impl Component for VerticalTabRow {
                         tab_id,
                         tab_title: drag_title.clone(),
                         tab_favicon: drag_favicon.clone(),
+                        tab_favicon_image: drag_favicon_image.clone(),
                         pointer_x: px,
                         pointer_y: py,
                         target: Some(drop_target),
@@ -410,7 +413,6 @@ impl Component for VerticalTabRow {
             }
         };
 
-        let (badge_bg, badge_fg) = favicon_badge_colors(self.tab.favicon.as_deref(), &theme);
         let favicon_tile: Element = if self.tab.is_loading {
             rect()
                 .width(Size::px(18.0))
@@ -420,25 +422,7 @@ impl Component for VerticalTabRow {
                 .child(Spinner::new(14.0, theme.color(ThemeRole::Accent)))
                 .into_element()
         } else {
-            let icon_name = self.tab.favicon.as_deref().unwrap_or("globe");
-            let svg_el: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(11.5))
-                    .height(Size::px(11.5))
-                    .color(badge_fg)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new("globe").size(11.5).role(ThemeRole::TextMuted).into_element()
-            };
-            rect()
-                .width(Size::px(18.0))
-                .height(Size::px(18.0))
-                .corner_radius(CornerRadius::new_all(4.5))
-                .background(badge_bg)
-                .center()
-                .child(svg_el)
-                .into_element()
+            TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone()).into_element()
         };
 
         let selected_shadow = (visually_active && theme.scheme == ResolvedScheme::Light).then(|| {
@@ -472,8 +456,8 @@ impl Component for VerticalTabRow {
         };
         let tooltip_enabled = !is_renaming && !is_being_dragged;
 
-        let mut fb_enter = feedback.on_pointer_enter();
-        let mut fb_leave = feedback.on_pointer_leave();
+        let mut fb_enter = feedback.on_pointer_over();
+        let mut fb_leave = feedback.on_pointer_out();
 
         if self.collapsed {
             let audio_dot = (self.tab.is_audible || self.tab.is_muted).then(|| {
@@ -507,14 +491,14 @@ impl Component for VerticalTabRow {
                         state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
                     }
                 })
-                .on_pointer_enter(move |e| {
+                .on_pointer_over(move |e| {
                     hovered.set_if_modified(true);
                     fb_enter(e);
                     if let Some(state) = sidebar_state {
                         state.set_drag_target(drop_target);
                     }
                 })
-                .on_pointer_leave(move |e| {
+                .on_pointer_out(move |e| {
                     hovered.set_if_modified(false);
                     fb_leave(e);
                 })
@@ -559,7 +543,7 @@ impl Component for VerticalTabRow {
                 .a11y_alt(alt)
                 .width(Size::px(20.0))
                 .height(Size::px(20.0))
-                .corner_radius(CornerRadius::new_all(5.0))
+                .corner_radius(CornerRadius::new_all(999.0))
                 .background(if audio_hovered() {
                     palette.surface_pill
                 } else {
@@ -567,8 +551,8 @@ impl Component for VerticalTabRow {
                 })
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| audio_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| audio_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| audio_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| audio_hovered.set_if_modified(false))
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -598,7 +582,7 @@ impl Component for VerticalTabRow {
                     .a11y_alt("Close Tab")
                     .width(Size::px(20.0))
                     .height(Size::px(20.0))
-                    .corner_radius(CornerRadius::new_all(5.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
                     .background(if close_hovered() {
                         palette.surface_pill
                     } else {
@@ -606,8 +590,8 @@ impl Component for VerticalTabRow {
                     })
                     .center()
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| close_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| close_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| close_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| close_hovered.set_if_modified(false))
                     .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
@@ -778,7 +762,7 @@ impl Component for VerticalTabRow {
                     state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
                 }
             })
-            .on_pointer_enter(move |e| {
+            .on_pointer_over(move |e| {
                 hovered.set_if_modified(true);
                 fb_enter(e);
                 if let Some(state) = sidebar_state {
@@ -846,8 +830,11 @@ impl Component for VerticalTabRow {
                     dwell_seq.set(next);
                 }
             })
-            .on_pointer_leave(move |e| {
+            .on_pointer_out(move |e| {
                 hovered.set_if_modified(false);
+                // The close button unmounts with the row's hover and never sees its own pointer-out.
+                close_hovered.set_if_modified(false);
+                audio_hovered.set_if_modified(false);
                 fb_leave(e);
                 if let Some(state) = sidebar_state
                     && *state.split_merge_target.peek() == Some(tab_id)
@@ -940,7 +927,7 @@ impl Component for PinnedResetCloseButton {
             .a11y_alt(alt)
             .width(Size::px(20.0))
             .height(Size::px(20.0))
-            .corner_radius(CornerRadius::new_all(5.0))
+            .corner_radius(CornerRadius::new_all(999.0))
             .background(if hovered() {
                 palette.surface_pill
             } else {
@@ -948,8 +935,8 @@ impl Component for PinnedResetCloseButton {
             })
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
@@ -1042,8 +1029,8 @@ impl Component for ResetPinButton {
                 })
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| hovered.set_if_modified(false))
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -1253,18 +1240,7 @@ impl Component for DragGhostOverlay {
             })
             .unwrap_or(1);
 
-        let (badge_bg, badge_fg) = favicon_badge_colors(self.drag.tab_favicon.as_deref(), &theme);
-        let icon_name = self.drag.tab_favicon.as_deref().unwrap_or("globe");
-        let svg_el: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(11.5))
-                .height(Size::px(11.5))
-                .color(badge_fg)
-                .show_loader(false)
-                .into_element()
-        } else {
-            Icon::new("globe").size(11.5).role(ThemeRole::Text).into_element()
-        };
+        let ghost_favicon = TabFavicon::new(self.drag.tab_favicon_image.clone(), self.drag.tab_favicon.clone());
 
         let bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(38, 42, 62, 0.92).to_color(),
@@ -1294,15 +1270,7 @@ impl Component for DragGhostOverlay {
                         .direction(Direction::Horizontal)
                         .cross_align(Alignment::center())
                         .spacing(6.0)
-                        .child(
-                            rect()
-                                .width(Size::px(16.0))
-                                .height(Size::px(16.0))
-                                .corner_radius(CornerRadius::new_all(4.0))
-                                .background(badge_bg)
-                                .center()
-                                .child(svg_el),
-                        )
+                        .child(ghost_favicon.clone().tile(16.0, 11.5, 4.0))
                         .child(
                             label()
                                 .text(self.drag.tab_title.clone())
@@ -1375,15 +1343,7 @@ impl Component for DragGhostOverlay {
                     .color(Color::from_argb(80, 0, 0, 0)),
             )
             .opacity(0.94)
-            .child(
-                rect()
-                    .width(Size::px(18.0))
-                    .height(Size::px(18.0))
-                    .corner_radius(CornerRadius::new_all(4.5))
-                    .background(badge_bg)
-                    .center()
-                    .child(svg_el),
-            )
+            .child(ghost_favicon)
             .child(
                 label()
                     .text(self.drag.tab_title.clone())
@@ -1488,8 +1448,8 @@ impl Component for NewTabRow {
                         .border(focus_border)
                         .center()
                         .cursor(CursorIcon::Pointer)
-                        .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                        .on_pointer_leave(move |_| hovered.set_if_modified(false))
+                        .on_pointer_over(move |_| hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| hovered.set_if_modified(false))
                         .on_press(on_press)
                         .child(Icon::new("plus").size(15.0).role(fg_role)),
                 )
@@ -1509,8 +1469,8 @@ impl Component for NewTabRow {
                 .background(bg)
                 .border(focus_border)
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| hovered.set_if_modified(false))
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .on_press(on_press)
                 .child(Icon::new("plus").size(14.0).role(fg_role))
                 .child(

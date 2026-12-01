@@ -372,7 +372,7 @@ impl Component for SelectDropdownCard {
                     } else {
                         CursorIcon::Pointer
                     })
-                    .on_pointer_enter(move |_| {
+                    .on_pointer_over(move |_| {
                         if !disabled {
                             active_index.set(Some(idx));
                         }

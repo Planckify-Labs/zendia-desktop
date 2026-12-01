@@ -144,6 +144,7 @@ fn configure_sidebar_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar
                     tab_id: TabId(12),
                     tab_title: "Zendia Documentation".to_string(),
                     tab_favicon: Some("book".to_string()),
+                    tab_favicon_image: None,
                     pointer_x: 10.0,
                     pointer_y: 448.0,
                     target: Some(TabMoveTarget::Normal {

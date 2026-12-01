@@ -680,8 +680,8 @@ impl Component for RailTabButton {
             .cross_align(Alignment::center())
             .spacing(5.0)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_mouse_down(move |e: Event<MouseEventData>| {
                 if e.button == Some(MouseButton::Right)
                     && let Some(ms) = menu_state
@@ -767,8 +767,8 @@ impl Component for FooterIconButton {
             .cross_align(Alignment::center())
             .cursor(CursorIcon::Pointer)
             .opacity(if self.active || *hovered.read() { 0.95 } else { 0.72 })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| on_press.call(()))
             .child(Icon::new(self.icon).size(15.0).role(ThemeRole::Text))
     }

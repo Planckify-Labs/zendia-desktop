@@ -262,8 +262,8 @@ impl Component for ToastCard {
                     Border::new(),
                 ))
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| action_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| action_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| action_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| action_hovered.set_if_modified(false))
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     run_action();

@@ -301,8 +301,8 @@ impl Component for DockControlButton {
             .scale(feedback.scale())
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
@@ -626,8 +626,8 @@ impl Component for DockFrame {
             } else {
                 CursorIcon::ColResize
             })
-            .on_pointer_enter(move |_| grip_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| grip_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| grip_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| grip_hovered.set_if_modified(false))
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .on_mouse_move(|e: Event<MouseEventData>| e.stop_propagation())
             .on_mouse_up(|e: Event<MouseEventData>| e.stop_propagation())
@@ -790,7 +790,7 @@ impl Component for DockFrame {
                     ds.set_focus(Some(pid_focus.clone()));
                 }
             })
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 slide_hide_armed.set_if_modified(false);
                 if let Some(mut ds) = dock_state {
                     ds.set_slide_pointer_inside(&pid_enter, true);
@@ -839,7 +839,7 @@ impl Component for DockFrame {
                     }
                 }
             })
-            .on_pointer_leave(move |e: Event<PointerEventData>| {
+            .on_pointer_out(move |e: Event<PointerEventData>| {
                 if layout != SidePanelLayout::Slide {
                     return;
                 }
@@ -1628,8 +1628,8 @@ impl Component for DockClosedPill {
                     pill_width.set(w);
                 }
             })
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_pointer_down(move |e: Event<PointerEventData>| {
                 if e.button() == Some(MouseButton::Left) {
                     e.stop_propagation();
@@ -1798,7 +1798,7 @@ impl Component for DockSlideHandleItem {
             .cursor(CursorIcon::Pointer)
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(format!("Open {}", self.entry.title))
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 hovered.set_if_modified(true);
                 if let Some(mut ds) = dock_state {
                     let seq = ds.bump_slide_timer_seq(&pid_enter);
@@ -1815,7 +1815,7 @@ impl Component for DockSlideHandleItem {
                     });
                 }
             })
-            .on_pointer_leave(move |_| {
+            .on_pointer_out(move |_| {
                 hovered.set_if_modified(false);
                 if let Some(mut ds) = dock_state {
                     ds.bump_slide_timer_seq(&pid_leave);
@@ -1993,8 +1993,8 @@ impl Component for PluginRestartButton {
             .cross_align(Alignment::center())
             .spacing(6.0)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(feedback.on_pointer_down())
             .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {

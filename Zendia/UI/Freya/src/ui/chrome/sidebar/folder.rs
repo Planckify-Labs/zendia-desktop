@@ -10,10 +10,10 @@
 
 use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_GAP, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
 use crate::ui::chrome::menus::{AnchorRect, open_folder_context_menu, try_use_menu_state};
-use crate::ui::chrome::sidebar::state::{favicon_badge_colors, try_use_sidebar_state};
+use crate::ui::chrome::sidebar::favicon::TabFavicon;
+use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::chrome::sidebar::tab_row::{InlineRenameField, VerticalTabRow};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::{Icon, KitTooltip, TextField};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
@@ -449,8 +449,8 @@ impl Component for FolderHeaderRow {
                                 state.set_folder_anchor(folder_id, rect);
                             }
                         })
-                        .on_pointer_enter(on_enter_row)
-                        .on_pointer_leave(on_leave_row)
+                        .on_pointer_over(on_enter_row)
+                        .on_pointer_out(on_leave_row)
                         .on_pointer_down(on_pointer_down)
                         .on_global_pointer_move(on_global_pointer_move)
                         .on_global_pointer_up(on_global_pointer_up)
@@ -480,8 +480,8 @@ impl Component for FolderHeaderRow {
                     })
                     .center()
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| unload_hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| unload_hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| unload_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| unload_hovered.set_if_modified(false))
                     .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
@@ -564,8 +564,8 @@ impl Component for FolderHeaderRow {
                             state.set_folder_anchor(folder_id, rect);
                         }
                     })
-                    .on_pointer_enter(on_enter_row)
-                    .on_pointer_leave(on_leave_row)
+                    .on_pointer_over(on_enter_row)
+                    .on_pointer_out(on_leave_row)
                     .on_pointer_down(on_pointer_down)
                     .on_global_pointer_move(on_global_pointer_move)
                     .on_global_pointer_up(on_global_pointer_up)
@@ -801,18 +801,6 @@ impl Component for FolderTabsPopup {
                     let tab_id = tab.id;
                     let is_active = active_tab == Some(tab_id);
                     let click_core = core.clone();
-                    let (badge_bg, badge_fg) = favicon_badge_colors(tab.favicon.as_deref(), &theme);
-                    let icon_name = tab.favicon.as_deref().unwrap_or("globe");
-                    let icon_el: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                        SvgViewer::new((("zendia-icon", canonical), bytes))
-                            .width(Size::px(11.0))
-                            .height(Size::px(11.0))
-                            .color(badge_fg)
-                            .show_loader(false)
-                            .into_element()
-                    } else {
-                        Icon::new("globe").size(11.0).role(ThemeRole::TextMuted).into_element()
-                    };
                     rect()
                         .key(tab_id.0)
                         .a11y_role(AccessibilityRole::MenuItem)
@@ -836,15 +824,7 @@ impl Component for FolderTabsPopup {
                             popup_open.set(false);
                             click_core.invoke_or_log(Command::TabActivate { tab_id });
                         })
-                        .child(
-                            rect()
-                                .width(Size::px(18.0))
-                                .height(Size::px(18.0))
-                                .corner_radius(CornerRadius::new_all(4.5))
-                                .background(badge_bg)
-                                .center()
-                                .child(icon_el),
-                        )
+                        .child(TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone()).tile(18.0, 11.0, 4.5))
                         .child(
                             rect()
                                 .width(Size::flex(1.0))
@@ -886,8 +866,8 @@ impl Component for FolderTabsPopup {
             )
             .shadow(Shadow::new().y(6.0).blur(20.0).color(Color::from_argb(95, 0, 0, 0)))
             .overflow(Overflow::Clip)
-            .on_pointer_enter(move |_| popup_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| {
+            .on_pointer_over(move |_| popup_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| {
                 popup_hovered.set_if_modified(false);
                 let seq = popup_seq.peek().wrapping_add(1);
                 popup_seq.set(seq);

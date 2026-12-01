@@ -127,8 +127,8 @@ impl Component for PinnedSeparator {
                 })
                 .opacity(clear_opacity)
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(move |_| clear_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| clear_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| clear_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| clear_hovered.set_if_modified(false))
                 .on_press(on_clear)
                 .child(
                     rect()
@@ -161,8 +161,8 @@ impl Component for PinnedSeparator {
             .direction(Direction::Horizontal)
             .content(Content::Flex)
             .cross_align(Alignment::center())
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .child(
                 rect()
                     .width(Size::flex(1.0))

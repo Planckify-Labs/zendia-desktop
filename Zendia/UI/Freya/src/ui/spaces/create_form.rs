@@ -248,8 +248,8 @@ impl Component for SpaceCreationForm {
                         .background(if profile_btn_hovered() { field_hover_bg } else { pill_bg })
                         .center()
                         .cursor(CursorIcon::Pointer)
-                        .on_pointer_enter(move |_| profile_btn_hovered.set_if_modified(true))
-                        .on_pointer_leave(move |_| profile_btn_hovered.set_if_modified(false))
+                        .on_pointer_over(move |_| profile_btn_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| profile_btn_hovered.set_if_modified(false))
                         .on_press(move |e: Event<PressEventData>| {
                             e.stop_propagation();
                             let mut open = editing.profile_menu_open;
@@ -349,8 +349,8 @@ impl Component for SpaceCreationForm {
                     theme_btn_area.set(next);
                 }
             })
-            .on_pointer_enter(move |_| theme_btn_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| theme_btn_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| theme_btn_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| theme_btn_hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 editing.open_theme_picker_for_draft(Some(*theme_btn_area.peek()));
@@ -418,8 +418,8 @@ impl Component for SpaceCreationForm {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(move |_| create_btn_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| create_btn_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| create_btn_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| create_btn_hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if can_create {
@@ -446,8 +446,8 @@ impl Component for SpaceCreationForm {
             .background(if cancel_btn_hovered() { field_hover_bg } else { field_bg })
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| cancel_btn_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| cancel_btn_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| cancel_btn_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| cancel_btn_hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 btn_cancel();
@@ -601,8 +601,8 @@ impl Component for ProfileOptionRow {
             .corner_radius(CornerRadius::new_all(6.0))
             .background(bg)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 let mut prof = editing.draft_profile;
@@ -941,8 +941,8 @@ impl Component for DraftIconTile {
             })
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 // ICO-02: Keep picker open (`closeOnSelect: false`) so users can live-preview multiple icons.

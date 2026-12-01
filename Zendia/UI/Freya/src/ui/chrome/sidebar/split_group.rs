@@ -8,6 +8,7 @@
 
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
+use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, use_interactive_feedback};
@@ -142,6 +143,7 @@ impl Component for SplitGroupChip {
         let tab_id = self.tab.id;
         let drag_title = self.tab.display_title();
         let drag_favicon = self.tab.favicon.clone();
+        let drag_favicon_image = self.tab.favicon_image.clone();
 
         let mut fb_down = feedback.on_pointer_down();
         let on_pointer_down = move |e: Event<PointerEventData>| {
@@ -175,6 +177,7 @@ impl Component for SplitGroupChip {
                         tab_id,
                         tab_title: drag_title.clone(),
                         tab_favicon: drag_favicon.clone(),
+                        tab_favicon_image: drag_favicon_image.clone(),
                         pointer_x: px,
                         pointer_y: py,
                         target: None,
@@ -268,8 +271,8 @@ impl Component for SplitGroupChip {
                 .cursor(CursorIcon::Pointer)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt("Close pane tab")
-                .on_pointer_enter(move |_| close_hovered.set_if_modified(true))
-                .on_pointer_leave(move |_| close_hovered.set_if_modified(false))
+                .on_pointer_over(move |_| close_hovered.set_if_modified(true))
+                .on_pointer_out(move |_| close_hovered.set_if_modified(false))
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -307,8 +310,8 @@ impl Component for SplitGroupChip {
                     state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
                 }
             })
-            .on_pointer_enter(feedback.on_pointer_enter())
-            .on_pointer_leave(feedback.on_pointer_leave())
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
             .on_pointer_down(on_pointer_down)
             .on_global_pointer_move(on_global_pointer_move)
             .on_global_pointer_up(on_global_pointer_up)
@@ -331,11 +334,15 @@ impl Component for SplitGroupChip {
                     });
                 }
             })
-            .child(
-                Icon::new(self.tab.favicon.clone().unwrap_or_else(|| "globe".to_string()))
+            .child(match &self.tab.favicon_image {
+                Some(image) => TabFavicon::new(Some(image.clone()), None)
+                    .tile(16.0, 14.0, 4.0)
+                    .into_element(),
+                None => Icon::new(self.tab.favicon.clone().unwrap_or_else(|| "globe".to_string()))
                     .size(14.0)
-                    .role(ThemeRole::Text),
-            );
+                    .role(ThemeRole::Text)
+                    .into_element(),
+            });
         if self.collapsed {
             chip.width(Size::px(32.0))
                 .height(Size::px(28.0))

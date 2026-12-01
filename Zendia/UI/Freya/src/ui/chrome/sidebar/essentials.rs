@@ -8,10 +8,10 @@
 
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
+use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, favicon_badge_colors, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::VerticalDropIndicatorBar;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::{Icon, KitTooltip, Spinner};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
@@ -69,7 +69,7 @@ impl Component for EssentialsGrid {
                 return rect()
                     .width(Size::fill())
                     .padding(Gaps::new(4.0, 2.0, 6.0, 2.0))
-                    .on_pointer_enter(move |_| {
+                    .on_pointer_over(move |_| {
                         if let Some(state) = sidebar_state {
                             state.set_drag_target(TabMoveTarget::Essential { index: 0 });
                         }
@@ -228,6 +228,7 @@ impl Component for EssentialTile {
         // ESS-01 / DND-01: Drag initiation on EssentialTile hooked into SidebarDragState.
         let drag_title = self.tab.display_title();
         let drag_favicon = self.tab.favicon.clone();
+        let drag_favicon_image = self.tab.favicon_image.clone();
         let on_pointer_down = move |e: Event<PointerEventData>| {
             if e.button() == Some(MouseButton::Left) {
                 press_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
@@ -256,6 +257,7 @@ impl Component for EssentialTile {
                         tab_id,
                         tab_title: drag_title.clone(),
                         tab_favicon: drag_favicon.clone(),
+                        tab_favicon_image: drag_favicon_image.clone(),
                         pointer_x: px,
                         pointer_y: py,
                         target: Some(drop_target),
@@ -299,29 +301,12 @@ impl Component for EssentialTile {
             }
         };
 
-        let (badge_bg, badge_fg) = favicon_badge_colors(self.tab.favicon.as_deref(), &theme);
-        let icon_name = self.tab.favicon.as_deref().unwrap_or("globe");
         let center_glyph: Element = if self.tab.is_loading {
             // ESS-04: Animated loading spinner on essential tile.
             Spinner::new(16.0, theme.color(ThemeRole::Accent)).into_element()
         } else {
-            let icon_el: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(12.0))
-                    .height(Size::px(12.0))
-                    .color(badge_fg)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new("globe").size(12.0).role(ThemeRole::Text).into_element()
-            };
-            rect()
-                .width(Size::px(18.0))
-                .height(Size::px(18.0))
-                .corner_radius(CornerRadius::new_all(5.0))
-                .background(badge_bg)
-                .center()
-                .child(icon_el)
+            TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone())
+                .tile(18.0, 12.0, 5.0)
                 .into_element()
         };
 
@@ -381,6 +366,7 @@ impl Component for EssentialTile {
 
         // ESS-04: Active essential blurred radial favicon glow aura behind a 2px-inset inner plate.
         let is_active = self.active;
+        let (badge_bg, _) = favicon_badge_colors(self.tab.favicon.as_deref(), &theme);
         let glow_rgb = (badge_bg.r(), badge_bg.g(), badge_bg.b());
         let is_dark = theme.scheme == ResolvedScheme::Dark;
         let radius = if self.collapsed { 10.0 } else { ESSENTIAL_TILE_RADIUS };
@@ -465,13 +451,13 @@ impl Component for EssentialTile {
             })
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 hovered.set_if_modified(true);
                 if let Some(state) = sidebar_state {
                     state.set_drag_target(drop_target);
                 }
             })
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_pointer_down(on_pointer_down)
             .on_global_pointer_move(on_global_pointer_move)
             .on_global_pointer_up(on_global_pointer_up)

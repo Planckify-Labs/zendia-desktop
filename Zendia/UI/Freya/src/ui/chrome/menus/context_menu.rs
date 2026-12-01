@@ -889,7 +889,7 @@ fn ask_site_row(
             .background(background)
             .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| {
+            .on_pointer_over(move |_| {
                 let mut stack = active_stack.write();
                 if stack.len() <= depth {
                     stack.resize(depth + 1, None);
@@ -1041,7 +1041,7 @@ fn context_menu_row(
         } else {
             CursorIcon::Default
         })
-        .on_pointer_enter(on_hover)
+        .on_pointer_over(on_hover)
         .on_press(on_press)
         .maybe_child(gutter_el)
         .child(

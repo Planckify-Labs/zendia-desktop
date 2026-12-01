@@ -278,8 +278,8 @@ impl Component for PaneChip {
                     .cursor(CursorIcon::Pointer)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt(alt)
-                    .on_pointer_enter(move |_| hov_state.set_if_modified(true))
-                    .on_pointer_leave(move |_| hov_state.set_if_modified(false))
+                    .on_pointer_over(move |_| hov_state.set_if_modified(true))
+                    .on_pointer_out(move |_| hov_state.set_if_modified(false))
                     .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
@@ -341,8 +341,8 @@ impl Component for PaneChip {
             .cursor(CursorIcon::Pointer)
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(format!("Pane {}: {}", self.pane_number, self.title))
-            .on_pointer_enter(move |_| hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| hovered.set_if_modified(false))
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();

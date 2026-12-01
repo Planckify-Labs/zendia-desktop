@@ -639,7 +639,7 @@ impl Component for OnboardingMascot {
             }
         };
 
-        let on_pointer_leave = move |_: Event<PointerEventData>| {
+        let on_pointer_out = move |_: Event<PointerEventData>| {
             hovered_cell.set_if_modified(None);
         };
 
@@ -651,7 +651,7 @@ impl Component for OnboardingMascot {
             .on_global_pointer_move(on_global_pointer_move)
             .on_mouse_move(on_mouse_move)
             .on_mouse_up(on_mouse_up)
-            .on_pointer_leave(on_pointer_leave);
+            .on_pointer_out(on_pointer_out);
         if interactive && hovered_cell.read().is_some() {
             el = el.cursor(CursorIcon::Pointer);
         }

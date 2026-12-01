@@ -852,8 +852,8 @@ impl Component for WebChatHeaderButton {
                         cb.call(e.area.min_x());
                     }
                 })
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| {
@@ -1037,8 +1037,8 @@ impl Component for WebChatSiteTab {
 
         KitTooltip::new(self.site.name.clone()).enabled(!self.active).child(
             rect()
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .child(tab_btn)
@@ -1097,8 +1097,8 @@ impl Component for WebChatAddSiteButton {
                 .border(border)
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -1189,7 +1189,7 @@ impl Component for WebChatAccountsMenu {
                     .cross_align(Alignment::center())
                     .spacing(8.0)
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| active_idx.set_if_modified(idx))
+                    .on_pointer_over(move |_| active_idx.set_if_modified(idx))
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         selected_account.set_if_modified(idx);
@@ -1345,7 +1345,7 @@ impl Component for WebChatAccountsMenu {
                     .cross_align(Alignment::center())
                     .spacing(8.0)
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| active_idx.set_if_modified(add_row_idx))
+                    .on_pointer_over(move |_| active_idx.set_if_modified(add_row_idx))
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         let num = *next_account_num.peek();
@@ -1377,7 +1377,7 @@ impl Component for WebChatAccountsMenu {
                     .cross_align(Alignment::center())
                     .spacing(8.0)
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| active_idx.set_if_modified(same_row_idx))
+                    .on_pointer_over(move |_| active_idx.set_if_modified(same_row_idx))
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         on_toggle_same.call(());
@@ -1410,7 +1410,7 @@ impl Component for WebChatAccountsMenu {
                     .cross_align(Alignment::center())
                     .spacing(8.0)
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(move |_| active_idx.set_if_modified(refresh_row_idx))
+                    .on_pointer_over(move |_| active_idx.set_if_modified(refresh_row_idx))
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         on_refresh.call(());

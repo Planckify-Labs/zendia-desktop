@@ -2043,8 +2043,8 @@ impl Component for StepGroupView {
                     .corner_radius(CornerRadius::new_all(6.0))
                     .border(head_border)
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_enter(head_fb.on_pointer_enter())
-                    .on_pointer_leave(head_fb.on_pointer_leave())
+                    .on_pointer_over(head_fb.on_pointer_over())
+                    .on_pointer_out(head_fb.on_pointer_out())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         chosen.set(Some(!is_open));
@@ -2254,8 +2254,8 @@ impl Component for UserMessageBubble {
                     .max_width(Size::percent(85.0))
                     .spacing(3.0)
                     .cross_align(Alignment::end())
-                    .on_pointer_enter(move |_| hovered.set_if_modified(true))
-                    .on_pointer_leave(move |_| hovered.set_if_modified(false))
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
                     .child(
                         rect()
                             .padding(Gaps::new(7.0, 12.0, 7.0, 12.0))
@@ -2289,8 +2289,8 @@ impl Component for UserMessageBubble {
                                                 .corner_radius(CornerRadius::new_all(6.0))
                                                 .background(copy_bg)
                                                 .cursor(CursorIcon::Pointer)
-                                                .on_pointer_enter(copy_fb.on_pointer_enter())
-                                                .on_pointer_leave(copy_fb.on_pointer_leave())
+                                                .on_pointer_over(copy_fb.on_pointer_over())
+                                                .on_pointer_out(copy_fb.on_pointer_out())
                                                 .on_press(move |e: Event<PressEventData>| {
                                                     e.stop_propagation();
                                                     copy_to_clipboard(&copy_text);
@@ -2379,8 +2379,8 @@ impl Component for AnswerMessageView {
         rect()
             .width(Size::fill())
             .spacing(4.0)
-            .on_pointer_enter(move |_| msg_hovered.set_if_modified(true))
-            .on_pointer_leave(move |_| msg_hovered.set_if_modified(false))
+            .on_pointer_over(move |_| msg_hovered.set_if_modified(true))
+            .on_pointer_out(move |_| msg_hovered.set_if_modified(false))
             .child(MarkdownView::new(self.text.clone()).streaming(self.streaming))
             .maybe_child(show_copy.then(|| {
                 rect()
@@ -2403,8 +2403,8 @@ impl Component for AnswerMessageView {
                             .background(btn_bg)
                             .border(btn_border)
                             .cursor(CursorIcon::Pointer)
-                            .on_pointer_enter(btn_fb.on_pointer_enter())
-                            .on_pointer_leave(btn_fb.on_pointer_leave())
+                            .on_pointer_over(btn_fb.on_pointer_over())
+                            .on_pointer_out(btn_fb.on_pointer_out())
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 copy_to_clipboard(&copy_text);
@@ -2486,8 +2486,8 @@ impl Component for AgentChipButton {
                 .cross_align(Alignment::center())
                 .spacing(7.0)
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -2586,8 +2586,8 @@ impl Component for OtherChatsButton {
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| on_press.call(e));
@@ -2851,8 +2851,8 @@ impl Component for AgentSwitcherRow {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
@@ -3165,7 +3165,7 @@ impl Component for OtherChatRow {
         let on_hover = self.on_hover.clone();
         let on_press = self.on_press.clone();
         let on_dismiss = self.on_dismiss.clone();
-        let mut fb_enter = fb.on_pointer_enter();
+        let mut fb_enter = fb.on_pointer_over();
         let show_dismiss = self.can_dismiss && self.highlighted;
 
         rect()
@@ -3180,11 +3180,11 @@ impl Component for OtherChatRow {
             .cross_align(Alignment::center())
             .spacing(8.0)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |e: Event<PointerEventData>| {
+            .on_pointer_over(move |e: Event<PointerEventData>| {
                 fb_enter(e);
                 on_hover.call(());
             })
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -3311,8 +3311,8 @@ impl Component for StagedMediaTile {
                                     .background(remove_bg)
                                     .center()
                                     .cursor(CursorIcon::Pointer)
-                                    .on_pointer_enter(remove_fb.on_pointer_enter())
-                                    .on_pointer_leave(remove_fb.on_pointer_leave())
+                                    .on_pointer_over(remove_fb.on_pointer_over())
+                                    .on_pointer_out(remove_fb.on_pointer_out())
                                     .on_press(move |e: Event<PressEventData>| on_remove.call(e))
                                     .child(colored_zen_icon("close", 10.0, Color::WHITE)),
                             ),
@@ -3382,8 +3382,8 @@ impl Component for StagedFileChip {
                         .background(x_bg)
                         .center()
                         .cursor(CursorIcon::Pointer)
-                        .on_pointer_enter(remove_fb.on_pointer_enter())
-                        .on_pointer_leave(remove_fb.on_pointer_leave())
+                        .on_pointer_over(remove_fb.on_pointer_over())
+                        .on_pointer_out(remove_fb.on_pointer_out())
                         .on_press(move |e: Event<PressEventData>| on_remove.call(e))
                         .child(Icon::new("close").size(10.0).role(if remove_fb.is_hovered() {
                             ThemeRole::Text
@@ -3608,8 +3608,8 @@ impl Component for SmallActionButton {
             .scale(fb.scale())
             .center()
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -3688,8 +3688,8 @@ impl Component for ComposerAttachButton {
                 .scale(fb.scale())
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -3767,8 +3767,8 @@ impl Component for ComposerModelChip {
                 .on_sized(move |e: Event<SizedEventData>| {
                     on_sized.call((e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height()));
                 })
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -3861,8 +3861,8 @@ impl Component for ComposerInstructionsButton {
                 .scale(fb.scale())
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -4014,8 +4014,8 @@ impl Component for ComposerMicButton {
                         .scale(fb.scale())
                         .center()
                         .cursor(CursorIcon::Pointer)
-                        .on_pointer_enter(fb.on_pointer_enter())
-                        .on_pointer_leave(fb.on_pointer_leave())
+                        .on_pointer_over(fb.on_pointer_over())
+                        .on_pointer_out(fb.on_pointer_out())
                         .on_pointer_down(fb.on_pointer_down())
                         .on_global_pointer_up(fb.on_pointer_up())
                         .on_press(move |e: Event<PressEventData>| on_press.call(e))
@@ -4126,8 +4126,8 @@ impl Component for ComposerSendButton {
                 } else {
                     CursorIcon::Default
                 })
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| {

@@ -61,7 +61,7 @@ use zendia_browser_core::agent_source::AgentSource;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::events::{Event as CoreEvent, ViewRequest};
 use zendia_browser_core::extension_source::ExtensionSource;
-use zendia_browser_core::model::TabId;
+use zendia_browser_core::model::{FaviconImage, TabId};
 use zendia_browser_core::stub::StubBackend;
 use zendia_browser_core::tab_source::TabSource;
 use zendia_browser_core::vim_keys::VimCommand;
@@ -176,6 +176,13 @@ fn handle_message(
         }
         HubMessage::ViewTitleChange(client::ViewTitleChange { view_id, title }) => {
             adapter.on_title_changed(view_id, title.to_string_lossy());
+        }
+        HubMessage::ViewFaviconChange(client::ViewFaviconChange { view_id, favicon }) => {
+            let image = favicon
+                .and_then(|bitmap| bitmap.0)
+                .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap))
+                .and_then(|(width, height, rgba)| FaviconImage::new(width, height, rgba));
+            adapter.on_favicon_changed(view_id, image);
         }
         HubMessage::ViewUrlChange(client::ViewUrlChange { view_id, url }) => {
             adapter.on_url_changed(view_id, url.as_str().to_string());

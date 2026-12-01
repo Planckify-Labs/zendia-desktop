@@ -187,6 +187,35 @@ pub enum TabKind {
     Essential,
 }
 
+/// A page's own favicon, as the engine decoded it: straight (not premultiplied) RGBA, four bytes per pixel, row by row.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FaviconImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+impl FaviconImage {
+    /// Returns `None` when `rgba` does not hold exactly `width * height` pixels.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        if width == 0 || height == 0 || rgba.len() != expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            rgba: rgba.into(),
+        })
+    }
+}
+
+impl std::fmt::Debug for FaviconImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FaviconImage({}x{})", self.width, self.height)
+    }
+}
+
 /// A single browser tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
@@ -201,7 +230,10 @@ pub struct Tab {
     /// User-assigned custom title from `tab.rename`, preserved across page title updates.
     pub custom_title: Option<String>,
     pub url: String,
+    /// Icon name of a built-in favicon (sample data, internal pages); `favicon_image` wins when the page has one.
     pub favicon: Option<String>,
+    /// The page's own favicon from the engine.
+    pub favicon_image: Option<FaviconImage>,
     pub is_loading: bool,
     pub can_navigate_back: bool,
     pub can_navigate_forward: bool,

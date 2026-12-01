@@ -66,6 +66,7 @@ fn make_tab(id: u64, space_id: SpaceId, title: &str, url: &str, favicon: &str) -
         title: title.to_string(),
         custom_title: None,
         favicon: Some(favicon.to_string()),
+        favicon_image: None,
         is_loading: false,
         can_navigate_back: false,
         can_navigate_forward: false,

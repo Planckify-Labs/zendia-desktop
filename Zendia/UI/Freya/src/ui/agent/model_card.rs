@@ -1126,11 +1126,11 @@ impl Component for AgentModelCard {
                 .offset_y(sub_offset_y)
                 .opacity(sub_opacity)
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                .on_pointer_enter(move |_| {
+                .on_pointer_over(move |_| {
                     let seq = submenu_timer_seq.peek().wrapping_add(1);
                     submenu_timer_seq.set(seq);
                 })
-                .on_pointer_leave(move |_| {
+                .on_pointer_out(move |_| {
                     let seq = submenu_timer_seq.peek().wrapping_add(1);
                     submenu_timer_seq.set(seq);
                     spawn(async move {
@@ -1652,8 +1652,8 @@ impl Component for ModelTitleRow {
             .main_align(Alignment::center())
             .cross_align(Alignment::start())
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
@@ -1745,8 +1745,8 @@ impl Component for ContextOptionRow {
         let on_leave = self.on_leave.clone();
         let on_toggle = self.on_toggle.clone();
         let on_sized = self.on_row_sized.clone();
-        let mut fb_enter = fb.on_pointer_enter();
-        let mut fb_leave = fb.on_pointer_leave();
+        let mut fb_enter = fb.on_pointer_over();
+        let mut fb_leave = fb.on_pointer_out();
         let has_choices = self.has_choices;
 
         let row = rect()
@@ -1778,13 +1778,13 @@ impl Component for ContextOptionRow {
             .on_sized(move |e: Event<SizedEventData>| {
                 on_sized.call(e.area.min_y());
             })
-            .on_pointer_enter(move |e: Event<PointerEventData>| {
+            .on_pointer_over(move |e: Event<PointerEventData>| {
                 fb_enter(e);
                 if has_choices {
                     on_enter.call(());
                 }
             })
-            .on_pointer_leave(move |e: Event<PointerEventData>| {
+            .on_pointer_out(move |e: Event<PointerEventData>| {
                 fb_leave(e);
                 if has_choices {
                     on_leave.call(());
@@ -1862,7 +1862,7 @@ impl Component for ContextChoiceRow {
             .cross_align(Alignment::center())
             .spacing(10.0)
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(move |_| on_hover.call(()))
+            .on_pointer_over(move |_| on_hover.call(()))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 on_pick.call(());
@@ -1927,8 +1927,8 @@ impl Component for ModelBackButton {
                 .background(fb.background(Color::TRANSPARENT, wash, active_wash))
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| {

@@ -442,8 +442,8 @@ impl Component for AboutDialogCard {
                 ))
                 .scale(version_fb.scale())
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(version_fb.on_pointer_enter())
-                .on_pointer_leave(version_fb.on_pointer_leave())
+                .on_pointer_over(version_fb.on_pointer_over())
+                .on_pointer_out(version_fb.on_pointer_out())
                 .on_pointer_down(version_fb.on_pointer_down())
                 .on_global_pointer_up(version_fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| {
@@ -542,8 +542,8 @@ impl Component for AboutDialogCard {
                                 Border::new(),
                             ))
                             .cursor(CursorIcon::Pointer)
-                            .on_pointer_enter(community_fb.on_pointer_enter())
-                            .on_pointer_leave(community_fb.on_pointer_leave())
+                            .on_pointer_over(community_fb.on_pointer_over())
+                            .on_pointer_out(community_fb.on_pointer_out())
                             .on_pointer_down(community_fb.on_pointer_down())
                             .on_global_pointer_up(community_fb.on_pointer_up())
                             .on_press(move |e: Event<PressEventData>| {
@@ -750,8 +750,8 @@ impl Component for AboutUpdateSection {
                 .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
                 .scale(fb.scale())
                 .cursor(CursorIcon::Pointer)
-                .on_pointer_enter(fb.on_pointer_enter())
-                .on_pointer_leave(fb.on_pointer_leave())
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| {
@@ -842,8 +842,8 @@ impl Component for AboutFooterLink {
             .corner_radius(CornerRadius::new_all(3.0))
             .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
             .cursor(CursorIcon::Pointer)
-            .on_pointer_enter(fb.on_pointer_enter())
-            .on_pointer_leave(fb.on_pointer_leave())
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
