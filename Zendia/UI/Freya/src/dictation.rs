@@ -239,7 +239,43 @@ impl DictationController {
         }
         let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let _ = this.ensure_view(&site);
+            let Some(view) = this.ensure_view(&site) else {
+                return;
+            };
+            this.publish_debug_snapshot();
+            // Let the preloaded page finish its initial render, then put it to sleep if no dictation started so an
+            // unused warm-up view does not burn background timers.
+            let deadline = Instant::now() + READY_TIMEOUT;
+            while Instant::now() < deadline {
+                if this.is_active() {
+                    return;
+                }
+                let media = this.adapter.view_media_state(view.view_id);
+                if media.crashed {
+                    return;
+                }
+                if !media.is_loading {
+                    if let Ok(data) = this.query_dictation(
+                        view.view_id,
+                        AutomationRequest::DictationProbe {
+                            site: view.site.id.clone(),
+                        },
+                    ) && data.get("state").and_then(|v| v.as_str()) == Some("ready")
+                    {
+                        if let Some(url) = data.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            let mut inner = this.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(stored) = inner.views.get_mut(&view.site.id)
+                                && stored.view_id == view.view_id
+                            {
+                                stored.home = Some(url.to_string());
+                            }
+                        }
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            this.deactivate_view(view.view_id);
             this.publish_debug_snapshot();
         });
     }
@@ -261,6 +297,7 @@ impl DictationController {
             if inner.phase != DictationPhase::Idle {
                 return;
             }
+            inner.phase = DictationPhase::Connecting;
             inner.run = inner.run.wrapping_add(1);
             inner.text.clear();
             inner.text_at = Instant::now();
@@ -337,18 +374,34 @@ impl DictationController {
             inner.run = inner.run.wrapping_add(1);
             inner.text.clear();
             inner.prompting = false;
-            inner
+            inner.phase = DictationPhase::Idle;
+            let view = inner
                 .active_view_id
-                .and_then(|vid| inner.views.values().find(|v| v.view_id == vid).cloned())
+                .and_then(|vid| inner.views.values().find(|v| v.view_id == vid).cloned());
+            inner.active_view_id = None;
+            inner.active_site = None;
+            view
         };
-        if let Some(ref v) = view {
+        if let Some(v) = view {
+            // Dismiss any visible permission prompt immediately on the UI thread, then clean up the page off-thread so
+            // canceling never blocks the UI waiting on WebContent.
+            self.adapter.dismiss_permission_prompts_for_view(v.view_id);
             let this = Arc::clone(self);
-            let v_clone = v.clone();
             std::thread::spawn(move || {
-                this.cancel_page(&v_clone);
+                this.cancel_page(&v);
+                if this.has_microphone(v.view_id) {
+                    this.revoke_microphone(v.view_id);
+                }
+                let _ = this.query_dictation(
+                    v.view_id,
+                    AutomationRequest::DictationFinish {
+                        site: v.site.id.clone(),
+                    },
+                );
+                this.deactivate_view(v.view_id);
+                this.adapter.dismiss_permission_prompts_for_view(v.view_id);
             });
         }
-        self.end_session();
         self.emit(DictationPhase::Idle, None, String::new(), false, false);
     }
 
@@ -487,7 +540,7 @@ impl DictationController {
         }
         // From here the page's prompt shows in the window.
         view.run = run;
-        {
+        let connecting_message = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.run != run {
                 return "cancelled";
@@ -498,7 +551,24 @@ impl DictationController {
                 stored.run = run;
                 stored.home = view.home.clone();
             }
-        }
+            if inner.note.is_empty() {
+                format!("Connecting to {} dictation\u{2026}", view.site.name)
+            } else {
+                format!(
+                    "{} \u{00b7} Connecting to {} dictation\u{2026}",
+                    inner.note, view.site.name
+                )
+            }
+        };
+        // Publish `active_view_id` to the UI BEFORE clicking the mic button so `PermissionPromptOverlay` displays the
+        // site's microphone prompt the instant Hub sends `ViewRequestPermission`.
+        self.emit(
+            DictationPhase::Connecting,
+            Some(view.site.clone()),
+            connecting_message,
+            false,
+            false,
+        );
         // Ensure system focus + visibility right before clicking so getUserMedia() proceeds immediately.
         self.adapter.set_dictation_view_active(view.view_id, true);
 
@@ -521,21 +591,37 @@ impl DictationController {
             Ok(data) if data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) => {
                 // Dispatch real trusted Hub mouse click when the mic button was uncovered.
                 self.click_if_requested(view.view_id, &data);
-                std::thread::sleep(LOGIN_CHECK);
+                // Wait up to `LOGIN_CHECK` for an immediate sign-in redirect/dialog, waking early as soon as the site
+                // already acquired the microphone or raised its permission prompt.
+                let check_deadline = Instant::now() + LOGIN_CHECK;
+                while Instant::now() < check_deadline {
+                    if !self.is_current_run(run) {
+                        self.release_view(&view, run);
+                        return "cancelled";
+                    }
+                    if self.has_microphone(view.view_id) || self.adapter.has_microphone_prompt_for_view(view.view_id) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 if !self.is_current_run(run) {
                     self.release_view(&view, run);
                     return "cancelled";
                 }
-                let post_login = self
-                    .query_dictation(
-                        view.view_id,
-                        AutomationRequest::DictationCheckLogin {
-                            site: view.site.id.clone(),
-                        },
-                    )
-                    .ok()
-                    .and_then(|d| d.get("login").and_then(|v| v.as_bool()))
-                    .unwrap_or(false);
+                let post_login =
+                    if self.has_microphone(view.view_id) || self.adapter.has_microphone_prompt_for_view(view.view_id) {
+                        false
+                    } else {
+                        self.query_dictation(
+                            view.view_id,
+                            AutomationRequest::DictationCheckLogin {
+                                site: view.site.id.clone(),
+                            },
+                        )
+                        .ok()
+                        .and_then(|d| d.get("login").and_then(|v| v.as_bool()))
+                        .unwrap_or(false)
+                    };
                 if post_login {
                     self.set_note_if_empty(format!("{} needs you signed in", view.site.name));
                     "login"
@@ -561,7 +647,13 @@ impl DictationController {
         }
 
         let message = self.listening_message(&view.site);
-        self.emit(DictationPhase::Listening, Some(view.site.clone()), message, false, false);
+        self.emit(
+            DictationPhase::Listening,
+            Some(view.site.clone()),
+            message,
+            false,
+            false,
+        );
         self.watch_microphone(view, run);
         "listening"
     }
@@ -724,6 +816,7 @@ impl DictationController {
     fn watch_microphone(self: &Arc<Self>, view: DictationView, run: u64) {
         let this = Arc::clone(self);
         std::thread::spawn(move || {
+            let mut silent_ticks = 0u8;
             loop {
                 std::thread::sleep(POLL_MS);
                 let still_listening = {
@@ -734,15 +827,20 @@ impl DictationController {
                     return;
                 }
                 if !this.has_microphone(view.view_id) {
-                    this.emit(
-                        DictationPhase::Finishing,
-                        Some(view.site.clone()),
-                        format!("{} is writing it down\u{2026}", view.site.name),
-                        false,
-                        false,
-                    );
-                    this.run_finish(&view, run, true);
-                    return;
+                    silent_ticks = silent_ticks.saturating_add(1);
+                    if silent_ticks >= 2 {
+                        this.emit(
+                            DictationPhase::Finishing,
+                            Some(view.site.clone()),
+                            format!("{} is writing it down\u{2026}", view.site.name),
+                            false,
+                            false,
+                        );
+                        this.run_finish(&view, run, true);
+                        return;
+                    }
+                } else {
+                    silent_ticks = 0;
                 }
             }
         });
@@ -790,13 +888,18 @@ impl DictationController {
             return;
         }
         // Flush any trailing debounced text before clearing the site's box so nothing heard at the end is dropped.
-        let _ = self.query_dictation(
+        // Also ingest the synchronously returned final text directly so we never lose it to an async IPC race.
+        if let Ok(data) = self.query_dictation(
             view.view_id,
             AutomationRequest::DictationFinish {
                 site: view.site.id.clone(),
             },
-        );
-        // Brief yield so any unsolicited DictationText event posted by DictationFinish lands on receive_text.
+        ) && let Some(final_text) = data.get("text").and_then(|v| v.as_str())
+            && !final_text.is_empty()
+        {
+            self.receive_text(view.view_id, final_text);
+        }
+        // Brief yield so any unsolicited DictationText event posted just before DictationFinish lands on receive_text.
         std::thread::sleep(Duration::from_millis(30));
 
         let (heard, text_len) = {
@@ -906,12 +1009,7 @@ impl DictationController {
     }
 
     fn deactivate_view(&self, view_id: u64) {
-        let is_active = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_view_id
-            == Some(view_id);
+        let is_active = self.inner.lock().unwrap_or_else(|e| e.into_inner()).active_view_id == Some(view_id);
         if is_active || self.debug_enabled() {
             return;
         }
@@ -923,13 +1021,7 @@ impl DictationController {
     // ---------------------------------------------------------------------------------------------------------------
 
     fn site_of(&self, id: &str) -> DictationSite {
-        let model_site = self
-            .core
-            .model()
-            .chat_sites
-            .iter()
-            .find(|s| s.id.0 == id)
-            .cloned();
+        let model_site = self.core.model().chat_sites.iter().find(|s| s.id.0 == id).cloned();
         let builtin = builtin_chat_sites().into_iter().find(|s| s.id.0 == id);
         let chosen = model_site.or(builtin);
         if let Some(site) = chosen {
@@ -1053,7 +1145,10 @@ impl DictationController {
     // ---------------------------------------------------------------------------------------------------------------
 
     fn query_dictation(&self, view_id: u64, request: AutomationRequest) -> Result<serde_json::Value, String> {
-        match self.adapter.eval_automation_view_sync(view_id, request, QUERY_TIMEOUT)? {
+        match self
+            .adapter
+            .eval_automation_view_sync(view_id, request, QUERY_TIMEOUT)?
+        {
             AutomationResponse::DictationResult { data } => Ok(data),
             AutomationResponse::Message { text } => Err(text),
             other => Err(format!("unexpected dictation response: {other:?}")),
@@ -1257,18 +1352,14 @@ pub fn hold_key_label(token: &str) -> String {
 }
 
 fn url_host(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?;
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 fn url_host_and_path(url: &str) -> Option<(String, String)> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let without_frag = rest.split(['?', '#']).next().unwrap_or(rest);
     let (authority, path) = match without_frag.find('/') {
         Some(idx) => (&without_frag[..idx], &without_frag[idx..]),
@@ -1281,13 +1372,29 @@ fn url_host_and_path(url: &str) -> Option<(String, String)> {
     Some((host.to_ascii_lowercase(), path.to_string()))
 }
 
+fn normalize_home_path(host: &str, path: &str) -> String {
+    // Google multi-account redirect: `/u/0/app` -> `/app` on `gemini.google.com`.
+    if host == "gemini.google.com"
+        && let Some(rest) = path.strip_prefix("/u/")
+        && let Some((digits, tail)) = rest.split_once('/')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("/{tail}");
+    }
+    path.to_string()
+}
+
 fn at_home(view: &DictationView, current_url: &str) -> bool {
     if current_url.is_empty() || current_url == "about:blank" {
         return false;
     }
     let home_url = view.home.as_deref().unwrap_or(&view.site.url);
     match (url_host_and_path(current_url), url_host_and_path(home_url)) {
-        (Some((at_host, at_path)), Some((home_host, home_path))) => at_host == home_host && at_path == home_path,
+        (Some((at_host, at_path)), Some((home_host, home_path))) => {
+            at_host == home_host
+                && normalize_home_path(&at_host, &at_path) == normalize_home_path(&home_host, &home_path)
+        }
         _ => false,
     }
 }
@@ -1337,6 +1444,8 @@ mod tests {
             run: 0,
         };
         assert!(at_home(&view, "https://gemini.google.com/app?hl=en"));
+        assert!(at_home(&view, "https://gemini.google.com/u/0/app"));
+        assert!(at_home(&view, "https://gemini.google.com/u/1/app?hl=en"));
         assert!(!at_home(&view, "https://gemini.google.com/app/123456"));
         assert!(!at_home(&view, "https://accounts.google.com/signin"));
         assert!(!at_home(&view, "about:blank"));

@@ -16,11 +16,9 @@ use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::{Icon, IconButton, mix_color, use_interactive_feedback};
 use crate::ui::page::PageSurface;
 use crate::ui::panels::{DictationState, DockHostState};
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, use_theme};
+use crate::ui::theme::{CONSENT_OVERLAY_LEVEL, POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, use_theme};
 use freya::prelude::*;
-use hub_protocol::{
-    Web_Permissions_PermissionName, Web_Permissions_PromptOutcome, WebView_PermissionPromptKind,
-};
+use hub_protocol::{Web_Permissions_PermissionName, Web_Permissions_PromptOutcome, WebView_PermissionPromptKind};
 use std::sync::Arc;
 use zendia_browser_core::agent::AGENT_PANEL_ID;
 use zendia_browser_core::commands::Command;
@@ -322,6 +320,68 @@ impl DictationUiContext {
         }
     }
 
+    /// Returns the Hub `view_id` currently allowed to show a microphone prompt while dictation is active.
+    pub fn active_prompt_view_id_peek(&self) -> Option<u64> {
+        self.controller
+            .peek()
+            .as_ref()
+            .and_then(|ctrl| ctrl.active_prompt_view_id())
+            .or_else(|| self.status.peek().active_view_id)
+    }
+
+    /// Returns whether `view_id` is a non-dictation auxiliary view (such as a WebChat sidebar panel).
+    pub fn is_non_dictation_auxiliary_view(&self, view_id: u64) -> bool {
+        self.adapter
+            .peek()
+            .as_ref()
+            .is_some_and(|adapter| adapter.is_auxiliary_view(view_id) && !adapter.is_dictation_view(view_id))
+    }
+
+    /// Selects the highest-priority pending permission prompt that should currently be visible in the window:
+    /// (1) the active dictation view while dictating, (2) the active tab, (3) any sibling split-view pane or Glance
+    /// preview tab currently on screen, or (4) an open non-dictation auxiliary view (e.g. a WebChat panel).
+    pub fn select_visible_prompt(
+        &self,
+        prompts: &[PendingPermissionPrompt],
+        dictation_view_id: Option<u64>,
+        model: &zendia_browser_core::model::BrowserModel,
+    ) -> Option<PendingPermissionPrompt> {
+        let active_tab_view_id = model.active_tab().and_then(|t| t.view_id);
+        let mut extra_visible_views: Vec<u64> = Vec::new();
+        if let Some(group_id) = model.active_tab().and_then(|t| t.split_group_id)
+            && let Some(group) = model.split_groups.iter().find(|g| g.id == group_id)
+        {
+            for &tid in &group.tab_ids {
+                if let Some(vid) = model.tab(tid).and_then(|t| t.view_id)
+                    && Some(vid) != active_tab_view_id
+                {
+                    extra_visible_views.push(vid);
+                }
+            }
+        }
+        if let Some(glance_vid) = model
+            .glance
+            .as_ref()
+            .and_then(|g| model.tab(g.tab_id))
+            .and_then(|t| t.view_id)
+            && Some(glance_vid) != active_tab_view_id
+        {
+            extra_visible_views.push(glance_vid);
+        }
+
+        prompts
+            .iter()
+            .find(|p| dictation_view_id.is_some_and(|dv| dv == p.view_id))
+            .or_else(|| {
+                prompts
+                    .iter()
+                    .find(|p| active_tab_view_id.is_some_and(|tv| tv == p.view_id))
+            })
+            .or_else(|| prompts.iter().find(|p| extra_visible_views.contains(&p.view_id)))
+            .or_else(|| prompts.iter().find(|p| self.is_non_dictation_auxiliary_view(p.view_id)))
+            .cloned()
+    }
+
     /// Answers a pending Hub permission prompt from [`PermissionPromptOverlay`].
     pub fn answer_permission_prompt(&self, view_id: u64, answer_id: u64, outcome: Web_Permissions_PromptOutcome) {
         if let Some(adapter) = self.adapter.peek().as_ref() {
@@ -403,7 +463,7 @@ pub fn use_provide_dictation_ui(
                 return;
             };
             let rx = ctrl.ui_receiver();
-            spawn(async move {
+            spawn_in_window(async move {
                 while let Ok(event) = rx.recv().await {
                     match event {
                         DictationUiEvent::State(snap) => {
@@ -433,8 +493,7 @@ pub fn use_provide_dictation_ui(
                             if !active {
                                 ctx.dictated_anchor.set(None);
                                 ctx.end_when_listening.set_if_modified(false);
-                                let should_send =
-                                    *ctx.send_after_dictation.peek() && *ctx.dictation_heard.peek();
+                                let should_send = *ctx.send_after_dictation.peek() && *ctx.dictation_heard.peek();
                                 ctx.send_after_dictation.set_if_modified(false);
                                 ctx.status.set(snap);
                                 if should_send {
@@ -473,9 +532,12 @@ pub fn use_provide_dictation_ui(
             };
             let (tx, rx) = async_channel::unbounded::<Vec<PendingPermissionPrompt>>();
             adapter.set_permission_prompts_observer(move |prompts| {
+                if crate::dictation::env_dictation_debug() {
+                    eprintln!("[zendia dictation] pending permission prompts: {}", prompts.len());
+                }
                 let _ = tx.send_blocking(prompts);
             });
-            spawn(async move {
+            spawn_in_window(async move {
                 while let Ok(prompts) = rx.recv().await {
                     pending_prompts.set(prompts);
                 }
@@ -526,19 +588,15 @@ impl Component for PermissionPromptOverlay {
         if prompts.is_empty() {
             return rect().into_element();
         }
-        let dictation_view_id = dict_ctx.status.read().active_view_id;
-        let active_tab_view_id = core.model().read().active_tab().and_then(|t| t.view_id);
-
-        // Show either the active dictation view's prompt (while dictating) or the active tab's prompt.
-        let chosen = prompts
-            .iter()
-            .find(|p| dictation_view_id.is_some_and(|dv| dv == p.view_id))
-            .or_else(|| {
-                prompts
-                    .iter()
-                    .find(|p| active_tab_view_id.is_some_and(|tv| tv == p.view_id))
-            })
-            .cloned();
+        let dictation_view_id = dict_ctx
+            .status
+            .read()
+            .active_view_id
+            .or_else(|| dict_ctx.active_prompt_view_id_peek());
+        let chosen = {
+            let model = core.model().read();
+            dict_ctx.select_visible_prompt(&prompts, dictation_view_id, &model)
+        };
 
         let Some(prompt) = chosen else {
             return rect().into_element();
@@ -561,13 +619,16 @@ impl Component for PermissionPromptOverlay {
         } else {
             format!("Allow {origin} to use your {perm_label}?")
         };
-        let subtitle = if is_system_denied {
+        let mut subtitle = if is_system_denied {
             "Enable microphone permission for Zendia in your operating system settings.".to_string()
         } else if is_dictation {
             "Used for agent chat speech-to-text dictation.".to_string()
         } else {
             format!("This site is requesting access to your {perm_label}.")
         };
+        if !is_system_denied && prompt.request.show_os_hint {
+            subtitle.push_str(&format!(" Your system may also ask to allow {perm_label} access."));
+        }
 
         let bg = theme.color(ThemeRole::Surface);
         let border_col = theme.rgba(ThemeRole::Border).with_alpha(0.90).to_color();
@@ -592,11 +653,7 @@ impl Component for PermissionPromptOverlay {
                     on_accent,
                     on_press: EventHandler::new(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        dict_ctx.answer_permission_prompt(
-                            view_id,
-                            answer_id,
-                            Web_Permissions_PromptOutcome::Dismissed,
-                        );
+                        dict_ctx.answer_permission_prompt(view_id, answer_id, Web_Permissions_PromptOutcome::Dismissed);
                     }),
                     key: DiffKey::None,
                 })
@@ -625,11 +682,7 @@ impl Component for PermissionPromptOverlay {
                     on_accent,
                     on_press: EventHandler::new(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        dict_ctx.answer_permission_prompt(
-                            view_id,
-                            answer_id,
-                            Web_Permissions_PromptOutcome::AllowOnce,
-                        );
+                        dict_ctx.answer_permission_prompt(view_id, answer_id, Web_Permissions_PromptOutcome::AllowOnce);
                     }),
                     key: DiffKey::None,
                 })
@@ -652,8 +705,8 @@ impl Component for PermissionPromptOverlay {
         };
 
         rect()
-            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 2))
-            .position(Position::new_absolute().top(56.0).left(16.0))
+            .layer(Layer::OverlayLevel(CONSENT_OVERLAY_LEVEL))
+            .position(Position::new_global().top(56.0).left(16.0))
             .width(Size::px(360.0))
             .padding(Gaps::new(14.0, 16.0, 14.0, 16.0))
             .spacing(10.0)
@@ -665,17 +718,13 @@ impl Component for PermissionPromptOverlay {
                     .alignment(BorderAlignment::Inner)
                     .fill(border_col),
             )
-            .shadow(
-                Shadow::new()
-                    .y(8.0)
-                    .blur(24.0)
-                    .color(Color::from_argb(96, 0, 0, 0)),
-            )
-            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+            .shadow(Shadow::new().y(8.0).blur(24.0).color(Color::from_argb(96, 0, 0, 0)))
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .child(
                 rect()
                     .width(Size::fill())
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
                     .cross_align(Alignment::Start)
                     .spacing(10.0)
                     .child(
@@ -707,19 +756,16 @@ impl Component for PermissionPromptOverlay {
                                     .color(theme.color(ThemeRole::TextMuted)),
                             ),
                     )
-                    .child(
-                        IconButton::new("close", "Dismiss")
-                            .size(22.0)
-                            .icon_size(12.0)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                dict_ctx.answer_permission_prompt(
-                                    view_id,
-                                    answer_id,
-                                    Web_Permissions_PromptOutcome::Dismissed,
-                                );
-                            }),
-                    ),
+                    .child(IconButton::new("close", "Dismiss").size(22.0).icon_size(12.0).on_press(
+                        move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            dict_ctx.answer_permission_prompt(
+                                view_id,
+                                answer_id,
+                                Web_Permissions_PromptOutcome::Dismissed,
+                            );
+                        },
+                    )),
             )
             .child(actions)
             .into_element()
@@ -836,7 +882,7 @@ impl Component for DictationDebugOverlay {
 
         let mut row = rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
-            .position(Position::new_absolute().bottom(12.0).left(12.0))
+            .position(Position::new_global().bottom(12.0).left(12.0))
             .direction(Direction::Horizontal)
             .spacing(8.0);
 
@@ -848,18 +894,8 @@ impl Component for DictationDebugOverlay {
                     .corner_radius(CornerRadius::new_all(10.0))
                     .overflow(Overflow::Clip)
                     .background(card_bg)
-                    .border(
-                        Border::new()
-                            .width(2.0)
-                            .alignment(BorderAlignment::Outer)
-                            .fill(accent),
-                    )
-                    .shadow(
-                        Shadow::new()
-                            .y(6.0)
-                            .blur(24.0)
-                            .color(Color::from_argb(76, 0, 0, 0)),
-                    )
+                    .border(Border::new().width(2.0).alignment(BorderAlignment::Outer).fill(accent))
+                    .shadow(Shadow::new().y(6.0).blur(24.0).color(Color::from_argb(76, 0, 0, 0)))
                     .child(
                         rect()
                             .width(Size::fill())

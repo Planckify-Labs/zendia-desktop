@@ -107,9 +107,7 @@ impl Component for AgentPanel {
         let fallback_composer = use_state(String::new);
         let fallback_selection = use_state(|| (0usize, 0usize));
         let composer_text = dock_state.map(|ds| ds.composer_text).unwrap_or(fallback_composer);
-        let composer_selection = dictation_ui
-            .map(|d| d.composer_selection)
-            .unwrap_or(fallback_selection);
+        let composer_selection = dictation_ui.map(|d| d.composer_selection).unwrap_or(fallback_selection);
 
         // Preload Gemini dictation page when the agent panel first opens so the mic is ready immediately.
         use_hook(move || {
@@ -1333,14 +1331,7 @@ impl Component for AgentPanel {
         let (hint_text, hint_role) = if let Some(warn) = active_notice {
             (warn, ThemeRole::Warning)
         } else if let Some((dmsg, is_warn)) = live_dictation_hint {
-            (
-                dmsg,
-                if is_warn {
-                    ThemeRole::Warning
-                } else {
-                    ThemeRole::Accent
-                },
-            )
+            (dmsg, if is_warn { ThemeRole::Warning } else { ThemeRole::Accent })
         } else if let Some(dmsg) = fallback_dictation_hint {
             (dmsg, ThemeRole::Accent)
         } else {
@@ -1475,7 +1466,8 @@ impl Component for AgentPanel {
                                         hold_key_label: hold_key_display.clone(),
                                         static_snapshot,
                                         on_press: EventHandler::new({
-                                            let has_agent_for_mic = !available_agents.is_empty() || active_conv.is_some();
+                                            let has_agent_for_mic =
+                                                !available_agents.is_empty() || active_conv.is_some();
                                             move |e: Event<PressEventData>| {
                                                 e.stop_propagation();
                                                 if let Some(mut d) = dictation_ui

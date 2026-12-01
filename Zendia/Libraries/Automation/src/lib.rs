@@ -657,6 +657,8 @@ mod tests {
         assert!(probe_script.contains("dictation_probe"));
         assert!(probe_script.contains("DICTATION_SITES"));
         assert!(probe_script.contains("speech-dictation-mic-button button"));
+        assert!(probe_script.contains("textarea#mobile-composer-prompt"));
+        assert!(probe_script.contains("dictationEnsureMediaRecorder"));
 
         let cancel = AutomationRequest::DictationCancel {
             site: "chatgpt".to_string(),

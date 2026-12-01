@@ -7484,11 +7484,15 @@
         "form[data-chatgpt-composer] .ProseMirror[contenteditable='true']",
         ".ProseMirror[contenteditable='true']",
         "textarea#prompt-textarea",
+        "textarea#mobile-composer-prompt",
+        "textarea[name='prompt']",
       ],
       text: [
         "#prompt-textarea",
         "form[data-chatgpt-composer] .ProseMirror",
         ".ProseMirror",
+        "textarea#mobile-composer-prompt",
+        "textarea[name='prompt']",
       ],
       mic: [
         "button[aria-label='Start dictation']",
@@ -7518,6 +7522,9 @@
         "[role='dialog'] [data-testid='login-button']",
         "[role='dialog'] a[href*='auth']",
         "[data-testid='modal-no-auth-login']",
+        "dialog[open] input#mobile-auth-email",
+        "dialog[open] [id^='mobile-auth-']",
+        "dialog[open] [data-mobile-auth-chatgpt-login]",
       ],
     },
   };
@@ -7661,7 +7668,11 @@
   }
 
   function dictationTextOf(element) {
-    const raw = element.localName === "textarea" ? element.value : element.innerText;
+    let raw = element.localName === "textarea" ? element.value : element.innerText;
+    // Fallback to textContent if layout has not flushed for newly inserted nodes yet.
+    if (element.localName !== "textarea" && !String(raw || "").trim()) {
+      raw = element.textContent;
+    }
     return dictationWithoutControls(String(raw || "").replace(/\u00a0/g, " "))
       .replace(/[ \t]+\n/g, "\n")
       .trim();
@@ -7872,10 +7883,238 @@
     return { state: "loading", ...found };
   }
 
+  // Ladybird does not implement `window.MediaRecorder` yet. ChatGPT's dictation checks for `MediaRecorder` before
+  // requesting the microphone and uploads the recorded Blob to `/transcribe`. When absent, install a lightweight
+  // WebAudio 16-bit PCM WAV `MediaRecorder` shim in the page world (routed through a muted GainNode to prevent
+  // speaker feedback) and rename only its WAV blobs from `.webm` to `.wav` in `FormData`.
+  function dictationEnsureMediaRecorder() {
+    if (!document || !document.documentElement) return;
+    try {
+      const s = document.createElement("script");
+      s.textContent = `(function(){
+        if (typeof window.MediaRecorder !== "undefined" || window.__zendiaMediaRecorderInstalled) return;
+        window.__zendiaMediaRecorderInstalled = true;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const TARGET_RATE = 16000;
+        const MAX_RECORD_SECONDS = 300;
+        function downsampleTo16k(chunks, totalSamples, inputRate) {
+          if (!inputRate || inputRate <= TARGET_RATE) {
+            const out = new Float32Array(totalSamples);
+            let pos = 0;
+            for (const ch of chunks) {
+              out.set(ch, pos);
+              pos += ch.length;
+            }
+            return { samples: out, sampleRate: inputRate || TARGET_RATE };
+          }
+          const ratio = inputRate / TARGET_RATE;
+          const outLen = Math.max(1, Math.floor(totalSamples / ratio));
+          const merged = new Float32Array(totalSamples);
+          let pos = 0;
+          for (const ch of chunks) {
+            merged.set(ch, pos);
+            pos += ch.length;
+          }
+          const out = new Float32Array(outLen);
+          for (let i = 0; i < outLen; i++) {
+            const start = Math.floor(i * ratio);
+            const end = Math.min(totalSamples, Math.floor((i + 1) * ratio));
+            let sum = 0;
+            let count = 0;
+            for (let j = start; j < end; j++) {
+              sum += merged[j];
+              count++;
+            }
+            out[i] = count > 0 ? sum / count : 0;
+          }
+          return { samples: out, sampleRate: TARGET_RATE };
+        }
+        function encodeWav(chunks, totalSamples, inputRate) {
+          const { samples, sampleRate } = downsampleTo16k(chunks, totalSamples, inputRate);
+          const count = Math.max(samples.length, Math.floor(sampleRate * 0.1));
+          const buf = new ArrayBuffer(44 + count * 2);
+          const v = new DataView(buf);
+          const w = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+          w(0, "RIFF"); v.setUint32(4, 36 + count * 2, true); w(8, "WAVE");
+          w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+          v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+          v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+          w(36, "data"); v.setUint32(40, count * 2, true);
+          let off = 44;
+          for (let i = 0; i < samples.length && off + 2 <= buf.byteLength; i++) {
+            const sample = Math.max(-1, Math.min(1, samples[i]));
+            v.setInt16(off, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+            off += 2;
+          }
+          return new Blob([buf], { type: "audio/wav" });
+        }
+        function isWavBlob(value) {
+          if (!(value instanceof Blob)) return false;
+          const t = String(value.type || "").toLowerCase().trim();
+          return t === "audio/wav" || t === "audio/wave" || t === "audio/x-wav" || t.startsWith("audio/wav;");
+        }
+        function fixWavFilename(filename) {
+          if (typeof filename === "string" && !filename.toLowerCase().endsWith(".wav")) {
+            const dot = filename.lastIndexOf(".");
+            return (dot > 0 ? filename.slice(0, dot) : filename) + ".wav";
+          }
+          return filename;
+        }
+        if (window.FormData && FormData.prototype) {
+          const origAppend = FormData.prototype.append;
+          FormData.prototype.append = function(name, value, filename) {
+            if (isWavBlob(value)) {
+              if (arguments.length >= 3) return origAppend.call(this, name, value, fixWavFilename(filename));
+              if (typeof value.name === "string" && value.name) {
+                return origAppend.call(this, name, value, fixWavFilename(value.name));
+              }
+            }
+            return origAppend.apply(this, arguments);
+          };
+          const origSet = FormData.prototype.set;
+          FormData.prototype.set = function(name, value, filename) {
+            if (isWavBlob(value)) {
+              if (arguments.length >= 3) return origSet.call(this, name, value, fixWavFilename(filename));
+              if (typeof value.name === "string" && value.name) {
+                return origSet.call(this, name, value, fixWavFilename(value.name));
+              }
+            }
+            return origSet.apply(this, arguments);
+          };
+        }
+        class ZendiaMediaRecorder extends EventTarget {
+          static isTypeSupported(type) {
+            const s = String(type || "").toLowerCase().trim();
+            return !s || s === "audio/wav" || s === "audio/wave" || s === "audio/x-wav" || s.startsWith("audio/wav;");
+          }
+          constructor(stream, options) {
+            super();
+            this.stream = stream;
+            this.mimeType = (options && options.mimeType && ZendiaMediaRecorder.isTypeSupported(options.mimeType))
+              ? options.mimeType
+              : "audio/wav";
+            this.state = "inactive";
+            this.ondataavailable = null;
+            this.onstart = null;
+            this.onstop = null;
+            this.onpause = null;
+            this.onresume = null;
+            this.onerror = null;
+            this._chunks = [];
+            this._samples = 0;
+            this._sampleRate = 16000;
+            this._ctx = null;
+            this._src = null;
+            this._proc = null;
+            this._gain = null;
+            this._onTrackEnded = () => { if (this.state !== "inactive") this.stop(); };
+          }
+          _fire(name, extra) {
+            const ev = new Event(name);
+            if (extra) Object.assign(ev, extra);
+            const handler = this["on" + name];
+            if (typeof handler === "function") {
+              try { handler.call(this, ev); } catch (_) {}
+            }
+            this.dispatchEvent(ev);
+          }
+          _teardown() {
+            try { this._src && this._src.disconnect(); } catch (_) {}
+            try { this._proc && this._proc.disconnect(); } catch (_) {}
+            try { this._gain && this._gain.disconnect(); } catch (_) {}
+            try { this._ctx && this._ctx.close && this._ctx.close(); } catch (_) {}
+            this._src = null; this._proc = null; this._gain = null; this._ctx = null;
+            try {
+              for (const t of (this.stream && this.stream.getAudioTracks ? this.stream.getAudioTracks() : [])) {
+                t.removeEventListener("ended", this._onTrackEnded);
+              }
+            } catch (_) {}
+          }
+          start() {
+            if (this.state !== "inactive") return;
+            this.state = "recording";
+            this._chunks = [];
+            this._samples = 0;
+            try {
+              const ctx = new AudioCtx();
+              this._ctx = ctx;
+              this._sampleRate = ctx.sampleRate || 48000;
+              if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+                ctx.resume().catch(function(){});
+              }
+              const src = ctx.createMediaStreamSource(this.stream);
+              const proc = ctx.createScriptProcessor(4096, 1, 1);
+              const gain = ctx.createGain();
+              gain.gain.value = 0;
+              proc.onaudioprocess = (ev) => {
+                if (this.state !== "recording") return;
+                const maxSamples = Math.floor((this._sampleRate || 48000) * MAX_RECORD_SECONDS);
+                if (this._samples >= maxSamples) return;
+                const input = ev.inputBuffer.getChannelData(0);
+                const copy = new Float32Array(input.length);
+                copy.set(input);
+                this._chunks.push(copy);
+                this._samples += copy.length;
+              };
+              src.connect(proc);
+              proc.connect(gain);
+              gain.connect(ctx.destination);
+              this._src = src;
+              this._proc = proc;
+              this._gain = gain;
+              for (const t of (this.stream && this.stream.getAudioTracks ? this.stream.getAudioTracks() : [])) {
+                t.addEventListener("ended", this._onTrackEnded);
+              }
+            } catch (error) {
+              this.state = "inactive";
+              this._teardown();
+              this._fire("error", { error });
+              return;
+            }
+            this._fire("start");
+          }
+          stop() {
+            if (this.state === "inactive") return;
+            this.state = "inactive";
+            const chunks = this._chunks;
+            const samples = this._samples;
+            const rate = this._sampleRate;
+            this._chunks = [];
+            this._samples = 0;
+            this._teardown();
+            const blob = encodeWav(chunks, samples, rate);
+            setTimeout(() => {
+              this._fire("dataavailable", { data: blob, timecode: Date.now() });
+              this._fire("stop");
+            }, 0);
+          }
+          pause() {
+            if (this.state !== "recording") return;
+            this.state = "paused";
+            this._fire("pause");
+          }
+          resume() {
+            if (this.state !== "paused") return;
+            this.state = "recording";
+            this._fire("resume");
+          }
+          requestData() {}
+        }
+        window.MediaRecorder = ZendiaMediaRecorder;
+      })();`;
+      (document.head || document.documentElement).appendChild(s);
+      s.remove();
+    } catch (_) {}
+  }
+
   function dictationStart(siteId) {
     const site = DICTATION_SITES[siteId];
     if (!site || !document) {
       return { ok: false };
+    }
+    if (siteId === "chatgpt") {
+      dictationEnsureMediaRecorder();
     }
     const composer = dictationFindShown(document, site.composer);
     const mic = composer && dictationFindMic(site, composer);
@@ -7912,7 +8151,18 @@
     if (!site || !document) {
       return { login: false };
     }
-    const login = dictationOnLoginHost(site) || !!dictationFindShown(document, site.loginDialog);
+    let login = dictationOnLoginHost(site) || !!dictationFindShown(document, site.loginDialog);
+    if (!login && siteId === "chatgpt") {
+      // Narrow/mobile ChatGPT opens a native `<dialog open>` prompting the user to log in.
+      for (const dlg of dictationQueryAll(document, "dialog[open], [role='dialog']")) {
+        if (!dictationIsShown(dlg)) continue;
+        const buttons = dictationButtonsIn(dlg);
+        if (buttons.some(b => /\b(?:log ?in|sign ?in)\b/i.test((b.innerText || "").trim()))) {
+          login = true;
+          break;
+        }
+      }
+    }
     if (login) {
       dictationUnwatch();
     }
@@ -7967,15 +8217,17 @@
 
   function dictationFinish(siteId) {
     const site = DICTATION_SITES[siteId];
+    let finalText = "";
     if (site && document) {
-      // Flush any trailing word in the debounce window before unwatching and clearing.
+      // Flush any trailing word in the debounce window and also return it synchronously to avoid IPC ordering races.
       dictationReport();
+      finalText = typeof dictationLast === "string" ? dictationLast : "";
       dictationUnwatch();
       dictationClear(site);
     } else {
       dictationUnwatch();
     }
-    return {};
+    return { text: finalText };
   }
 
   function dictationRevoke() {

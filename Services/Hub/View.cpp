@@ -237,18 +237,6 @@ void View::forward_callbacks_to_ui(bool is_tab)
             ui->async_view_request_external_url_confirmation(view_id(), answer_id, url, initiator_origin, handler.application_name());
         };
 
-        on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
-            auto* ui = ConnectionFromUI::the();
-            if (!ui) {
-                on_outcome(Web::Permissions::PromptOutcome::Dismissed);
-                return;
-            }
-            auto answer_id = m_next_answer_id++;
-            m_pending_permission_answers.set(answer_id, move(on_outcome));
-            push_state_to_ui();
-            ui->async_view_request_permission(view_id(), answer_id, request);
-        };
-
         on_request_date_picker = [this](auto const&... arguments) {
             if (auto* ui = ConnectionFromUI::the()) {
                 push_state_to_ui();
@@ -549,6 +537,20 @@ void View::forward_callbacks_to_ui(bool is_tab)
             push_state_to_ui();
             ui->async_view_request_color_picker(view_id(), arguments...);
         }
+    };
+
+    // Auxiliary non-tab views (such as dictation and WebChat panels) also request permissions from the UI, symmetric
+    // with on_cancel_permission_prompt below.
+    on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
+        auto* ui = ConnectionFromUI::the();
+        if (!ui) {
+            on_outcome(Web::Permissions::PromptOutcome::Dismissed);
+            return;
+        }
+        auto answer_id = m_next_answer_id++;
+        m_pending_permission_answers.set(answer_id, move(on_outcome));
+        push_state_to_ui();
+        ui->async_view_request_permission(view_id(), answer_id, request);
     };
 
     on_cancel_permission_prompt = [this](auto const&... arguments) {

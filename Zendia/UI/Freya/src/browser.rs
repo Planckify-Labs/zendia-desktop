@@ -1809,14 +1809,12 @@ pub fn app() -> impl IntoElement {
             if matches!(e.key, Key::Named(NamedKey::Escape)) {
                 let prompts = dictation_ui.pending_prompts.peek();
                 if !prompts.is_empty() {
-                    let dict_vid = dictation_ui.status.peek().active_view_id;
-                    let active_vid = core.model().peek().active_tab().and_then(|t| t.view_id);
-                    if let Some(prompt) = prompts
-                        .iter()
-                        .find(|p| dict_vid == Some(p.view_id))
-                        .or_else(|| prompts.iter().find(|p| active_vid == Some(p.view_id)))
-                        .cloned()
-                    {
+                    let dict_vid = dictation_ui.active_prompt_view_id_peek();
+                    let chosen = {
+                        let model = core.model().peek();
+                        dictation_ui.select_visible_prompt(&prompts, dict_vid, &model)
+                    };
+                    if let Some(prompt) = chosen {
                         drop(prompts);
                         e.stop_propagation();
                         e.prevent_default();

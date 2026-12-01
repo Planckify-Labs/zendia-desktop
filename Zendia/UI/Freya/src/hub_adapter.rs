@@ -409,7 +409,10 @@ impl HubTabAdapter {
     }
 
     /// Installs a UI observer notified whenever pending Hub permission prompts change.
-    pub fn set_permission_prompts_observer(&self, observer: impl Fn(Vec<PendingPermissionPrompt>) + Send + Sync + 'static) {
+    pub fn set_permission_prompts_observer(
+        &self,
+        observer: impl Fn(Vec<PendingPermissionPrompt>) + Send + Sync + 'static,
+    ) {
         let snapshot = self
             .pending_permission_prompts
             .lock()
@@ -481,7 +484,10 @@ impl HubTabAdapter {
                 .pending_permission_prompts
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let Some(entry) = list.iter_mut().find(|p| p.view_id == view_id && p.answer_id == answer_id) else {
+            let Some(entry) = list
+                .iter_mut()
+                .find(|p| p.view_id == view_id && p.answer_id == answer_id)
+            else {
                 return;
             };
             if entry.shown_reported {
@@ -490,19 +496,27 @@ impl HubTabAdapter {
             entry.shown_reported = true;
             entry.request.clone()
         };
-        hub::connection().post_or_log(server::ViewDidShowPermissionPrompt {
-            view_id,
-            request: req,
-        });
+        hub::connection().post_or_log(server::ViewDidShowPermissionPrompt { view_id, request: req });
+    }
+
+    /// Returns whether `view_id` is a hidden speech-to-text dictation view.
+    pub fn is_dictation_view(&self, view_id: u64) -> bool {
+        self.dictation_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&view_id)
+    }
+
+    /// Returns whether `view_id` is a non-tab auxiliary view (WebChat panel, dictation, or extension popup).
+    pub fn is_auxiliary_view(&self, view_id: u64) -> bool {
+        self.auxiliary_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&view_id)
     }
 
     /// Sends the user's permission prompt answer to Hub (`ViewAnswerPermissionRequest`) and removes the prompt.
-    pub fn answer_permission_prompt(
-        &self,
-        view_id: u64,
-        answer_id: u64,
-        outcome: Web_Permissions_PromptOutcome,
-    ) {
+    pub fn answer_permission_prompt(&self, view_id: u64, answer_id: u64, outcome: Web_Permissions_PromptOutcome) {
         let snapshot = {
             let mut list = self
                 .pending_permission_prompts
@@ -515,6 +529,16 @@ impl HubTabAdapter {
             }
             list.clone()
         };
+        // Keep hidden dictation views visible and focused when microphone access is granted so `getUserMedia()`
+        // passes Ladybird's `is_in_view() && document.has_focus()` check immediately after the prompt settles.
+        if self.is_dictation_view(view_id)
+            && matches!(
+                outcome,
+                Web_Permissions_PromptOutcome::AllowAlways | Web_Permissions_PromptOutcome::AllowOnce
+            )
+        {
+            self.set_dictation_view_active(view_id, true);
+        }
         hub::connection().post_or_log(server::ViewAnswerPermissionRequest {
             view_id,
             answer_id,
@@ -1635,7 +1659,9 @@ impl TabSource for HubTabAdapter {
         state: zendia_browser_core::site_info::PermissionState,
     ) -> CommandResult {
         let name = match permission {
-            zendia_browser_core::site_info::SitePermissionKind::Microphone => Web_Permissions_PermissionName::Microphone,
+            zendia_browser_core::site_info::SitePermissionKind::Microphone => {
+                Web_Permissions_PermissionName::Microphone
+            }
             zendia_browser_core::site_info::SitePermissionKind::Location => Web_Permissions_PermissionName::Geolocation,
             zendia_browser_core::site_info::SitePermissionKind::Notifications => {
                 Web_Permissions_PermissionName::Notifications

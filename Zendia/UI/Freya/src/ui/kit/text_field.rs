@@ -668,12 +668,10 @@ impl Component for TextField {
             };
             let editor = editable.editor().peek();
             let text = editor.committed_text();
-            let (utf16_start, utf16_end) = editor
-                .get_selection_range()
-                .unwrap_or_else(|| {
-                    let pos = editor.cursor_pos();
-                    (pos, pos)
-                });
+            let (utf16_start, utf16_end) = editor.get_selection_range().unwrap_or_else(|| {
+                let pos = editor.cursor_pos();
+                (pos, pos)
+            });
             let byte_start = utf16_to_byte_offset(&text, utf16_start);
             let byte_end = utf16_to_byte_offset(&text, utf16_end);
             let next = (byte_start.min(byte_end), byte_start.max(byte_end));
