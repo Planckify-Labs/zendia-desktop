@@ -667,6 +667,13 @@ impl Component for WindowShell {
                 .fill(palette.page_card_border)
         };
 
+        // With Glance open, the page behind it is the card that shrinks, with its own corners and shadow, and the
+        // Glance may spring past the card's edges, as in the old Zendia (`.zen-glance-background`).
+        let page_border = if glance_open {
+            Border::new().width(0.0).fill(Color::TRANSPARENT)
+        } else {
+            page_border
+        };
         let page_border_overlay = rect()
             .layer(Layer::Relative(36))
             .position(Position::new_absolute().left(0.0).top(0.0))
@@ -680,8 +687,12 @@ impl Component for WindowShell {
             .width(Size::flex(1.0))
             .height(Size::fill())
             .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
-            .overflow(Overflow::Clip)
-            .shadow(card_shadow)
+            .overflow(if glance_open { Overflow::None } else { Overflow::Clip })
+            .shadow(if glance_open {
+                Shadow::new().color(Color::TRANSPARENT)
+            } else {
+                card_shadow
+            })
             .on_pointer_down({
                 let page_click_core = core.clone();
                 move |_| {

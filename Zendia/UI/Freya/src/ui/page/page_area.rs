@@ -10,13 +10,13 @@
 //! Pane geometry comes from [`zendia_browser_core::split`]; this view adds gaps, rings and motion. Resizing, focusing
 //! a pane and dropping a tab are commands. Only drag progress, zoom-in-view, and animation stay here.
 
+use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::{PageDrop, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, use_last_some};
-use crate::ui::page::glance::{
-    GLANCE_BACKGROUND_OPACITY, GLANCE_BACKGROUND_SCALE, GLANCE_CLOSE, GLANCE_OPEN, GlanceLayer, glance_spring,
-};
+use crate::ui::kit::Icon;
+use crate::ui::page::glance::{GlanceLayer, GlancePhase};
+use crate::ui::page::glance_motion::{self as gm, Box2, Spring, ease_in_out};
 use crate::ui::page::surface::PageSurface;
 use crate::ui::page::surface_store::PageSurfaceContext;
 use crate::ui::panels::try_use_dock_state;
@@ -28,7 +28,7 @@ use freya::prelude::*;
 use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{SpaceId, SplitGroup, SplitGroupId, TabId};
-use zendia_browser_core::split::{self, DropZone, HandleAxis, PaneRect, SplitNode};
+use zendia_browser_core::split::{self, DropZone, Glance, GlanceTransition, HandleAxis, PaneRect, SplitNode};
 use zendia_browser_core::split_actions::SplitAction;
 
 /// Space between split panes, as in Zen.
@@ -124,6 +124,96 @@ pub fn drop_zone_label(zone: DropZone) -> &'static str {
     }
 }
 
+/// What Glance is doing on screen, which the page area times.
+#[derive(Clone, Debug, PartialEq)]
+struct GlanceRun {
+    glance: Glance,
+    phase: RunPhase,
+    /// The change that started it, so a new one restarts the clock.
+    seq: u64,
+    /// When it started: the clock below only asks for frames, as its value lags a frame behind a new run.
+    started: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunPhase {
+    Opening,
+    Open,
+    Closing,
+    /// The Glance became the tab: the page pulses once (`#animateFullOpen`).
+    Expanding,
+}
+
+impl RunPhase {
+    /// How long the phase's longest motion runs.
+    fn duration_ms(self) -> f32 {
+        match self {
+            Self::Opening => gm::opening_spring()
+                .duration_ms
+                .max(gm::ANIMATION_MS - gm::BUTTONS_IN_MS + Spring::new(gm::BUTTONS_IN_MS, 0.0).duration_ms),
+            Self::Open => 1.0,
+            Self::Closing => gm::ANIMATION_MS
+                .max(closing_background_spring().duration_ms)
+                .max(Spring::new(gm::BUTTONS_OUT_MS, gm::BUTTONS_OUT_BOUNCE).duration_ms),
+            Self::Expanding => gm::EXPAND_MS,
+        }
+    }
+}
+
+/// The page behind springs back over two thirds of Glance's duration (`#animateParentBackgroundClose`).
+fn closing_background_spring() -> Spring {
+    Spring::new(gm::ANIMATION_MS / 1.5, 0.0)
+}
+
+/// The next run after Glance changed for `transition`, `shown` being the Glance now over the active tab.
+fn next_glance_run(
+    previous: Option<GlanceRun>,
+    shown: Option<Glance>,
+    transition: GlanceTransition,
+    seq: u64,
+) -> Option<GlanceRun> {
+    let started = Instant::now();
+    let open = |glance: Glance| GlanceRun {
+        glance,
+        phase: RunPhase::Open,
+        seq,
+        started,
+    };
+    match transition {
+        GlanceTransition::Opened => match shown {
+            Some(glance) => Some(GlanceRun {
+                glance,
+                phase: RunPhase::Opening,
+                seq,
+                started,
+            }),
+            // It opened over a tab in the background.
+            None => previous,
+        },
+        GlanceTransition::Closed => match (shown, previous) {
+            (Some(glance), _) => Some(open(glance)),
+            (None, Some(previous)) if previous.phase != RunPhase::Closing => Some(GlanceRun {
+                glance: previous.glance,
+                phase: RunPhase::Closing,
+                seq,
+                started,
+            }),
+            (None, previous) => previous,
+        },
+        GlanceTransition::Expanded => previous.map(|previous| GlanceRun {
+            glance: previous.glance,
+            phase: RunPhase::Expanding,
+            seq,
+            started,
+        }),
+        GlanceTransition::Split | GlanceTransition::Shown | GlanceTransition::Hidden => shown.map(open),
+        GlanceTransition::Updated => match (shown, previous) {
+            (Some(glance), Some(previous)) => Some(GlanceRun { glance, ..previous }),
+            (shown, _) => shown.map(open),
+        },
+    }
+}
+
 impl Component for PageArea {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
@@ -151,6 +241,9 @@ impl Component for PageArea {
             order,
             motion_enabled,
             glance,
+            glance_parents,
+            glance_transition,
+            sidebar_side,
         ) = {
             let model = core.model().read();
             let group = model.active_split_group().cloned();
@@ -192,8 +285,67 @@ impl Component for PageArea {
                 model.tabs_in_active_space_order(),
                 model.layout.tab_switch_motion,
                 model.glance.clone(),
+                model
+                    .glances
+                    .iter()
+                    .filter_map(|glance| glance.parent_tab_id)
+                    .collect::<Vec<TabId>>(),
+                model.glance_transition,
+                model.layout.sidebar_side,
             )
         };
+
+        // Glance's runs: what changed decides how it moves (`ZenGlanceManager.mjs`), and each run has its own clock.
+        let mut glance_run = use_state(|| {
+            glance.clone().map(|glance| GlanceRun {
+                glance,
+                phase: RunPhase::Open,
+                seq: 0,
+                started: Instant::now(),
+            })
+        });
+        let mut glance_seen = use_state(|| glance_transition.map(|(seq, _)| seq));
+        let glance_changed_now = glance_transition.map(|(seq, _)| seq) != *glance_seen.peek();
+        if glance_changed_now && let Some((seq, transition)) = glance_transition {
+            let next = next_glance_run(glance_run.peek().clone(), glance.clone(), transition, seq);
+            glance_run.set(next);
+            glance_seen.set(Some(seq));
+        }
+        let run = glance_run.read().clone();
+        let run_key = run.as_ref().map(|run| (run.seq, run.phase as u8));
+        let glance_clock = use_animation_with_dependencies(&run_key, move |conf, key| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let total = key
+                .map(|(_, phase)| match phase {
+                    0 => RunPhase::Opening,
+                    2 => RunPhase::Closing,
+                    3 => RunPhase::Expanding,
+                    _ => RunPhase::Open,
+                })
+                .map_or(1.0, RunPhase::duration_ms);
+            AnimNum::new(0.0, total)
+                .duration(Duration::from_secs_f32(total / 1000.0))
+                .function(Function::Linear)
+        });
+        // Reading the clock keeps the frames coming while a run moves.
+        let _ = glance_clock.get().value();
+        let glance_elapsed = run
+            .as_ref()
+            .map_or(0.0, |run| run.started.elapsed().as_secs_f32() * 1000.0);
+        // A finished run settles: an opened Glance is open, a closed one and an expanded one are gone.
+        let run = run.and_then(|run| {
+            let done = glance_elapsed >= run.phase.duration_ms();
+            match (run.phase, done) {
+                (RunPhase::Opening, true) => Some(GlanceRun {
+                    phase: RunPhase::Open,
+                    ..run
+                }),
+                (RunPhase::Closing | RunPhase::Expanding, true) => None,
+                _ => Some(run),
+            }
+        });
+        let glance_moving = run.as_ref().is_some_and(|run| run.phase != RunPhase::Open);
 
         let active_zoom = group
             .as_ref()
@@ -216,8 +368,12 @@ impl Component for PageArea {
                 .is_some_and(|at| now.duration_since(at) < motion::TAB_REPEAT);
             let same_space = *last_space.peek() == active_space;
             let previous = *last_active.peek();
-            let suppress =
-                !motion_enabled || repeat || !same_space || glance.is_some() || is_empty_url(&active_tab_url);
+            // Glance moves its own way into and out of its tab, as the old Zendia's tab motion left it to.
+            let glance_involved = glance.is_some()
+                || glance_changed_now
+                || glance_moving
+                || previous.is_some_and(|tab| glance_parents.contains(&tab));
+            let suppress = !motion_enabled || repeat || !same_space || glance_involved || is_empty_url(&active_tab_url);
             pending_slide.set_if_modified(None);
             if !suppress
                 && last_key.peek().is_some()
@@ -302,43 +458,54 @@ impl Component for PageArea {
         let slide_offset = slide_direction * motion::TAB_SLIDE_PX * (1.0 - slide_t);
         let slide_opacity = fade_anim.get().value().clamp(0.0, 1.0);
 
-        let glance_open = glance.is_some();
-        let glance_tab_key = glance.as_ref().map(|g| g.tab_id.0);
-        let cached_glance = use_last_some(&glance);
-        let glance_anim = use_animation_with_dependencies(&(glance_open, glance_tab_key), move |conf, (open, _)| {
-            conf.on_creation(if *open { OnCreation::Run } else { OnCreation::Finish });
-            conf.on_change(OnChange::Rerun);
-            if *open {
-                AnimNum::new(0.0, 1.0)
-                    .duration(GLANCE_OPEN)
-                    .ease(Ease::Out)
-                    .function(glance_spring())
-            } else {
-                AnimNum::new(1.0, 0.0)
-                    .duration(GLANCE_CLOSE)
-                    .ease(Ease::Out)
-                    .function(motion::ease_out_fn())
+        // The page behind Glance shrinks and fades on the opening spring, and springs back on close.
+        let pinned_progress = self.glance_progress.filter(|_| glance.is_some());
+        let (behind_scale, behind_opacity, expand_scale) = match (pinned_progress, run.as_ref().map(|run| run.phase)) {
+            (Some(progress), _) => {
+                let p = progress.clamp(0.0, 1.0);
+                (
+                    1.0 + (gm::BACKGROUND_SCALE - 1.0) * p,
+                    1.0 + (gm::BACKGROUND_OPACITY - 1.0) * p,
+                    1.0,
+                )
             }
-        });
-        let glance_t = match (&glance, self.glance_progress) {
-            (Some(_), Some(pinned)) => pinned,
-            (Some(_), None) => glance_anim.get().value(),
-            (None, _) => {
-                if cached_glance.is_some() {
-                    glance_anim.get().value().clamp(0.0, 1.0)
+            (None, Some(RunPhase::Opening)) => {
+                let p = gm::opening_spring().at(glance_elapsed);
+                (
+                    1.0 + (gm::BACKGROUND_SCALE - 1.0) * p,
+                    (1.0 + (gm::BACKGROUND_OPACITY - 1.0) * p).clamp(0.0, 1.0),
+                    1.0,
+                )
+            }
+            (None, Some(RunPhase::Open)) => (gm::BACKGROUND_SCALE, gm::BACKGROUND_OPACITY, 1.0),
+            (None, Some(RunPhase::Closing)) => {
+                let p = closing_background_spring().at(glance_elapsed);
+                (
+                    gm::BACKGROUND_SCALE + (1.0 - gm::BACKGROUND_SCALE) * p,
+                    (gm::BACKGROUND_OPACITY + (1.0 - gm::BACKGROUND_OPACITY) * p).clamp(0.0, 1.0),
+                    1.0,
+                )
+            }
+            (None, Some(RunPhase::Expanding)) => {
+                let p = ease_in_out((glance_elapsed / gm::EXPAND_MS).clamp(0.0, 1.0));
+                let pulse = if p < 0.5 {
+                    1.0 + (gm::EXPAND_SCALE - 1.0) * (p * 2.0)
                 } else {
-                    0.0
-                }
+                    gm::EXPAND_SCALE + (1.0 - gm::EXPAND_SCALE) * ((p - 0.5) * 2.0)
+                };
+                (1.0, 1.0, pulse)
             }
+            (None, None) => (1.0, 1.0, 1.0),
         };
-        let show_glance_layer = glance.is_some() || (cached_glance.is_some() && glance_t > 0.01);
-        let behind = if show_glance_layer {
-            glance_t.clamp(0.0, 1.0)
-        } else {
-            0.0
+        let glance_layer_phase = match (pinned_progress, run.as_ref().map(|run| run.phase)) {
+            (Some(progress), _) if progress >= 1.0 => Some((GlancePhase::Open, 0.0)),
+            (Some(progress), _) => Some((GlancePhase::Opening, progress * gm::opening_spring().duration_ms)),
+            (None, Some(RunPhase::Opening)) => Some((GlancePhase::Opening, glance_elapsed)),
+            (None, Some(RunPhase::Open)) => Some((GlancePhase::Open, 0.0)),
+            (None, Some(RunPhase::Closing)) => Some((GlancePhase::Closing, glance_elapsed)),
+            _ => None,
         };
-        let behind_scale = 1.0 - (1.0 - GLANCE_BACKGROUND_SCALE) * behind;
-        let behind_opacity = 1.0 - (1.0 - GLANCE_BACKGROUND_OPACITY) * behind;
+        let show_glance_layer = glance_layer_phase.is_some();
 
         let (origin_x, origin_y, width, height) = *area.read();
         let size = (width, height);
@@ -410,7 +577,20 @@ impl Component for PageArea {
             .height(Size::fill())
             .offset_y(slide_offset)
             .opacity(slide_opacity * behind_opacity)
-            .scale((behind_scale, behind_scale));
+            .scale((behind_scale * expand_scale, behind_scale * expand_scale));
+        if show_glance_layer {
+            // `.zen-glance-background`: the page behind is its own rounded, shadowed card while it shrinks.
+            content = content
+                .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
+                .overflow(Overflow::Clip)
+                .shadow(
+                    Shadow::new()
+                        .x(0.0)
+                        .y(3.0)
+                        .blur(8.0)
+                        .color(Color::from_argb(61, 0, 0, 0)),
+                );
+        }
 
         for pane in &panes {
             let is_zoomed = active_zoom == Some(pane.tab_id);
@@ -476,15 +656,52 @@ impl Component for PageArea {
             .into_element()
         });
 
-        let glance_layer = show_glance_layer.then(|| cached_glance.clone()).flatten().map(|g| {
-            GlanceLayer {
-                glance: g,
-                progress: glance_t,
-                closing: !glance_open,
-                area: size,
-                mode: self.mode,
-            }
-            .into_element()
+        let glance_layer = glance_layer_phase.and_then(|(phase, elapsed_ms)| {
+            let glance = match &run {
+                Some(run) if pinned_progress.is_none() => {
+                    // The shown Glance's latest state (its confirmation), while it is the one running.
+                    glance
+                        .clone()
+                        .filter(|shown| shown.tab_id == run.glance.tab_id)
+                        .unwrap_or_else(|| run.glance.clone())
+                }
+                _ => glance.clone()?,
+            };
+            let parent = glance.parent_tab_id;
+            let parent_box = panes
+                .iter()
+                .find(|pane| Some(pane.tab_id) == parent)
+                .map(|pane| {
+                    let (x, y, w, h) = pane_pixels(pane.rect, size, in_split);
+                    Box2 {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    }
+                })
+                .unwrap_or(Box2 {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                });
+            let parent_view = parent.and_then(|parent| core.model().peek().tab(parent).and_then(|tab| tab.view_id));
+            let window_height = Platform::get().current_window().root_size.peek().height;
+            Some(
+                GlanceLayer {
+                    glance,
+                    phase,
+                    elapsed_ms,
+                    area: size,
+                    parent_box,
+                    parent_view,
+                    window_height,
+                    sidebar_side,
+                    mode: self.mode,
+                }
+                .into_element(),
+            )
         });
 
         rect()

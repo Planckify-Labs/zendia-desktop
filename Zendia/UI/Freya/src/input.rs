@@ -182,18 +182,21 @@ fn physical_character(code: Code) -> Option<char> {
     Some(ch)
 }
 
-/// The modifiers held once a key event is done. A modifier key's own release still reports that modifier as held, which
-/// would leave it stuck for the mouse events after it.
+/// The modifiers held once a key event is done. A modifier key's own press does not report that modifier yet, and its
+/// release still reports it, which would leave the mouse events after it without the modifier (an Alt+click on a
+/// link, for Glance) or with it stuck.
 pub fn modifiers_after_key(is_down: bool, key: &Key, mut modifiers: Modifiers) -> Modifiers {
+    let modifier = match key {
+        Key::Named(NamedKey::Shift) => Modifiers::SHIFT,
+        Key::Named(NamedKey::Control) => Modifiers::CONTROL,
+        Key::Named(NamedKey::Alt) => Modifiers::ALT,
+        Key::Named(NamedKey::Meta) => Modifiers::META,
+        _ => return modifiers,
+    };
     if is_down {
-        return modifiers;
-    }
-    match key {
-        Key::Named(NamedKey::Shift) => modifiers.remove(Modifiers::SHIFT),
-        Key::Named(NamedKey::Control) => modifiers.remove(Modifiers::CONTROL),
-        Key::Named(NamedKey::Alt) => modifiers.remove(Modifiers::ALT),
-        Key::Named(NamedKey::Meta) => modifiers.remove(Modifiers::META),
-        _ => {}
+        modifiers.insert(modifier);
+    } else {
+        modifiers.remove(modifier);
     }
     modifiers
 }

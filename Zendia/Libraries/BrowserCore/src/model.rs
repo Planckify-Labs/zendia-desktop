@@ -879,7 +879,12 @@ pub struct BrowserModel {
     pub media_sessions: Vec<MediaSession>,
     pub sidebar_notifications: Vec<SidebarNotification>,
     pub show_essentials_promo: bool,
+    /// The Glance shown over the active tab.
     pub glance: Option<Glance>,
+    /// Every open Glance, the shown one included; the others belong to tabs in the background.
+    pub glances: Vec<Glance>,
+    /// Why the Glances last changed, and a count of the changes, so a view can tell a new change from an old one.
+    pub glance_transition: Option<(u64, crate::split::GlanceTransition)>,
     pub toasts: Vec<Toast>,
     pub contributions: Contributions,
     pub side_panel_prefs: BTreeMap<SidePanelId, SidePanelPrefs>,
@@ -1234,9 +1239,24 @@ impl BrowserModel {
             .collect()
     }
 
-    /// Whether `tab_id` is the page shown in Glance, which the sidebar leaves out of its lists.
+    /// Whether `tab_id` is the page of an open Glance, shown or not, which the sidebar leaves out of its lists.
     pub fn is_glance_tab(&self, tab_id: TabId) -> bool {
-        self.glance.as_ref().is_some_and(|glance| glance.tab_id == tab_id)
+        self.glances.iter().any(|glance| glance.tab_id == tab_id)
+            || self.glance.as_ref().is_some_and(|glance| glance.tab_id == tab_id)
+    }
+
+    /// The open Glance that belongs to `parent`, shown or not.
+    pub fn glance_of(&self, parent: TabId) -> Option<&Glance> {
+        self.glances.iter().find(|glance| glance.parent_tab_id == Some(parent))
+    }
+
+    /// `tab_id`, or the tab a Glance page belongs to (Zen's `getTabOrGlanceParent`).
+    pub fn tab_or_glance_parent(&self, tab_id: TabId) -> TabId {
+        self.glances
+            .iter()
+            .find(|glance| glance.tab_id == tab_id)
+            .and_then(|glance| glance.parent_tab_id)
+            .unwrap_or(tab_id)
     }
 
     pub fn split_group(&self, group_id: SplitGroupId) -> Option<&SplitGroup> {
@@ -1485,6 +1505,7 @@ impl BrowserModel {
                 if self.glance.as_ref().is_some_and(|glance| glance.tab_id == *tab_id) {
                     self.glance = None;
                 }
+                self.glances.retain(|glance| glance.tab_id != *tab_id);
                 self.media_sessions.retain(|session| session.tab_id != *tab_id);
                 for window in &mut self.windows {
                     if window.active_tab == Some(*tab_id) {
@@ -1625,8 +1646,15 @@ impl BrowserModel {
                 }
                 self.split_groups.len() != before
             }
-            Event::GlanceChanged { glance } => {
+            Event::GlanceChanged {
+                glance,
+                glances,
+                transition,
+            } => {
                 self.glance = glance.clone();
+                self.glances = glances.clone();
+                let seq = self.glance_transition.map_or(0, |(seq, _)| seq) + 1;
+                self.glance_transition = Some((seq, *transition));
                 true
             }
             Event::ToastShown { toast } => {

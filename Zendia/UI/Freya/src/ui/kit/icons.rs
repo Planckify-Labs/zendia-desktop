@@ -290,6 +290,8 @@ pub struct Icon {
     name: String,
     size: f32,
     role: ThemeRole,
+    /// A color outside the theme's roles, which wins over `role`.
+    color: Option<Color>,
     key: DiffKey,
 }
 
@@ -305,8 +307,15 @@ impl Icon {
             name: name.into(),
             size: 16.0,
             role: ThemeRole::Text,
+            color: None,
             key: DiffKey::None,
         }
+    }
+
+    /// Draws the icon in `color` rather than a theme role's.
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
     }
 
     pub fn size(mut self, size: f32) -> Self {
@@ -323,7 +332,7 @@ impl Icon {
 impl Component for Icon {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let color = theme.color(self.role);
+        let color = self.color.unwrap_or_else(|| theme.color(self.role));
         let size = self.size.max(1.0);
 
         if let Some((canonical, bytes)) = prepared_icon_bytes(&self.name) {

@@ -2573,7 +2573,12 @@ fn add_contributed_page_entries(
     }
     // Contextualize Zendia's Ask, split, and Glance contributions (`AM-05`).
     let link_url = request.link_url.as_deref();
-    if link_url.is_none() {
+    // Not for mail and phone links (`nsContextMenu`: `onLink && !onMailtoLink && !onTelLink`).
+    let glanceable = link_url.is_some_and(|url| {
+        let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+        scheme != "mailto" && scheme != "tel"
+    });
+    if !glanceable {
         contributed.retain(|item| item.command != "glance.open");
     }
     let mut ask_idx = None;

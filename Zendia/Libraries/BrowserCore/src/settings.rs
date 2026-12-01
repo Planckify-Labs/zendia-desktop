@@ -128,11 +128,11 @@ impl SettingsGroupId {
     }
 }
 
-/// Modifier key that opens a link in Glance (`zen.glance.activation-method`).
+/// Modifier key that opens a link in Glance (`zen.glance.activation-method`, `alt` by default in `glance.yaml`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GlanceTrigger {
-    #[default]
     Ctrl,
+    #[default]
     Alt,
     Shift,
     Meta,
@@ -297,7 +297,7 @@ impl Default for BrowserSettings {
             pinned_tab_close_behavior: PinnedTabCloseBehavior::ResetUnloadSwitch,
 
             glance_enabled: true,
-            glance_trigger: GlanceTrigger::Ctrl,
+            glance_trigger: GlanceTrigger::Alt,
 
             vim_leader: "<Space>".to_string(),
             vim_timeoutlen: 300,
@@ -1404,10 +1404,10 @@ mod tests {
     fn apply_browser_setting_validates_and_updates_values() {
         let mut settings = BrowserSettings::default();
         apply_browser_setting(&mut settings, "glance.enabled", "false").unwrap();
-        apply_browser_setting(&mut settings, "glance.trigger", "alt").unwrap();
+        apply_browser_setting(&mut settings, "glance.trigger", "ctrl").unwrap();
         apply_browser_setting(&mut settings, "pinned.close_shortcut_behavior", "unload-switch").unwrap();
         assert!(!settings.glance_enabled);
-        assert_eq!(settings.glance_trigger, GlanceTrigger::Alt);
+        assert_eq!(settings.glance_trigger, GlanceTrigger::Ctrl);
         assert_eq!(settings.pinned_tab_close_behavior, PinnedTabCloseBehavior::UnloadSwitch);
 
         assert!(apply_browser_setting(&mut settings, "glance.trigger", "invalid").is_err());
@@ -1415,7 +1415,7 @@ mod tests {
 
         reset_browser_settings_group(&mut settings, SettingsGroupId::Glance);
         assert!(settings.glance_enabled);
-        assert_eq!(settings.glance_trigger, GlanceTrigger::Ctrl);
+        assert_eq!(settings.glance_trigger, GlanceTrigger::Alt);
     }
 
     #[test]
@@ -1427,6 +1427,6 @@ mod tests {
         );
         assert_eq!(setting_bool_value(&model, "vim.enabled"), Some(false));
         assert_eq!(setting_bool_value(&model, "glance.enabled"), Some(true));
-        assert_eq!(setting_choice_value(&model, "glance.trigger").as_deref(), Some("ctrl"));
+        assert_eq!(setting_choice_value(&model, "glance.trigger").as_deref(), Some("alt"));
     }
 }

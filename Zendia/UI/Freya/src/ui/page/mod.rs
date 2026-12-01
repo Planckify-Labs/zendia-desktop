@@ -9,6 +9,7 @@
 pub mod download_arc;
 pub mod find_bar;
 pub mod glance;
+pub mod glance_motion;
 pub mod keymap_context;
 pub mod overlay;
 pub mod page_area;

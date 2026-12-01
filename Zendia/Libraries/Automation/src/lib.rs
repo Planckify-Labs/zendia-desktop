@@ -196,6 +196,12 @@ pub enum AutomationRequest {
         #[serde(default)]
         watch_mutations: bool,
     },
+    /// The modifier key (`ctrl`, `alt`, `shift` or `meta`) that opens a clicked link in Glance, or none while Glance
+    /// is off (Zen's `zen.glance.activation-method` and `zen.glance.enabled`).
+    GlanceConfig {
+        #[serde(default)]
+        trigger: Option<String>,
+    },
     /// The targets of a jump; for [`JumpKind::Controls`] and [`JumpKind::Text`], those that match `pattern`.
     JumpScan {
         jump: JumpKind,
@@ -478,6 +484,25 @@ pub enum AutomationResponse {
     PageMoved {
         #[serde(default)]
         scrolled: bool,
+    },
+    /// Unsolicited report of the element a mouse button went down on (the link, or the element itself when larger),
+    /// as fractions of the viewport: a Glance opened from this page grows out of it (`ZenGlance:RecordLinkClickData`).
+    GlanceLinkBox {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
+    /// Unsolicited: a link was clicked with the Glance key, and its default action prevented
+    /// (`ZenGlance:OpenGlance`).
+    GlanceOpen {
+        url: String,
+    },
+    /// Unsolicited: an `<Esc>` nothing before had prevented; `has_focused` when an element other than the body had
+    /// the focus (`ZenGlance:CloseGlance`).
+    GlanceEscape {
+        #[serde(default)]
+        has_focused: bool,
     },
     /// Unsolicited report of text copied or cut from a non-password context in the page.
     PageYank {

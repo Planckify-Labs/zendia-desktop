@@ -10,8 +10,8 @@ use super::{StubBackend, StubState};
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
 use crate::media::{self, MediaControl};
-use crate::model::{MediaSessionId, SpaceId, SplitDirection, SplitGroup, SplitGroupId, TabId};
-use crate::split::{self, DropZone, Glance, MAX_SPLIT_PANES};
+use crate::model::{MediaSessionId, SidebarSide, SpaceId, SplitDirection, SplitGroup, SplitGroupId, TabId, TabKind};
+use crate::split::{self, DropZone, Glance, GlanceOrigin, GlanceTransition, MAX_SPLIT_PANES};
 use crate::tab_source::TabSource;
 use crate::toasts::{self, DEFAULT_TOAST_TIMEOUT_MS, Toast, ToastAction, ToastId};
 use std::sync::Arc;
@@ -103,37 +103,84 @@ impl StubBackend {
                 parent_tab_id,
                 origin,
             } => {
+                // While a Glance is shown, another link does not open one (Zen's `openGlance` gives back the shown
+                // one), the Glance page's own links included.
                 if self.lock().model.glance.is_some() {
-                    self.close_glance(tab_source.as_ref())?;
+                    return Ok(());
                 }
-                let parent = self.resolve_target_tab(parent_tab_id, &name).ok();
-                let anchor = match parent {
+                let parent = match parent_tab_id.and_then(|id| self.resolve_target_tab(Some(id), &name).ok()) {
                     Some(parent) => parent,
                     None => self.resolve_target_tab(None, &name)?,
                 };
-                let tab_id = self.open_tab_for(&name, Some(&url), anchor, tab_source.as_ref())?;
+                let (parent, existing, origin) = {
+                    let state = self.lock();
+                    let parent = state.model.tab_or_glance_parent(parent);
+                    let existing = state.model.glance_of(parent).is_some();
+                    // Opened from a menu, it grows out of the link the menu was opened on (`lastLinkClickData`).
+                    let origin = origin.or_else(|| state.glance_link_boxes.get(&parent).copied());
+                    (parent, existing, origin)
+                };
+                if existing {
+                    return self.activate(parent, tab_source.as_ref());
+                }
+                let tab_id = self.open_tab_for(&name, Some(&url), parent, tab_source.as_ref())?;
                 let glance = Glance {
                     tab_id,
-                    parent_tab_id: parent,
+                    parent_tab_id: Some(parent),
                     origin,
+                    confirming: false,
                 };
                 let prev_effective = self.effective_keyed_tab();
-                self.lock().model.glance = Some(glance.clone());
-                self.bus.publish(Event::GlanceChanged { glance: Some(glance) });
+                {
+                    let mut state = self.lock();
+                    state.model.glances.push(glance.clone());
+                    if state.model.active_tab == Some(parent) {
+                        state.model.glance = Some(glance);
+                    }
+                }
+                self.publish_glances(GlanceTransition::Opened);
                 self.on_effective_page_changed(prev_effective);
                 Ok(())
             }
-            Command::GlanceClose => self.close_glance(tab_source.as_ref()),
+            Command::GlanceClose { has_focused } => {
+                let (confirming, vim) = {
+                    let state = self.lock();
+                    let Some(glance) = state.model.glance.as_ref() else {
+                        return Ok(());
+                    };
+                    (glance.confirming, state.model.vim_mode_enabled)
+                };
+                // An `<Esc>` from a field asks first (`#handleConfirmationTimeout`). In vim mode the `<Esc>` that left
+                // the field went to insert mode, so the one that reaches Glance already means close.
+                if has_focused && !vim && !confirming {
+                    self.set_glance_confirming(true);
+                    return Ok(());
+                }
+                self.close_glance(tab_source.as_ref())
+            }
+            Command::GlanceCancelConfirm => {
+                self.set_glance_confirming(false);
+                Ok(())
+            }
             Command::GlanceExpand => {
-                let glance = self.take_glance(&name)?;
+                let Some(glance) = self.take_glance(GlanceTransition::Expanded) else {
+                    return Ok(());
+                };
                 self.activate(glance.tab_id, tab_source.as_ref())
             }
             Command::GlanceSplit => {
-                let glance = self.take_glance(&name)?;
+                let Some(glance) = self.take_glance(GlanceTransition::Split) else {
+                    return Ok(());
+                };
                 let parent = glance
                     .parent_tab_id
                     .ok_or_else(|| not_found(&name, "Glance parent tab"))?;
-                self.split_with(&name, parent, glance.tab_id, DropZone::Right)?;
+                // The Glance goes on the side away from the sidebar (`splitGlance`).
+                let zone = match self.lock().model.layout.sidebar_side {
+                    SidebarSide::Right => DropZone::Left,
+                    SidebarSide::Left => DropZone::Right,
+                };
+                self.split_with(&name, parent, glance.tab_id, zone)?;
                 self.activate(glance.tab_id, tab_source.as_ref())
             }
             Command::ToastShow {
@@ -450,21 +497,129 @@ impl StubBackend {
         Ok(())
     }
 
-    fn take_glance(&self, command: &str) -> Result<Glance, CommandError> {
+    /// Publishes the shown Glance and every open one.
+    pub(super) fn publish_glances(&self, transition: GlanceTransition) {
+        let (glance, glances) = {
+            let state = self.lock();
+            (state.model.glance.clone(), state.model.glances.clone())
+        };
+        self.bus.publish(Event::GlanceChanged {
+            glance,
+            glances,
+            transition,
+        });
+    }
+
+    /// Whether a page `opener` opens in a new tab may go to Glance (`shouldOpenTabInGlance`): its opener is a pinned
+    /// tab or an Essential with no Glance of its own, and Glance is on. The address decides the rest, see
+    /// [`Self::await_glance_url`].
+    pub fn opener_opens_in_glance(&self, opener: TabId) -> bool {
+        let state = self.lock();
+        state.model.settings.glance_enabled
+            && state
+                .model
+                .tab(opener)
+                .is_some_and(|tab| matches!(tab.kind, TabKind::Pinned | TabKind::Essential))
+            && !state.model.is_glance_tab(opener)
+            && state.model.glance_of(opener).is_none()
+    }
+
+    /// Holds `tab_id`, which `opener` opened, until its address comes: a page of another site becomes `opener`'s
+    /// Glance, any other is shown as a tab when `activate` is set.
+    pub fn await_glance_url(&self, tab_id: TabId, opener: TabId, activate: bool) {
+        self.lock().glance_candidates.insert(tab_id, (opener, activate));
+    }
+
+    pub(super) fn settle_glance_candidate(&self, tab_id: TabId, url: &str) {
+        if url.is_empty() || url == "about:blank" {
+            return;
+        }
+        let (opener, activate, differ) = {
+            let mut state = self.lock();
+            let Some((opener, activate)) = state.glance_candidates.remove(&tab_id) else {
+                return;
+            };
+            let opener_url = state.model.tab(opener).map(|tab| tab.url.clone());
+            let differ = opener_url.is_some_and(|opener_url| glance_domains_differ(&opener_url, url))
+                && state.model.glance_of(opener).is_none();
+            (opener, activate, differ)
+        };
+        let tab_source = self.current_tab_source();
+        if !differ {
+            if activate {
+                let _ = self.activate(tab_id, tab_source.as_ref());
+            }
+            return;
+        }
+        let glance = {
+            let state = self.lock();
+            Glance {
+                tab_id,
+                parent_tab_id: Some(opener),
+                origin: state.glance_link_boxes.get(&opener).copied(),
+                confirming: false,
+            }
+        };
         let prev_effective = self.effective_keyed_tab();
-        let glance = self
-            .lock()
-            .model
-            .glance
-            .take()
-            .ok_or_else(|| not_found(command, "Glance"))?;
-        self.bus.publish(Event::GlanceChanged { glance: None });
+        let opener_active = {
+            let mut state = self.lock();
+            state.model.glances.push(glance.clone());
+            let opener_active = state.model.active_tab == Some(opener);
+            if opener_active {
+                state.model.glance = Some(glance);
+            }
+            opener_active
+        };
+        self.publish_glances(GlanceTransition::Opened);
         self.on_effective_page_changed(prev_effective);
-        Ok(glance)
+        if !opener_active {
+            let _ = self.activate(opener, tab_source.as_ref());
+        }
+    }
+
+    /// Records the box of the element last pressed on `tab_id`'s page, for a Glance opened from its menu.
+    pub fn record_glance_link_box(&self, tab_id: TabId, origin: GlanceOrigin) {
+        self.lock().glance_link_boxes.insert(tab_id, origin);
+    }
+
+    fn set_glance_confirming(&self, confirming: bool) {
+        {
+            let mut state = self.lock();
+            let Some(glance) = state.model.glance.as_mut() else {
+                return;
+            };
+            if glance.confirming == confirming {
+                return;
+            }
+            glance.confirming = confirming;
+            let tab_id = glance.tab_id;
+            for each in &mut state.model.glances {
+                if each.tab_id == tab_id {
+                    each.confirming = confirming;
+                }
+            }
+        }
+        self.publish_glances(GlanceTransition::Updated);
+    }
+
+    /// Removes the shown Glance, whose tab stays open, and publishes why.
+    fn take_glance(&self, transition: GlanceTransition) -> Option<Glance> {
+        let prev_effective = self.effective_keyed_tab();
+        let glance = {
+            let mut state = self.lock();
+            let glance = state.model.glance.take()?;
+            state.model.glances.retain(|each| each.tab_id != glance.tab_id);
+            glance
+        };
+        self.publish_glances(transition);
+        self.on_effective_page_changed(prev_effective);
+        Some(glance)
     }
 
     fn close_glance(&self, tab_source: Option<&Arc<dyn TabSource>>) -> CommandResult {
-        let glance = self.take_glance("glance.close")?;
+        let Some(glance) = self.take_glance(GlanceTransition::Closed) else {
+            return Ok(());
+        };
         match tab_source {
             Some(source) => source.close_tab(glance.tab_id, true),
             None => self.handle_stub_tab_close(glance.tab_id),
@@ -564,6 +719,24 @@ fn remove_group(state: &mut StubState, group_id: SplitGroupId) -> Option<Event> 
     Some(Event::SplitGroupRemoved { group_id })
 }
 
+/// Whether `target` is on another site than `opener_url`, for a pinned tab's link to open in Glance
+/// (`tabDomainsDiffer`): always from an `about:` page, never to anything but an `http`, `https` or `file` address.
+fn glance_domains_differ(opener_url: &str, target: &str) -> bool {
+    if opener_url.starts_with("about:") {
+        return true;
+    }
+    if !(target.starts_with("http") || target.starts_with("file")) {
+        return false;
+    }
+    match (
+        crate::space_routing::extract_host(opener_url),
+        crate::space_routing::extract_host(target),
+    ) {
+        (Some(opener_host), Some(target_host)) => opener_host != target_host,
+        _ => true,
+    }
+}
+
 fn not_found(command: &str, target: &str) -> CommandError {
     CommandError::TargetNotFound {
         command: command.to_string(),
@@ -575,8 +748,8 @@ fn not_found(command: &str, target: &str) -> CommandError {
 mod tests {
     use crate::BrowserCore;
     use crate::commands::Command;
-    use crate::model::{CompactHide, SplitDirection, TabId};
-    use crate::split::DropZone;
+    use crate::model::{CompactHide, SidebarSide, SplitDirection, TabId};
+    use crate::split::{DropZone, GlanceOrigin};
     use crate::stub::StubBackend;
 
     fn core_with_tabs(count: usize) -> (StubBackend, Vec<TabId>) {
@@ -737,7 +910,7 @@ mod tests {
         core.invoke(Command::GlanceOpen {
             url: "https://example.org/glance".to_string(),
             parent_tab_id: None,
-            origin: Some((0.5, 0.25)),
+            origin: Some(GlanceOrigin::point(0.5, 0.25)),
         })
         .unwrap();
         let model = core.model();
@@ -777,17 +950,206 @@ mod tests {
             core.model().glance.unwrap().tab_id
         };
         let first = open();
-        core.invoke(Command::GlanceClose).unwrap();
+        core.invoke(Command::GlanceClose { has_focused: false }).unwrap();
         assert!(core.model().tab(first).is_none());
+        assert!(core.model().glances.is_empty());
 
+        // The default sidebar is on the right, so the Glance goes on the left (`splitGlance`).
         let second = open();
         core.invoke(Command::GlanceSplit).unwrap();
         let model = core.model();
         assert_eq!(
             model.split_group_for_tab(ids[0]).map(|g| g.tab_ids.clone()),
-            Some(vec![ids[0], second])
+            Some(vec![second, ids[0]])
         );
-        assert!(core.invoke(Command::GlanceClose).is_err(), "nothing left to close");
+        // As in Zen, the Glance commands do nothing when there is no Glance.
+        assert!(core.invoke(Command::GlanceClose { has_focused: false }).is_ok());
+        assert!(core.invoke(Command::GlanceExpand).is_ok());
+    }
+
+    #[test]
+    fn glance_splits_away_from_a_left_sidebar() {
+        let (core, ids) = core_with_tabs(1);
+        core.lock().model.layout.sidebar_side = SidebarSide::Left;
+        core.invoke(Command::GlanceOpen {
+            url: "https://example.org/glance".to_string(),
+            parent_tab_id: Some(ids[0]),
+            origin: None,
+        })
+        .unwrap();
+        let glance = core.model().glance.unwrap().tab_id;
+        core.invoke(Command::GlanceSplit).unwrap();
+        assert_eq!(
+            core.model().split_group_for_tab(ids[0]).map(|g| g.tab_ids.clone()),
+            Some(vec![ids[0], glance])
+        );
+    }
+
+    #[test]
+    fn each_tab_keeps_its_glance_while_another_is_shown() {
+        let (core, ids) = core_with_tabs(2);
+        core.invoke(Command::TabActivate { tab_id: ids[0] }).unwrap();
+        core.invoke(Command::GlanceOpen {
+            url: "https://example.org/a".to_string(),
+            parent_tab_id: None,
+            origin: None,
+        })
+        .unwrap();
+        let glance = core.model().glance.unwrap();
+        assert_eq!(glance.parent_tab_id, Some(ids[0]));
+
+        // Another link while it is shown opens nothing (Zen's `openGlance`).
+        core.invoke(Command::GlanceOpen {
+            url: "https://example.org/b".to_string(),
+            parent_tab_id: Some(glance.tab_id),
+            origin: None,
+        })
+        .unwrap();
+        assert_eq!(core.model().glances.len(), 1);
+
+        // Showing another tab hides it, and it stays open, out of the sidebar's lists.
+        core.invoke(Command::TabActivate { tab_id: ids[1] }).unwrap();
+        let model = core.model();
+        assert!(model.glance.is_none());
+        assert_eq!(model.glances.len(), 1);
+        assert!(model.tab(glance.tab_id).is_some());
+        assert!(model.is_glance_tab(glance.tab_id));
+        assert_eq!(model.effective_keyed_tab(), Some(ids[1]));
+
+        // Back on its parent, it shows again; activating the Glance page itself shows its parent.
+        core.invoke(Command::TabActivate { tab_id: ids[0] }).unwrap();
+        assert_eq!(core.model().glance.as_ref().map(|g| g.tab_id), Some(glance.tab_id));
+        core.invoke(Command::TabActivate { tab_id: ids[1] }).unwrap();
+        core.invoke(Command::TabActivate { tab_id: glance.tab_id }).unwrap();
+        let model = core.model();
+        assert_eq!(model.active_tab, Some(ids[0]));
+        assert_eq!(model.effective_keyed_tab(), Some(glance.tab_id));
+    }
+
+    #[test]
+    fn closing_the_tab_closes_the_shown_glance_and_a_parent_takes_its_glance_along() {
+        let (core, ids) = core_with_tabs(2);
+        core.invoke(Command::TabActivate { tab_id: ids[0] }).unwrap();
+        let open = || {
+            core.invoke(Command::GlanceOpen {
+                url: "https://example.org/glance".to_string(),
+                parent_tab_id: None,
+                origin: None,
+            })
+            .unwrap();
+            core.model().glance.unwrap().tab_id
+        };
+        // Ctrl+W closes the Glance in front, not its parent (`manageTabClose`).
+        let glance = open();
+        core.invoke(Command::TabClose {
+            tab_id: None,
+            force: false,
+        })
+        .unwrap();
+        let model = core.model();
+        assert!(model.tab(glance).is_none());
+        assert!(model.tab(ids[0]).is_some());
+        assert_eq!(model.active_tab, Some(ids[0]));
+
+        // Closing a parent closes its Glance too, and the next tab is never a Glance page.
+        let glance = open();
+        core.invoke(Command::TabClose {
+            tab_id: Some(ids[0]),
+            force: false,
+        })
+        .unwrap();
+        let model = core.model();
+        assert!(model.tab(ids[0]).is_none());
+        assert!(model.tab(glance).is_none());
+        assert!(model.glances.is_empty() && model.glance.is_none());
+        assert_eq!(model.active_tab, Some(ids[1]));
+    }
+
+    #[test]
+    fn escape_from_a_field_asks_before_closing() {
+        let (core, ids) = core_with_tabs(1);
+        core.invoke(Command::GlanceOpen {
+            url: "https://example.org/glance".to_string(),
+            parent_tab_id: Some(ids[0]),
+            origin: None,
+        })
+        .unwrap();
+        let glance = core.model().glance.unwrap().tab_id;
+        core.invoke(Command::GlanceClose { has_focused: true }).unwrap();
+        assert!(core.model().glance.as_ref().is_some_and(|g| g.confirming));
+        core.invoke(Command::GlanceCancelConfirm).unwrap();
+        assert!(core.model().glance.as_ref().is_some_and(|g| !g.confirming));
+
+        core.invoke(Command::GlanceClose { has_focused: true }).unwrap();
+        core.invoke(Command::GlanceClose { has_focused: true }).unwrap();
+        assert!(core.model().glance.is_none());
+        assert!(core.model().tab(glance).is_none());
+
+        // In vim mode, the `<Esc>` that reaches Glance already left the field: it closes at once.
+        core.lock().model.vim_mode_enabled = true;
+        core.invoke(Command::GlanceOpen {
+            url: "https://example.org/glance".to_string(),
+            parent_tab_id: Some(ids[0]),
+            origin: None,
+        })
+        .unwrap();
+        core.invoke(Command::GlanceClose { has_focused: true }).unwrap();
+        assert!(core.model().glance.is_none());
+    }
+
+    #[test]
+    fn a_pinned_tab_opens_other_sites_in_glance() {
+        use crate::model::TabKind;
+        use crate::tab_source::TabUpdate;
+        let (core, ids) = core_with_tabs(3);
+        core.invoke(Command::TabActivate { tab_id: ids[0] }).unwrap();
+        core.lock().model.tabs.iter_mut().find(|t| t.id == ids[0]).unwrap().kind = TabKind::Pinned;
+        assert!(core.opener_opens_in_glance(ids[0]));
+        assert!(!core.opener_opens_in_glance(ids[1]), "only pinned tabs and Essentials");
+
+        // Same site: an ordinary tab.
+        core.await_glance_url(ids[1], ids[0], false);
+        core.feed_tab_updated(
+            ids[1],
+            TabUpdate {
+                url: Some("https://example.org/same".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(core.model().glances.is_empty());
+
+        // Another site: the pinned tab's Glance.
+        core.await_glance_url(ids[2], ids[0], true);
+        core.feed_tab_updated(
+            ids[2],
+            TabUpdate {
+                url: Some("https://other.example/".to_string()),
+                ..Default::default()
+            },
+        );
+        let model = core.model();
+        assert_eq!(model.glance.as_ref().map(|g| g.tab_id), Some(ids[2]));
+        assert_eq!(model.active_tab, Some(ids[0]));
+        assert!(!core.opener_opens_in_glance(ids[0]), "one Glance at a time");
+    }
+
+    #[test]
+    fn a_glance_from_a_menu_grows_out_of_the_last_link_pressed() {
+        let (core, ids) = core_with_tabs(1);
+        let link = GlanceOrigin {
+            x: 0.1,
+            y: 0.2,
+            width: 0.3,
+            height: 0.05,
+        };
+        core.record_glance_link_box(ids[0], link);
+        core.invoke(Command::GlanceOpen {
+            url: "https://example.org/glance".to_string(),
+            parent_tab_id: Some(ids[0]),
+            origin: None,
+        })
+        .unwrap();
+        assert_eq!(core.model().glance.unwrap().origin, Some(link));
     }
 
     #[test]

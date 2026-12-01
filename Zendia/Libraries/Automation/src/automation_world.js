@@ -4365,6 +4365,132 @@
     true
   );
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // Glance, as the old Zendia's `ZenGlanceChild.sys.mjs` had it: the box of the element a mouse button goes down on
+  // is reported for the Glance animation, a link clicked with the Glance key opens in Glance instead, and an <Esc>
+  // asks the browser to close the Glance. Only the top document listens, as Zen's actor did.
+  // ---------------------------------------------------------------------------------------------------------------
+
+  // The modifier ("ctrl", "alt", "shift" or "meta") that opens a link in Glance; null while Glance is off.
+  let glanceTrigger = null;
+  // A small threshold to allow for minor mouse jitter during a normal click. Anything beyond this is likely an
+  // intentional drag (like selecting text).
+  const GLANCE_CLICK_DRAG_THRESHOLD_PX = 4;
+  let glanceMouseDown = null;
+
+  // The link a click event is on, and its absolute address (`BrowserUtils.hrefAndLinkNodeForClickEvent`).
+  function glanceLinkForEvent(event) {
+    const path = event.composedPath ? event.composedPath() : [];
+    const nodes = path.length ? path : [event.target];
+    for (const node of nodes) {
+      if (!node || node.nodeType !== 1) continue;
+      const name = (node.localName || "").toLowerCase();
+      const isHtmlLink =
+        (name === "a" || name === "area") && node.namespaceURI === "http://www.w3.org/1999/xhtml"
+          ? !!node.getAttribute("href")
+          : name === "link" && node.namespaceURI === "http://www.w3.org/1999/xhtml";
+      if (isHtmlLink) {
+        return { node, href: typeof node.href === "string" ? node.href : "" };
+      }
+      // An XLink, such as an SVG <a>.
+      const xlink = node.getAttributeNS && node.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+      if (xlink || (name === "a" && node.namespaceURI === "http://www.w3.org/2000/svg" && node.getAttribute("href"))) {
+        const raw = xlink || node.getAttribute("href");
+        try {
+          return { node, href: new URL(raw, node.baseURI || document.baseURI).href };
+        } catch (_) {
+          return { node, href: "" };
+        }
+      }
+    }
+    return { node: null, href: "" };
+  }
+
+  function glanceSendClickData(node, originalTarget) {
+    if (!node) node = originalTarget;
+    if (!node || typeof node.getBoundingClientRect !== "function") return;
+    // Get the largest element we can get: the link, or the original target when it is larger.
+    let rect = node.getBoundingClientRect();
+    if (originalTarget && typeof originalTarget.getBoundingClientRect === "function") {
+      const targetRect = originalTarget.getBoundingClientRect();
+      if (targetRect.width * targetRect.height > rect.width * rect.height) rect = targetRect;
+    }
+    const width = window.innerWidth || document.documentElement.clientWidth || 1;
+    const height = window.innerHeight || document.documentElement.clientHeight || 1;
+    postEvent({
+      kind: "glance_link_box",
+      x: rect.left / width,
+      y: rect.top / height,
+      width: rect.width / width,
+      height: rect.height / height,
+    });
+  }
+
+  // Whether this page may load `href` (`checkLoadURIStrWithPrincipal` for a web page's principal).
+  function glanceMayLoad(href) {
+    let url;
+    try {
+      url = new URL(href, document.baseURI);
+    } catch (_) {
+      return false;
+    }
+    switch (url.protocol) {
+      case "http:":
+      case "https:":
+        return true;
+      case "file:":
+        return location.protocol === "file:";
+      case "blob:":
+        return url.origin === location.origin;
+      default:
+        return false;
+    }
+  }
+
+  if (window.top === window) {
+    window.addEventListener(
+      "mousedown",
+      event => {
+        // The link's box is recorded whether Glance opens or not: a Glance opened from the page's menu grows out of
+        // it too.
+        glanceSendClickData(glanceLinkForEvent(event).node, event.composedPath ? event.composedPath()[0] : event.target);
+        glanceMouseDown = { x: event.clientX, y: event.clientY };
+      },
+      true
+    );
+    window.addEventListener(
+      "click",
+      event => {
+        // If the user drags to select text inside a link, Glance does not open.
+        if (glanceMouseDown) {
+          const deltaX = Math.abs(event.clientX - glanceMouseDown.x);
+          const deltaY = Math.abs(event.clientY - glanceMouseDown.y);
+          glanceMouseDown = null;
+          if (deltaX > GLANCE_CLICK_DRAG_THRESHOLD_PX || deltaY > GLANCE_CLICK_DRAG_THRESHOLD_PX) return;
+        }
+        const { node, href } = glanceLinkForEvent(event);
+        // Only an odd number of modifiers, so one alone (`#ensureOnlyKeyModifiers`).
+        const oddModifiers = event.ctrlKey ^ event.altKey ^ event.shiftKey ^ event.metaKey;
+        if (event.button !== 0 || !node || event.defaultPrevented || !oddModifiers) return;
+        const pressed = { ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey };
+        if (!glanceTrigger || !pressed[glanceTrigger]) return;
+        if (!href || /^\s*javascript:/i.test(href) || !glanceMayLoad(href)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        postEvent({ kind: "glance_open", url: href });
+      },
+      true
+    );
+    window.addEventListener(
+      "keydown",
+      event => {
+        if (event.defaultPrevented || event.key !== "Escape") return;
+        postEvent({ kind: "glance_escape", has_focused: document.activeElement !== document.body });
+      },
+      true
+    );
+  }
+
   // Throttle scroll, resize, and optional popup DOM mutation reports to one per animation frame (`JMP-04`, `SL-02`, `EXT-01`).
   let enableMutationWatch = () => {};
   {
@@ -4983,6 +5109,10 @@
           watchStart(true);
           await initChildFrames(false);
           await rememberFocusedEditable();
+          response = { kind: "ok" };
+          break;
+        case "glance_config":
+          glanceTrigger = typeof request.trigger === "string" && request.trigger ? request.trigger : null;
           response = { kind: "ok" };
           break;
         case "captcha_watch_scan":

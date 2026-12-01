@@ -28,7 +28,7 @@ use crate::share::{SharePayload, ShareSettings};
 use crate::site_info::SiteInfo;
 use crate::space_appearance::SpaceAppearance;
 use crate::space_routing::{SpaceRouteId, SpaceRoutingSettings};
-use crate::split::Glance;
+use crate::split::{Glance, GlanceTransition};
 use crate::toasts::{Toast, ToastId};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -115,9 +115,12 @@ pub enum Event {
     SplitGroupRemoved {
         group_id: SplitGroupId,
     },
-    /// Glance opened, changed or closed (`None`).
+    /// The Glances changed: `glance` is the one shown over the active tab, `glances` every open one (the hidden ones
+    /// belong to other tabs), and `transition` says why.
     GlanceChanged {
         glance: Option<Glance>,
+        glances: Vec<Glance>,
+        transition: GlanceTransition,
     },
     ToastShown {
         toast: Toast,

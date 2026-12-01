@@ -228,10 +228,10 @@ fn handle_message(
                 .entry(new_view_id)
                 .or_default()
                 .set_background_from_color(&new_view_state.page_background_color);
-            adapter.adopt_view(
+            adapter.adopt_opened_view(
                 new_view_id,
                 &new_view_state,
-                Some(TabId(view_id)),
+                TabId(view_id),
                 activate_tab == Web_HTML_ActivateTab::Yes,
             );
         }
@@ -756,6 +756,7 @@ pub fn app() -> impl IntoElement {
             }
             CoreEvent::BrowserSettingsChanged { settings } => {
                 keymap.reload_vim_profile(settings.vim_timeoutlen);
+                hub_adapter.push_glance_config();
                 save_vim_cfg(&stub_core);
             }
             CoreEvent::OnboardingChanged { state } => {

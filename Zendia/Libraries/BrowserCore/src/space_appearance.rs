@@ -1114,6 +1114,21 @@ pub fn should_be_dark_mode(accent: (u8, u8, u8), opacity: f32, is_dark: bool) ->
     contrast_ratio(bg, dark_text) > contrast_ratio(bg, light_text)
 }
 
+/// `--zen-primary-color`: the space's dominant color made fit for UI on its toolbar (`getAccentColorForUI`). Over a
+/// dark toolbar (`toolbar_dark`) it is the color itself; over a light one it is more saturated and pulled toward 42%
+/// lightness (62% when the system is dark, `system_dark`). Grays stay as they are.
+pub fn accent_color_for_ui(accent: (u8, u8, u8), toolbar_dark: bool, system_dark: bool) -> (u8, u8, u8) {
+    let (r, g, b) = accent;
+    if toolbar_dark || (r == g && g == b) {
+        return accent;
+    }
+    let (h, s, l) = rgb_to_hsl(r, g, b);
+    let saturation = (s + 0.3).min(1.0);
+    let target_lightness = if system_dark { 0.62 } else { 0.42 };
+    let lightness = l * 0.4 + target_lightness * 0.6;
+    hsl_to_rgb(h / 360.0, saturation, lightness)
+}
+
 /// Computes the complete [`ResolvedSpaceGradient`] from `appearance` and the active window scheme.
 pub fn compute_gradient(appearance: &SpaceAppearance, is_dark: bool) -> ResolvedSpaceGradient {
     let effective_dark = match appearance.scheme {
@@ -1591,6 +1606,16 @@ mod tests {
     #[test]
     fn contrast_decision_prefers_dark_text_on_bright_light_bg_and_light_on_dark() {
         assert!(should_be_dark_mode((24, 30, 52), 0.7, true));
+        // `getAccentColorForUI`: as is over a dark toolbar and for grays, deepened over a light one.
+        assert_eq!(accent_color_for_ui((240, 120, 200), true, false), (240, 120, 200));
+        assert_eq!(accent_color_for_ui((128, 128, 128), false, false), (128, 128, 128));
+        let (h, s, l) = {
+            let (r, g, b) = accent_color_for_ui((240, 120, 200), false, false);
+            rgb_to_hsl(r, g, b)
+        };
+        let (h0, _, l0) = rgb_to_hsl(240, 120, 200);
+        assert!((h - h0).abs() < 2.0 && (s - 1.0).abs() < 0.02);
+        assert!((l - (l0 * 0.4 + 0.42 * 0.6)).abs() < 0.01);
         assert!(!should_be_dark_mode((248, 240, 232), 0.7, false));
     }
 

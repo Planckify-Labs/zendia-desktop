@@ -76,11 +76,19 @@ fn add_glance(model: &mut BrowserModel) {
         tab.url = "https://zendia.dev/architecture".to_string();
         model.tabs.push(tab);
     }
-    model.glance = Some(Glance {
+    let glance = Glance {
         tab_id: GLANCE_TAB,
         parent_tab_id: Some(DOCS),
-        origin: Some((0.3, 0.6)),
-    });
+        origin: Some(zendia_browser_core::split::GlanceOrigin {
+            x: 0.25,
+            y: 0.58,
+            width: 0.1,
+            height: 0.04,
+        }),
+        confirming: false,
+    };
+    model.glances = vec![glance.clone()];
+    model.glance = Some(glance);
 }
 
 fn configure_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar_state: Option<SidebarViewState>) {
@@ -235,10 +243,10 @@ impl Component for SplitGlanceSection {
                         Command::GlanceOpen {
                             url: "https://zendia.dev/releases".to_string(),
                             parent_tab_id: None,
-                            origin: Some((0.5, 0.3)),
+                            origin: Some(zendia_browser_core::split::GlanceOrigin::point(0.5, 0.3)),
                         },
                     ))
-                    .child(chip("Close Glance", Command::GlanceClose))
+                    .child(chip("Close Glance", Command::GlanceClose { has_focused: false }))
                     .child(KitChip::new("Reset State").on_press(move |_| {
                         configure_fixture(&reset_state_id, &reset_core, sidebar_state);
                     })),

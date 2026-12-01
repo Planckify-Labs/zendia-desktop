@@ -149,6 +149,9 @@ impl StubBackend {
             response,
             AutomationResponse::PageMoved { .. }
                 | AutomationResponse::PageYank { .. }
+                | AutomationResponse::GlanceLinkBox { .. }
+                | AutomationResponse::GlanceOpen { .. }
+                | AutomationResponse::GlanceEscape { .. }
                 | AutomationResponse::CaptchaWatchReport { .. }
                 | AutomationResponse::CaptchaWatchGone { .. }
         ) {
@@ -414,6 +417,39 @@ impl StubBackend {
                 }
                 _ => {}
             },
+            AutomationResponse::GlanceLinkBox { x, y, width, height } => {
+                self.record_glance_link_box(tab_id, crate::split::GlanceOrigin { x, y, width, height });
+            }
+            AutomationResponse::GlanceOpen { url } => {
+                let enabled = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .model
+                    .settings
+                    .glance_enabled;
+                if enabled {
+                    let _ = self.invoke(Command::GlanceOpen {
+                        url,
+                        parent_tab_id: Some(tab_id),
+                        origin: None,
+                    });
+                }
+            }
+            AutomationResponse::GlanceEscape { has_focused } => {
+                // Only the page in front hears keys; Zen closes the shown Glance on any page's `<Esc>`.
+                let shown = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state
+                        .model
+                        .glance
+                        .as_ref()
+                        .is_some_and(|glance| glance.tab_id == tab_id || glance.parent_tab_id == Some(tab_id))
+                };
+                if shown {
+                    let _ = self.invoke(Command::GlanceClose { has_focused });
+                }
+            }
             AutomationResponse::NeedRuntime
             | AutomationResponse::Ok
             | AutomationResponse::DictationResult { .. }

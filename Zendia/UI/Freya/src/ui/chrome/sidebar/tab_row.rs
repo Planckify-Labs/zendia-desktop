@@ -11,9 +11,8 @@ use crate::ui::chrome::fade_text::FadeText;
 use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
-use crate::ui::chrome::sidebar::state::{SidebarDragState, favicon_badge_colors, try_use_sidebar_state};
+use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::{Icon, KitTooltip, Spinner, TextField, use_interactive_feedback};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
@@ -214,12 +213,11 @@ impl Component for VerticalTabRow {
                     conv.tab_id == Some(tab_id)
                         && conv.status == zendia_browser_core::model::ConversationStatus::Working
                 });
+            // The tab's Glance sits in its row, shown or not (Zen nests the Glance's tab in its parent's).
             let glance_favicon = model
-                .glance
-                .as_ref()
-                .filter(|g| g.parent_tab_id == Some(tab_id))
+                .glance_of(tab_id)
                 .and_then(|g| model.tab(g.tab_id))
-                .map(|tab| tab.favicon.clone().unwrap_or_else(|| "globe".to_string()));
+                .map(|tab| (tab.favicon_image.clone(), tab.favicon.clone()));
             let unloaded = model.is_tab_unloaded(tab_id);
             let drift_origin = model
                 .has_pinned_url_drift(tab_id)
@@ -618,33 +616,24 @@ impl Component for VerticalTabRow {
             }
         });
 
-        let glance_badge = glance_favicon.map(|icon_name| {
-            let (g_bg, g_fg) = favicon_badge_colors(Some(&icon_name), &theme);
-            let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(&icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(10.5))
-                    .height(Size::px(10.5))
-                    .color(g_fg)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new("globe").size(10.5).role(ThemeRole::Text).into_element()
+        // The Glance's tab inside its parent's row: a 24px tile with its 14px favicon, 4px after the title
+        // (`vertical-tabs.css`, nested `.tabbrowser-tab`).
+        let glance_badge = glance_favicon.map(|(favicon_image, favicon)| {
+            let chip_bg = match theme.scheme {
+                ResolvedScheme::Dark => theme.rgba(ThemeRole::Text).with_alpha(0.15),
+                ResolvedScheme::Light => theme.rgba(ThemeRole::Text).with_alpha(0.08),
             };
             rect()
                 .a11y_role(AccessibilityRole::Status)
                 .a11y_alt("Glance open")
-                .width(Size::px(18.0))
-                .height(Size::px(18.0))
-                .corner_radius(CornerRadius::new_all(4.5))
-                .background(g_bg)
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(theme.color(ThemeRole::Accent)),
-                )
+                .width(Size::px(24.0))
+                .height(Size::px(24.0))
+                .margin(Gaps::new(0.0, 0.0, 0.0, 4.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(chip_bg.to_color())
+                .interactive(Interactive::No)
                 .center()
-                .child(glyph)
+                .child(TabFavicon::new(favicon_image, favicon).tile(14.0, 9.0, 3.5))
         });
 
         // PIN-02: Left-edge Reset Pin button with 15deg slanted divider when pinned tab drifted from its pinned URL.

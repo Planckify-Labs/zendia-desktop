@@ -369,6 +369,26 @@ impl HubTabAdapter {
         }
         if self.has_view(view_id) {
             self.post_automation(view_id, AutomationRequest::Init { watch_mutations: false }, true);
+            self.post_automation(view_id, self.glance_config(), true);
+        }
+    }
+
+    /// The key a page's links open in Glance with, or none while Glance is off.
+    fn glance_config(&self) -> AutomationRequest {
+        let settings = self.core.model().settings;
+        AutomationRequest::GlanceConfig {
+            trigger: settings
+                .glance_enabled
+                .then(|| settings.glance_trigger.as_str().to_string()),
+        }
+    }
+
+    /// Tells every tab's page the Glance key, after the Glance settings changed.
+    pub fn push_glance_config(&self) {
+        let request = self.glance_config();
+        let views: Vec<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
+        for view_id in views {
+            self.post_automation(view_id, request.clone(), true);
         }
     }
 
@@ -1259,6 +1279,18 @@ impl HubTabAdapter {
         self.core.feed_tab_opened(tab, after, false);
         if should_activate {
             self.activate_view_for_tab(view_id, TabId(view_id));
+        }
+    }
+
+    /// Adopts a view a page opened (`target=_blank`, `window.open`). One a pinned tab or an Essential opened stays in
+    /// the background until its address shows whether it is another site's page, which opens in Glance instead, as
+    /// the old Zendia's `gZenGlanceManager.onTabOpen` did.
+    pub fn adopt_opened_view(&self, view_id: u64, state: &Hub_ViewState, opener: TabId, activate_tab: bool) {
+        if self.core.opener_opens_in_glance(opener) {
+            self.adopt_view(view_id, state, Some(opener), false);
+            self.core.await_glance_url(TabId(view_id), opener, activate_tab);
+        } else {
+            self.adopt_view(view_id, state, Some(opener), activate_tab);
         }
     }
 

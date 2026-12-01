@@ -6,16 +6,22 @@
 
 //! Glance: a page previewed in a card over the current page, with close, expand and split buttons beside it.
 //!
-//! The previewed page is a real tab the core keeps out of the sidebar. The card arcs out from the link that opened it
-//! with Zen's spring while the page behind shrinks and fades, and reverses cleanly on close (see
-//! [`PageArea`](super::page_area::PageArea)).
+//! It follows the old Zendia's `ZenGlanceManager.mjs` and `zen-glance.css`. The card is 80% of the page's width and
+//! all of its height. It arcs out of the link that opened it, showing a picture of the link until the page fades in,
+//! and arcs back into it on close; the page behind shrinks and fades meanwhile. The buttons ride on the card, beside
+//! it away from the sidebar. The motion's numbers are in [`glance_motion`](super::glance_motion), and
+//! [`PageArea`](super::page_area::PageArea) keeps the clock.
 
+use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::Icon;
+use crate::ui::page::glance_motion::{
+    self as gm, ArcSequence, Box2, CardFrame, Direction as ArcDirection, Spring, ease, ease_in_out,
+};
 use crate::ui::page::page_area::{PaneMode, PlaceholderPage};
 use crate::ui::page::surface::PageSurface;
-use crate::ui::panels::try_use_dock_state;
-use crate::ui::theme::{ThemeRole, motion, use_theme};
+use crate::ui::page::surface_store::PageSurfaceContext;
+use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::Duration;
@@ -23,107 +29,158 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::SidebarSide;
 use zendia_browser_core::split::Glance;
 
-/// How long Glance takes to open.
-pub const GLANCE_OPEN: Duration = motion::GLANCE_OPEN;
-/// How long Glance takes to close.
-pub const GLANCE_CLOSE: Duration = motion::GLANCE_CLOSE;
-/// How far the page behind Glance shrinks, as in Zen.
-pub const GLANCE_BACKGROUND_SCALE: f32 = 0.97;
-/// How faded the page behind Glance gets, as in Zen.
-pub const GLANCE_BACKGROUND_OPACITY: f32 = 0.3;
-/// Share of the page card's width the Glance card takes.
-const GLANCE_WIDTH: f32 = 0.8;
-/// Share of the page card's height the Glance card takes (matching Zen's `height: 100%` inside small outer inset).
-const GLANCE_HEIGHT: f32 = 0.96;
-const BUTTON_SIZE: f32 = 34.0;
-const BUTTON_GAP: f32 = 12.0;
+/// The buttons' size (`--size-item-large`), the space around them and their icons' padding.
+const BUTTON_SIZE: f32 = 32.0;
+const BUTTON_PADDING: f32 = 8.0;
+const BUTTONS_TOP: f32 = 15.0;
+const BUTTONS_INSET: f32 = 12.0;
+const BUTTONS_GAP: f32 = 12.0;
+/// `max-width: 56px` on the buttons' column.
+const BUTTONS_COLUMN_WIDTH: f32 = 56.0;
 const BUTTON_TRANSITION: Duration = Duration::from_millis(50);
-const MAX_ARC_HEIGHT: f32 = 30.0;
-const ARC_HEIGHT_RATIO: f32 = 0.4;
+/// The close button's label grows in and out over 200ms (`max-width 0.2s ease, margin-left 0.2s ease`).
+const CONFIRM_LABEL: Duration = Duration::from_millis(200);
+const CONFIRM_LABEL_MAX: f32 = 64.0;
+/// "Confirm" at the label's 13px, which `fit-content` sizes the close button to.
+const CONFIRM_LABEL_WIDTH: f32 = 50.0;
+const CONFIRM_LABEL_GAP: f32 = 8.0;
+/// How long the close button waits for a confirming `<Esc>` or click.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Zen opens Glance on a spring with a subtle bounce.
-pub const fn glance_spring() -> Function {
-    motion::spring_fn()
-}
-
-/// Computes the parabolic vertical arc offset for Glance's curved trajectory between origin and target.
-pub fn glance_arc_offset(dx: f32, dy: f32, progress: f32) -> f32 {
-    let t = progress.clamp(0.0, 1.0);
-    let distance = (dx * dx + dy * dy).sqrt();
-    let arc_height = (distance * ARC_HEIGHT_RATIO).min(MAX_ARC_HEIGHT);
-    arc_height * 4.0 * t * (1.0 - t)
+/// Where Glance's animation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlancePhase {
+    /// Arcing out of its link.
+    Opening,
+    /// Open in place.
+    Open,
+    /// Arcing back into its link, its tab already closed.
+    Closing,
 }
 
 #[derive(Clone, PartialEq)]
 pub struct GlanceLayer {
     pub glance: Glance,
-    /// Animation progress, from 0 (at the link) to 1 (open). The spring may pass 1 on open.
-    pub progress: f32,
-    /// True while playing the exit transition after `Command::GlanceClose`.
-    pub closing: bool,
-    /// The page card's size.
+    pub phase: GlancePhase,
+    /// Milliseconds since the phase started.
+    pub elapsed_ms: f32,
+    /// The page area's size.
     pub area: (f32, f32),
+    /// Where the parent's page is in the page area (its split view pane), which the link's box is a part of.
+    pub parent_box: Box2,
+    /// The parent page's Hub view, whose picture of the link the card shows while it moves.
+    pub parent_view: Option<u64>,
+    pub window_height: f32,
+    pub sidebar_side: SidebarSide,
     pub mode: PaneMode,
+}
+
+impl GlanceLayer {
+    /// The link's box in the page area (Zen's `lastLinkClickData`, all zero when nothing was pressed).
+    fn link_box(&self) -> Box2 {
+        let parent = self.parent_box;
+        self.glance.origin.map_or(Box2::default(), |origin| Box2 {
+            x: parent.x + origin.x * parent.width,
+            y: parent.y + origin.y * parent.height,
+            width: origin.width * parent.width,
+            height: origin.height * parent.height,
+        })
+    }
 }
 
 impl Component for GlanceLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let dock_state = try_use_dock_state();
+        let page_ctx = try_consume_context::<PageSurfaceContext>();
         let tab_id = self.glance.tab_id;
 
         let mut cached_meta = use_state(|| (String::new(), String::new()));
-        let (title, url, sidebar_side) = {
+        let (title, url) = {
             let model = core.model().read();
-            let meta = model.tab(tab_id).map(|tab| (tab.display_title(), tab.url.clone()));
-            if let Some((t, u)) = meta {
-                if !t.is_empty() && *cached_meta.peek() != (t.clone(), u.clone()) {
-                    cached_meta.set((t.clone(), u.clone()));
+            match model.tab(tab_id).map(|tab| (tab.display_title(), tab.url.clone())) {
+                Some((title, url)) => {
+                    if !title.is_empty() && *cached_meta.peek() != (title.clone(), url.clone()) {
+                        cached_meta.set((title.clone(), url.clone()));
+                    }
+                    (title, url)
                 }
-                (t, u, model.layout.sidebar_side)
-            } else {
-                let (t, u) = cached_meta.read().clone();
-                (t, u, model.layout.sidebar_side)
+                None => cached_meta.read().clone(),
             }
         };
 
         let (width, height) = self.area;
-        let card_w = (width * GLANCE_WIDTH)
-            .min(width - 2.0 * (BUTTON_SIZE + 2.0 * BUTTON_GAP))
-            .max(0.0);
-        let card_h = (height * GLANCE_HEIGHT).max(0.0);
-        let card_x = (width - card_w) / 2.0;
-        let card_y = (height - card_h) / 2.0;
-        let progress = self.progress;
-        let shown = progress.clamp(0.0, 1.0);
+        let ref_width = width * gm::WIDTH_PERCENT;
+        let ref_height = height;
+        let link = self.link_box();
+        let elapsed = self.elapsed_ms;
 
-        // The card grows out of the link that opened it along a subtle curved arc.
-        let (origin_x, origin_y) = self
-            .glance
-            .origin
-            .map(|(x, y)| (x * width, y * height))
-            .unwrap_or((width / 2.0, height / 2.0));
-        let center_x = card_x + card_w / 2.0;
-        let center_y = card_y + card_h / 2.0;
-        let dx = origin_x - center_x;
-        let dy = origin_y - center_y;
-        let arc_lift = glance_arc_offset(dx, dy, shown);
-        let offset_x = dx * (1.0 - progress);
-        let offset_y = dy * (1.0 - progress) - arc_lift;
-        let scale = (0.4 + 0.6 * progress).max(0.05);
+        // The link's picture, cut from the parent's page (Zen draws a snapshot of it).
+        let picture = (self.mode == PaneMode::Live && link.width > 0.0 && link.height > 0.0)
+            .then(|| {
+                let view = self.parent_view?;
+                let surfaces = page_ctx.as_ref()?.surfaces();
+                let surfaces = surfaces.read();
+                let surface = surfaces.get(&view)?;
+                let frame = surface.frame.clone()?;
+                let dpr = surface.frame_device_pixel_ratio.max(0.1);
+                let page_size = (
+                    (surface.frame_size.0 as f64 / dpr) as f32,
+                    (surface.frame_size.1 as f64 / dpr) as f32,
+                );
+                Some((frame, page_size))
+            })
+            .flatten();
+        let with_preview = picture.is_some();
 
-        // On close, content fades over 150ms and buttons over 120ms; on open, buttons wait until the last 200ms.
-        let content_opacity = if self.closing {
-            ((shown - 0.30) / 0.70).clamp(0.0, 1.0)
-        } else {
-            (shown * 1.6).min(1.0)
+        let frame: CardFrame = match self.phase {
+            GlancePhase::Opening => {
+                ArcSequence::new(link, ArcDirection::Opening, self.area, self.window_height, with_preview).at(elapsed)
+            }
+            GlancePhase::Open => gm::open_frame(self.area),
+            GlancePhase::Closing => {
+                ArcSequence::new(link, ArcDirection::Closing, self.area, self.window_height, with_preview).at(elapsed)
+            }
         };
-        let buttons_opacity = if self.closing {
-            ((shown - 0.45) / 0.55).clamp(0.0, 1.0)
+        let opening_arc_done = elapsed >= gm::opening_spring().duration_ms;
+
+        // With a picture, the page fades in over it on open; on close it fades out and the picture flies back.
+        let content_opacity = match self.phase {
+            GlancePhase::Opening if with_preview => ease_in_out((elapsed / gm::CONTENT_IN_MS).clamp(0.0, 1.0)),
+            GlancePhase::Opening | GlancePhase::Open => 1.0,
+            GlancePhase::Closing => 1.0 - ease_in_out((elapsed / gm::CONTENT_OUT_MS).clamp(0.0, 1.0)),
+        };
+        let show_picture = match self.phase {
+            GlancePhase::Opening => !opening_arc_done,
+            GlancePhase::Open => false,
+            GlancePhase::Closing => true,
+        };
+
+        // The buttons come in late from beside their place, and fade out at once on close.
+        let buttons_offset_sign = if self.sidebar_side == SidebarSide::Right {
+            1.0
         } else {
-            // Delayed button entrance over the last ~200ms of GLANCE_OPEN (420ms).
-            ((shown - 0.52) / 0.48).clamp(0.0, 1.0)
+            -1.0
+        };
+        let (buttons_opacity, buttons_offset) = match self.phase {
+            GlancePhase::Opening => {
+                let spring = Spring::new(gm::BUTTONS_IN_MS, 0.0);
+                let delayed = elapsed - (gm::ANIMATION_MS - gm::BUTTONS_IN_MS);
+                if delayed <= 0.0 {
+                    (0.0, buttons_offset_sign * gm::BUTTONS_IN_OFFSET)
+                } else {
+                    let p = spring.at(delayed);
+                    (
+                        p.clamp(0.0, 1.0),
+                        buttons_offset_sign * gm::BUTTONS_IN_OFFSET * (1.0 - p),
+                    )
+                }
+            }
+            GlancePhase::Open => (1.0, 0.0),
+            GlancePhase::Closing => {
+                let p = Spring::new(gm::BUTTONS_OUT_MS, gm::BUTTONS_OUT_BOUNCE).at(elapsed);
+                ((1.0 - p).clamp(0.0, 1.0), 0.0)
+            }
         };
 
         let page: Element = match self.mode {
@@ -135,104 +192,176 @@ impl Component for GlanceLayer {
             PaneMode::Placeholder => PlaceholderPage { title, url }.into_element(),
         };
 
-        let card_border = rect()
-            .layer(Layer::Relative(35))
+        // `.browserStack`: the page in its rounded card, over the browser's own background.
+        let browser_background = match theme.scheme {
+            ResolvedScheme::Light => Color::from_rgb(255, 255, 255),
+            ResolvedScheme::Dark => Color::from_rgb(17, 17, 17),
+        };
+        let stack = rect()
+            // NB: Freya paints by depth, and the picture is nested deeper than the page: lift the page over it.
+            .layer(Layer::Relative(6))
             .position(Position::new_absolute().left(0.0).top(0.0))
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .interactive(Interactive::No)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::BorderSubtle)),
-            );
-
-        // Place position + scale on an outer UNCLIPPED wrapper so Freya does not clip the inner card's left edge
-        // during the opening/closing scale transition (GL-02), and draw the card border on an overlay above nested
-        // `PageSurface` frames.
-        let card = rect()
-            .position(Position::new_absolute().left(card_x + offset_x).top(card_y + offset_y))
-            .width(Size::px(card_w))
-            .height(Size::px(card_h))
-            .scale((scale, scale))
             .opacity(content_opacity)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::fill())
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .overflow(Overflow::Clip)
-                    .shadow(
-                        Shadow::new()
-                            .x(0.0)
-                            .y(8.0)
-                            .blur(28.0)
-                            .color(Color::from_argb(90, 0, 0, 0)),
-                    )
-                    .a11y_role(AccessibilityRole::Dialog)
-                    .a11y_alt("Glance")
-                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                    .child(page)
-                    .child(card_border),
-            );
+            .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
+            .overflow(Overflow::Clip)
+            .background(browser_background)
+            .shadow(
+                Shadow::new()
+                    .x(0.0)
+                    .y(3.0)
+                    .blur(8.0)
+                    .color(Color::from_argb(61, 0, 0, 0)),
+            )
+            .a11y_role(AccessibilityRole::Dialog)
+            .a11y_alt("Glance")
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .on_press(|e: Event<PressEventData>| e.stop_propagation())
+            .child(page);
 
-        // Mirror action buttons to the left of the Glance card when the sidebar sits on the right (GL-04).
-        let buttons_x = if sidebar_side == SidebarSide::Right {
-            (card_x - BUTTON_GAP - BUTTON_SIZE).max(8.0)
-        } else {
-            card_x + card_w + BUTTON_GAP
-        };
-        let buttons = rect()
-            .position(Position::new_absolute().left(buttons_x).top(card_y + BUTTON_GAP + 8.0))
-            .opacity(buttons_opacity)
-            .spacing(BUTTON_GAP)
-            .child(GlanceButton {
-                icon: "close",
-                label: "Close Glance",
-                command: GlanceAction::Close,
-            })
-            .child(GlanceButton {
-                icon: "fullscreen",
-                label: "Expand Glance into a tab",
-                command: GlanceAction::Expand,
-            })
-            .child(GlanceButton {
-                icon: "split",
-                label: "Split Glance with this tab",
-                command: GlanceAction::Split,
+        // `.zen-glance-element-preview`: the picture fills the card's width, centered, under the page.
+        let preview = (show_picture)
+            .then_some(picture)
+            .flatten()
+            .map(|(frame_image, (page_width, page_height))| {
+                let parent = self.parent_box;
+                let origin = self.glance.origin.unwrap_or_default();
+                let link_page = (
+                    origin.x * page_width,
+                    origin.y * page_height,
+                    (origin.width * page_width).max(0.5),
+                    (origin.height * page_height).max(0.5),
+                );
+                let _ = parent;
+                let picture_width = ref_width;
+                let picture_height = (ref_width * link_page.3 / link_page.2).min(ref_height);
+                let scale_x = picture_width / link_page.2;
+                let scale_y = picture_height / link_page.3;
+                rect()
+                    .layer(Layer::Relative(-2))
+                    .position(Position::new_absolute().left(0.0).top(0.0))
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .interactive(Interactive::No)
+                    .center()
+                    .child(
+                        rect()
+                            .width(Size::px(picture_width))
+                            .height(Size::px(picture_height))
+                            .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
+                            .overflow(Overflow::Clip)
+                            .child(
+                                rect()
+                                    .position(
+                                        Position::new_absolute()
+                                            .left(-link_page.0 * scale_x)
+                                            .top(-link_page.1 * scale_y),
+                                    )
+                                    .width(Size::px(page_width * scale_x))
+                                    .height(Size::px(page_height * scale_y))
+                                    .child(
+                                        image(frame_image)
+                                            .width(Size::px(page_width * scale_x))
+                                            .height(Size::px(page_height * scale_y)),
+                                    ),
+                            ),
+                    )
+                    .into_element()
             });
 
-        let closing = self.closing;
+        // `.zen-glance-sidebar-container`: beside the card, away from the sidebar, riding on it.
+        let interactive = self.phase != GlancePhase::Closing;
+        let column_left = if self.sidebar_side == SidebarSide::Right {
+            -BUTTONS_COLUMN_WIDTH
+        } else {
+            ref_width
+        };
+        let buttons = rect()
+            .layer(Layer::Relative(8))
+            .position(
+                Position::new_absolute()
+                    .left(column_left + buttons_offset)
+                    .top(BUTTONS_TOP),
+            )
+            .padding(Gaps::new_all(BUTTONS_INSET))
+            .spacing(BUTTONS_GAP)
+            .opacity(buttons_opacity)
+            .interactive(if interactive && buttons_opacity > 0.0 {
+                Interactive::Yes
+            } else {
+                Interactive::No
+            })
+            .child(GlanceButton {
+                action: GlanceAction::Close,
+                confirming: self.glance.confirming,
+            })
+            .child(GlanceButton {
+                action: GlanceAction::Expand,
+                confirming: false,
+            })
+            .child(GlanceButton {
+                action: GlanceAction::Split,
+                confirming: false,
+            });
+
+        // `.browserContainer`: 80% by 100% of the page, scaled from its top-left corner along the arc.
+        let card = rect()
+            .position(Position::new_absolute().left(frame.x).top(frame.y))
+            .width(Size::px(ref_width.max(0.0)))
+            .height(Size::px(ref_height.max(0.0)))
+            .transform_origin(TransformOrigin::top_left())
+            .scale((frame.scale_x.max(0.0001), frame.scale_y.max(0.0001)))
+            // NB: The picture keeps its slot when it goes, or the page after it would remount and lose the focus.
+            .child(preview.unwrap_or_else(|| rect().into_element()))
+            .child(stack)
+            .child(buttons);
+
+        // The Glance's page has the keys while it is shown, as Zen selects the Glance's tab.
+        let glance_view = core.model().peek().tab(tab_id).and_then(|tab| tab.view_id);
+        let focus_ctx = page_ctx.clone();
+        let shown = self.phase != GlancePhase::Closing;
+        use_side_effect_with_deps(&(glance_view, shown), move |(view, shown)| {
+            if *shown && let (Some(view), Some(ctx)) = (*view, focus_ctx.as_ref()) {
+                ctx.focus_view(view);
+            }
+        });
+
+        // The confirmation ends after three seconds (`#confirmationTimeout`).
+        let confirming = self.glance.confirming;
+        let timeout_core = core.clone();
+        use_side_effect_with_deps(&(tab_id.0, confirming), move |(_, confirming)| {
+            if *confirming {
+                let core = timeout_core.clone();
+                spawn(async move {
+                    timer(CONFIRM_TIMEOUT).await;
+                    let still = core
+                        .model()
+                        .peek()
+                        .glance
+                        .as_ref()
+                        .is_some_and(|glance| glance.tab_id == tab_id && glance.confirming);
+                    if still {
+                        core.invoke_or_log(Command::GlanceCancelConfirm);
+                    }
+                });
+            }
+        });
+
+        // Clicking around the card closes it (`onOverlayClick`).
         let close_core = core.clone();
-        let escape_core = core.clone();
         let mut root = rect()
             .layer(Layer::Relative(8))
             .position(Position::new_absolute().left(0.0).top(0.0))
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
-            .interactive(if closing { Interactive::No } else { Interactive::Yes });
-
-        if !closing {
-            root = root
-                .on_mouse_down(move |_| {
-                    close_core.invoke_or_log(Command::GlanceClose);
-                })
-                .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                    if e.key == Key::Named(NamedKey::Escape) {
-                        // XIX-03: Yield Escape to any focused side panel so the topmost focused surface handles it first.
-                        if dock_state.is_some_and(|ds| ds.focused_panel.peek().is_some()) {
-                            return;
-                        }
-                        e.stop_propagation();
-                        e.prevent_default();
-                        escape_core.invoke_or_log(Command::GlanceClose);
-                    }
-                });
+            .interactive(if interactive { Interactive::Yes } else { Interactive::No });
+        if interactive {
+            root = root.on_press(move |_| {
+                close_core.invoke_or_log(Command::GlanceClose { has_focused: false });
+            });
         }
-
-        root.child(card).child(buttons)
+        root.child(card)
     }
 }
 
@@ -243,11 +372,84 @@ enum GlanceAction {
     Split,
 }
 
+impl GlanceAction {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::Expand => "fullscreen",
+            Self::Split => "split",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Close => "Close Glance",
+            Self::Expand => "Expand Glance",
+            Self::Split => "Split Glance",
+        }
+    }
+
+    fn command(self) -> Command {
+        match self {
+            Self::Close => Command::GlanceClose { has_focused: false },
+            Self::Expand => Command::GlanceExpand,
+            Self::Split => Command::GlanceSplit,
+        }
+    }
+}
+
+/// The colors the old Zendia drew the buttons in, from the active space (`zen-glance.css`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ButtonColors {
+    /// `--zen-primary-color`: the icons.
+    primary: Rgba,
+    /// `color-mix(in srgb, light-dark(rgb(24, 24, 24), rgb(231, 231, 231)) 96%, var(--zen-primary-color))`.
+    rest: Rgba,
+    /// `light-dark(rgb(41, 41, 41), rgb(204, 204, 204))`.
+    hover: Rgba,
+}
+
+impl ButtonColors {
+    /// `light-dark()` follows the toolbar's scheme (`--toolbar-color-scheme`), which the space's colors decide, not
+    /// the system's. A space without gradient dots uses the system scheme and the theme's accent, as Zen used the
+    /// system accent color then.
+    fn for_active_space(
+        model: &zendia_browser_core::model::BrowserModel,
+        scheme: ResolvedScheme,
+        theme_accent: Rgba,
+    ) -> Self {
+        use zendia_browser_core::space_appearance::{accent_color_for_ui, compute_gradient};
+        let system_dark = scheme == ResolvedScheme::Dark;
+        let resolved = model
+            .active_space
+            .and_then(|space| model.space_appearances.get(&space))
+            .filter(|appearance| !appearance.dots.is_empty())
+            .map(|appearance| compute_gradient(appearance, system_dark));
+        let (dominant, toolbar_dark) = match resolved.as_ref().and_then(|r| r.dominant_rgb.map(|d| (d, r.should_be_dark)))
+        {
+            Some(found) => found,
+            None => ((theme_accent.r, theme_accent.g, theme_accent.b), system_dark),
+        };
+        let (r, g, b) = accent_color_for_ui(dominant, toolbar_dark, system_dark);
+        let primary = Rgba::rgb(r, g, b);
+        let (base, hover) = if toolbar_dark {
+            (Rgba::rgb(231, 231, 231), Rgba::rgb(204, 204, 204))
+        } else {
+            (Rgba::rgb(24, 24, 24), Rgba::rgb(41, 41, 41))
+        };
+        Self {
+            primary,
+            rest: base.mix(primary, 0.04),
+            hover,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct GlanceButton {
-    icon: &'static str,
-    label: &'static str,
-    command: GlanceAction,
+    action: GlanceAction,
+    /// The close button waits for confirmation: red, with its "Confirm" label.
+    confirming: bool,
 }
 
 impl Component for GlanceButton {
@@ -259,7 +461,7 @@ impl Component for GlanceButton {
         let a11y_id = use_hook(AccessibilityId::new_unique);
         let focus = use_focus(a11y_id);
 
-        let target_scale = if *pressed.read() {
+        let target_scale = if *pressed.read() && *hovered.read() {
             0.98f32
         } else if *hovered.read() {
             1.02f32
@@ -273,42 +475,71 @@ impl Component for GlanceButton {
             conf.on_change(OnChange::Rerun);
             AnimNum::new(from_scale, target_scale)
                 .duration(BUTTON_TRANSITION)
-                .ease(Ease::Out)
-                .function(motion::ease_out_fn())
+                .function(Function::Fn(|t, _| ease(t)))
         });
         if (*prev_scale.peek() - target_scale).abs() > f32::EPSILON {
             prev_scale.set(target_scale);
         }
-        let current_scale = scale_anim.get().value();
 
-        // Light circles with dark icons, as Zen draws them.
-        let bg = if *hovered.read() {
-            theme.rgba(ThemeRole::Text).mix(theme.rgba(ThemeRole::Surface), 0.2)
+        let confirming = self.confirming;
+        let label_anim = use_animation_with_dependencies(&confirming, move |conf, confirming| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let (from, to) = if *confirming { (0.0, 1.0) } else { (1.0, 0.0) };
+            AnimNum::new(from, to)
+                .duration(CONFIRM_LABEL)
+                .function(Function::Fn(|t, _| ease(t)))
+        });
+        let label_t = label_anim.get().value().clamp(0.0, 1.0);
+
+        let colors = ButtonColors::for_active_space(&core.model().read(), theme.scheme, theme.rgba(ThemeRole::Accent));
+        let (background, foreground) = if confirming {
+            (Color::from_rgb(220, 53, 69), Color::WHITE)
+        } else if *hovered.read() {
+            (colors.hover.to_color(), colors.primary.to_color())
         } else {
-            theme.rgba(ThemeRole::Text).mix(theme.rgba(ThemeRole::Surface), 0.12)
+            (colors.rest.to_color(), colors.primary.to_color())
         };
-        let command = self.command;
-        let run = move || {
-            core.invoke_or_log(match command {
-                GlanceAction::Close => Command::GlanceClose,
-                GlanceAction::Expand => Command::GlanceExpand,
-                GlanceAction::Split => Command::GlanceSplit,
-            });
-        };
+
+        let action = self.action;
+        let run = move || core.invoke_or_log(action.command());
         let run_key = run.clone();
 
+        let icon_size = BUTTON_SIZE - 2.0 * BUTTON_PADDING;
+        let label_width = CONFIRM_LABEL_WIDTH.min(CONFIRM_LABEL_MAX) * label_t;
+        let label = (action == GlanceAction::Close && label_t > 0.0).then(|| {
+            rect()
+                .width(Size::px(label_width))
+                .margin(Gaps::new(0.0, 0.0, 0.0, CONFIRM_LABEL_GAP * label_t))
+                .overflow(Overflow::Clip)
+                .child(label().text("Confirm").font_size(13.0).max_lines(1).color(Color::WHITE))
+        });
+
+        let width = BUTTON_SIZE
+            + if action == GlanceAction::Close {
+                label_width + CONFIRM_LABEL_GAP * label_t
+            } else {
+                0.0
+            };
         let mut button = rect()
-            .width(Size::px(BUTTON_SIZE))
+            .width(Size::px(width))
             .height(Size::px(BUTTON_SIZE))
-            .scale(current_scale)
-            .corner_radius(CornerRadius::new_all(BUTTON_SIZE))
-            .background(bg.to_color())
-            .shadow(Shadow::new().y(2.0).blur(6.0).color(Color::from_argb(60, 0, 0, 0)))
-            .center()
+            .padding(Gaps::new_all(BUTTON_PADDING))
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::Center)
+            .scale(scale_anim.get().value())
+            .corner_radius(CornerRadius::new_all(999.0))
+            .background(background)
+            .shadow(
+                Shadow::new()
+                    .blur(12.0)
+                    .spread(1.0)
+                    .color(Color::from_argb(18, 0, 0, 0)),
+            )
             .cursor(CursorIcon::Pointer)
             .a11y_id(a11y_id)
             .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.label)
+            .a11y_alt(action.label())
             .a11y_focusable(true)
             .on_pointer_over(move |_| hovered.set(true))
             .on_pointer_out(move |_| {
@@ -323,7 +554,10 @@ impl Component for GlanceButton {
                 pressed.set_if_modified(false);
             })
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_press(move |_| run())
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                run();
+            })
             .on_key_down(move |e: Event<KeyboardEventData>| {
                 if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
                     e.stop_propagation();
@@ -331,7 +565,8 @@ impl Component for GlanceButton {
                     run_key();
                 }
             })
-            .child(Icon::new(self.icon).size(14.0).role(ThemeRole::Surface));
+            .child(Icon::new(action.icon()).size(icon_size).color(foreground))
+            .maybe_child(label);
         if focus() != Focus::Not {
             button = button.border(
                 Border::new()
@@ -340,19 +575,7 @@ impl Component for GlanceButton {
                     .fill(theme.color(ThemeRole::FocusRing)),
             );
         }
+        let _ = motion::HOVER;
         button
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn glance_arc_peaks_midway_and_is_zero_at_endpoints() {
-        assert_eq!(glance_arc_offset(200.0, 100.0, 0.0), 0.0);
-        assert_eq!(glance_arc_offset(200.0, 100.0, 1.0), 0.0);
-        let mid = glance_arc_offset(200.0, 100.0, 0.5);
-        assert!((mid - MAX_ARC_HEIGHT).abs() < 1e-4);
     }
 }

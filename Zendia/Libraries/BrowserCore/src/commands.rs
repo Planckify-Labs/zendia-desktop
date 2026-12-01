@@ -580,9 +580,16 @@ pub enum Command {
     GlanceOpen {
         url: String,
         parent_tab_id: Option<TabId>,
-        origin: Option<(f32, f32)>,
+        /// The link the card grows out of, as fractions of the parent's page; the last link pressed on it when unset.
+        origin: Option<crate::split::GlanceOrigin>,
     },
-    GlanceClose,
+    /// Closes the shown Glance. `has_focused` is set for an `<Esc>` typed while a field of the page had the focus: the
+    /// first one only asks for confirmation.
+    GlanceClose {
+        has_focused: bool,
+    },
+    /// Ends the close button's confirmation, three seconds after it started.
+    GlanceCancelConfirm,
     /// Turns the Glance page into a normal tab next to its parent and shows it.
     GlanceExpand,
     /// Splits the Glance page with its parent.
@@ -1404,7 +1411,8 @@ impl Command {
             Self::SplitSetLayout { .. } => "split.set_layout",
             Self::SplitResize { .. } => "split.resize",
             Self::GlanceOpen { .. } => "glance.open",
-            Self::GlanceClose => "glance.close",
+            Self::GlanceClose { .. } => "glance.close",
+            Self::GlanceCancelConfirm => "glance.cancel_confirm",
             Self::GlanceExpand => "glance.expand",
             Self::GlanceSplit => "glance.split",
             Self::ToastShow { .. } => "toast.show",
@@ -2272,16 +2280,23 @@ impl Command {
             "glance.open" => {
                 let x = parse_optional_f32_arg(name, args, "x")?;
                 let y = parse_optional_f32_arg(name, args, "y")?;
+                let width = parse_optional_f32_arg(name, args, "width")?.unwrap_or(0.0);
+                let height = parse_optional_f32_arg(name, args, "height")?.unwrap_or(0.0);
                 Ok(Self::GlanceOpen {
                     url: parse_required_string_arg(name, args, "url")?,
                     // Page menu entries pass the page's tab as `tab_id`.
                     parent_tab_id: parse_optional_u64_arg(name, args, "parent_tab_id")?
                         .or(parse_optional_u64_arg(name, args, "tab_id")?)
                         .map(TabId),
-                    origin: x.zip(y),
+                    origin: x
+                        .zip(y)
+                        .map(|(x, y)| crate::split::GlanceOrigin { x, y, width, height }),
                 })
             }
-            "glance.close" => Ok(Self::GlanceClose),
+            "glance.close" => Ok(Self::GlanceClose {
+                has_focused: parse_bool_arg(name, args, "has_focused", false)?,
+            }),
+            "glance.cancel_confirm" => Ok(Self::GlanceCancelConfirm),
             "glance.expand" => Ok(Self::GlanceExpand),
             "glance.split" => Ok(Self::GlanceSplit),
             "toast.show" => Ok(Self::ToastShow {
@@ -3830,12 +3845,35 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                     false,
                     "Animation origin, fraction of the page height",
                 ),
+                ArgumentSchema::new(
+                    "width",
+                    ArgumentType::Float,
+                    false,
+                    "Width of the link it grows out of, fraction of the page width",
+                ),
+                ArgumentSchema::new(
+                    "height",
+                    ArgumentType::Float,
+                    false,
+                    "Height of the link it grows out of, fraction of the page height",
+                ),
             ],
         },
         CommandDescriptor {
             name: "glance.close".to_string(),
             title: "Close Glance".to_string(),
             description: "Close the page preview".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "has_focused",
+                ArgumentType::Bool,
+                false,
+                "A field of the page had the focus: ask for confirmation first",
+            )],
+        },
+        CommandDescriptor {
+            name: "glance.cancel_confirm".to_string(),
+            title: "Cancel Glance Close Confirmation".to_string(),
+            description: "Stop asking to confirm closing the page preview".to_string(),
             arguments: Vec::new(),
         },
         CommandDescriptor {

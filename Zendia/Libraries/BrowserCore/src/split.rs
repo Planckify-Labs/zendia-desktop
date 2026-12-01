@@ -1209,16 +1209,60 @@ pub fn parse_direction(value: &str) -> Option<SplitDirection> {
     }
 }
 
+/// A box on a page, as fractions of its viewport: the link a Glance grew out of.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlanceOrigin {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl GlanceOrigin {
+    /// A point with no size, such as a menu's position.
+    pub fn point(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            width: 0.0,
+            height: 0.0,
+        }
+    }
+}
+
 /// A page previewed in a card over the current page.
 ///
-/// The Glance page is a real tab with its own Hub view. It is left out of the sidebar's lists and drawn next to its
-/// parent's row instead, until it is closed, expanded into a normal tab, or split with its parent.
+/// The Glance page is a real tab with its own Hub view. It is left out of the sidebar's lists and drawn inside its
+/// parent's row instead, until it is closed, expanded into a normal tab, or split with its parent. Each tab can have
+/// one: it hides when another tab is shown and comes back with its parent, as Zen's `ZenGlanceManager.mjs` does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glance {
     pub tab_id: TabId,
     pub parent_tab_id: Option<TabId>,
-    /// Where the open animation starts, as fractions of the page card (the link that was clicked).
-    pub origin: Option<(f32, f32)>,
+    /// The link the card grows out of and shrinks back into, on the parent's page.
+    pub origin: Option<GlanceOrigin>,
+    /// `<Esc>` came while a field of the Glance page had the focus: the close button asks for a second `<Esc>` or a
+    /// click, for three seconds (Zen's `waitconfirmation`).
+    pub confirming: bool,
+}
+
+/// Why the shown Glance changed, which decides how the window animates it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlanceTransition {
+    /// A new Glance arcs out of its link.
+    Opened,
+    /// The Glance arcs back into its link and its tab closes.
+    Closed,
+    /// The Glance became a normal tab.
+    Expanded,
+    /// The Glance became a split view pane beside its parent.
+    Split,
+    /// Its parent tab was shown again: it shows at once.
+    Shown,
+    /// Another tab was shown: it hides at once, and stays open.
+    Hidden,
+    /// Only its state changed (the close button's confirmation).
+    Updated,
 }
 
 #[cfg(test)]

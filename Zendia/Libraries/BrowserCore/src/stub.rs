@@ -92,6 +92,12 @@ struct StubState {
     /// The last tab opened, so a command that opens a tab through the engine can find it.
     last_opened_tab: Option<TabId>,
     suppress_bg_tab_toast: bool,
+    /// The box of the last link (or element) pressed on each page, which a Glance opened from its menu grows out of
+    /// (Zen's `lastLinkClickData`).
+    glance_link_boxes: BTreeMap<TabId, crate::split::GlanceOrigin>,
+    /// Tabs a pinned tab or Essential opened, waiting for their address to decide whether they are a Glance:
+    /// `(opener, activate)`.
+    glance_candidates: BTreeMap<TabId, (TabId, bool)>,
     last_toast_id: u64,
     registered_pickers: BTreeMap<PickerRequestId, PickerRequest>,
     active_picker: Option<PickerRequest>,
@@ -164,6 +170,8 @@ impl StubBackend {
                 debug_input_step: 0,
                 last_opened_tab: None,
                 suppress_bg_tab_toast: false,
+                glance_link_boxes: BTreeMap::new(),
+                glance_candidates: BTreeMap::new(),
                 last_toast_id: 0,
                 registered_pickers: BTreeMap::new(),
                 active_picker: None,
@@ -804,6 +812,9 @@ impl StubBackend {
         };
 
         self.bus.publish(Event::TabUpdated { tab: updated_tab });
+        if let Some(url) = new_url.as_deref() {
+            self.settle_glance_candidate(tab_id, url);
+        }
         if let Some(url) = new_url {
             if !url.is_empty() && url != "about:blank" {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -818,8 +829,21 @@ impl StubBackend {
     /// Records the active tab reported by an attached [`TabSource`] and publishes [`Event::TabActivated`].
     pub fn feed_tab_activated(&self, tab_id: Option<TabId>) {
         let prev_effective = self.effective_keyed_tab();
+        let mut glance_transition = None;
         let unloaded_changed = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            // A Glance page is never the active tab: its parent is, with the Glance shown over it (Zen selects the
+            // Glance instead of its parent, `getTabOrGlanceChild`, which comes to the same).
+            let tab_id = tab_id.map(|id| state.model.tab_or_glance_parent(id));
+            let shown = tab_id.and_then(|id| state.model.glance_of(id).cloned());
+            if shown != state.model.glance {
+                glance_transition = Some(if shown.is_some() {
+                    crate::split::GlanceTransition::Shown
+                } else {
+                    crate::split::GlanceTransition::Hidden
+                });
+                state.model.glance = shown;
+            }
             state.model.active_tab = tab_id;
             if let Some(window) = state.model.windows.first_mut() {
                 window.active_tab = tab_id;
@@ -854,6 +878,15 @@ impl StubBackend {
         if let Some(group) = unloaded_changed.1 {
             self.bus.publish(Event::SplitGroupUpdated { group });
         }
+        if let Some(transition) = glance_transition {
+            self.publish_glances(transition);
+        }
+        let tab_id = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .active_tab;
         self.bus.publish(Event::TabActivated { tab_id });
         self.on_effective_page_changed(prev_effective);
         self.sync_explorer_cursor_on_tab_activated(tab_id);
@@ -862,6 +895,9 @@ impl StubBackend {
     /// Records a tab closed by an attached [`TabSource`] and returns the suggested next tab to activate if the closed
     /// tab was active.
     pub fn feed_tab_closed(&self, tab_id: TabId) -> Option<TabId> {
+        // A Glance closes with its parent tab (Zen's `onTabClose`).
+        let orphan_glances: Vec<TabId>;
+        let glance_changed: bool;
         let (removed, was_active, next_tab, closed_tabs_snapshot, split_events) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let index = state.model.tabs.iter().position(|tab| tab.id == tab_id)?;
@@ -948,7 +984,24 @@ impl StubBackend {
                 }
                 split_events.push(Event::SplitGroupRemoved { group_id: gid });
             }
-            if state.model.is_glance_tab(tab_id) {
+            orphan_glances = state
+                .model
+                .glances
+                .iter()
+                .filter(|glance| glance.parent_tab_id == Some(tab_id))
+                .map(|glance| glance.tab_id)
+                .collect();
+            glance_changed = state.model.is_glance_tab(tab_id) || !orphan_glances.is_empty();
+            state
+                .model
+                .glances
+                .retain(|glance| glance.tab_id != tab_id && glance.parent_tab_id != Some(tab_id));
+            if state
+                .model
+                .glance
+                .as_ref()
+                .is_some_and(|glance| glance.tab_id == tab_id || glance.parent_tab_id == Some(tab_id))
+            {
                 state.model.glance = None;
             }
             state.model.media_sessions.retain(|session| session.tab_id != tab_id);
@@ -967,19 +1020,27 @@ impl StubBackend {
                                 .model
                                 .tabs
                                 .iter()
-                                .find(|tab| tab.space_id == Some(space_id))
+                                .find(|tab| {
+                                    tab.space_id == Some(space_id)
+                                        && !orphan_glances.contains(&tab.id)
+                                        && !state.model.is_glance_tab(tab.id)
+                                })
                                 .map(|tab| tab.id)
                         })
                     })
                     .or_else(|| {
                         let active_order = state.model.tabs_in_active_space_order();
-                        active_order.first().copied().or_else(|| {
-                            state
-                                .model
-                                .tabs
-                                .get(index.min(state.model.tabs.len().saturating_sub(1)))
-                                .map(|tab| tab.id)
-                        })
+                        active_order
+                            .iter()
+                            .copied()
+                            .find(|id| !orphan_glances.contains(id))
+                            .or_else(|| {
+                                state
+                                    .model
+                                    .tabs
+                                    .get(index.min(state.model.tabs.len().saturating_sub(1)))
+                                    .map(|tab| tab.id)
+                            })
                     })
             } else {
                 None
@@ -992,6 +1053,15 @@ impl StubBackend {
                 self.bus.publish(ev);
             }
             self.bus.publish(Event::TabClosed { tab_id });
+            if glance_changed {
+                self.publish_glances(crate::split::GlanceTransition::Closed);
+            }
+            for glance_tab in orphan_glances {
+                let _ = match self.current_tab_source() {
+                    Some(source) => source.close_tab(glance_tab, true),
+                    None => self.handle_stub_tab_close(glance_tab),
+                };
+            }
             if let Some(closed_tabs) = closed_tabs_snapshot {
                 self.bus.publish(Event::ClosedTabsChanged { closed_tabs });
             }
@@ -3791,6 +3861,21 @@ impl BrowserCore for StubBackend {
                 }
             }
             Command::TabClose { tab_id, force } => {
+                // The shown Glance is the page in front, so closing the tab closes it, with its animation (Zen's
+                // `manageTabClose`).
+                let shown_glance = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .model
+                    .glance
+                    .as_ref()
+                    .map(|glance| glance.tab_id);
+                if let Some(glance_tab) = shown_glance
+                    && (tab_id.is_none() || tab_id == Some(glance_tab))
+                {
+                    return self.handle_page_layout_command(Command::GlanceClose { has_focused: false }, tab_source);
+                }
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 if let Some(source) = tab_source {
                     source.close_tab(target, force)
@@ -4633,7 +4718,8 @@ impl BrowserCore for StubBackend {
             | Command::SplitSetLayout { .. }
             | Command::SplitResize { .. }
             | Command::GlanceOpen { .. }
-            | Command::GlanceClose
+            | Command::GlanceClose { .. }
+            | Command::GlanceCancelConfirm
             | Command::GlanceExpand
             | Command::GlanceSplit
             | Command::ToastShow { .. }
@@ -5823,6 +5909,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         sidebar_notifications: Vec::new(),
         show_essentials_promo: false,
         glance: None,
+        glances: Vec::new(),
+        glance_transition: None,
         toasts: Vec::new(),
         contributions,
         side_panel_prefs: BTreeMap::new(),

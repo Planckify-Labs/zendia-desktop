@@ -1244,11 +1244,11 @@ mod tests {
 
         let set_cmd = Command::from_name_and_args(
             "settings.set",
-            &[("key".into(), "glance.trigger".into()), ("value".into(), "alt".into())],
+            &[("key".into(), "glance.trigger".into()), ("value".into(), "ctrl".into())],
         )
         .unwrap();
         core.invoke(set_cmd).unwrap();
-        assert_eq!(core.model().settings.glance_trigger, GlanceTrigger::Alt);
+        assert_eq!(core.model().settings.glance_trigger, GlanceTrigger::Ctrl);
 
         let set_pinned = Command::SettingsSet {
             key: "pinned.close_shortcut_behavior".to_string(),
@@ -1268,7 +1268,7 @@ mod tests {
         while let Ok(ev) = sub.try_recv() {
             model.apply_event(&ev);
         }
-        assert_eq!(model.settings.glance_trigger, GlanceTrigger::Ctrl);
+        assert_eq!(model.settings.glance_trigger, GlanceTrigger::Alt);
     }
 
     #[test]
