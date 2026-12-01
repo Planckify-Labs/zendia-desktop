@@ -254,24 +254,24 @@ impl DictationController {
                 if media.crashed {
                     return;
                 }
-                if !media.is_loading {
-                    if let Ok(data) = this.query_dictation(
+                if !media.is_loading
+                    && let Ok(data) = this.query_dictation(
                         view.view_id,
                         AutomationRequest::DictationProbe {
                             site: view.site.id.clone(),
                         },
-                    ) && data.get("state").and_then(|v| v.as_str()) == Some("ready")
-                    {
-                        if let Some(url) = data.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                            let mut inner = this.inner.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(stored) = inner.views.get_mut(&view.site.id)
-                                && stored.view_id == view.view_id
-                            {
-                                stored.home = Some(url.to_string());
-                            }
+                    )
+                    && data.get("state").and_then(|v| v.as_str()) == Some("ready")
+                {
+                    if let Some(url) = data.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        let mut inner = this.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(stored) = inner.views.get_mut(&view.site.id)
+                            && stored.view_id == view.view_id
+                        {
+                            stored.home = Some(url.to_string());
                         }
-                        break;
                     }
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }

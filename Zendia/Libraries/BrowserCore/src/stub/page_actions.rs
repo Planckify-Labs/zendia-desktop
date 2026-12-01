@@ -379,20 +379,26 @@ impl StubBackend {
             AutomationResponse::AgentResult { .. } | AutomationResponse::UserInput => {}
             AutomationResponse::AgentUiBridge {
                 conversation_id,
+                page_id,
                 action,
                 text,
                 url,
                 tab,
+                height,
             } => match action.as_str() {
-                "prompt" => {
+                "prompt" | "sendPrompt" => {
                     if let Some(msg) = text
                         && !msg.trim().is_empty()
-                        && let Some(source) = self.current_agent_source()
                     {
-                        let _ = source.ui_bridge_prompt(crate::model::ConversationId(conversation_id), msg);
+                        let cid = crate::model::ConversationId(conversation_id);
+                        if let Some(source) = self.current_agent_source() {
+                            let _ = source.ui_bridge_prompt(cid, msg);
+                        } else {
+                            let _ = self.handle_agent_send_with_files(Some(cid), None, msg, Vec::new());
+                        }
                     }
                 }
-                "open" => {
+                "open" | "openLink" => {
                     if let Some(u) = url
                         && (u.starts_with("https://") || u.starts_with("http://"))
                     {
@@ -403,7 +409,7 @@ impl StubBackend {
                         });
                     }
                 }
-                "focus" => {
+                "focus" | "focusTab" => {
                     if let Some(t) = tab
                         && let Ok(id) = t.trim_start_matches('t').parse::<u64>()
                     {
@@ -413,6 +419,39 @@ impl StubBackend {
                 "copy" => {
                     if let Some(clip) = text {
                         self.bus.publish(Event::ClipboardCopyRequested { text: clip });
+                    }
+                }
+                "height" => {
+                    if let Some(raw_h) = height {
+                        let clamped = raw_h.clamp(48, 900);
+                        let cid = crate::model::ConversationId(conversation_id);
+                        let updated = {
+                            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                            state
+                                .model
+                                .conversations
+                                .iter_mut()
+                                .find(|c| c.id == cid)
+                                .and_then(|conv| {
+                                    let target_step = conv.steps.iter_mut().rev().find(|step| match &step.kind {
+                                        crate::model::StepKind::HtmlPage(p) => {
+                                            page_id.as_deref().is_none_or(|pid| p.id == pid)
+                                        }
+                                        _ => false,
+                                    })?;
+                                    if let crate::model::StepKind::HtmlPage(page) = &mut target_step.kind
+                                        && page.height != clamped
+                                    {
+                                        page.height = clamped;
+                                        Some(conv.clone())
+                                    } else {
+                                        None
+                                    }
+                                })
+                        };
+                        if let Some(conversation) = updated {
+                            self.bus.publish(Event::ConversationUpdated { conversation });
+                        }
                     }
                 }
                 _ => {}

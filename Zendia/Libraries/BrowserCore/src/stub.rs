@@ -501,11 +501,29 @@ impl StubBackend {
         self.bus.publish(Event::AgentInstructionsChanged { instructions });
     }
 
-    /// Inserts or updates a live conversation pushed from `AgentServer`.
-    pub fn feed_conversation_updated(&self, conversation: Conversation) {
+    /// Inserts or updates a live conversation pushed from `AgentServer`, preserving any dynamic `ResizeObserver`
+    /// height already measured for unchanged finalized `ui_show` HTML pages.
+    pub fn feed_conversation_updated(&self, mut conversation: Conversation) {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(existing) = state.model.conversations.iter_mut().find(|c| c.id == conversation.id) {
+                for step in &mut conversation.steps {
+                    if let StepKind::HtmlPage(new_page) = &mut step.kind
+                        && !new_page.draft
+                        && let Some(old_height) = existing.steps.iter().find_map(|old_step| match &old_step.kind {
+                            StepKind::HtmlPage(old_page)
+                                if !old_page.draft
+                                    && old_page.id == new_page.id
+                                    && old_page.revision == new_page.revision =>
+                            {
+                                Some(old_page.height)
+                            }
+                            _ => None,
+                        })
+                    {
+                        new_page.height = old_height;
+                    }
+                }
                 *existing = conversation.clone();
             } else {
                 state.model.conversations.push(conversation.clone());
@@ -515,7 +533,44 @@ impl StubBackend {
         self.bus.publish(Event::AgentRosterChanged);
     }
 
-    /// Updates auxiliary conversation metadata (touched tabs, unsent composer text, trace log path, work summary).
+    /// Marks any live (`Working` / `WaitingForUser`) conversations as `Stopped` while preserving their trace when
+    /// `AgentServer` exits unexpectedly.
+    pub fn mark_agent_conversations_stopped(&self) {
+        let stopped_convs = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut changed = Vec::new();
+            for conv in &mut state.model.conversations {
+                if matches!(
+                    conv.status,
+                    ConversationStatus::Working | ConversationStatus::WaitingForUser
+                ) {
+                    for step in &mut conv.steps {
+                        if step.status == StepStatus::Running {
+                            step.status = StepStatus::Completed;
+                        }
+                        if let StepKind::Confirmation { resolved, .. } = &mut step.kind
+                            && resolved.is_none()
+                        {
+                            *resolved = Some(false);
+                            step.status = StepStatus::Failed;
+                        }
+                        step.streaming = false;
+                    }
+                    conv.status = ConversationStatus::Stopped;
+                    changed.push(conv.clone());
+                }
+            }
+            changed
+        };
+        if !stopped_convs.is_empty() {
+            for conversation in stopped_convs {
+                self.bus.publish(Event::ConversationUpdated { conversation });
+            }
+            self.bus.publish(Event::AgentRosterChanged);
+        }
+    }
+
+    /// Updates auxiliary conversation metadata (touched tabs, unsent composer text, trace log path, work summary, timestamp).
     pub fn feed_conversation_meta(
         &self,
         conversation_id: ConversationId,
@@ -523,6 +578,7 @@ impl StubBackend {
         unsent: Option<String>,
         log_path: Option<String>,
         work: Option<crate::agent::WorkSummary>,
+        updated_at_ms: Option<u64>,
     ) {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -542,6 +598,9 @@ impl StubBackend {
             } else {
                 state.model.conversation_work.remove(&conversation_id);
             }
+            if let Some(ts) = updated_at_ms {
+                state.model.conversation_updated_at.insert(conversation_id, ts);
+            }
         }
         self.bus.publish(Event::ConversationMetaChanged {
             conversation_id,
@@ -549,6 +608,7 @@ impl StubBackend {
             unsent,
             log_path,
             work,
+            updated_at_ms,
         });
     }
 
@@ -562,6 +622,7 @@ impl StubBackend {
             state.model.conversation_unsent.remove(&conversation_id);
             state.model.conversation_log_paths.remove(&conversation_id);
             state.model.conversation_work.remove(&conversation_id);
+            state.model.conversation_updated_at.remove(&conversation_id);
         }
         self.bus.publish(Event::ConversationRemoved { conversation_id });
         self.bus.publish(Event::AgentRosterChanged);
@@ -4490,6 +4551,7 @@ impl BrowserCore for StubBackend {
             | Command::AgentSummarizeCaptcha { .. }
             | Command::AgentLog { .. }
             | Command::AgentList
+            | Command::AgentRefresh
             | Command::AgentDismiss { .. }
             | Command::AgentObserve { .. }
             | Command::AgentAct { .. }
@@ -5707,7 +5769,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             ],
             supports_images: true,
             supports_video: false,
+            supports_audio: false,
             supports_pdf: true,
+            inputs_known: true,
         },
         ModelInfo {
             id: ModelId::new("claude-opus-4-6"),
@@ -5740,7 +5804,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             ],
             supports_images: true,
             supports_video: false,
+            supports_audio: false,
             supports_pdf: true,
+            inputs_known: true,
         },
         ModelInfo {
             id: ModelId::new("claude-haiku-4-5"),
@@ -5754,7 +5820,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             context_choices: Vec::new(),
             supports_images: false,
             supports_video: false,
+            supports_audio: false,
             supports_pdf: false,
+            inputs_known: true,
         },
         ModelInfo {
             id: ModelId::new("gpt-5"),
@@ -5768,7 +5836,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             context_choices: Vec::new(),
             supports_images: true,
             supports_video: false,
+            supports_audio: false,
             supports_pdf: true,
+            inputs_known: true,
         },
         ModelInfo {
             id: ModelId::new("gemini-2.5-pro"),
@@ -5782,7 +5852,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             context_choices: Vec::new(),
             supports_images: true,
             supports_video: true,
+            supports_audio: true,
             supports_pdf: true,
+            inputs_known: true,
         },
     ];
 
@@ -5930,6 +6002,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         conversation_unsent: BTreeMap::new(),
         conversation_log_paths: BTreeMap::new(),
         conversation_work: BTreeMap::new(),
+        conversation_updated_at: BTreeMap::new(),
         chat_sites,
         active_chat_site_id,
         webchat_pending_prompt: None,

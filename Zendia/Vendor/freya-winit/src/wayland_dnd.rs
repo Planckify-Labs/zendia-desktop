@@ -1,0 +1,1201 @@
+// SPDX-License-Identifier: MIT
+//
+// Unified Wayland clipboard + wl_data_device file drag-and-drop worker for freya-winit.
+// Keeping clipboard and drag-and-drop on a single wl_data_device per wl_seat avoids
+// multi-device conflicts on compositors such as KDE KWin and GNOME Mutter while enabling
+// native Wayland file hover, motion, leave, and drop events.
+
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    ffi::{
+        OsString,
+        c_void,
+    },
+    io::{
+        Error,
+        ErrorKind,
+        Read,
+        Result,
+        Write,
+    },
+    mem,
+    os::unix::{
+        ffi::OsStringExt,
+        io::{
+            AsRawFd,
+            RawFd,
+        },
+    },
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc::{
+        self,
+        Receiver,
+        Sender as MpscSender,
+    },
+    thread::JoinHandle,
+};
+
+use sctk::{
+    data_device_manager::{
+        DataDeviceManagerState,
+        WritePipe,
+        data_device::{
+            DataDevice,
+            DataDeviceHandler,
+        },
+        data_offer::{
+            DataOfferError,
+            DataOfferHandler,
+            DragOffer,
+        },
+        data_source::{
+            CopyPasteSource,
+            DataSourceHandler,
+        },
+    },
+    delegate_data_device,
+    delegate_pointer,
+    delegate_primary_selection,
+    delegate_registry,
+    delegate_seat,
+    primary_selection::{
+        PrimarySelectionManagerState,
+        device::{
+            PrimarySelectionDevice,
+            PrimarySelectionDeviceHandler,
+        },
+        selection::{
+            PrimarySelectionSource,
+            PrimarySelectionSourceHandler,
+        },
+    },
+    reexports::{
+        calloop::{
+            EventLoop,
+            LoopHandle,
+            PostAction,
+            channel::{
+                self,
+                Channel,
+                Sender as CalloopSender,
+            },
+        },
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection,
+            Dispatch,
+            Proxy,
+            QueueHandle,
+            backend::Backend,
+            globals::{
+                GlobalList,
+                registry_queue_init,
+            },
+            protocol::{
+                wl_data_device::WlDataDevice,
+                wl_data_device_manager::DndAction,
+                wl_data_source::WlDataSource,
+                wl_keyboard::{
+                    Event as WlKeyboardEvent,
+                    WlKeyboard,
+                },
+                wl_pointer::WlPointer,
+                wl_seat::WlSeat,
+                wl_surface::WlSurface,
+            },
+        },
+        protocols::wp::primary_selection::zv1::client::{
+            zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+            zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+        },
+    },
+    registry::{
+        ProvidesRegistryState,
+        RegistryState,
+    },
+    registry_handlers,
+    seat::{
+        Capability,
+        SeatHandler,
+        SeatState,
+        pointer::{
+            PointerData,
+            PointerEvent,
+            PointerEventKind,
+            PointerHandler,
+        },
+    },
+};
+use wayland_backend::client::ObjectId;
+use winit::event_loop::EventLoopProxy;
+
+use crate::renderer::NativeEvent;
+
+const ALLOWED_STORE_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+
+const DND_FILE_MIMES: [&str; 3] = [
+    "text/uri-list",
+    "x-special/gnome-copied-files",
+    "application/vnd.portal.files",
+];
+
+#[derive(Debug, Clone)]
+pub enum WaylandDndEvent {
+    Hover {
+        surface_ptr: usize,
+        logical_x: f64,
+        logical_y: f64,
+    },
+    Motion {
+        surface_ptr: usize,
+        logical_x: f64,
+        logical_y: f64,
+    },
+    Leave {
+        surface_ptr: usize,
+    },
+    Drop {
+        surface_ptr: usize,
+        logical_x: f64,
+        logical_y: f64,
+        file_paths: Vec<PathBuf>,
+    },
+}
+
+enum Command {
+    Store(String),
+    Load,
+    Exit,
+}
+
+pub(crate) struct WaylandClipboardAndDnd {
+    request_sender: CalloopSender<Command>,
+    request_receiver: Receiver<Result<String>>,
+    worker_thread: Option<JoinHandle<()>>,
+}
+
+impl WaylandClipboardAndDnd {
+    /// # Safety
+    /// `display` must be a valid `*mut wl_display` that outlives `Self`.
+    pub(crate) unsafe fn new(display: *mut c_void, event_proxy: EventLoopProxy<NativeEvent>) -> Self {
+        let backend = unsafe { Backend::from_foreign_display(display.cast()) };
+        let connection = Connection::from_backend(backend);
+
+        let (request_sender, rx_chan) = channel::channel();
+        let (reply_tx, request_receiver) = mpsc::channel();
+
+        let worker_thread = std::thread::Builder::new()
+            .name(String::from("freya-wayland-data-device"))
+            .spawn(move || {
+                worker_impl(connection, rx_chan, reply_tx, event_proxy);
+            })
+            .ok();
+
+        Self {
+            request_sender,
+            request_receiver,
+            worker_thread,
+        }
+    }
+
+    pub(crate) fn load(&self) -> Result<String> {
+        let _ = self.request_sender.send(Command::Load);
+        self.request_receiver
+            .recv()
+            .unwrap_or_else(|_| Err(Error::other("wayland clipboard worker stopped")))
+    }
+
+    pub(crate) fn store(&self, text: String) {
+        let _ = self.request_sender.send(Command::Store(text));
+    }
+}
+
+impl Drop for WaylandClipboardAndDnd {
+    fn drop(&mut self) {
+        let _ = self.request_sender.send(Command::Exit);
+        if let Some(handle) = self.worker_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+enum ClipboardMime {
+    TextPlainUtf8,
+    Utf8String,
+    TextPlain,
+    UriList,
+    GnomeCopiedFiles,
+}
+
+impl ClipboardMime {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::TextPlainUtf8 => "text/plain;charset=utf-8",
+            Self::Utf8String => "UTF8_STRING",
+            Self::TextPlain => "text/plain",
+            Self::UriList => "text/uri-list",
+            Self::GnomeCopiedFiles => "x-special/gnome-copied-files",
+        }
+    }
+
+    fn find_allowed(offered: &[String]) -> Option<Self> {
+        let mut plain_fallback = None;
+        let mut uri_fallback = None;
+        for m in offered {
+            match m.as_str() {
+                "text/plain;charset=utf-8" => return Some(Self::TextPlainUtf8),
+                "UTF8_STRING" => return Some(Self::Utf8String),
+                "text/plain" => plain_fallback = Some(Self::TextPlain),
+                "text/uri-list" if uri_fallback.is_none() => uri_fallback = Some(Self::UriList),
+                "x-special/gnome-copied-files" if uri_fallback.is_none() => {
+                    uri_fallback = Some(Self::GnomeCopiedFiles)
+                }
+                _ => {}
+            }
+        }
+        plain_fallback.or(uri_fallback)
+    }
+}
+
+fn find_dnd_mime(offered: &[String]) -> Option<String> {
+    for target in DND_FILE_MIMES {
+        if offered.iter().any(|m| m == target) {
+            return Some(String::from(target));
+        }
+    }
+    None
+}
+
+fn preferred_dnd_action(source_actions: DndAction) -> DndAction {
+    if source_actions.contains(DndAction::Copy) || source_actions.is_empty() {
+        DndAction::Copy
+    } else if source_actions.contains(DndAction::Move) {
+        DndAction::Move
+    } else {
+        DndAction::Copy
+    }
+}
+
+fn worker_impl(
+    connection: Connection,
+    rx_chan: Channel<Command>,
+    reply_tx: MpscSender<Result<String>>,
+    event_proxy: EventLoopProxy<NativeEvent>,
+) {
+    let Ok((globals, event_queue)) = registry_queue_init(&connection) else {
+        return;
+    };
+    let Ok(mut event_loop) = EventLoop::<State>::try_new() else {
+        return;
+    };
+    let loop_handle = event_loop.handle();
+
+    let Some(mut state) = State::new(
+        connection.clone(),
+        &globals,
+        &event_queue.handle(),
+        loop_handle.clone(),
+        reply_tx,
+        event_proxy,
+    ) else {
+        return;
+    };
+
+    if loop_handle
+        .insert_source(rx_chan, |event, _, state| {
+            if let channel::Event::Msg(cmd) = event {
+                match cmd {
+                    Command::Store(contents) => {
+                        state.store_clipboard(contents);
+                    }
+                    Command::Load if state.data_device_manager_state.is_some() => {
+                        if let Err(err) = state.load_clipboard() {
+                            let _ = state.reply_tx.send(Err(err));
+                        }
+                    }
+                    Command::Load => {
+                        let _ = state
+                            .reply_tx
+                            .send(Err(Error::other("wayland clipboard is not supported")));
+                    }
+                    Command::Exit => state.exit = true,
+                }
+            }
+        })
+        .is_err()
+    {
+        return;
+    }
+
+    if WaylandSource::new(connection, event_queue)
+        .insert(loop_handle)
+        .is_err()
+    {
+        return;
+    }
+
+    loop {
+        if event_loop.dispatch(None, &mut state).is_err() || state.exit {
+            break;
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ActiveDrag {
+    surface_ptr: usize,
+    logical_x: f64,
+    logical_y: f64,
+    mime_type: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct SeatData {
+    keyboard: Option<WlKeyboard>,
+    pointer: Option<WlPointer>,
+    data_device: Option<DataDevice>,
+    primary_device: Option<PrimarySelectionDevice>,
+    has_keyboard: bool,
+    has_pointer: bool,
+    has_focus: bool,
+    latest_serial: u32,
+    active_drag: Option<ActiveDrag>,
+}
+
+impl Drop for SeatData {
+    fn drop(&mut self) {
+        if let Some(keyboard) = self.keyboard.take()
+            && keyboard.version() >= 3
+        {
+            keyboard.release();
+        }
+        if let Some(pointer) = self.pointer.take()
+            && pointer.version() >= 3
+        {
+            pointer.release();
+        }
+    }
+}
+
+struct State {
+    connection: Connection,
+    primary_selection_manager_state: Option<PrimarySelectionManagerState>,
+    data_device_manager_state: Option<DataDeviceManagerState>,
+    reply_tx: MpscSender<Result<String>>,
+    event_proxy: EventLoopProxy<NativeEvent>,
+    exit: bool,
+
+    registry_state: RegistryState,
+    seat_state: SeatState,
+    seats: HashMap<ObjectId, SeatData>,
+    latest_seat: Option<ObjectId>,
+
+    loop_handle: LoopHandle<'static, Self>,
+    queue_handle: QueueHandle<Self>,
+
+    primary_sources: Vec<PrimarySelectionSource>,
+    data_sources: Vec<CopyPasteSource>,
+    data_selection_content: Rc<[u8]>,
+}
+
+impl State {
+    fn new(
+        connection: Connection,
+        globals: &GlobalList,
+        queue_handle: &QueueHandle<Self>,
+        loop_handle: LoopHandle<'static, Self>,
+        reply_tx: MpscSender<Result<String>>,
+        event_proxy: EventLoopProxy<NativeEvent>,
+    ) -> Option<Self> {
+        #[allow(clippy::mutable_key_type)]
+        let mut seats = HashMap::new();
+
+        let data_device_manager_state = DataDeviceManagerState::bind(globals, queue_handle).ok();
+        let primary_selection_manager_state =
+            PrimarySelectionManagerState::bind(globals, queue_handle).ok();
+
+        if data_device_manager_state.is_none() && primary_selection_manager_state.is_none() {
+            return None;
+        }
+
+        let seat_state = SeatState::new(globals, queue_handle);
+        for seat in seat_state.seats() {
+            seats.insert(seat.id(), SeatData::default());
+        }
+
+        Some(Self {
+            connection,
+            primary_selection_manager_state,
+            data_device_manager_state,
+            reply_tx,
+            event_proxy,
+            exit: false,
+            registry_state: RegistryState::new(globals),
+            seat_state,
+            seats,
+            latest_seat: None,
+            loop_handle,
+            queue_handle: queue_handle.clone(),
+            primary_sources: Vec::new(),
+            data_sources: Vec::new(),
+            data_selection_content: Rc::from([]),
+        })
+    }
+
+    fn emit_dnd(&self, event: WaylandDndEvent) {
+        let _ = self.event_proxy.send_event(NativeEvent::WaylandDnd(event));
+    }
+
+    fn ensure_seat_devices(&mut self, qh: &QueueHandle<Self>, seat: &WlSeat) {
+        let Some(seat_data) = self.seats.get_mut(&seat.id()) else {
+            return;
+        };
+        if seat_data.data_device.is_none()
+            && let Some(mgr) = self.data_device_manager_state.as_ref()
+        {
+            seat_data.data_device = Some(mgr.get_data_device(qh, seat));
+        }
+        if seat_data.primary_device.is_none()
+            && let Some(mgr) = self.primary_selection_manager_state.as_ref()
+        {
+            seat_data.primary_device = Some(mgr.get_selection_device(qh, seat));
+        }
+    }
+
+    fn store_clipboard(&mut self, contents: String) -> Option<()> {
+        let latest = self.latest_seat.as_ref()?;
+        let seat = self.seats.get_mut(latest)?;
+        if !seat.has_focus {
+            return None;
+        }
+        let mgr = self.data_device_manager_state.as_ref()?;
+        let data_device = seat.data_device.as_ref()?;
+        self.data_selection_content = Rc::from(contents.into_bytes());
+        let source = mgr.create_copy_paste_source(&self.queue_handle, ALLOWED_STORE_MIMES.iter());
+        source.set_selection(data_device, seat.latest_serial);
+        self.data_sources.push(source);
+        let _ = self.connection.flush();
+        Some(())
+    }
+
+    fn load_clipboard(&mut self) -> Result<()> {
+        let latest = self
+            .latest_seat
+            .as_ref()
+            .ok_or_else(|| Error::other("no events received on any seat"))?;
+        let seat = self
+            .seats
+            .get_mut(latest)
+            .ok_or_else(|| Error::other("active seat lost"))?;
+        if !seat.has_focus {
+            return Err(Error::other("client doesn't have focus"));
+        }
+
+        let selection = seat
+            .data_device
+            .as_ref()
+            .and_then(|d| d.data().selection_offer())
+            .ok_or_else(|| Error::other("selection is empty"))?;
+
+        let mime = selection
+            .with_mime_types(ClipboardMime::find_allowed)
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, "supported mime-type is not found"))?;
+
+        let read_pipe = selection
+            .receive(String::from(mime.as_str()))
+            .map_err(|err| match err {
+                DataOfferError::InvalidReceive => Error::other("offer is not ready yet"),
+                DataOfferError::Io(err) => err,
+            })?;
+        let _ = self.connection.flush();
+
+        set_non_blocking(read_pipe.as_raw_fd())?;
+
+        let mut reader_buffer = [0u8; 4096];
+        let mut content = Vec::new();
+        let _ = self
+            .loop_handle
+            .insert_source(read_pipe, move |_, file, state| {
+                let file = unsafe { file.get_mut() };
+                loop {
+                    match file.read(&mut reader_buffer) {
+                        Ok(0) => {
+                            let utf8 = String::from_utf8_lossy(&content);
+                            let text = match utf8 {
+                                Cow::Borrowed(_) => {
+                                    let mut to_send = Vec::new();
+                                    mem::swap(&mut content, &mut to_send);
+                                    String::from_utf8(to_send).unwrap_or_default()
+                                }
+                                Cow::Owned(owned) => owned,
+                            };
+                            let text = match mime {
+                                ClipboardMime::Utf8String => text,
+                                ClipboardMime::TextPlainUtf8
+                                | ClipboardMime::TextPlain
+                                | ClipboardMime::UriList
+                                | ClipboardMime::GnomeCopiedFiles => normalize_to_lf(text),
+                            };
+                            let _ = state.reply_tx.send(Ok(text));
+                            break PostAction::Remove;
+                        }
+                        Ok(n) => content.extend_from_slice(&reader_buffer[..n]),
+                        Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                            break PostAction::Continue;
+                        }
+                        Err(err) => {
+                            let _ = state.reply_tx.send(Err(err));
+                            break PostAction::Remove;
+                        }
+                    }
+                }
+            });
+
+        Ok(())
+    }
+
+    fn send_clipboard_pipe(&mut self, write_pipe: WritePipe, mime: String) {
+        if !ALLOWED_STORE_MIMES.contains(&mime.as_str()) {
+            return;
+        }
+        if set_non_blocking(write_pipe.as_raw_fd()).is_err() {
+            return;
+        }
+        let contents = self.data_selection_content.clone();
+        let mut written = 0;
+        let _ = self.loop_handle.insert_source(write_pipe, move |_, file, _| {
+            let file = unsafe { file.get_mut() };
+            loop {
+                match file.write(&contents[written..]) {
+                    Ok(n) if written + n == contents.len() => break PostAction::Remove,
+                    Ok(n) => written += n,
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break PostAction::Continue,
+                    Err(_) => break PostAction::Remove,
+                }
+            }
+        });
+    }
+}
+
+impl SeatHandler for State {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        self.seats.insert(seat.id(), SeatData::default());
+    }
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        let seat_id = seat.id();
+        match capability {
+            Capability::Keyboard => {
+                if let Some(seat_data) = self.seats.get_mut(&seat_id) {
+                    seat_data.has_keyboard = true;
+                    seat_data.keyboard = Some(seat.get_keyboard(qh, seat_id));
+                }
+                self.ensure_seat_devices(qh, &seat);
+            }
+            Capability::Pointer => {
+                let pointer = self.seat_state.get_pointer(qh, &seat).ok();
+                if let Some(seat_data) = self.seats.get_mut(&seat_id) {
+                    seat_data.has_pointer = true;
+                    seat_data.pointer = pointer;
+                }
+                self.ensure_seat_devices(qh, &seat);
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        let Some(seat_data) = self.seats.get_mut(&seat.id()) else {
+            return;
+        };
+        match capability {
+            Capability::Keyboard => {
+                seat_data.has_keyboard = false;
+                if let Some(keyboard) = seat_data.keyboard.take()
+                    && keyboard.version() >= 3
+                {
+                    keyboard.release();
+                }
+            }
+            Capability::Pointer => {
+                seat_data.has_pointer = false;
+                if let Some(pointer) = seat_data.pointer.take()
+                    && pointer.version() >= 3
+                {
+                    pointer.release();
+                }
+            }
+            _ => {}
+        }
+        if !seat_data.has_keyboard && !seat_data.has_pointer {
+            seat_data.data_device = None;
+            seat_data.primary_device = None;
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        self.seats.remove(&seat.id());
+    }
+}
+
+impl PointerHandler for State {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let Some(ptr_data) = pointer.data::<PointerData>() else {
+            return;
+        };
+        let seat_id = ptr_data.seat().id();
+        let Some(seat_state) = self.seats.get_mut(&seat_id) else {
+            return;
+        };
+
+        let mut updated_serial = false;
+        for event in events {
+            if let PointerEventKind::Press { serial, .. }
+            | PointerEventKind::Release { serial, .. } = event.kind
+            {
+                updated_serial = true;
+                seat_state.latest_serial = serial;
+            }
+        }
+        if updated_serial {
+            self.latest_seat = Some(seat_id);
+        }
+    }
+}
+
+impl DataDeviceHandler for State {
+    fn enter(
+        &mut self,
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+        wl_data_device: &WlDataDevice,
+        x: f64,
+        y: f64,
+        surface: &WlSurface,
+    ) {
+        let prev_leave = {
+            let Some(seat) = self
+                .seats
+                .values_mut()
+                .find(|s| s.data_device.as_ref().is_some_and(|d| d.inner() == wl_data_device))
+            else {
+                return;
+            };
+            let prev_surface = seat
+                .active_drag
+                .take()
+                .filter(|d| d.mime_type.is_some())
+                .map(|d| d.surface_ptr);
+
+            let Some(drag_offer) = seat
+                .data_device
+                .as_ref()
+                .and_then(|d| d.data().drag_offer())
+            else {
+                if let Some(prev_ptr) = prev_surface {
+                    self.emit_dnd(WaylandDndEvent::Leave {
+                        surface_ptr: prev_ptr,
+                    });
+                }
+                return;
+            };
+
+            let surface_ptr = surface.id().as_ptr() as usize;
+            let mime = drag_offer.with_mime_types(find_dnd_mime);
+            if let Some(ref m) = mime {
+                let preferred = preferred_dnd_action(drag_offer.source_actions);
+                drag_offer.accept_mime_type(drag_offer.serial, Some(m.clone()));
+                drag_offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
+            } else {
+                drag_offer.accept_mime_type(drag_offer.serial, None);
+                drag_offer.set_actions(DndAction::empty(), DndAction::empty());
+            }
+            let _ = conn.flush();
+
+            let has_mime = mime.is_some();
+            seat.active_drag = Some(ActiveDrag {
+                surface_ptr,
+                logical_x: x,
+                logical_y: y,
+                mime_type: mime,
+            });
+            (prev_surface, surface_ptr, has_mime)
+        };
+
+        if let Some(prev_ptr) = prev_leave.0
+            && prev_ptr != prev_leave.1
+        {
+            self.emit_dnd(WaylandDndEvent::Leave {
+                surface_ptr: prev_ptr,
+            });
+        }
+        if prev_leave.2 {
+            self.emit_dnd(WaylandDndEvent::Hover {
+                surface_ptr: prev_leave.1,
+                logical_x: x,
+                logical_y: y,
+            });
+        }
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, wl_data_device: &WlDataDevice) {
+        let prev = self
+            .seats
+            .values_mut()
+            .find(|s| s.data_device.as_ref().is_some_and(|d| d.inner() == wl_data_device))
+            .and_then(|s| s.active_drag.take());
+
+        if let Some(drag) = prev
+            && drag.mime_type.is_some()
+        {
+            self.emit_dnd(WaylandDndEvent::Leave {
+                surface_ptr: drag.surface_ptr,
+            });
+        }
+    }
+
+    fn motion(
+        &mut self,
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+        wl_data_device: &WlDataDevice,
+        x: f64,
+        y: f64,
+    ) {
+        let motion_info = {
+            let Some(seat) = self
+                .seats
+                .values_mut()
+                .find(|s| s.data_device.as_ref().is_some_and(|d| d.inner() == wl_data_device))
+            else {
+                return;
+            };
+            let drag_offer = seat
+                .data_device
+                .as_ref()
+                .and_then(|d| d.data().drag_offer());
+
+            let Some(active) = seat.active_drag.as_mut() else {
+                return;
+            };
+            active.logical_x = x;
+            active.logical_y = y;
+
+            if active.mime_type.is_none()
+                && let Some(ref offer) = drag_offer
+            {
+                active.mime_type = offer.with_mime_types(find_dnd_mime);
+            }
+
+            if let (Some(offer), Some(m)) = (&drag_offer, &active.mime_type) {
+                let preferred = preferred_dnd_action(offer.source_actions);
+                offer.accept_mime_type(offer.serial, Some(m.clone()));
+                offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
+                let _ = conn.flush();
+            }
+
+            active.mime_type.as_ref().map(|_| active.surface_ptr)
+        };
+
+        if let Some(surface_ptr) = motion_info {
+            self.emit_dnd(WaylandDndEvent::Motion {
+                surface_ptr,
+                logical_x: x,
+                logical_y: y,
+            });
+        }
+    }
+
+    fn drop_performed(
+        &mut self,
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+        wl_data_device: &WlDataDevice,
+    ) {
+        let (offer, surface_ptr, logical_x, logical_y, mime) = {
+            let Some(seat) = self
+                .seats
+                .values_mut()
+                .find(|s| s.data_device.as_ref().is_some_and(|d| d.inner() == wl_data_device))
+            else {
+                return;
+            };
+            let active = seat.active_drag.take();
+            let Some(offer) = seat
+                .data_device
+                .as_ref()
+                .and_then(|d| d.data().drag_offer())
+            else {
+                if let Some(prev) = active
+                    && prev.mime_type.is_some()
+                {
+                    self.emit_dnd(WaylandDndEvent::Leave {
+                        surface_ptr: prev.surface_ptr,
+                    });
+                }
+                return;
+            };
+
+            let surface_ptr = active
+                .as_ref()
+                .map(|a| a.surface_ptr)
+                .unwrap_or_else(|| offer.surface.id().as_ptr() as usize);
+            let logical_x = active.as_ref().map(|a| a.logical_x).unwrap_or(offer.x);
+            let logical_y = active.as_ref().map(|a| a.logical_y).unwrap_or(offer.y);
+            let mime = offer
+                .with_mime_types(find_dnd_mime)
+                .or_else(|| active.and_then(|a| a.mime_type));
+
+            let Some(mime) = mime else {
+                offer.destroy();
+                let _ = conn.flush();
+                return;
+            };
+
+            let preferred = preferred_dnd_action(offer.source_actions);
+            offer.accept_mime_type(offer.serial, Some(mime.clone()));
+            offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
+
+            (offer, surface_ptr, logical_x, logical_y, mime)
+        };
+
+        let Ok(read_pipe) = offer.receive(mime) else {
+            offer.destroy();
+            let _ = conn.flush();
+            self.emit_dnd(WaylandDndEvent::Leave { surface_ptr });
+            return;
+        };
+        let _ = conn.flush();
+
+        if set_non_blocking(read_pipe.as_raw_fd()).is_err() {
+            offer.destroy();
+            let _ = conn.flush();
+            self.emit_dnd(WaylandDndEvent::Leave { surface_ptr });
+            return;
+        }
+
+        let mut reader_buffer = [0u8; 4096];
+        let mut raw_bytes = Vec::new();
+        let offer_on_err = offer.clone();
+        if self
+            .loop_handle
+            .insert_source(read_pipe, move |_, file, state| {
+                let file = unsafe { file.get_mut() };
+                loop {
+                    match file.read(&mut reader_buffer) {
+                        Ok(0) => {
+                            let file_paths = parse_uri_list_bytes(&raw_bytes);
+                            offer.finish();
+                            offer.destroy();
+                            let _ = state.connection.flush();
+                            if file_paths.is_empty() {
+                                state.emit_dnd(WaylandDndEvent::Leave { surface_ptr });
+                            } else {
+                                state.emit_dnd(WaylandDndEvent::Drop {
+                                    surface_ptr,
+                                    logical_x,
+                                    logical_y,
+                                    file_paths,
+                                });
+                            }
+                            break PostAction::Remove;
+                        }
+                        Ok(n) => raw_bytes.extend_from_slice(&reader_buffer[..n]),
+                        Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                            break PostAction::Continue;
+                        }
+                        Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                        Err(_) => {
+                            offer.destroy();
+                            let _ = state.connection.flush();
+                            state.emit_dnd(WaylandDndEvent::Leave { surface_ptr });
+                            break PostAction::Remove;
+                        }
+                    }
+                }
+            })
+            .is_err()
+        {
+            offer_on_err.destroy();
+            let _ = conn.flush();
+            self.emit_dnd(WaylandDndEvent::Leave { surface_ptr });
+        }
+    }
+
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+
+impl DataOfferHandler for State {
+    fn source_actions(
+        &mut self,
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+        offer: &mut DragOffer,
+        actions: DndAction,
+    ) {
+        // NOTE: DataOfferData's inner mutex is locked by sctk during this callback;
+        // do NOT call `offer.with_mime_types(...)` here.
+        let preferred = preferred_dnd_action(actions);
+        offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
+        let _ = conn.flush();
+    }
+
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+}
+
+impl DataSourceHandler for State {
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        mime: String,
+        write_pipe: WritePipe,
+    ) {
+        self.send_clipboard_pipe(write_pipe, mime);
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, deleted: &WlDataSource) {
+        self.data_sources.retain(|s| s.inner() != deleted);
+    }
+
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+}
+
+impl PrimarySelectionDeviceHandler for State {
+    fn selection(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpPrimarySelectionDeviceV1,
+    ) {
+    }
+}
+
+impl PrimarySelectionSourceHandler for State {
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpPrimarySelectionSourceV1,
+        _: String,
+        _: WritePipe,
+    ) {
+    }
+
+    fn cancelled(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        deleted: &ZwpPrimarySelectionSourceV1,
+    ) {
+        self.primary_sources.retain(|s| s.inner() != deleted);
+    }
+}
+
+impl Dispatch<WlKeyboard, ObjectId, State> for State {
+    fn event(
+        state: &mut State,
+        _: &WlKeyboard,
+        event: <WlKeyboard as Proxy>::Event,
+        data: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        let Some(seat_state) = state.seats.get_mut(data) else {
+            return;
+        };
+        match event {
+            WlKeyboardEvent::Key { serial, .. } | WlKeyboardEvent::Modifiers { serial, .. } => {
+                seat_state.latest_serial = serial;
+                state.latest_seat = Some(data.clone());
+            }
+            WlKeyboardEvent::Enter { serial, .. } => {
+                seat_state.latest_serial = serial;
+                seat_state.has_focus = true;
+                state.latest_seat = Some(data.clone());
+            }
+            WlKeyboardEvent::Leave { .. } => {
+                seat_state.latest_serial = 0;
+                seat_state.has_focus = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl ProvidesRegistryState for State {
+    registry_handlers![SeatState];
+
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+}
+
+delegate_seat!(State);
+delegate_pointer!(State);
+delegate_data_device!(State);
+delegate_primary_selection!(State);
+delegate_registry!(State);
+
+fn set_non_blocking(raw_fd: RawFd) -> Result<()> {
+    let flags = unsafe { libc::fcntl(raw_fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(Error::last_os_error());
+    }
+    let res = unsafe { libc::fcntl(raw_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if res < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn normalize_to_lf(text: String) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let (Some(hi), Some(lo)) = (hex_val(raw[i + 1]), hex_val(raw[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn parse_uri_list_bytes(raw: &[u8]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in raw.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let trimmed = trim_ascii(line);
+        if trimmed.is_empty()
+            || trimmed.starts_with(b"#")
+            || trimmed == b"copy"
+            || trimmed == b"cut"
+        {
+            continue;
+        }
+        let rest = if let Some(r) = trimmed.strip_prefix(b"file://localhost/") {
+            let mut v = Vec::with_capacity(r.len() + 1);
+            v.push(b'/');
+            v.extend_from_slice(r);
+            v
+        } else if let Some(r) = trimmed.strip_prefix(b"file:///") {
+            let mut v = Vec::with_capacity(r.len() + 1);
+            v.push(b'/');
+            v.extend_from_slice(r);
+            v
+        } else if trimmed.starts_with(b"/") {
+            trimmed.to_vec()
+        } else {
+            continue;
+        };
+
+        let decoded = percent_decode_bytes(&rest);
+        if !decoded.is_empty() {
+            paths.push(PathBuf::from(OsString::from_vec(decoded)));
+        }
+    }
+    paths
+}
+
+fn trim_ascii(mut s: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = s.split_first() {
+        if first.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = s.split_last() {
+        if last.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::parse_uri_list_bytes;
+
+    #[test]
+    fn parses_wayland_uri_lists_and_gnome_copied_files() {
+        let raw = b"# comment\r\ncopy\r\nfile:///home/user/My%20Docs/report%20(1).pdf\r\nfile://localhost/tmp/shot.png\r\n";
+        let paths = parse_uri_list_bytes(raw);
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/home/user/My Docs/report (1).pdf"),
+                PathBuf::from("/tmp/shot.png"),
+            ]
+        );
+    }
+}

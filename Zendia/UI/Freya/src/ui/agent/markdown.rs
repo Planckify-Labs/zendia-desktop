@@ -318,6 +318,7 @@ fn render_table(
         head_row = head_row.child(
             rect()
                 .width(Size::px(cw))
+                .overflow(Overflow::Clip)
                 .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
                 .direction(Direction::Horizontal)
                 .main_align(column_main_align(align))
@@ -334,7 +335,8 @@ fn render_table(
                         .font_size(12.0)
                         .font_weight(FontWeight::BOLD)
                         .color(theme.color(ThemeRole::MdTableHead))
-                        .max_lines(1),
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
                 ),
         );
     }
@@ -494,11 +496,15 @@ fn render_inline_paragraph(
             .cross_align(Alignment::center())
             .spacing(6.0);
         for (idx, (label_text, href)) in links.into_iter().enumerate() {
+            let lower = href.trim().to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                continue;
+            }
             let core_open = core.clone();
-            let url = href.clone();
+            let url = href.trim().to_string();
             link_row = link_row.child(MarkdownLinkChip {
                 label: label_text,
-                href,
+                href: url.clone(),
                 on_press: EventHandler::new(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     core_open.invoke_or_log(Command::TabNew {
@@ -581,7 +587,9 @@ impl Component for MarkdownLinkChip {
                         .font_size(11.0)
                         .font_weight(FontWeight::MEDIUM)
                         .color(theme.color(ThemeRole::MdLink))
-                        .max_lines(1),
+                        .max_lines(1)
+                        .max_width(Size::px(220.0))
+                        .text_overflow(TextOverflow::Ellipsis),
                 ),
         )
     }
@@ -890,8 +898,11 @@ impl Component for MarkdownCodeBlock {
     }
 }
 
-/// Best-effort system clipboard copy via `wl-copy` / `xclip` (never blocks UI thread).
+/// Best-effort system clipboard copy via Freya's clipboard backend, falling back to `wl-copy` / `xclip`.
 pub fn copy_to_clipboard(text: &str) {
+    if freya::clipboard::Clipboard::set(text.to_string()).is_ok() {
+        return;
+    }
     let payload = text.to_string();
     std::thread::spawn(move || {
         use std::io::Write;

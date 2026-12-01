@@ -413,6 +413,8 @@ pub enum Command {
         tab_id: Option<TabId>,
     },
     AgentList,
+    /// Re-scans installed coding agent CLIs and refreshes model catalogs.
+    AgentRefresh,
     /// Dismisses a conversation from the cross-window Agents roster.
     AgentDismiss {
         conversation_id: ConversationId,
@@ -1340,6 +1342,7 @@ impl Command {
             Self::AgentSummarizeCaptcha { .. } => "agent.summarize_captcha",
             Self::AgentLog { .. } => "agent.log",
             Self::AgentList => "agent.list",
+            Self::AgentRefresh => "agent.refresh",
             Self::AgentDismiss { .. } => "agent.dismiss",
             Self::AgentObserve { .. } => "agent.observe",
             Self::AgentAct { .. } => "agent.act",
@@ -2003,6 +2006,7 @@ impl Command {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
             "agent.list" | "zendia.agents.toggle" => Ok(Self::AgentList),
+            "agent.refresh" => Ok(Self::AgentRefresh),
             "agent.dismiss" => Ok(Self::AgentDismiss {
                 conversation_id: ConversationId(parse_required_u64_arg(name, args, "conversation_id")?),
             }),
@@ -4679,6 +4683,12 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentSchema::new("agent_id", ArgumentType::String, false, "Target agent"),
                 ArgumentSchema::new("context_id", ArgumentType::String, true, "Context choice id"),
             ],
+        },
+        CommandDescriptor {
+            name: "agent.refresh".to_string(),
+            title: "Refresh Installed Agents".to_string(),
+            description: "Re-scan installed coding agent CLIs and refresh their model lists".to_string(),
+            arguments: Vec::new(),
         },
         CommandDescriptor {
             name: "agent.confirm".to_string(),

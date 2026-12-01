@@ -606,7 +606,7 @@ pub fn app() -> impl IntoElement {
     });
     let find_bar = crate::ui::page::find_bar::use_provide_find_bar();
     let webchat_views = use_provide_webchat_views(Some(Arc::clone(&hub_adapter)));
-    let _agent_ui_views = use_provide_agent_ui_views(Some(Arc::clone(&hub_adapter)));
+    let mut agent_ui_views = use_provide_agent_ui_views(Some(Arc::clone(&hub_adapter)));
     let onboarding_state = use_provide_onboarding_state(false);
     use_hook({
         let stub_core = Arc::clone(&stub_core);
@@ -764,6 +764,12 @@ pub fn app() -> impl IntoElement {
                     let _ = zendia_browser_core::onboarding::save_profile_record_to(&path, &state.to_profile_record());
                 }
                 save_vim_cfg(&stub_core);
+            }
+            CoreEvent::ConversationRemoved { .. } | CoreEvent::ConversationUpdated { .. } => {
+                let convs = stub_core.model().conversations;
+                for view_id in agent_ui_views.prune_for_conversations(&convs) {
+                    page_ctx.remove_closed_view(view_id);
+                }
             }
             CoreEvent::LayoutSettingsChanged { .. } | CoreEvent::PanelPrefsChanged { .. } => {
                 if let Some(path) = zendia_browser_core::shell_layout::shell_layout_profile_path() {
@@ -1835,9 +1841,9 @@ pub fn app() -> impl IntoElement {
                     }
                 }
             }
-            // While the floating address bar is open, let Ctrl+N / Ctrl+P navigate its list instead of triggering
-            // window.new / page.print.
-            if address_bar_state.is_open()
+            // While the floating address bar or agent model card is open, let Ctrl+N / Ctrl+P navigate its list
+            // instead of triggering window.new / page.print.
+            if (address_bar_state.is_open() || *dock_state.model_card_open.peek())
                 && e.modifiers == Modifiers::CONTROL
                 && matches!(e.code, Code::KeyN | Code::KeyP)
             {

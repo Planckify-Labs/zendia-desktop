@@ -5297,7 +5297,7 @@
           response = { kind: "agent_result", data: await agentMediaCheck(request) };
           break;
         case "install_agent_ui_bridge":
-          installAgentUiBridge(request.conversation_id || 0);
+          installAgentUiBridge(request.conversation_id || 0, request.page_id || "");
           response = { kind: "ok" };
           break;
         case "dictation_probe":
@@ -7446,34 +7446,62 @@
     };
   }
 
-  function installAgentUiBridge(conversationId) {
-    window.addEventListener("__zendia_ui_bridge", ev => {
-      try {
-        const msg = typeof ev.detail === "string" ? JSON.parse(ev.detail) : ev.detail;
-        if (!msg || !msg.action) return;
-        postEvent({
-          kind: "agent_ui_bridge",
-          conversation_id: conversationId,
-          action: String(msg.action),
-          text: msg.text != null ? String(msg.text) : null,
-          url: msg.url != null ? String(msg.url) : null,
-          tab: msg.tab != null ? String(msg.tab) : null,
-        });
-      } catch (_) {}
-    });
+  function installAgentUiBridge(conversationId, pageId) {
+    window.__zendiaUiBridgeMeta = {
+      conversationId: Number(conversationId) || 0,
+      pageId: pageId ? String(pageId) : null,
+    };
+    const forward = msg => {
+      if (!msg || !msg.action) return;
+      const meta = window.__zendiaUiBridgeMeta || { conversationId: 0, pageId: null };
+      const rawHeight = typeof msg.height === "number" && Number.isFinite(msg.height) && msg.height > 0
+        ? Math.round(msg.height)
+        : null;
+      postEvent({
+        kind: "agent_ui_bridge",
+        conversation_id: meta.conversationId,
+        page_id: meta.pageId,
+        action: String(msg.action),
+        text: msg.text != null ? String(msg.text) : null,
+        url: msg.url != null ? String(msg.url) : null,
+        tab: msg.tab != null ? String(msg.tab) : null,
+        height: rawHeight,
+      });
+    };
+    if (!window.__zendiaUiBridgeInstalled) {
+      window.__zendiaUiBridgeInstalled = true;
+      window.addEventListener("__zendia_ui_bridge", ev => {
+        try {
+          const msg = typeof ev.detail === "string" ? JSON.parse(ev.detail) : ev.detail;
+          forward(msg);
+        } catch (_) {}
+      });
+      window.addEventListener("message", ev => {
+        try {
+          const frame = document.querySelector("iframe");
+          if (!frame || ev.source !== frame.contentWindow) return;
+          const msg = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+          if (!msg || msg.__zendia_ui !== true) return;
+          forward(msg);
+        } catch (_) {}
+      });
+    }
     try {
-      const s = document.createElement("script");
-      s.textContent =
-        "(function(){if(window.zendia)return;" +
-        "function requireClick(){if(navigator.userActivation&&!navigator.userActivation.isActive){throw new Error('Only a click from the user may call this.');}}" +
-        "function call(p){window.dispatchEvent(new CustomEvent('__zendia_ui_bridge',{detail:JSON.stringify(p)}));return Promise.resolve();}" +
-        "window.zendia=Object.freeze({" +
-        "sendPrompt:function(a){requireClick();var t=String((a&&a.text)||'').trim().slice(0,4000);if(!t)return Promise.reject(new Error('sendPrompt needs text'));return call({action:'sendPrompt',text:t});}," +
-        "openLink:function(a){requireClick();var u=String((a&&a.url)||'');if(!/^https?:\\/\\//i.test(u))return Promise.reject(new Error('Only http and https links open'));return call({action:'openLink',url:u});}," +
-        "focusTab:function(a){requireClick();var t=String((a&&a.tab)||'');if(!/^t\\d+$/.test(t))return Promise.reject(new Error('Invalid tab id'));return call({action:'focusTab',tab:t});}" +
-        "});})();";
-      (document.head || document.documentElement).appendChild(s);
-      s.remove();
+      const frame = document.querySelector("iframe");
+      const ping = () => {
+        try {
+          if (frame && frame.contentWindow) {
+            frame.contentWindow.postMessage({ __zendia_ui_ping: true }, "*");
+          }
+        } catch (_) {}
+      };
+      if (frame) {
+        if (!frame.__zendiaLoadBound) {
+          frame.__zendiaLoadBound = true;
+          frame.addEventListener("load", ping);
+        }
+        ping();
+      }
     } catch (_) {}
   }
 

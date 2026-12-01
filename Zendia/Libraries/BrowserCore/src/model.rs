@@ -547,7 +547,9 @@ pub struct ModelInfo {
     pub context_choices: Vec<ContextChoice>,
     pub supports_images: bool,
     pub supports_video: bool,
+    pub supports_audio: bool,
     pub supports_pdf: bool,
+    pub inputs_known: bool,
 }
 
 impl ModelInfo {
@@ -570,7 +572,9 @@ impl ModelInfo {
             context_choices: Vec::new(),
             supports_images: true,
             supports_video: false,
+            supports_audio: false,
             supports_pdf: true,
+            inputs_known: true,
         }
     }
 }
@@ -912,6 +916,8 @@ pub struct BrowserModel {
     pub conversation_log_paths: BTreeMap<ConversationId, String>,
     /// Work-list progress summaries keyed by conversation ID.
     pub conversation_work: BTreeMap<ConversationId, WorkSummary>,
+    /// Last activity epoch timestamp in milliseconds keyed by conversation ID.
+    pub conversation_updated_at: BTreeMap<ConversationId, u64>,
     pub chat_sites: Vec<ChatSite>,
     pub active_chat_site_id: Option<ChatSiteId>,
     pub webchat_pending_prompt: Option<(ChatSiteId, String)>,
@@ -1335,9 +1341,23 @@ impl BrowserModel {
         SidePanelPrefs::default()
     }
 
-    /// Returns the agent entry matching `agent_id`.
+    /// Returns the agent entry matching `agent_id` (normalizing `claude-code` and `claude`).
     pub fn agent(&self, agent_id: &AgentId) -> Option<&Agent> {
-        self.agents.iter().find(|agent| &agent.id == agent_id)
+        self.agents.iter().find(|agent| &agent.id == agent_id).or_else(|| {
+            self.agents
+                .iter()
+                .find(|agent| crate::agent::same_agent_id(&agent.id.0, &agent_id.0))
+        })
+    }
+
+    /// Returns the saved model/effort/context selection for `agent_id` (normalizing `claude-code` and `claude`).
+    pub fn selection_for_agent(&self, agent_id: &AgentId) -> Option<&AgentSelection> {
+        self.agent_selections.get(agent_id).or_else(|| {
+            self.agent_selections
+                .iter()
+                .find(|(k, _)| crate::agent::same_agent_id(&k.0, &agent_id.0))
+                .map(|(_, v)| v)
+        })
     }
 
     /// Returns the default available agent for new conversations.
@@ -1386,13 +1406,20 @@ impl BrowserModel {
         {
             return list.as_slice();
         }
+        if let Some((_, list)) = self
+            .models_by_agent
+            .iter()
+            .find(|(k, list)| !list.is_empty() && crate::agent::same_agent_id(&k.0, &agent_id.0))
+        {
+            return list.as_slice();
+        }
         &self.models
     }
 
     /// Returns the selected model metadata for `agent_id` (or the default model).
     pub fn effective_model_for_agent(&self, agent_id: &AgentId) -> Option<&ModelInfo> {
         let list = self.models_for_agent(agent_id);
-        if let Some(sel) = self.agent_selections.get(agent_id)
+        if let Some(sel) = self.selection_for_agent(agent_id)
             && let Some(model_id) = &sel.model_id
             && let Some(model) = list.iter().find(|m| &m.id == model_id)
         {
@@ -1401,9 +1428,12 @@ impl BrowserModel {
         list.first()
     }
 
-    /// Count of enabled agent instruction guidelines.
+    /// Count of enabled non-empty agent instruction guidelines (`ZendiaAgentInstructions.activeCount`).
     pub fn active_instruction_count(&self) -> usize {
-        self.agent_instructions.iter().filter(|item| item.enabled).count()
+        self.agent_instructions
+            .iter()
+            .filter(|item| item.enabled && (!item.text.trim().is_empty() || item.file.is_some()))
+            .count()
     }
 
     /// Returns the currently active web chat site (falling back to the first configured site).
@@ -1751,6 +1781,7 @@ impl BrowserModel {
                 self.conversation_unsent.remove(conversation_id);
                 self.conversation_log_paths.remove(conversation_id);
                 self.conversation_work.remove(conversation_id);
+                self.conversation_updated_at.remove(conversation_id);
                 self.conversations.len() != before
             }
             Event::ActiveConversationChanged {
@@ -1809,6 +1840,7 @@ impl BrowserModel {
                 unsent,
                 log_path,
                 work,
+                updated_at_ms,
             } => {
                 self.conversation_tabs.insert(*conversation_id, tabs.clone());
                 if let Some(text) = unsent {
@@ -1825,6 +1857,9 @@ impl BrowserModel {
                     self.conversation_work.insert(*conversation_id, summary.clone());
                 } else {
                     self.conversation_work.remove(conversation_id);
+                }
+                if let Some(ts) = updated_at_ms {
+                    self.conversation_updated_at.insert(*conversation_id, *ts);
                 }
                 true
             }

@@ -193,18 +193,40 @@ pub fn order_efforts(levels: &[String]) -> Vec<String> {
 }
 
 pub fn guess_inputs(id: &str) -> Vec<String> {
+    static VISION_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:-|_|\b|/)(?:vl|vision|multimodal|omni|pixtral|llava|paligemma|janus|glm-?4v)\b").unwrap()
+    });
     static TEXT_ONLY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)deepseek|minimax|glm-?\d|qwen\d*-coder|gpt-oss|codestral|devstral|kimi-k2").unwrap()
+        Regex::new(
+            r"(?i)deepseek|minimax|glm-?\d|qwen[\d.]*-coder|\bqwq\b|qwen(?:2(?:\.5)?|3)?-(?:plus|turbo|max|\d+b)|gpt-oss|gpt-3\.5|\bo1-(?:mini|preview)\b|\bo3-mini\b|codestral|devstral|mixtral|mistral-(?:7b|tiny|nemo|saba|large-240\d)|kimi-k2|llama-3(?:\.[013])?\b|codellama|starcoder|command-r|phi-[1234]\b|gemma-?[12]\b|yi-(?:6b|9b|34b|large|coder)|nemotron|\bolmo\b|granite-.*code",
+        )
+        .unwrap()
     });
-    static KIMI_VL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)kimi-k2.*(?:vl|vision)").unwrap());
+    static GEMINI_MM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bgemini\b").unwrap());
+    static GPT_AUDIO_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)gpt-4o.*audio").unwrap());
     static SEES_IMAGES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)claude|gemini|gpt-[4-9]|\bo[134](?:-|$)|grok-[2-9]|pixtral|llava|-vl\b|vision|\bauto\b")
-            .unwrap()
+        Regex::new(
+            r"(?i)claude|gpt-[4-9]|\bo(?:1|3|4-mini)(?:-|$)|grok-[2-9]|pixtral|llava|-vl\b|vision|llama-4|gemma-?3|mistral-small-3|\bauto\b",
+        )
+        .unwrap()
     });
-    if TEXT_ONLY.is_match(id) && !KIMI_VL.is_match(id) {
+
+    if TEXT_ONLY.is_match(id) && !VISION_MARKER.is_match(id) {
         return vec!["text".to_string()];
     }
-    if SEES_IMAGES.is_match(id) {
+    if GEMINI_MM.is_match(id) {
+        return vec![
+            "text".to_string(),
+            "image".to_string(),
+            "video".to_string(),
+            "audio".to_string(),
+            "pdf".to_string(),
+        ];
+    }
+    if GPT_AUDIO_ONLY.is_match(id) {
+        return vec!["text".to_string(), "audio".to_string()];
+    }
+    if SEES_IMAGES.is_match(id) || VISION_MARKER.is_match(id) {
         return vec!["text".to_string(), "image".to_string(), "pdf".to_string()];
     }
     Vec::new()
@@ -1327,21 +1349,25 @@ pub fn fetch_driver_models(agent_id: &str, executable: &str, path_env: &str) -> 
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let input: Vec<String> = m
+                    let display_name = m
+                        .get("display_name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(slug)
+                        .to_string();
+                    let mut input: Vec<String> = m
                         .get("input_modalities")
                         .and_then(Value::as_array)
                         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
                         .unwrap_or_default();
+                    if input.is_empty() {
+                        input = guess_inputs(&format!("{slug} {display_name}"));
+                    }
                     Some((
                         prio,
                         DiscoveredModel {
                             id: slug.to_string(),
-                            name: m
-                                .get("display_name")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(slug)
-                                .to_string(),
+                            name: display_name,
                             detail: m.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
                             section: None,
                             input,
@@ -1440,17 +1466,19 @@ pub fn fetch_driver_models(agent_id: &str, executable: &str, path_env: &str) -> 
             arr.iter()
                 .filter_map(|m| {
                     let id = m.get("model_id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+                    let name = m
+                        .get("model_name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id)
+                        .to_string();
+                    let input = guess_inputs(&format!("{id} {name}"));
                     Some(DiscoveredModel {
                         id: id.to_string(),
-                        name: m
-                            .get("model_name")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(id)
-                            .to_string(),
+                        name,
                         detail: m.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
                         section: None,
-                        input: guess_inputs(id),
+                        input,
                         efforts: Vec::new(),
                         default_effort: None,
                         effort_in_id: false,
@@ -2046,5 +2074,33 @@ mod tests {
             parse_driver_event("claude", &json!({ "type": "user", "isReplay": true }), &mut st),
             vec![AgentStreamEvent::Steered]
         );
+    }
+
+    #[test]
+    fn guess_inputs_distinguishes_text_only_vision_and_multimodal_families() {
+        for text_only_id in [
+            "deepseek/deepseek-chat",
+            "o1-mini",
+            "o1-preview",
+            "o3-mini",
+            "qwen2.5-coder-32b",
+            "qwq-32b",
+            "codestral-latest",
+            "kimi-k2-instruct",
+            "meta-llama/llama-3.3-70b",
+        ] {
+            assert_eq!(
+                guess_inputs(text_only_id),
+                vec!["text"],
+                "expected text-only for {text_only_id}"
+            );
+        }
+        assert_eq!(guess_inputs("kimi-k2-vl"), vec!["text", "image", "pdf"]);
+        assert_eq!(guess_inputs("o3-2025-04-16"), vec!["text", "image", "pdf"]);
+        assert_eq!(
+            guess_inputs("gemini-2.5-pro"),
+            vec!["text", "image", "video", "audio", "pdf"]
+        );
+        assert!(guess_inputs("custom-private-checkpoint").is_empty());
     }
 }

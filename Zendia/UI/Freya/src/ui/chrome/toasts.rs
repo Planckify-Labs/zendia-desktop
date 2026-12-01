@@ -286,6 +286,8 @@ impl Component for ToastCard {
         });
 
         let text_col = rect()
+            .max_width(Size::px(380.0))
+            .overflow(Overflow::Clip)
             .spacing(2.0)
             .child(
                 label()
@@ -293,7 +295,9 @@ impl Component for ToastCard {
                     .font_size(14.0)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .color(fg)
-                    .max_lines(1),
+                    .max_lines(1)
+                    .max_width(Size::px(380.0))
+                    .text_overflow(TextOverflow::Ellipsis),
             )
             .maybe_child(self.toast.description.as_ref().map(|desc| {
                 label()
@@ -302,6 +306,8 @@ impl Component for ToastCard {
                     .font_weight(FontWeight::MEDIUM)
                     .color(desc_fg)
                     .max_lines(1)
+                    .max_width(Size::px(380.0))
+                    .text_overflow(TextOverflow::Ellipsis)
             }));
 
         let dismissing = self.dismissing;

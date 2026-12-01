@@ -213,6 +213,9 @@ pub trait ToolboxHooks: Send + Sync {
     fn agent_color(&self) -> String;
     fn result_limit(&self) -> Option<usize>;
     fn network_enabled(&self) -> bool;
+    fn can_see_images(&self) -> bool {
+        true
+    }
 }
 
 pub fn steer_note() -> &'static str {
@@ -1898,6 +1901,14 @@ impl AgentToolbox {
                 Ok((Some(title), McpToolResult::ok(read_entry(&entry, offset, limit, find))))
             }),
             "page_screenshot" => self.run_step(name, "Took a screenshot", || {
+                if !self.hooks.can_see_images() {
+                    return Ok((
+                        Some("Screenshot skipped (text-only model)".to_string()),
+                        McpToolResult::ok(
+                            "Your selected model supports text only and cannot view screenshots. Use page_observe or page_extract to inspect the page text and controls instead.",
+                        ),
+                    ));
+                }
                 let tab_id = self.resolve_target_tab(tab_arg)?;
                 let (b64, width, height) = self.host.page_screenshot(tab_id)?;
                 let text = format!(
@@ -2361,12 +2372,16 @@ impl AgentToolbox {
 
 impl McpSession for AgentToolbox {
     fn list_tools(&self) -> Vec<Value> {
-        tool_definitions(&self.actions)
+        let mut defs = tool_definitions(&self.actions);
+        if !self.hooks.can_see_images() {
+            defs.retain(|t| t.get("name").and_then(Value::as_str) != Some("page_screenshot"));
+        }
+        defs
     }
 
     fn call_tool(&self, received: &str, given: Value) -> Result<McpToolResult, McpError> {
         let started = Instant::now();
-        let defs = self.list_tools();
+        let defs = tool_definitions(&self.actions);
         let names: Vec<&str> = defs
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))

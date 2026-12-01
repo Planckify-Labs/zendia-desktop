@@ -88,12 +88,48 @@ struct ModelListEntry {
 fn build_model_list_entries(
     agent_name: &str,
     models: &[ModelInfo],
+    explicit_model_id: Option<&ModelId>,
     staged_kinds: &[AttachmentKind],
     query: &str,
 ) -> Vec<ModelListEntry> {
     let needle = query.trim().to_ascii_lowercase();
     let default_detail = format!("what {agent_name}'s settings pick");
-    let first_section = models.first().and_then(|m| m.section.clone());
+    let media_needs: Vec<AttachmentKind> = staged_kinds
+        .iter()
+        .copied()
+        .filter(|k| *k != AttachmentKind::Document)
+        .collect();
+    let has_media_needs = !media_needs.is_empty();
+
+    let mut candidate_models: Vec<&ModelInfo> = search_models(models, query);
+    if has_media_needs && needle.is_empty() {
+        // Models that read attached media first (2), then unknown ("maybe", 1), then text-only/incompatible (0).
+        let mut ranked: Vec<(u8, usize, &ModelInfo)> = candidate_models
+            .into_iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                let rank = if !m.inputs_known {
+                    1
+                } else if media_needs
+                    .iter()
+                    .all(|&k| zendia_browser_core::agent::model_supports_kind(m, k))
+                {
+                    2
+                } else {
+                    0
+                };
+                (rank, idx, m)
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        candidate_models = ranked.into_iter().map(|(_, _, m)| m).collect();
+    }
+
+    let first_section = if has_media_needs {
+        None
+    } else {
+        candidate_models.first().and_then(|m| m.section.clone())
+    };
     let default_entry = ModelListEntry {
         model_id: None,
         name: "Default".to_string(),
@@ -109,7 +145,7 @@ fn build_model_list_entries(
         out.push(default_entry);
     }
 
-    for model in search_models(models, query) {
+    for model in candidate_models {
         let detail = match &model.detail {
             Some(d) => format!("{} · {d}", model.id.0),
             None => format!("{} · {} context", model.id.0, format_tokens(model.context_window)),
@@ -117,9 +153,39 @@ fn build_model_list_entries(
         out.push(ModelListEntry {
             model_id: Some(model.id.clone()),
             name: model.name.clone(),
-            section: model.section.clone(),
+            section: if has_media_needs { None } else { model.section.clone() },
             detail,
             tag: model_media_tag(model, staged_kinds),
+        });
+    }
+
+    // Keep a previously chosen model pickable even if the CLI's current list no longer includes it.
+    if let Some(picked) = explicit_model_id
+        && !models.iter().any(|m| &m.id == picked)
+        && (needle.is_empty() || picked.0.to_ascii_lowercase().contains(&needle))
+    {
+        let (inputs_known, supports_images, supports_video, supports_audio, supports_pdf) =
+            zendia_browser_core::agent::infer_model_capabilities(&picked.0);
+        let synth = ModelInfo {
+            inputs_known,
+            supports_images,
+            supports_video,
+            supports_audio,
+            supports_pdf,
+            ..ModelInfo::simple(
+                picked.clone(),
+                picked.0.clone(),
+                agent_name.to_string(),
+                200_000,
+                ModelEffort::Medium,
+            )
+        };
+        out.push(ModelListEntry {
+            model_id: Some(picked.clone()),
+            name: picked.0.clone(),
+            section: None,
+            detail: picked.0.clone(),
+            tag: model_media_tag(&synth, staged_kinds),
         });
     }
     out
@@ -216,7 +282,10 @@ impl Component for AgentModelCard {
         let dock_state = try_use_dock_state();
 
         let mut search_query = use_state(String::new);
-        let mut submenu_open = use_state(|| false);
+        let fallback_submenu_open = use_state(|| false);
+        let mut submenu_open = dock_state
+            .map(|ds| ds.model_card_submenu_open)
+            .unwrap_or(fallback_submenu_open);
         let mut submenu_timer_seq = use_state(|| 0u64);
         let mut sub_active = use_state(|| 0usize);
         let mut list_active = use_state(|| 0usize);
@@ -307,7 +376,13 @@ impl Component for AgentModelCard {
             submenu_open.set_if_modified(false);
             if is_list_view {
                 search_query.set_if_modified(String::new());
-                let entries = build_model_list_entries(&self.agent_name, &self.models, &self.staged_kinds, "");
+                let entries = build_model_list_entries(
+                    &self.agent_name,
+                    &self.models,
+                    self.explicit_model_id.as_ref(),
+                    &self.staged_kinds,
+                    "",
+                );
                 let initial = entries
                     .iter()
                     .position(|e| e.model_id == self.explicit_model_id)
@@ -341,7 +416,13 @@ impl Component for AgentModelCard {
         let has_context_row = has_context_choices || self.selected_model.context_window > 0;
 
         let query = search_query.read().clone();
-        let list_entries = build_model_list_entries(&self.agent_name, &self.models, &self.staged_kinds, &query);
+        let list_entries = build_model_list_entries(
+            &self.agent_name,
+            &self.models,
+            self.explicit_model_id.as_ref(),
+            &self.staged_kinds,
+            &query,
+        );
         let entry_count = list_entries.len();
         let active_list_idx = if entry_count == 0 {
             0
@@ -962,6 +1043,7 @@ impl Component for AgentModelCard {
                         .cross_align(Alignment::center())
                         .child(
                             label()
+                                .width(Size::fill())
                                 .text(detail_text)
                                 .font_size(11.0)
                                 .color(theme.color(ThemeRole::TextMuted))
@@ -1010,6 +1092,13 @@ impl Component for AgentModelCard {
                 submenu_open.set(!cur);
             };
 
+            let is_selected_text_only = (self.explicit_model_id.is_some() || self.static_snapshot)
+                && self.selected_model.inputs_known
+                && !self.selected_model.supports_images
+                && !self.selected_model.supports_video
+                && !self.selected_model.supports_audio
+                && !self.selected_model.supports_pdf;
+
             rect()
                 .width(Size::fill())
                 .padding(Gaps::new_all(4.0))
@@ -1023,6 +1112,33 @@ impl Component for AgentModelCard {
                         }
                     }),
                 })
+                .maybe_child(is_selected_text_only.then(|| {
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(2.0, 8.0, 4.0, 8.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(6.0)
+                        .child(
+                            rect()
+                                .width(Size::px(6.0))
+                                .height(Size::px(6.0))
+                                .corner_radius(CornerRadius::new_all(999.0))
+                                .background(theme.color(ThemeRole::Warning)),
+                        )
+                        .child(
+                            rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                                label()
+                                    .width(Size::fill())
+                                    .text("Text only · cannot read images, audio, or PDFs")
+                                    .font_size(11.0)
+                                    .color(theme.color(ThemeRole::Warning))
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                        )
+                }))
                 .maybe_child(has_slider.then(|| {
                     EffortSlider {
                         agent_id: self.agent_id.clone(),
@@ -1664,11 +1780,13 @@ impl Component for ModelTitleRow {
                 RollingText::new(heading.clone())
                     .font_size(14.0)
                     .font_weight(FontWeight::SEMI_BOLD)
+                    .max_width(240.0)
                     .color(theme.color(ThemeRole::Text))
             }))
             .child(
                 rect()
                     .width(Size::fill())
+                    .overflow(Overflow::Clip)
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(5.0)
@@ -1687,6 +1805,7 @@ impl Component for ModelTitleRow {
                                 name_color
                             })
                             .max_lines(1)
+                            .max_width(Size::px(225.0))
                             .text_overflow(TextOverflow::Ellipsis),
                     )
                     .child(rect().offset_x(chev_x).opacity(chev_opacity).child(chevron_right_icon(
@@ -1797,18 +1916,21 @@ impl Component for ContextOptionRow {
                 }
             })
             .child(
-                rect().width(Size::flex(1.0)).child(
+                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                     label()
+                        .width(Size::fill())
                         .text("Context window")
                         .font_size(13.0)
                         .color(theme.color(ThemeRole::Text))
-                        .max_lines(1),
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
                 ),
             )
             .child(
                 RollingText::new(self.value_label.clone())
                     .font_size(13.0)
                     .font_weight(FontWeight::NORMAL)
+                    .max_width(110.0)
                     .color(theme.color(ThemeRole::TextMuted)),
             )
             .maybe_child(has_choices.then(|| {
@@ -1868,8 +1990,9 @@ impl Component for ContextChoiceRow {
                 on_pick.call(());
             })
             .child(
-                rect().width(Size::flex(1.0)).child(
+                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                     label()
+                        .width(Size::fill())
                         .text(self.choice.label.clone())
                         .font_size(13.0)
                         .font_weight(if self.is_selected {
@@ -1882,7 +2005,8 @@ impl Component for ContextChoiceRow {
                         } else {
                             theme.color(ThemeRole::Text)
                         })
-                        .max_lines(1),
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
                 ),
             )
             .maybe_child(self.choice.is_default.then(|| {
@@ -1986,6 +2110,7 @@ impl Component for ModelListRow {
             .child(
                 rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                     label()
+                        .width(Size::fill())
                         .text(self.name.clone())
                         .font_size(12.0)
                         .font_weight(if self.is_selected {
@@ -2013,6 +2138,7 @@ impl Component for ModelListRow {
                         theme.color(ThemeRole::Warning)
                     })
                     .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis)
             }))
             .maybe_child(
                 self.is_selected

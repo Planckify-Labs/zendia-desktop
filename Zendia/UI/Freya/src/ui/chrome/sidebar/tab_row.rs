@@ -692,11 +692,12 @@ impl Component for VerticalTabRow {
                         .interactive(Interactive::No)
                         .child(
                             label()
+                                .width(Size::fill())
                                 .text(origin.clone())
                                 .font_size(9.5)
                                 .color(palette.text_muted)
                                 .max_lines(1)
-                                .text_overflow(TextOverflow::Clip),
+                                .text_overflow(TextOverflow::Ellipsis),
                         )
                 }))
                 .into_element()

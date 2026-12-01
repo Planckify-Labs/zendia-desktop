@@ -193,6 +193,9 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
     }
 
     if state_id != "empty" {
+        model
+            .conversation_tabs
+            .insert(ConversationId(102), vec![TabId(12), TabId(11)]);
         model.conversations = vec![
             Conversation {
                 id: ConversationId(101),

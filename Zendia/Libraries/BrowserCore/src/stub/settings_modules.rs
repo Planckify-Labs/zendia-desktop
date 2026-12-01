@@ -624,6 +624,7 @@ impl StubBackend {
         state.model.pending_extension_prompt = None;
         state.model.conversations.clear();
         state.model.active_conversations.clear();
+        state.model.agent_instructions.clear();
         state.model.agents.clear();
         state.model.models.clear();
         state.model.models_by_agent.clear();
@@ -662,6 +663,11 @@ impl StubBackend {
                 if key == "vim.leader" {
                     self.refresh_active_vim_profile();
                 }
+                if matches!(key.as_str(), "agent.loop_enabled" | "agent.steal_focus")
+                    && let Some(source) = self.current_agent_source()
+                {
+                    source.sync_settings(settings.agent_loop_enabled, settings.agent_steal_focus);
+                }
                 self.bus.publish(Event::BrowserSettingsChanged { settings });
                 Ok(())
             }
@@ -673,6 +679,11 @@ impl StubBackend {
                 };
                 if group == SettingsGroupId::Vim {
                     self.refresh_active_vim_profile();
+                }
+                if group == SettingsGroupId::Agents
+                    && let Some(source) = self.current_agent_source()
+                {
+                    source.sync_settings(settings.agent_loop_enabled, settings.agent_steal_focus);
                 }
                 self.bus.publish(Event::BrowserSettingsChanged { settings });
                 Ok(())

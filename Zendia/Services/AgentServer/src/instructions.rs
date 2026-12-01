@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const MAX_INSTRUCTION_TITLE_CHARS: usize = 80;
 pub const MAX_INSTRUCTION_CHARS: usize = 4000;
 pub const MAX_INSTRUCTION_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
@@ -62,6 +63,7 @@ impl InstructionStore {
             && let Ok(disk) = serde_json::from_str::<InstructionsDisk>(&raw)
         {
             for mut item in disk.instructions {
+                item.title = item.title.chars().take(MAX_INSTRUCTION_TITLE_CHARS).collect();
                 item.text = item.text.chars().take(MAX_INSTRUCTION_CHARS).collect();
                 item.file = valid_file(item.file, &files_dir);
                 items.push(item);
@@ -119,7 +121,7 @@ impl InstructionStore {
             item.enabled = e;
         }
         if let Some(t) = title {
-            item.title = t;
+            item.title = t.chars().take(MAX_INSTRUCTION_TITLE_CHARS).collect();
         }
         if let Some(t) = text {
             item.text = t.chars().take(MAX_INSTRUCTION_CHARS).collect();
@@ -215,6 +217,14 @@ impl InstructionStore {
             .collect::<Vec<_>>()
             .join("\n")
     }
+
+    pub fn enabled_file_names(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|i| i.enabled)
+            .filter_map(|i| i.file.as_ref().map(|f| f.name.clone()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -227,12 +237,15 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let mut store = InstructionStore::load(&dir);
         let item = store.add();
+        let long_title = "T".repeat(140);
         store.update(
             item.id,
             Some(true),
-            Some("Style".to_string()),
+            Some(long_title),
             Some("Be concise.\nUse bullets.".to_string()),
         );
+        assert_eq!(store.items()[0].title.chars().count(), MAX_INSTRUCTION_TITLE_CHARS);
+        store.update(item.id, None, Some("Style".to_string()), None);
         let reloaded = InstructionStore::load(&dir);
         assert_eq!(reloaded.items().len(), 1);
         assert_eq!(reloaded.prompt_block(), "- Style: Be concise.\n  Use bullets.");

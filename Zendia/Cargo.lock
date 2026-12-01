@@ -1679,8 +1679,6 @@ dependencies = [
 [[package]]
 name = "freya-winit"
 version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95694afeb922111045e6ac3d59728369647e16ebc20da36b41b4146d29a293fa"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1711,9 +1709,11 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "rustc-hash",
+ "smithay-client-toolkit 0.20.0",
  "softbuffer",
  "torin",
  "tracing",
+ "wayland-backend",
  "wayland-client",
  "wayland-protocols",
  "windows-sys 0.60.2",
@@ -5462,6 +5462,7 @@ dependencies = [
  "hub-protocol",
  "libc",
  "libipc_rust",
+ "rfd",
  "serde_json",
  "zendia-automation",
  "zendia-browser-core",

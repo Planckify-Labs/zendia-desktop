@@ -264,7 +264,9 @@ impl Component for SpaceCreationForm {
                                 .font_size(12.0)
                                 .font_weight(FontWeight::MEDIUM)
                                 .color(palette.text)
-                                .max_lines(1),
+                                .max_lines(1)
+                                .max_width(Size::px(110.0))
+                                .text_overflow(TextOverflow::Ellipsis),
                         ),
                 )
         });

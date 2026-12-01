@@ -536,16 +536,23 @@ impl Component for ExtensionMenuRow {
             .maybe_child(badge);
 
         let name_row = rect()
+            .width(Size::fill())
+            .overflow(Overflow::Clip)
             .direction(Direction::Horizontal)
+            .content(Content::Flex)
             .cross_align(Alignment::Center)
             .spacing(6.0)
             .child(
-                label()
-                    .text(ext.name.clone())
-                    .font_size(13.0)
-                    .font_weight(FontWeight::MEDIUM)
-                    .max_lines(1)
-                    .color(theme.color(ThemeRole::Text)),
+                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                    label()
+                        .width(Size::fill())
+                        .text(ext.name.clone())
+                        .font_size(13.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .color(theme.color(ThemeRole::Text)),
+                ),
             )
             .maybe_child(
                 ext.pinned_to_toolbar
@@ -556,14 +563,20 @@ impl Component for ExtensionMenuRow {
         } else {
             ThemeRole::TextMuted
         };
-        let texts = rect().width(Size::flex(1.0)).spacing(2.0).child(name_row).child(
-            label()
-                .text(status_line(&ext, self.paused))
-                .font_size(11.0)
-                .max_lines(1)
-                .text_overflow(TextOverflow::Ellipsis)
-                .color(theme.color(status_role)),
-        );
+        let texts = rect()
+            .width(Size::flex(1.0))
+            .overflow(Overflow::Clip)
+            .spacing(2.0)
+            .child(name_row)
+            .child(
+                label()
+                    .width(Size::fill())
+                    .text(status_line(&ext, self.paused))
+                    .font_size(11.0)
+                    .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis)
+                    .color(theme.color(status_role)),
+            );
 
         let menu_open = self.menu_open;
         let more_button = rect()

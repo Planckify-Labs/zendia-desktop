@@ -563,6 +563,8 @@ impl Component for ToolbarItemView {
                         .font_weight(FontWeight::SEMI_BOLD)
                         .color(palette.text)
                         .max_lines(1)
+                        .max_width(Size::px(130.0))
+                        .text_overflow(TextOverflow::Ellipsis)
                 }))
                 .maybe_child(footer_hint_badge);
             let pill_with_dot: Element = if let Some((dot_col, pulsing)) = chat_status_dot {

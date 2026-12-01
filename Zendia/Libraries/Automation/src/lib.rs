@@ -360,6 +360,8 @@ pub enum AutomationRequest {
     /// Installs the `window.zendia` bridge inside an agent `ui_show` auxiliary view.
     InstallAgentUiBridge {
         conversation_id: u64,
+        #[serde(default)]
+        page_id: String,
     },
     /// Probes a hidden chat site (`gemini` or `chatgpt`) to see whether its dictation mic button is ready or sign-in is required.
     DictationProbe {
@@ -538,9 +540,11 @@ pub enum AutomationResponse {
     AgentResult {
         data: serde_json::Value,
     },
-    /// Unsolicited bridge action invoked by a user click inside an agent `ui_show` HTML page.
+    /// Unsolicited bridge action or dynamic height measurement from an agent `ui_show` HTML page.
     AgentUiBridge {
         conversation_id: u64,
+        #[serde(default)]
+        page_id: Option<String>,
         action: String,
         #[serde(default)]
         text: Option<String>,
@@ -548,6 +552,8 @@ pub enum AutomationResponse {
         url: Option<String>,
         #[serde(default)]
         tab: Option<String>,
+        #[serde(default)]
+        height: Option<u32>,
     },
     /// Unsolicited timestamp report when the user performs real input on a page.
     UserInput,
@@ -661,10 +667,12 @@ mod tests {
             bridge,
             AutomationResponse::AgentUiBridge {
                 conversation_id: 7,
+                page_id: None,
                 action: "prompt".to_string(),
                 text: Some("next".to_string()),
                 url: None,
                 tab: None,
+                height: None,
             }
         );
         assert_eq!(

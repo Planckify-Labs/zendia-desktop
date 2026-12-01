@@ -106,6 +106,7 @@ impl Component for AgentConfirmCard {
             return rect()
                 .width(Size::fill())
                 .direction(Direction::Horizontal)
+                .content(Content::Flex)
                 .cross_align(Alignment::start())
                 .spacing(7.0)
                 .padding(Gaps::new(2.0, 0.0, 2.0, 0.0))
@@ -117,12 +118,14 @@ impl Component for AgentConfirmCard {
                         .color(theme.color(role)),
                 )
                 .child(
-                    rect().width(Size::flex(1.0)).child(
+                    rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                         label()
+                            .width(Size::fill())
                             .text(format!("{verb} \u{00b7} {}", self.prompt))
                             .font_size(12.0)
                             .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(2),
+                            .max_lines(2)
+                            .text_overflow(TextOverflow::Ellipsis),
                     ),
                 )
                 .into_element();

@@ -44,8 +44,8 @@ pub trait AgentSource: Send + Sync {
     /// Answers a pending confirmation step inside `conversation_id`.
     fn confirm(&self, conversation_id: ConversationId, step_id: StepId, allow: bool) -> CommandResult;
 
-    /// Switches the active conversation shown on its tab.
-    fn switch_conversation(&self, conversation_id: ConversationId) -> CommandResult;
+    /// Switches the active conversation shown on `tab_id` (or its home tab when `None`).
+    fn switch_conversation(&self, conversation_id: ConversationId, tab_id: Option<TabId>) -> CommandResult;
 
     /// Marks `conversation_id` as seen by the user.
     fn mark_seen(&self, conversation_id: ConversationId) -> CommandResult;
@@ -91,4 +91,7 @@ pub trait AgentSource: Send + Sync {
 
     /// Notifies `AgentServer` that a tab's live CAPTCHA detection state changed (for human-in-the-loop handoff).
     fn on_captcha_state_changed(&self, tab_id: TabId, state: Option<String>, how: Option<String>, has_detections: bool);
+
+    /// Synchronizes browser-level agent preferences (`agent.loop_enabled`, `agent.steal_focus`) to `AgentServer`.
+    fn sync_settings(&self, _loop_enabled: bool, _steal_focus: bool) {}
 }

@@ -908,7 +908,8 @@ impl Component for DictationDebugOverlay {
                                     .font_size(11.0)
                                     .font_weight(FontWeight::SEMI_BOLD)
                                     .color(on_accent)
-                                    .max_lines(1),
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
                             ),
                     )
                     .child(

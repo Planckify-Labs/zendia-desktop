@@ -141,8 +141,8 @@ pub struct HubTabAdapter {
     automation_requests: Mutex<HashMap<u64, (u64, AutomationRequest)>>,
     /// Synchronous callers (e.g. `AgentAdapter` tool invocations) waiting for a specific `request_id` reply.
     sync_automation_waiters: Mutex<HashMap<u64, std::sync::mpsc::Sender<AutomationResponse>>>,
-    /// Auxiliary views hosting sandboxed agent `ui_show` HTML pages, mapped to their owning conversation id.
-    agent_ui_views: Mutex<HashMap<u64, u64>>,
+    /// Auxiliary views hosting sandboxed agent `ui_show` HTML pages, mapped to `(conversation_id, page_id)`.
+    agent_ui_views: Mutex<HashMap<u64, (u64, String)>>,
     /// Active permission prompts requested by Hub views (`ViewRequestPermission`).
     pending_permission_prompts: Mutex<Vec<PendingPermissionPrompt>>,
     /// Reactive UI observer notified whenever `pending_permission_prompts` changes.
@@ -344,16 +344,19 @@ impl HubTabAdapter {
     /// copy listeners are active before the first vim command (`INS-02`, `JMP-04`, `SL-02`, `YNK-02`), and installs
     /// the `window.zendia` bridge on sandboxed agent `ui_show` auxiliary views.
     pub fn on_load_finish(&self, view_id: u64) {
-        if let Some(conversation_id) = self
+        if let Some((conversation_id, page_id)) = self
             .agent_ui_views
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(&view_id)
-            .copied()
+            .cloned()
         {
             self.post_automation(
                 view_id,
-                AutomationRequest::InstallAgentUiBridge { conversation_id },
+                AutomationRequest::InstallAgentUiBridge {
+                    conversation_id,
+                    page_id,
+                },
                 true,
             );
             return;
@@ -927,15 +930,23 @@ impl HubTabAdapter {
         Ok(())
     }
 
-    /// Creates an auxiliary Hub view for a sandboxed agent `ui_show` HTML page, registering `conversation_id` so the
-    /// `window.zendia` bridge is automatically installed when the document finishes loading.
-    pub fn create_agent_ui_view(&self, url: &str, conversation_id: u64) -> Option<u64> {
+    /// Creates an auxiliary Hub view for a sandboxed agent `ui_show` HTML page, registering `(conversation_id, page_id)`
+    /// so the `window.zendia` bridge and auto-height observer are installed when the document finishes loading.
+    pub fn create_agent_ui_view(&self, url: &str, conversation_id: u64, page_id: String) -> Option<u64> {
         let view_id = self.create_auxiliary_view(url)?;
         self.agent_ui_views
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(view_id, conversation_id);
+            .insert(view_id, (conversation_id, page_id));
         Some(view_id)
+    }
+
+    /// Updates `(conversation_id, page_id)` metadata for an existing agent `ui_show` auxiliary view before reloading.
+    pub fn update_agent_ui_view_meta(&self, view_id: u64, conversation_id: u64, page_id: String) {
+        let mut guard = self.agent_ui_views.lock().unwrap_or_else(|error| error.into_inner());
+        if guard.contains_key(&view_id) {
+            guard.insert(view_id, (conversation_id, page_id));
+        }
     }
 
     /// The page counted find in page's matches, or moved to one.

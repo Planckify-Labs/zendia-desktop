@@ -8,6 +8,7 @@
 //! model & effort popover, and instructions editor.
 
 pub mod agents_panel;
+pub mod attachments;
 pub mod confirm_card;
 pub mod dictation_ui;
 pub mod follow;

@@ -41,8 +41,18 @@ pub struct DockHostState {
     pub model_card_open: State<bool>,
     /// Whether the Model card is showing the searchable model list sub-view instead of Effort + Context.
     pub model_card_list_view: State<bool>,
+    /// Whether a provider sub-menu inside the Model card list sub-view is currently open.
+    pub model_card_submenu_open: State<bool>,
+    /// Whether the Agent switcher popover is open inside the agent panel header.
+    pub agent_picker_open: State<bool>,
+    /// Whether the Other chats popover is open inside the agent panel header.
+    pub others_picker_open: State<bool>,
+    /// Whether the New Agent chat popover is open inside the cross-window Agents panel header.
+    pub agents_new_picker_open: State<bool>,
     /// Whether the full-panel Instructions overlay page is open inside the agent panel.
     pub instructions_open: State<bool>,
+    /// Count of currently open native OS file picker dialogs so Slide-mode panels stay pinned open while picking.
+    pub file_picker_depth: State<u32>,
     /// Whether the Accounts dropdown menu is open inside the web chat panel.
     pub webchat_accounts_open: State<bool>,
     /// Whether the inline Add custom site bar is open inside the web chat panel.
@@ -173,8 +183,13 @@ impl DockHostState {
         if panel_id.0 == AGENT_PANEL_ID {
             self.model_card_open.set_if_modified(false);
             self.model_card_list_view.set_if_modified(false);
+            self.model_card_submenu_open.set_if_modified(false);
+            self.agent_picker_open.set_if_modified(false);
+            self.others_picker_open.set_if_modified(false);
             self.instructions_open.set_if_modified(false);
             self.slide_keep_open.set_if_modified(false);
+        } else if panel_id.0 == AGENTS_PANEL_ID {
+            self.agents_new_picker_open.set_if_modified(false);
         } else if panel_id.0 == WEBCHAT_PANEL_ID {
             self.webchat_accounts_open.set_if_modified(false);
             self.webchat_add_site_open.set_if_modified(false);
@@ -307,6 +322,9 @@ impl DockHostState {
                 self.model_card_open.set(next);
                 if next {
                     self.model_card_list_view.set_if_modified(false);
+                    self.model_card_submenu_open.set_if_modified(false);
+                    self.agent_picker_open.set_if_modified(false);
+                    self.others_picker_open.set_if_modified(false);
                 }
                 false
             }
@@ -317,6 +335,9 @@ impl DockHostState {
                 }
                 self.instructions_open.set_if_modified(true);
                 self.model_card_open.set_if_modified(false);
+                self.model_card_submenu_open.set_if_modified(false);
+                self.agent_picker_open.set_if_modified(false);
+                self.others_picker_open.set_if_modified(false);
                 false
             }
             ViewRequest::WebChatAccountsToggle => {
@@ -345,7 +366,12 @@ pub fn use_provide_dock_state() -> DockHostState {
         focused_panel: use_state(|| None),
         model_card_open: use_state(|| false),
         model_card_list_view: use_state(|| false),
+        model_card_submenu_open: use_state(|| false),
+        agent_picker_open: use_state(|| false),
+        others_picker_open: use_state(|| false),
+        agents_new_picker_open: use_state(|| false),
         instructions_open: use_state(|| false),
+        file_picker_depth: use_state(|| 0u32),
         webchat_accounts_open: use_state(|| false),
         webchat_add_site_open: use_state(|| false),
         dictation: use_state(|| DictationState::Idle),

@@ -514,24 +514,32 @@ pub fn build_agents_picker(model: &BrowserModel) -> PickerRequest {
     ];
 
     let current_agent_id = model
-        .conversations
-        .first()
+        .active_tab
+        .and_then(|tid| model.active_conversation_for_tab(tid))
         .map(|conv| conv.agent_id.0.as_str())
+        .or_else(|| model.conversations.first().map(|conv| conv.agent_id.0.as_str()))
+        .or_else(|| model.default_agent_id.as_ref().map(|id| id.0.as_str()))
         .or_else(|| model.agents.first().map(|agent| agent.id.0.as_str()))
         .unwrap_or("claude-code");
 
     let items: Vec<PickerItem> = CATALOG
         .iter()
         .map(|spec| {
-            let model_override = model.agents.iter().find(|a| a.id.0 == spec.id);
+            let model_override = model
+                .agents
+                .iter()
+                .find(|a| crate::agent::same_agent_id(&a.id.0, spec.id));
             let installed = model_override.map(|a| a.available).unwrap_or(spec.version.is_some());
-            let is_current = installed && spec.id == current_agent_id;
+            let effective_id = model_override.map(|a| a.id.0.as_str()).unwrap_or(spec.id);
+            let is_current = installed && crate::agent::same_agent_id(spec.id, current_agent_id);
+            let live_version = model_override.and_then(|a| model.agent_versions.get(&a.id).map(String::as_str));
             let detail = if installed {
-                let ver = spec.version.unwrap_or("1.0.0");
-                if is_current {
-                    format!("{ver} · current")
-                } else {
-                    ver.to_string()
+                let ver = live_version.or(spec.version).unwrap_or("");
+                match (!ver.is_empty(), is_current) {
+                    (true, true) => format!("{ver} · current"),
+                    (true, false) => ver.to_string(),
+                    (false, true) => "current".to_string(),
+                    (false, false) => "Installed".to_string(),
                 }
             } else {
                 "Not installed".to_string()
@@ -544,10 +552,13 @@ pub fn build_agents_picker(model: &BrowserModel) -> PickerRequest {
                 .icon_fill(spec.icon_fill)
                 .enabled(installed)
                 .dimmed(!installed)
-                .arg("agent_id", spec.id);
+                .arg("agent_id", effective_id);
 
             if !installed {
-                item = item.tooltip(spec.install_hint);
+                let hint = model_override
+                    .and_then(|a| model.agent_install_cmds.get(&a.id).map(String::as_str))
+                    .unwrap_or(spec.install_hint);
+                item = item.tooltip(hint);
             }
             item
         })

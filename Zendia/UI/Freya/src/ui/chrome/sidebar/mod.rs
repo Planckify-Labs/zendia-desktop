@@ -1191,6 +1191,7 @@ impl Component for SidebarFrame {
                     .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
                     .spacing(8.0)
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .child(
                         Icon::new(t.favicon.clone().unwrap_or_else(|| "globe".to_string()))
@@ -1198,12 +1199,15 @@ impl Component for SidebarFrame {
                             .role(ThemeRole::TextMuted),
                     )
                     .child(
-                        label()
-                            .text(t.display_title())
-                            .font_size(12.5)
-                            .color(palette.text_muted)
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Clip),
+                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                            label()
+                                .width(Size::fill())
+                                .text(t.display_title())
+                                .font_size(12.5)
+                                .color(palette.text_muted)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
                     )
                     .into_element()
             });

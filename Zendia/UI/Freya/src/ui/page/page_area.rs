@@ -1521,13 +1521,23 @@ impl Component for PlaceholderPage {
                     .spacing(14.0)
                     .child(
                         label()
+                            .width(Size::fill())
                             .text(site)
                             .font_size(30.0)
                             .font_weight(FontWeight::BOLD)
                             .color(text)
-                            .max_lines(2),
+                            .max_lines(2)
+                            .text_overflow(TextOverflow::Ellipsis),
                     )
-                    .child(label().text(self.url.clone()).font_size(14.0).color(muted).max_lines(1))
+                    .child(
+                        label()
+                            .width(Size::fill())
+                            .text(self.url.clone())
+                            .font_size(14.0)
+                            .color(muted)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )
                     .child(
                         rect()
                             .width(Size::fill())

@@ -31,7 +31,7 @@ use zendia_browser_core::agent::{
     is_number_column, table_to_csv,
 };
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::model::{ConversationId, TabId};
+use zendia_browser_core::model::{Conversation, ConversationId, StepId, StepKind, TabId};
 
 fn is_safe_http_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
@@ -138,16 +138,21 @@ impl Component for AgentTableCard {
             .width(Size::fill())
             .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
             .direction(Direction::Horizontal)
+            .content(Content::Flex)
             .cross_align(Alignment::center())
             .main_align(Alignment::SpaceBetween)
             .spacing(8.0)
             .child(
-                label()
-                    .text(self.table.title.clone())
-                    .font_size(12.5)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(theme.color(ThemeRole::Text))
-                    .max_lines(1),
+                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                    label()
+                        .width(Size::fill())
+                        .text(self.table.title.clone())
+                        .font_size(12.5)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(theme.color(ThemeRole::Text))
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
+                ),
             )
             .child(
                 rect()
@@ -159,7 +164,8 @@ impl Component for AgentTableCard {
                             .text(count_label)
                             .font_size(11.0)
                             .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
                     )
                     .child(CopyCsvButton {
                         copied: is_copied,
@@ -448,6 +454,7 @@ impl Component for SortHeaderCell {
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(format!("Sort by {}", self.label))
             .width(Size::px(self.width))
+            .overflow(Overflow::Clip)
             .padding(Gaps::new(5.0, 8.0, 5.0, 8.0))
             .background(bg)
             .border(border)
@@ -469,7 +476,8 @@ impl Component for SortHeaderCell {
                     .font_size(12.0)
                     .font_weight(FontWeight::BOLD)
                     .color(theme.color(ThemeRole::MdTableHead))
-                    .max_lines(1),
+                    .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis),
             )
     }
 
@@ -593,10 +601,18 @@ impl Component for UiTableRowView {
             row_el = row_el.child(
                 rect()
                     .width(Size::px(cw))
+                    .overflow(Overflow::Clip)
                     .padding(Gaps::new(5.0, 8.0, 5.0, 8.0))
                     .direction(Direction::Horizontal)
                     .main_align(if is_num { Alignment::end() } else { Alignment::start() })
-                    .child(label().text(display).font_size(12.0).color(text_col).max_lines(2)),
+                    .child(
+                        label()
+                            .text(display)
+                            .font_size(12.0)
+                            .color(text_col)
+                            .max_lines(2)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    ),
             );
         }
 
@@ -655,21 +671,30 @@ impl Component for AgentDeclaredPageCard {
                     .width(Size::fill())
                     .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .main_align(Alignment::SpaceBetween)
+                    .spacing(8.0)
                     .child(
                         rect()
+                            .width(Size::flex(1.0))
+                            .overflow(Overflow::Clip)
                             .direction(Direction::Horizontal)
+                            .content(Content::Flex)
                             .cross_align(Alignment::center())
                             .spacing(6.0)
                             .child(Icon::new("sparkles").size(12.0).role(ThemeRole::Accent))
                             .child(
-                                label()
-                                    .text(self.page.title.clone())
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(theme.color(ThemeRole::Text))
-                                    .max_lines(1),
+                                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                                    label()
+                                        .width(Size::fill())
+                                        .text(self.page.title.clone())
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
                             ),
                     )
                     .maybe_child(self.page.draft.then(|| {
@@ -702,6 +727,108 @@ const UI_CDNS: &str = "https://cdnjs.cloudflare.com https://esm.sh https://cdn.j
 const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
 
 const PREVIEW_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:";
+
+/// CSP for the outer `data:text/html` shell document hosting `<iframe sandbox="allow-scripts" srcdoc="...">`.
+/// Allows `about:srcdoc` child frames while blocking scripts, forms, and external resources on the shell itself.
+const SHELL_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-src about:; child-src about:";
+
+/// Bootstrapper injected into non-draft `frame_doc` `<head>` before `page.js` runs (`ZendiaUiChild.sys.mjs` parity):
+/// freezes `window.zendia = { sendPrompt, openLink, focusTab }` with user-gesture validation, intercepts `<a href>`
+/// clicks to open in new tabs, and reports intrinsic content height via `ResizeObserver` to the parent shell bridge.
+const BRIDGE_BOOTSTRAP_JS: &str = r##"(() => {
+  if (window.zendia) return;
+  let lastClickAt = 0;
+  window.addEventListener("pointerdown", e => { if (e.isTrusted) lastClickAt = Date.now(); }, true);
+  window.addEventListener("keydown", e => {
+    if (e.isTrusted && (e.key === "Enter" || e.key === " ")) lastClickAt = Date.now();
+  }, true);
+  const hasUserGesture = () => {
+    try {
+      if (navigator.userActivation && navigator.userActivation.isActive) return true;
+    } catch (_) {}
+    return Date.now() - lastClickAt < 2500;
+  };
+  const post = payload => {
+    try {
+      window.parent.postMessage(Object.assign({ __zendia_ui: true }, payload), "*");
+    } catch (_) {}
+  };
+  const zendia = Object.freeze({
+    sendPrompt(text) {
+      if (!hasUserGesture()) return Promise.reject(new Error("sendPrompt requires a user click"));
+      const s = typeof text === "string" ? text.trim() : "";
+      if (!s) return Promise.reject(new Error("sendPrompt requires non-empty text"));
+      post({ action: "prompt", text: s.slice(0, 8000) });
+      return Promise.resolve({ ok: true });
+    },
+    openLink(url) {
+      if (!hasUserGesture()) return Promise.reject(new Error("openLink requires a user click"));
+      const s = typeof url === "string" ? url.trim() : "";
+      if (!/^https?:\/\//i.test(s)) return Promise.reject(new Error("openLink requires an http(s) URL"));
+      post({ action: "open", url: s });
+      return Promise.resolve({ ok: true });
+    },
+    focusTab(tab) {
+      if (!hasUserGesture()) return Promise.reject(new Error("focusTab requires a user click"));
+      const raw = typeof tab === "number" ? String(tab) : (typeof tab === "string" ? tab.trim() : "");
+      const m = /^t?(\d+)$/i.exec(raw);
+      if (!m) return Promise.reject(new Error("focusTab requires a tab id"));
+      post({ action: "focus", tab: Number(m[1]) });
+      return Promise.resolve({ ok: true });
+    },
+  });
+  Object.defineProperty(window, "zendia", { value: zendia, configurable: false, writable: false });
+
+  document.addEventListener("click", e => {
+    if (e.defaultPrevented || e.button !== 0) return;
+    const el = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!el) return;
+    const rawHref = el.getAttribute("href") || "";
+    if (rawHref.startsWith("#")) return;
+    e.preventDefault();
+    if (/^https?:\/\//i.test(rawHref.trim())) {
+      post({ action: "open", url: rawHref.trim() });
+    }
+  });
+
+  let lastSentH = 0;
+  const reportHeight = () => {
+    const de = document.documentElement;
+    const body = document.body;
+    if (!de) return;
+    const h = Math.ceil(Math.max(
+      body ? body.scrollHeight : 0,
+      body ? body.getBoundingClientRect().height : 0,
+      de.getBoundingClientRect().height || 0
+    ));
+    if (h >= 24 && Math.abs(h - lastSentH) >= 2) {
+      lastSentH = h;
+      post({ action: "height", height: Math.min(900, Math.max(48, h)) });
+    }
+  };
+  window.addEventListener("message", ev => {
+    if (ev && ev.data && ev.data.__zendia_ui_ping) {
+      lastSentH = 0;
+      reportHeight();
+    }
+  });
+  const startMeasure = () => {
+    reportHeight();
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => reportHeight());
+      if (document.body) ro.observe(document.body);
+      else if (document.documentElement) ro.observe(document.documentElement);
+    }
+    window.addEventListener("load", () => { lastSentH = 0; reportHeight(); });
+    setTimeout(reportHeight, 60);
+    setTimeout(reportHeight, 300);
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startMeasure, { once: true });
+  } else {
+    startMeasure();
+  }
+})();"##;
 
 const IMPORTMAP_JSON: &str = r#"{"imports":{"three":"https://esm.sh/three","three/":"https://esm.sh/three/","gsap":"https://esm.sh/gsap","gsap/":"https://esm.sh/gsap/","d3":"https://esm.sh/d3","d3/":"https://esm.sh/d3/","chart.js":"https://esm.sh/chart.js","chart.js/":"https://esm.sh/chart.js/"}}"#;
 
@@ -920,7 +1047,7 @@ pub fn build_agent_html_data_url(page: &AgentHtmlPage, theme: &ResolvedTheme) ->
     let importmap = if preview {
         String::new()
     } else {
-        format!("<script type=\"importmap\">{IMPORTMAP_JSON}</script>")
+        format!("<script type=\"importmap\">{IMPORTMAP_JSON}</script><script>{BRIDGE_BOOTSTRAP_JS}</script>")
     };
     let extra_css = if page.css.is_empty() {
         String::new()
@@ -942,17 +1069,27 @@ pub fn build_agent_html_data_url(page: &AgentHtmlPage, theme: &ResolvedTheme) ->
         base_css()
     );
     let shell_doc = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><style>html, body {{ margin: 0; height: 100%; overflow: hidden; }} iframe {{ display: block; width: 100%; height: 100%; border: 0; }}</style></head><body><iframe sandbox=\"allow-scripts\" srcdoc=\"{}\"></iframe></body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{SHELL_CSP}\"><style>html, body {{ margin: 0; height: 100%; overflow: hidden; }} iframe {{ display: block; width: 100%; height: 100%; border: 0; }}</style></head><body><iframe sandbox=\"allow-scripts\" srcdoc=\"{}\"></iframe></body></html>",
         escape_attr(&frame_doc)
     );
     let encoded = base64::engine::general_purpose::STANDARD.encode(shell_doc.as_bytes());
     format!("data:text/html;charset=utf-8;base64,{encoded}")
 }
 
-type AgentUiViewMap = HashMap<(ConversationId, String), (u64, u64, ResolvedScheme)>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AgentUiViewEntry {
+    view_id: u64,
+    revision: u64,
+    scheme: ResolvedScheme,
+    draft: bool,
+    page_id: String,
+}
 
-/// Window-local registry mapping each `(ConversationId, page_id)` to its auxiliary Hub view id and last rendered
-/// `(revision, scheme)` so sandboxed `ui_show` pages stay live and reload only when updated.
+type AgentUiViewMap = HashMap<(ConversationId, StepId), AgentUiViewEntry>;
+
+/// Window-local registry mapping each `(ConversationId, StepId)` to its auxiliary Hub view id and last rendered
+/// `(revision, scheme, draft, page_id)` so sandboxed `ui_show` pages stay live, reuse their view when drafts finalize,
+/// and destroy their Hub view when conversations or steps are removed.
 #[derive(Clone, Copy)]
 pub struct AgentUiViewRegistry {
     adapter: State<Option<Arc<HubTabAdapter>>>,
@@ -966,40 +1103,104 @@ impl PartialEq for AgentUiViewRegistry {
 }
 
 impl AgentUiViewRegistry {
-    /// Ensures an auxiliary Hub view exists for `(conversation_id, page.id)` and navigates it whenever `page.revision`
-    /// or `theme.scheme` changes. Returns `None` in `zendia-gallery` where no Hub adapter is connected.
+    /// Returns whether this window is connected to a live Hub process (as opposed to `zendia-gallery`).
+    pub fn has_live_hub(&self) -> bool {
+        self.adapter.peek().is_some()
+    }
+
+    /// Ensures an auxiliary Hub view exists for `(conversation_id, step_id)` and navigates it whenever `page.revision`,
+    /// `page.draft`, `page.id`, or `theme.scheme` changes. Returns `None` while a draft has no HTML yet or in
+    /// `zendia-gallery` where no Hub adapter is connected.
     pub fn ensure_view(
         &mut self,
         conversation_id: ConversationId,
+        step_id: StepId,
         page: &AgentHtmlPage,
         theme: &ResolvedTheme,
     ) -> Option<u64> {
+        if page.draft && page.html.trim().is_empty() {
+            return None;
+        }
         let adapter = self.adapter.peek().clone()?;
-        let key = (conversation_id, page.id.clone());
-        let existing = self.views.peek().get(&key).copied();
-        if let Some((view_id, last_rev, last_scheme)) = existing {
-            if last_rev != page.revision || last_scheme != theme.scheme {
+        let key = (conversation_id, step_id);
+        let existing = self.views.peek().get(&key).cloned();
+        if let Some(entry) = existing {
+            if entry.revision != page.revision
+                || entry.scheme != theme.scheme
+                || entry.draft != page.draft
+                || entry.page_id != page.id
+            {
                 let url = build_agent_html_data_url(page, theme);
-                adapter.navigate_auxiliary_view(view_id, &url);
+                adapter.update_agent_ui_view_meta(entry.view_id, conversation_id.0, page.id.clone());
+                adapter.navigate_auxiliary_view(entry.view_id, &url);
                 let mut map = self.views.peek().clone();
-                map.insert(key, (view_id, page.revision, theme.scheme));
+                map.insert(
+                    key,
+                    AgentUiViewEntry {
+                        view_id: entry.view_id,
+                        revision: page.revision,
+                        scheme: theme.scheme,
+                        draft: page.draft,
+                        page_id: page.id.clone(),
+                    },
+                );
                 self.views.set(map);
             }
-            return Some(view_id);
+            return Some(entry.view_id);
         }
         let url = build_agent_html_data_url(page, theme);
-        let view_id = adapter.create_agent_ui_view(&url, conversation_id.0)?;
+        let view_id = adapter.create_agent_ui_view(&url, conversation_id.0, page.id.clone())?;
         let mut map = self.views.peek().clone();
-        map.insert(key, (view_id, page.revision, theme.scheme));
+        map.insert(
+            key,
+            AgentUiViewEntry {
+                view_id,
+                revision: page.revision,
+                scheme: theme.scheme,
+                draft: page.draft,
+                page_id: page.id.clone(),
+            },
+        );
         self.views.set(map);
         Some(view_id)
+    }
+
+    /// Destroys any auxiliary Hub views whose owning conversation or `StepKind::HtmlPage` step was removed.
+    pub fn prune_for_conversations(&mut self, conversations: &[Conversation]) -> Vec<u64> {
+        let current = self.views.peek().clone();
+        if current.is_empty() {
+            return Vec::new();
+        }
+        let mut destroyed = Vec::new();
+        let mut next = HashMap::with_capacity(current.len());
+        let adapter_opt = self.adapter.peek().clone();
+        for ((cid, sid), entry) in current {
+            let alive = conversations.iter().any(|c| {
+                c.id == cid
+                    && c.steps
+                        .iter()
+                        .any(|s| s.id == sid && matches!(s.kind, StepKind::HtmlPage(_)))
+            });
+            if alive {
+                next.insert((cid, sid), entry);
+            } else {
+                if let Some(ref adapter) = adapter_opt {
+                    adapter.destroy_auxiliary_view(entry.view_id);
+                }
+                destroyed.push(entry.view_id);
+            }
+        }
+        if !destroyed.is_empty() {
+            self.views.set(next);
+        }
+        destroyed
     }
 }
 
 /// Installs [`AgentUiViewRegistry`] into Freya context for the current window.
 pub fn use_provide_agent_ui_views(adapter: Option<Arc<HubTabAdapter>>) -> AgentUiViewRegistry {
     let adapter_state = use_state(move || adapter);
-    let views_state = use_state(HashMap::<(ConversationId, String), (u64, u64, ResolvedScheme)>::new);
+    let views_state = use_state(AgentUiViewMap::new);
     let registry = AgentUiViewRegistry {
         adapter: adapter_state,
         views: views_state,
@@ -1018,6 +1219,7 @@ pub fn try_use_agent_ui_views() -> Option<AgentUiViewRegistry> {
 #[derive(Clone, PartialEq)]
 pub struct AgentHtmlPageCard {
     pub conversation_id: ConversationId,
+    pub step_id: StepId,
     pub page: AgentHtmlPage,
     key: DiffKey,
 }
@@ -1029,9 +1231,10 @@ impl KeyExt for AgentHtmlPageCard {
 }
 
 impl AgentHtmlPageCard {
-    pub fn new(conversation_id: ConversationId, page: AgentHtmlPage) -> Self {
+    pub fn new(conversation_id: ConversationId, step_id: StepId, page: AgentHtmlPage) -> Self {
         Self {
             conversation_id,
+            step_id,
             page,
             key: DiffKey::None,
         }
@@ -1042,7 +1245,7 @@ impl Component for AgentHtmlPageCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let views = try_use_agent_ui_views();
-        let view_id = views.and_then(|mut reg| reg.ensure_view(self.conversation_id, &self.page, &theme));
+        let view_id = views.and_then(|mut reg| reg.ensure_view(self.conversation_id, self.step_id, &self.page, &theme));
 
         let card_bg = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb(18, 255, 255, 255),
@@ -1050,8 +1253,31 @@ impl Component for AgentHtmlPageCard {
         };
         let border_col = theme.color(ThemeRole::BorderSubtle);
         let height_px = (self.page.height.clamp(48, 900)) as f32;
+        let is_empty_draft = self.page.draft && self.page.html.trim().is_empty();
+        let display_title = if self.page.title.trim().is_empty() {
+            if self.page.draft {
+                "Building…".to_string()
+            } else {
+                "View".to_string()
+            }
+        } else {
+            self.page.title.clone()
+        };
 
-        let body_el: Element = if let Some(vid) = view_id {
+        let body_el: Element = if is_empty_draft {
+            rect()
+                .width(Size::fill())
+                .height(Size::px(height_px.min(120.0)))
+                .padding(Gaps::new(12.0, 12.0, 12.0, 12.0))
+                .center()
+                .child(
+                    label()
+                        .text("Building…")
+                        .font_size(12.0)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                )
+                .into_element()
+        } else if let Some(vid) = view_id {
             rect()
                 .width(Size::fill())
                 .height(Size::px(height_px))
@@ -1089,21 +1315,30 @@ impl Component for AgentHtmlPageCard {
                     .width(Size::fill())
                     .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .main_align(Alignment::SpaceBetween)
+                    .spacing(8.0)
                     .child(
                         rect()
+                            .width(Size::flex(1.0))
+                            .overflow(Overflow::Clip)
                             .direction(Direction::Horizontal)
+                            .content(Content::Flex)
                             .cross_align(Alignment::center())
                             .spacing(6.0)
                             .child(Icon::new("sparkles").size(12.0).role(ThemeRole::Accent))
                             .child(
-                                label()
-                                    .text(self.page.title.clone())
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(theme.color(ThemeRole::Text))
-                                    .max_lines(1),
+                                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                                    label()
+                                        .width(Size::fill())
+                                        .text(display_title)
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
                             ),
                     )
                     .maybe_child(self.page.draft.then(|| {
@@ -1119,5 +1354,51 @@ impl Component for AgentHtmlPageCard {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_agent_html_data_url_separates_shell_csp_and_injects_zendia_bridge() {
+        let theme = ResolvedTheme::default();
+        let live_page = AgentHtmlPage {
+            id: "chart-1".into(),
+            title: "Chart".into(),
+            height: 240,
+            css: ".bar { color: red; }</style><script>evil()</script>".into(),
+            html: "<button id='go'>Go</button>".into(),
+            js: "document.getElementById('go').onclick = () => zendia.sendPrompt('hi');".into(),
+            draft: false,
+            revision: 1,
+        };
+        let url = build_agent_html_data_url(&live_page, &theme);
+        let b64 = url
+            .strip_prefix("data:text/html;charset=utf-8;base64,")
+            .expect("data url prefix");
+        let shell = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+        assert!(shell.contains("frame-src about:; child-src about:"));
+        assert!(shell.contains("sandbox=\"allow-scripts\""));
+        let unescaped = shell.replace("&quot;", "\"").replace("&amp;", "&");
+        assert!(unescaped.contains("frame-src 'none'"));
+        assert!(unescaped.contains("window, \"zendia\""));
+        assert!(unescaped.contains("ResizeObserver"));
+        assert!(unescaped.contains("<\\/style>"));
+
+        let draft_page = AgentHtmlPage {
+            draft: true,
+            html: "<div>partial<script>nope()</script><span".into(),
+            ..live_page
+        };
+        let draft_url = build_agent_html_data_url(&draft_page, &theme);
+        let draft_b64 = draft_url.strip_prefix("data:text/html;charset=utf-8;base64,").unwrap();
+        let draft_shell =
+            String::from_utf8(base64::engine::general_purpose::STANDARD.decode(draft_b64).unwrap()).unwrap();
+        let draft_unescaped = draft_shell.replace("&quot;", "\"").replace("&amp;", "&");
+        assert!(!draft_unescaped.contains("window, \"zendia\""));
+        assert!(!draft_unescaped.contains("nope()"));
+        assert!(draft_unescaped.contains("<div>partial"));
     }
 }

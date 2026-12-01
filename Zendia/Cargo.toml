@@ -41,3 +41,8 @@ zendia-service = { path = "Libraries/Service" }
 
 # cgx-webext core, linked directly as Rust inside ExtensionServer.
 webext = { path = "../../cgx-webext/crates/webext" }
+
+[patch.crates-io]
+# Patched locally to provide Wayland wl_data_device file drag-and-drop alongside clipboard
+# on a single seat data-device, plus immediate X11 XDND file-drop flushing.
+freya-winit = { path = "Vendor/freya-winit" }

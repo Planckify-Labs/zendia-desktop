@@ -23,10 +23,11 @@ use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
 use std::collections::HashSet;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zendia_browser_core::agent::{
     AGENT_PANEL_ID, AGENTS_PANEL_ID, RosterActivityItem, RosterActivityKind, RosterEntryState, RosterGroup, RosterKind,
-    WorkListProgress, derive_roster_state, format_duration_secs, format_relative_age, recent_roster_activity,
-    work_list_progress,
+    WorkListProgress, derive_roster_state_with_work, format_duration_secs, format_relative_age, recent_roster_activity,
+    same_agent_id, work_progress_from_summary,
 };
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::SidePanelId;
@@ -65,6 +66,7 @@ impl AgentsPanel {
 struct RosterRowData {
     state: RosterEntryState,
     conv: Conversation,
+    age_secs: Option<u64>,
     agent_name: String,
     agent_color: Color,
     tab_title: String,
@@ -91,6 +93,7 @@ fn agent_install_hint(agent_id: &str) -> &'static str {
         "claude-code" | "claude" => "npm i -g @anthropic-ai/claude-code",
         "codex" => "npm i -g @openai/codex",
         "cursor" => "curl https://cursor.com/install -fsS | bash",
+        "antigravity" => "npm i -g @google/antigravity",
         "opencode" => "npm i -g opencode-ai",
         "kiro" => "curl -fsSL https://cli.kiro.dev/install | bash",
         _ => "Install from agent documentation",
@@ -104,7 +107,11 @@ impl Component for AgentsPanel {
         let dock_state = try_use_dock_state();
         let mut cursor = use_state(|| 0usize);
         let mut peeked = use_state(HashSet::<u64>::new);
-        let mut picker_open = use_state(|| false);
+        let fallback_picker_open = use_state(|| false);
+        let mut picker_open = dock_state
+            .map(|ds| ds.agents_new_picker_open)
+            .unwrap_or(fallback_picker_open);
+        let mut relative_clock_tick = use_state(|| 0u64);
         let mut scroll_controller = use_scroll_controller(ScrollConfig::default);
         let mut last_scrolled_cursor = use_state(|| 0usize);
         let panel_a11y_id = use_a11y();
@@ -112,6 +119,19 @@ impl Component for AgentsPanel {
 
         let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
         let is_picker_open = *picker_open.read();
+
+        use_hook(move || {
+            if !static_snapshot {
+                spawn(async move {
+                    loop {
+                        timer(Duration::from_secs(15)).await;
+                        let next = relative_clock_tick.peek().wrapping_add(1);
+                        relative_clock_tick.set(next);
+                    }
+                });
+            }
+        });
+        let _ = *relative_clock_tick.read();
 
         // AG-11: Auto-focus the roster list whenever the panel opens or regains focus (unless the new-agent picker owns focus).
         let focus_dep = (self.resolved.focused, is_picker_open);
@@ -137,19 +157,30 @@ impl Component for AgentsPanel {
                 .map(|s| s.status.clone())
                 .unwrap_or(ServiceStatus::Running);
 
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
             let default_agent_id = model.default_agent().map(|a| a.id.clone());
             let all_agents: Vec<PickerAgentItem> = model
                 .agents
                 .iter()
                 .map(|a| {
                     let (r, g, b) = a.accent_rgb;
+                    let install_cmd = model
+                        .agent_install_cmds
+                        .get(&a.id)
+                        .cloned()
+                        .unwrap_or_else(|| agent_install_hint(&a.id.0).to_string());
                     PickerAgentItem {
                         id: a.id.clone(),
                         name: a.name.clone(),
                         accent: Color::from_rgb(r, g, b),
                         available: a.available,
-                        is_default: default_agent_id.as_ref() == Some(&a.id),
-                        install_cmd: agent_install_hint(&a.id.0).to_string(),
+                        is_default: default_agent_id
+                            .as_ref()
+                            .is_some_and(|def| same_agent_id(&def.0, &a.id.0)),
+                        install_cmd,
                     }
                 })
                 .collect();
@@ -157,10 +188,14 @@ impl Component for AgentsPanel {
             let mut grouped: Vec<RosterRowData> = Vec::new();
             for group in RosterGroup::ALL {
                 for conv in &model.conversations {
-                    let captcha_holds = conv
-                        .tab_id
-                        .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid));
-                    let state = derive_roster_state(conv, captcha_holds);
+                    let captcha_holds =
+                        conv.tab_id
+                            .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid))
+                            || model.conversation_tabs.get(&conv.id).is_some_and(|tabs| {
+                                tabs.iter().any(|tid| model.tab_captcha_findings.contains_key(tid))
+                            });
+                    let work = model.conversation_work.get(&conv.id);
+                    let state = derive_roster_state_with_work(conv, captcha_holds, work);
                     if state.group != group {
                         continue;
                     }
@@ -176,22 +211,36 @@ impl Component for AgentsPanel {
                         Some(t) => (t.display_title().to_string(), t.favicon.clone(), false),
                         None => ("Tab closed".to_string(), None, true),
                     };
+                    let extra_tabs = model
+                        .conversation_tabs
+                        .get(&conv.id)
+                        .map(|tabs| {
+                            tabs.iter()
+                                .filter(|&&t| Some(t) != conv.tab_id && model.tab(t).is_some())
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    let age_secs = model
+                        .conversation_updated_at
+                        .get(&conv.id)
+                        .map(|&ts| now_ms.saturating_sub(ts) / 1000);
                     let pending_confirm = conv.steps.iter().rev().find_map(|step| match &step.kind {
                         StepKind::Confirmation { resolved: None, prompt } => Some((step.id, prompt.clone())),
                         _ => None,
                     });
-                    let progress = work_list_progress(&conv.steps);
+                    let progress = work_progress_from_summary(work, &conv.steps);
                     let activity = recent_roster_activity(&conv.steps, 6);
 
                     grouped.push(RosterRowData {
                         state,
                         conv: conv.clone(),
+                        age_secs,
                         agent_name,
                         agent_color,
                         tab_title,
                         tab_favicon,
                         tab_closed,
-                        extra_tabs: 0,
+                        extra_tabs,
                         pending_confirm,
                         progress,
                         activity,
@@ -331,20 +380,26 @@ impl Component for AgentsPanel {
                 .child(
                     rect()
                         .width(Size::flex(1.0))
+                        .overflow(Overflow::Clip)
                         .spacing(2.0)
                         .child(
                             label()
+                                .width(Size::fill())
                                 .text("AgentServer unavailable")
                                 .font_size(11.5)
                                 .font_weight(FontWeight::SEMI_BOLD)
-                                .color(theme.color(ThemeRole::Text)),
+                                .color(theme.color(ThemeRole::Text))
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
                         )
                         .child(
                             label()
+                                .width(Size::fill())
                                 .text(service_reason)
                                 .font_size(10.5)
                                 .color(theme.color(ThemeRole::TextMuted))
-                                .max_lines(2),
+                                .max_lines(2)
+                                .text_overflow(TextOverflow::Ellipsis),
                         ),
                 )
                 .child(RosterPillButton {
@@ -353,7 +408,9 @@ impl Component for AgentsPanel {
                     primary: false,
                     on_press: EventHandler::new(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        core_retry.invoke_or_log(Command::DebugToggleAgentService);
+                        core_retry.invoke_or_log(Command::ServiceRestart {
+                            service: ServiceId::AgentServer,
+                        });
                     }),
                     key: DiffKey::from(&"agents-service-retry"),
                 })
@@ -734,10 +791,11 @@ impl Component for AgentsPanel {
             .height(Size::fill())
             .content(Content::Flex)
             .on_pointer_down(move |_| {
-                // AG-11: Clicking anywhere inside the roster focuses it so keyboard shortcuts always work.
-                if !*picker_open.peek() {
-                    panel_a11y_id.request_focus();
+                // AG-11: Clicking anywhere inside the roster closes the new-agent popover and focuses the roster.
+                if *picker_open.peek() {
+                    picker_open.set(false);
                 }
+                panel_a11y_id.request_focus();
             })
             .on_key_down(on_key_down)
             .child(header)
@@ -1046,13 +1104,15 @@ impl Component for NewAgentPopoverRow {
             })
             .child(agent_logo_element(&self.agent.id.0, 16.0, !available))
             .child(
-                rect().width(Size::flex(1.0)).child(
+                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                     label()
+                        .width(Size::fill())
                         .text(self.agent.name.clone())
                         .font_size(12.0)
                         .font_weight(FontWeight::MEDIUM)
                         .color(theme.color(ThemeRole::Text))
-                        .max_lines(1),
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
                 ),
             )
             .maybe_child(sub.map(|s| label().text(s).font_size(10.0).color(theme.color(ThemeRole::TextMuted))));
@@ -1145,6 +1205,8 @@ impl Component for RosterRow {
 
         let time_label = if is_working {
             format_duration_secs(self.row.conv.elapsed_secs)
+        } else if let Some(age) = self.row.age_secs {
+            format_relative_age(age)
         } else {
             format_relative_age(self.row.conv.elapsed_secs.max(7))
         };
@@ -1205,6 +1267,7 @@ impl Component for RosterRow {
                 .font_size(11.0)
                 .color(theme.color(ThemeRole::TextMuted))
                 .max_lines(1)
+                .text_overflow(TextOverflow::Ellipsis)
                 .into_element()
         };
 
@@ -1228,7 +1291,12 @@ impl Component for RosterRow {
         let favicon_name = if self.row.tab_closed {
             "globe".to_string()
         } else {
-            self.row.tab_favicon.clone().unwrap_or_else(|| "globe".to_string())
+            self.row
+                .tab_favicon
+                .as_deref()
+                .filter(|name| crate::ui::kit::icon_raw_bytes(name).is_some())
+                .unwrap_or("globe")
+                .to_string()
         };
 
         let progress_bar = self.row.progress.map(|prog| WorkProgressBar {
@@ -1261,7 +1329,8 @@ impl Component for RosterRow {
                         .font_size(12.0)
                         .line_height(1.4)
                         .color(theme.color(ThemeRole::Text))
-                        .max_lines(4),
+                        .max_lines(4)
+                        .text_overflow(TextOverflow::Ellipsis),
                 )
                 .child(
                     rect()
@@ -1423,6 +1492,7 @@ impl Component for RosterRow {
                                     .child(
                                         rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                                             label()
+                                                .width(Size::fill())
                                                 .text(self.row.conv.title.clone())
                                                 .font_size(13.0)
                                                 .font_weight(FontWeight::SEMI_BOLD)
@@ -1446,11 +1516,14 @@ impl Component for RosterRow {
                                             .font_size(12.0)
                                             .font_weight(FontWeight::SEMI_BOLD)
                                             .color(status_color)
-                                            .max_lines(1),
+                                            .max_lines(1)
+                                            .max_width(Size::px(140.0))
+                                            .text_overflow(TextOverflow::Ellipsis),
                                     )
                                     .maybe_child((!self.row.state.detail.is_empty()).then(|| {
                                         rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                                             label()
+                                                .width(Size::fill())
                                                 .text(self.row.state.detail.clone())
                                                 .font_size(12.0)
                                                 .color(theme.color(ThemeRole::TextMuted))
@@ -1479,6 +1552,7 @@ impl Component for RosterRow {
                                             .child(
                                                 rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                                                     label()
+                                                        .width(Size::fill())
                                                         .text(tab_label)
                                                         .font_size(11.0)
                                                         .color(theme.color(ThemeRole::TextMuted))
@@ -1492,7 +1566,9 @@ impl Component for RosterRow {
                                             .text(self.row.agent_name.clone())
                                             .font_size(11.0)
                                             .color(theme.rgba(ThemeRole::TextMuted).with_alpha(0.80).to_color())
-                                            .max_lines(1),
+                                            .max_lines(1)
+                                            .max_width(Size::px(110.0))
+                                            .text_overflow(TextOverflow::Ellipsis),
                                     ),
                             )
                             .maybe_child(progress_bar),

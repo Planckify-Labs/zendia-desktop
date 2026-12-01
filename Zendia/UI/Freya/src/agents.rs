@@ -167,9 +167,22 @@ impl AgentAdapter {
             live.child = Some(child);
         }
 
+        let (min_next_conv_id, loop_enabled, steal_focus) = {
+            let model = self.core.model();
+            let next_id = model.conversations.iter().map(|c| c.id.0).max().unwrap_or(0) + 1;
+            (
+                next_id,
+                model.settings.agent_loop_enabled,
+                model.settings.agent_steal_focus,
+            )
+        };
+
         let init_payload = json!({
             "op": "init",
             "dataDir": startup().data_directory.to_string_lossy(),
+            "minNextConvId": min_next_conv_id,
+            "loopEnabled": loop_enabled,
+            "stealFocus": steal_focus,
         });
         if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
             let reason = format!("AgentServer init failed: {err}");
@@ -230,6 +243,7 @@ impl AgentAdapter {
         };
         if should_notify {
             let reason = "AgentServer process exited unexpectedly".to_string();
+            self.core.mark_agent_conversations_stopped();
             self.core.feed_agent_driving_tabs(BTreeMap::new());
             self.core.feed_agent_service_status(ServiceStatus::Stopped {
                 reason: Some(reason.clone()),
@@ -403,12 +417,13 @@ impl AgentAdapter {
         let Some(conv_val) = json.get("conversation") else {
             return;
         };
-        let Some((conv, tabs, unsent, log_path, work)) = parse_conversation(conv_val) else {
+        let Some((conv, tabs, unsent, log_path, work, updated_at_ms)) = parse_conversation(conv_val) else {
             return;
         };
         let cid = conv.id;
         self.core.feed_conversation_updated(conv);
-        self.core.feed_conversation_meta(cid, tabs, unsent, log_path, work);
+        self.core
+            .feed_conversation_meta(cid, tabs, unsent, log_path, work, updated_at_ms);
     }
 
     fn handle_host_call_request(&self, frame: Frame) {
@@ -859,10 +874,11 @@ impl AgentSource for AgentAdapter {
         }))
     }
 
-    fn switch_conversation(&self, conversation_id: ConversationId) -> CommandResult {
+    fn switch_conversation(&self, conversation_id: ConversationId, tab_id: Option<TabId>) -> CommandResult {
         self.send_op(json!({
             "op": "agent_switch_conversation",
             "conversationId": conversation_id.0,
+            "tabId": tab_id.map(|t| t.0),
         }))
     }
 
@@ -936,11 +952,21 @@ impl AgentSource for AgentAdapter {
 
     fn restart_service(&self) -> CommandResult {
         self.stop_child(false);
+        self.core.mark_agent_conversations_stopped();
+        self.core.feed_agent_driving_tabs(BTreeMap::new());
         self.core.feed_agent_service_status(ServiceStatus::Restarting);
         let _ = self.tx_ui.send_blocking(AgentUiEvent::ServiceDisconnected {
             reason: "Restarting AgentServer".to_string(),
         });
         Ok(())
+    }
+
+    fn sync_settings(&self, loop_enabled: bool, steal_focus: bool) {
+        let _ = self.send_op(json!({
+            "op": "agent_set_prefs",
+            "loopEnabled": loop_enabled,
+            "stealFocus": steal_focus,
+        }));
     }
 
     fn ui_bridge_prompt(&self, conversation_id: ConversationId, text: String) -> CommandResult {
@@ -1105,12 +1131,14 @@ fn parse_model_info(val: &Value) -> Option<ModelInfo> {
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let (supports_images, supports_video, supports_pdf) = if inputs.is_empty() {
-        (true, false, true)
+    let (inputs_known, supports_images, supports_video, supports_audio, supports_pdf) = if inputs.is_empty() {
+        zendia_browser_core::agent::infer_model_capabilities(&format!("{id} {name}"))
     } else {
         (
+            true,
             inputs.contains(&"image"),
             inputs.contains(&"video"),
+            inputs.contains(&"audio"),
             inputs.contains(&"pdf"),
         )
     };
@@ -1126,7 +1154,9 @@ fn parse_model_info(val: &Value) -> Option<ModelInfo> {
         context_choices,
         supports_images,
         supports_video,
+        supports_audio,
         supports_pdf,
+        inputs_known,
     })
 }
 
@@ -1162,6 +1192,7 @@ type ParsedConversation = (
     Option<String>,
     Option<String>,
     Option<WorkSummary>,
+    Option<u64>,
 );
 
 fn parse_conversation(val: &Value) -> Option<ParsedConversation> {
@@ -1189,6 +1220,7 @@ fn parse_conversation(val: &Value) -> Option<ParsedConversation> {
         .unwrap_or_default();
     let unseen = val.get("unseen").and_then(Value::as_bool).unwrap_or(false);
     let elapsed_secs = val.get("elapsedSecs").and_then(Value::as_u64).unwrap_or(0);
+    let updated_at_ms = val.get("updatedAtMs").and_then(Value::as_u64).filter(|&ms| ms > 0);
     let unsent = val
         .get("unsent")
         .and_then(Value::as_str)
@@ -1222,6 +1254,7 @@ fn parse_conversation(val: &Value) -> Option<ParsedConversation> {
         unsent,
         log_path,
         work,
+        updated_at_ms,
     ))
 }
 

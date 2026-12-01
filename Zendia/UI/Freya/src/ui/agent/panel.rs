@@ -11,6 +11,10 @@
 //! floating model card, and animated slide-in instructions overlay.
 
 use crate::dictation::{DictationPhase, hold_key_label};
+use crate::ui::agent::attachments::{
+    AttachmentImagePreview, MAX_ATTACH_FILES, is_previewable_local_image, parse_clipboard_file_paths, pick_files_async,
+    read_clipboard_image_to_temp_file, stage_attachment_paths,
+};
 use crate::ui::agent::confirm_card::AgentConfirmCard;
 use crate::ui::agent::dictation_ui::try_use_dictation_ui;
 use crate::ui::agent::follow::{ConversationFollow, JumpToLatest, use_conversation_follow};
@@ -21,7 +25,7 @@ use crate::ui::agent::motion::{RollingText, WorkingRing, WorkingRow};
 use crate::ui::agent::ui_view::{AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard};
 use crate::ui::agent::{
     agent_badge_emblem, agent_badge_emblem_with_glow, agent_input_colors, agent_logo_element, chevron_down_icon,
-    chevron_right_icon, colored_zen_icon, dashed_rounded_box_fill, paperclip_icon,
+    chevron_right_icon, colored_zen_icon, dashed_rounded_box_fill, paperclip_icon, try_use_agent_ui_views,
 };
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
@@ -35,7 +39,8 @@ use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::engine::prelude::{Paint, PaintStyle, SkColor};
 use freya::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zendia_browser_core::agent::{
     AGENT_PANEL_ID, AttachmentKind, InstructionAttachment, MediaCompatibilityIssue, SteerStatus,
@@ -45,7 +50,7 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout};
 use zendia_browser_core::model::{
     Agent, AgentId, Conversation, ConversationId, ConversationStatus, ConversationStep, ModelEffort, ModelId,
-    ModelInfo, ServiceId, ServiceStatus, StepId, StepKind, StepStatus,
+    ModelInfo, ServiceId, ServiceStatus, StepId, StepKind, StepStatus, TabId,
 };
 
 const WEBCHAT_PANEL_ID: &str = "zendia.webchat";
@@ -117,11 +122,20 @@ impl Component for AgentPanel {
                 d.warm_up();
             }
         });
-        let mut agent_picker_open = use_state(|| false);
-        let mut others_picker_open = use_state(|| false);
-        let mut composer_width = use_state(|| 360.0f32);
-        let mut drafts = use_state(HashMap::<Option<ConversationId>, String>::new);
-        let mut last_draft_conv = use_state(|| None::<Option<ConversationId>>);
+        let live_hub = try_use_agent_ui_views().is_some_and(|r| r.has_live_hub());
+        let fallback_agent_picker = use_state(|| false);
+        let fallback_others_picker = use_state(|| false);
+        let mut agent_picker_open = dock_state
+            .map(|ds| ds.agent_picker_open)
+            .unwrap_or(fallback_agent_picker);
+        let mut others_picker_open = dock_state
+            .map(|ds| ds.others_picker_open)
+            .unwrap_or(fallback_others_picker);
+        let mut composer_width = use_state(|| (self.resolved.width - 44.0).max(200.0));
+        let mut drafts = use_state(HashMap::<(Option<TabId>, Option<ConversationId>), String>::new);
+        let mut staged_drafts =
+            use_state(HashMap::<(Option<TabId>, Option<ConversationId>), Vec<InstructionAttachment>>::new);
+        let mut last_draft_conv = use_state(|| None::<(Option<TabId>, Option<ConversationId>)>);
         let mut media_ack = use_state(|| None::<String>);
         let mut media_nudge_seq = use_state(|| 0u64);
         let mut notice_text = use_state(|| None::<String>);
@@ -129,7 +143,8 @@ impl Component for AgentPanel {
         let mut dictation_seq = use_state(|| 0u64);
         let mut send_after_dictation = use_state(|| false);
         let mut hold_active = use_state(|| false);
-        let drag_over = use_state(|| false);
+        let mut panel_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
+        let mut drag_over = use_state(|| false);
         let mut follow = use_conversation_follow(scroll_controller);
         let mut last_shown = use_state(|| (None::<ConversationId>, None::<StepId>, None::<StepId>));
 
@@ -209,21 +224,43 @@ impl Component for AgentPanel {
                 .cloned()
                 .collect();
             let models = model.models_for_agent(&agent_id).to_vec();
-            let selected_model = model.effective_model_for_agent(&agent_id).cloned().unwrap_or_else(|| {
-                ModelInfo::simple(
-                    ModelId::new("claude-sonnet-4"),
-                    "Claude Sonnet 4.6",
-                    "Anthropic",
-                    1_000_000,
-                    ModelEffort::High,
-                )
-            });
-            let explicit_model_id = model.agent_selections.get(&agent_id).and_then(|s| s.model_id.clone());
-            let explicit_effort = model.agent_selections.get(&agent_id).and_then(|s| s.effort);
+            let sel = model.selection_for_agent(&agent_id);
+            let explicit_model_id = sel.and_then(|s| s.model_id.clone());
+            let selected_model = if let Some(ref mid) = explicit_model_id {
+                models.iter().find(|m| &m.id == mid).cloned().unwrap_or_else(|| {
+                    let (inputs_known, supports_images, supports_video, supports_audio, supports_pdf) =
+                        zendia_browser_core::agent::infer_model_capabilities(&mid.0);
+                    ModelInfo {
+                        inputs_known,
+                        supports_images,
+                        supports_video,
+                        supports_audio,
+                        supports_pdf,
+                        ..ModelInfo::simple(
+                            mid.clone(),
+                            mid.0.clone(),
+                            agent_name.clone(),
+                            200_000,
+                            ModelEffort::Medium,
+                        )
+                    }
+                })
+            } else {
+                model.effective_model_for_agent(&agent_id).cloned().unwrap_or_else(|| {
+                    ModelInfo::simple(
+                        ModelId::new("claude-sonnet-4"),
+                        "Claude Sonnet 4.6",
+                        "Anthropic",
+                        1_000_000,
+                        ModelEffort::High,
+                    )
+                })
+            };
+            let explicit_effort = sel.and_then(|s| s.effort);
             let effective_effort = explicit_effort.unwrap_or(selected_model.effort);
-            let active_context_id = model.agent_selections.get(&agent_id).and_then(|s| s.context_id.clone());
+            let active_context_id = sel.and_then(|s| s.context_id.clone());
             let instructions = model.agent_instructions.clone();
-            let enabled_instruction_count = instructions.iter().filter(|i| i.enabled).count();
+            let enabled_instruction_count = model.active_instruction_count();
             let captcha_finding = active_tab_id.and_then(|tid| model.tab_captcha_findings.get(&tid).cloned());
             let agent_server_status = model
                 .services
@@ -276,25 +313,53 @@ impl Component for AgentPanel {
             last_restored_unsent.set(None);
         }
 
-        // AP-14: Save and restore per-conversation composer drafts when switching tabs or chats.
-        let current_conv_key = active_conv.as_ref().map(|c| c.id);
-        if *last_draft_conv.peek() != Some(current_conv_key) {
+        // AP-14: Save and restore per-conversation composer drafts & staged attachments when switching tabs or chats.
+        let current_conv_id = active_conv.as_ref().map(|c| c.id);
+        let current_draft_key = (active_tab_id, current_conv_id);
+        if *last_draft_conv.peek() != Some(current_draft_key) {
             if let Some(prev_key) = *last_draft_conv.peek() {
+                let same_tab_new_conv = prev_key.0.is_some()
+                    && prev_key.0 == current_draft_key.0
+                    && prev_key.1.is_none()
+                    && current_draft_key.1.is_some();
                 let mut map = drafts.peek().clone();
                 let current_text = composer_text.peek().clone();
-                if current_text.is_empty() {
+                if same_tab_new_conv && !map.contains_key(&current_draft_key) {
                     map.remove(&prev_key);
                 } else {
-                    map.insert(prev_key, current_text);
+                    if current_text.is_empty() {
+                        map.remove(&prev_key);
+                    } else {
+                        map.insert(prev_key, current_text);
+                    }
+                    let restored = map.get(&current_draft_key).cloned().unwrap_or_default();
+                    let mut ct = composer_text;
+                    if *ct.peek() != restored {
+                        ct.set(restored);
+                    }
                 }
-                let restored = map.get(&current_conv_key).cloned().unwrap_or_default();
                 drafts.set(map);
-                let mut ct = composer_text;
-                if *ct.peek() != restored {
-                    ct.set(restored);
+
+                if let Some(mut ds) = dock_state {
+                    let mut att_map = staged_drafts.peek().clone();
+                    let cur_atts = ds.staged_attachments.peek().clone();
+                    if same_tab_new_conv && !att_map.contains_key(&current_draft_key) {
+                        att_map.remove(&prev_key);
+                    } else {
+                        if cur_atts.is_empty() {
+                            att_map.remove(&prev_key);
+                        } else {
+                            att_map.insert(prev_key, cur_atts);
+                        }
+                        let restored_atts = att_map.get(&current_draft_key).cloned().unwrap_or_default();
+                        if *ds.staged_attachments.peek() != restored_atts {
+                            ds.staged_attachments.set(restored_atts);
+                        }
+                    }
+                    staged_drafts.set(att_map);
                 }
             }
-            last_draft_conv.set(Some(current_conv_key));
+            last_draft_conv.set(Some(current_draft_key));
         }
 
         // A reply finished while the panel was closed is seen once the panel shows it.
@@ -341,7 +406,7 @@ impl Component for AgentPanel {
         // AP-10: Auto-focus composer when panel gains focus and no sub-overlay owns focus.
         let focus_composer_dep = (
             self.resolved.focused,
-            current_conv_key,
+            current_conv_id,
             model_card_open,
             instructions_open,
         );
@@ -405,11 +470,45 @@ impl Component for AgentPanel {
             *send_after_dictation.read()
         };
 
+        let all_models_text_only = !models.is_empty()
+            && models.iter().all(|m| {
+                m.inputs_known && !m.supports_images && !m.supports_video && !m.supports_audio && !m.supports_pdf
+            });
+        let effective_check_model = if explicit_model_id.is_some() || !live_hub || all_models_text_only {
+            selected_model.clone()
+        } else {
+            ModelInfo {
+                inputs_known: false,
+                ..selected_model.clone()
+            }
+        };
+
         let staged_files = dock_state
             .map(|ds| ds.staged_attachments.read().clone())
             .unwrap_or_default();
         let staged_kinds: Vec<AttachmentKind> = staged_files.iter().map(|f| f.kind).collect();
-        let media_issue = check_media_compatibility(&selected_model, &models, &staged_kinds);
+        let instruction_media_kinds: Vec<AttachmentKind> = instructions
+            .iter()
+            .filter(|i| i.enabled)
+            .filter_map(|i| i.file.as_ref().map(|f| f.kind))
+            .filter(|&k| k != AttachmentKind::Document)
+            .collect();
+        let mut combined_media_kinds = staged_kinds.clone();
+        for k in &instruction_media_kinds {
+            if !combined_media_kinds.contains(k) {
+                combined_media_kinds.push(*k);
+            }
+        }
+        let (media_issue, media_issue_from_instructions) = if let Some(issue) =
+            check_media_compatibility(&effective_check_model, &models, &staged_kinds)
+        {
+            (Some(issue), false)
+        } else if let Some(issue) = check_media_compatibility(&effective_check_model, &models, &instruction_media_kinds)
+        {
+            (Some(issue), true)
+        } else {
+            (None, false)
+        };
         let media_issue_key = media_issue.as_ref().map(|issue| {
             let kinds_str: Vec<&str> = issue
                 .unsupported_kinds
@@ -417,11 +516,17 @@ impl Component for AgentPanel {
                 .map(|k| match k {
                     AttachmentKind::Image => "image",
                     AttachmentKind::Video => "video",
+                    AttachmentKind::Audio => "audio",
                     AttachmentKind::Pdf => "pdf",
                     AttachmentKind::Document => "doc",
                 })
                 .collect();
-            format!("{}|{}", selected_model.id.0, kinds_str.join(","))
+            let scope = if media_issue_from_instructions {
+                "instr"
+            } else {
+                "staged"
+            };
+            format!("{}|{scope}|{}", effective_check_model.id.0, kinds_str.join(","))
         });
 
         // Clear stale media ack whenever issue disappears or changes.
@@ -474,6 +579,8 @@ impl Component for AgentPanel {
                         agent_id: active_agent_id.0.clone(),
                         agent_name: active_agent_name.clone(),
                         agent_accent,
+                        max_label_width: (self.resolved.width - if other_convs.is_empty() { 230.0 } else { 276.0 })
+                            .clamp(56.0, 160.0),
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
                             e.stop_propagation();
                             let next = !*agent_picker_open.peek();
@@ -590,20 +697,26 @@ impl Component for AgentPanel {
                         .child(
                             rect()
                                 .width(Size::flex(1.0))
+                                .overflow(Overflow::Clip)
                                 .spacing(2.0)
                                 .child(
                                     label()
+                                        .width(Size::fill())
                                         .text("AgentServer unavailable")
                                         .font_size(12.0)
                                         .font_weight(FontWeight::SEMI_BOLD)
-                                        .color(theme.color(ThemeRole::Text)),
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
                                 )
                                 .child(
                                     label()
+                                        .width(Size::fill())
                                         .text(service_reason)
                                         .font_size(11.0)
                                         .color(theme.color(ThemeRole::TextMuted))
-                                        .max_lines(2),
+                                        .max_lines(2)
+                                        .text_overflow(TextOverflow::Ellipsis),
                                 ),
                         ),
                 )
@@ -611,6 +724,7 @@ impl Component for AgentPanel {
                     label: "Retry".to_string(),
                     tooltip: Some("Restart AgentServer".to_string()),
                     primary: false,
+                    max_label_width: 120.0,
                     on_press: EventHandler::new(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         core_restart.invoke_or_log(Command::ServiceRestart {
@@ -673,6 +787,7 @@ impl Component for AgentPanel {
                         .child(
                             rect()
                                 .width(Size::px(118.0))
+                                .overflow(Overflow::Clip)
                                 .direction(Direction::Horizontal)
                                 .cross_align(Alignment::center())
                                 .spacing(8.0)
@@ -683,18 +798,26 @@ impl Component for AgentPanel {
                                         .font_size(12.0)
                                         .font_weight(FontWeight::SEMI_BOLD)
                                         .color(theme.color(ThemeRole::Text))
-                                        .max_lines(1),
+                                        .max_lines(1)
+                                        .max_width(Size::px(90.0))
+                                        .text_overflow(TextOverflow::Ellipsis),
                                 ),
                         )
                         .child(
-                            rect().width(Size::flex(1.0)).opacity(0.70).child(
-                                label()
-                                    .text(cmd)
-                                    .font_size(11.5)
-                                    .font_family("monospace")
-                                    .color(theme.color(ThemeRole::Text))
-                                    .max_lines(1),
-                            ),
+                            rect()
+                                .width(Size::flex(1.0))
+                                .overflow(Overflow::Clip)
+                                .opacity(0.70)
+                                .child(
+                                    label()
+                                        .width(Size::fill())
+                                        .text(cmd)
+                                        .font_size(11.5)
+                                        .font_family("monospace")
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
                         ),
                 );
             }
@@ -718,9 +841,10 @@ impl Component for AgentPanel {
                         label: "Look again".to_string(),
                         tooltip: Some("Look again for installed agents".to_string()),
                         primary: true,
+                        max_label_width: 160.0,
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
                             e.stop_propagation();
-                            core_rescan.invoke_or_log(Command::AgentNew { tab_id: active_tab_id });
+                            core_rescan.invoke_or_log(Command::AgentRefresh);
                         }),
                         key: DiffKey::None,
                     }),
@@ -763,8 +887,16 @@ impl Component for AgentPanel {
                 .into_element()
         } else {
             let conv = active_conv.as_ref().unwrap();
-            let trace_items =
-                render_conversation_steps(conv, &active_agent_name, agent_accent, &theme, follow, static_snapshot);
+            let max_bubble_files_w = ((*composer_width.read()) * 0.82 - 24.0).max(140.0);
+            let trace_items = render_conversation_steps(
+                conv,
+                &active_agent_name,
+                agent_accent,
+                &theme,
+                follow,
+                static_snapshot,
+                max_bubble_files_w,
+            );
             let room = *follow.room.read();
 
             let scroll_view = ScrollView::new_controlled(scroll_controller)
@@ -806,52 +938,157 @@ impl Component for AgentPanel {
         };
 
         // --- Staged attachments (`AP-11`: 72x72 rounded media tiles + pill chips for docs) ---
+        // Explicit deterministic row packing avoids Torin's `Content::Wrap` mixed-height bug where wrapped
+        // tall tiles spill vertically onto `composer_input`.
+        let composer_avail_w = (*composer_width.read()).max(180.0);
         let attachments_row = (!staged_files.is_empty()).then(|| {
-            let mut row = rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .spacing(6.0)
-                .padding(Gaps::new(0.0, 0.0, 4.0, 0.0));
+            const TILE_SIZE: f32 = 72.0;
+            const CHIP_HEIGHT: f32 = 24.0;
+            const ROW_GAP: f32 = 6.0;
+            const MAX_ATTACH_AREA_H: f32 = 168.0;
+
+            let mut media_items: Vec<(usize, &InstructionAttachment)> = Vec::new();
+            let mut doc_items: Vec<(usize, &InstructionAttachment)> = Vec::new();
             for (idx, file) in staged_files.iter().enumerate() {
                 if matches!(file.kind, AttachmentKind::Image | AttachmentKind::Video) {
-                    row = row.child(StagedMediaTile {
-                        file: file.clone(),
-                        on_remove: EventHandler::new(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            if let Some(mut ds) = dock_state {
-                                let mut files = ds.staged_attachments.peek().clone();
-                                if idx < files.len() {
-                                    files.remove(idx);
-                                    ds.staged_attachments.set(files);
-                                }
-                            }
-                        }),
-                        key: DiffKey::from(&format!("tile-{idx}-{}", file.name)),
-                    });
+                    media_items.push((idx, file));
                 } else {
-                    row = row.child(StagedFileChip {
-                        file: file.clone(),
-                        on_remove: EventHandler::new(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            if let Some(mut ds) = dock_state {
-                                let mut files = ds.staged_attachments.peek().clone();
-                                if idx < files.len() {
-                                    files.remove(idx);
-                                    ds.staged_attachments.set(files);
-                                }
-                            }
-                        }),
-                        key: DiffKey::from(&format!("chip-{idx}-{}", file.name)),
-                    });
+                    doc_items.push((idx, file));
                 }
             }
-            row
+
+            let mut row_elements: Vec<Element> = Vec::new();
+            let mut content_h = 0.0f32;
+
+            if !media_items.is_empty() {
+                let per_row = (((composer_avail_w + ROW_GAP) / (TILE_SIZE + ROW_GAP)).floor() as usize).max(1);
+                for chunk in media_items.chunks(per_row) {
+                    if !row_elements.is_empty() {
+                        content_h += ROW_GAP;
+                    }
+                    content_h += TILE_SIZE;
+                    let mut tile_row = rect()
+                        .width(Size::fill())
+                        .height(Size::px(TILE_SIZE))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(ROW_GAP);
+                    for &(idx, file) in chunk {
+                        tile_row = tile_row.child(StagedMediaTile {
+                            file: file.clone(),
+                            static_snapshot,
+                            on_remove: EventHandler::new(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                if let Some(mut ds) = dock_state {
+                                    let mut files = ds.staged_attachments.peek().clone();
+                                    if idx < files.len() {
+                                        files.remove(idx);
+                                        ds.staged_attachments.set(files);
+                                    }
+                                }
+                            }),
+                            key: DiffKey::from(&format!("tile-{idx}-{}", file.name)),
+                        });
+                    }
+                    row_elements.push(tile_row.into_element());
+                }
+            }
+
+            if !doc_items.is_empty() {
+                let mut packed_rows: Vec<Vec<(usize, &InstructionAttachment, f32)>> = Vec::new();
+                let mut cur_row: Vec<(usize, &InstructionAttachment, f32)> = Vec::new();
+                let mut cur_w = 0.0f32;
+
+                for (idx, file) in doc_items {
+                    let size_str = format_file_size(file.size_bytes);
+                    let fixed_overhead = 14.0 + 12.0 + 18.0 + (size_str.chars().count() as f32 * 6.8 + 4.0);
+                    let max_single_name_w = (composer_avail_w - fixed_overhead - 6.0).max(64.0);
+                    let est_name_w = (file.name.chars().count() as f32 * 7.6 + 4.0).min(max_single_name_w);
+                    let est_chip_w = (fixed_overhead + est_name_w).min(composer_avail_w);
+                    if !cur_row.is_empty() && cur_w + ROW_GAP + est_chip_w > composer_avail_w {
+                        packed_rows.push(cur_row);
+                        cur_row = Vec::new();
+                        cur_w = 0.0;
+                    }
+                    if !cur_row.is_empty() {
+                        cur_w += ROW_GAP;
+                    }
+                    cur_w += est_chip_w;
+                    cur_row.push((idx, file, fixed_overhead));
+                }
+                if !cur_row.is_empty() {
+                    packed_rows.push(cur_row);
+                }
+
+                for chip_group in packed_rows {
+                    if !row_elements.is_empty() {
+                        content_h += ROW_GAP;
+                    }
+                    content_h += CHIP_HEIGHT;
+                    let group_len = chip_group.len();
+                    let total_overhead: f32 = chip_group.iter().map(|(_, _, ov)| *ov).sum::<f32>()
+                        + ROW_GAP * group_len.saturating_sub(1) as f32;
+                    let shared_budget = if group_len <= 1 {
+                        (composer_avail_w - total_overhead - 6.0).max(64.0)
+                    } else {
+                        ((composer_avail_w - total_overhead - 4.0) / group_len as f32).max(56.0)
+                    };
+                    let mut chip_row = rect()
+                        .width(Size::fill())
+                        .height(Size::px(CHIP_HEIGHT))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(ROW_GAP);
+                    for (idx, file, overhead) in chip_group {
+                        let chip_max_w = (shared_budget + overhead).min(composer_avail_w);
+                        chip_row = chip_row.child(StagedFileChip {
+                            file: file.clone(),
+                            max_name_width: shared_budget,
+                            max_chip_width: chip_max_w,
+                            on_remove: EventHandler::new(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                if let Some(mut ds) = dock_state {
+                                    let mut files = ds.staged_attachments.peek().clone();
+                                    if idx < files.len() {
+                                        files.remove(idx);
+                                        ds.staged_attachments.set(files);
+                                    }
+                                }
+                            }),
+                            key: DiffKey::from(&format!("chip-{idx}-{}", file.name)),
+                        });
+                    }
+                    row_elements.push(chip_row.into_element());
+                }
+            }
+
+            let stack = rect().width(Size::fill()).spacing(ROW_GAP).children(row_elements);
+
+            if content_h > MAX_ATTACH_AREA_H {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(MAX_ATTACH_AREA_H + 2.0))
+                    .padding(Gaps::new(0.0, 0.0, 2.0, 0.0))
+                    .child(
+                        ScrollView::new()
+                            .width(Size::fill())
+                            .height(Size::px(MAX_ATTACH_AREA_H))
+                            .child(stack),
+                    )
+            } else {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(content_h + 2.0))
+                    .padding(Gaps::new(0.0, 0.0, 2.0, 0.0))
+                    .child(stack)
+            }
         });
 
         // Helper closure to execute a send (with 2-step media warning ack & nudge).
         let dispatch_send = {
             let core_send = core.clone();
             let conv_id_opt = active_conv.as_ref().map(|c| c.id);
+            let draft_key_send = (active_tab_id, conv_id_opt);
             let aid_send = active_agent_id.clone();
             move || {
                 let text = composer_text.peek().trim().to_string();
@@ -864,8 +1101,11 @@ impl Component for AgentPanel {
                 let mut ct = composer_text;
                 ct.set(String::new());
                 let mut map = drafts.peek().clone();
-                map.remove(&conv_id_opt);
+                map.remove(&draft_key_send);
                 drafts.set(map);
+                let mut att_map = staged_drafts.peek().clone();
+                att_map.remove(&draft_key_send);
+                staged_drafts.set(att_map);
                 media_ack.set_if_modified(None);
                 notice_text.set_if_modified(None);
                 if let Some(mut ds) = dock_state {
@@ -878,12 +1118,15 @@ impl Component for AgentPanel {
                         prompt: text,
                     });
                 } else {
-                    let file_names = files.into_iter().map(|f| f.name).collect();
+                    let file_paths = files
+                        .into_iter()
+                        .map(|f| if f.path.is_empty() { f.name } else { f.path })
+                        .collect();
                     core_send.invoke_or_log(Command::AgentSendWithFiles {
                         conversation_id: conv_id_opt,
                         agent_id: Some(aid_send.clone()),
                         prompt: text,
-                        files: file_names,
+                        files: file_paths,
                     });
                 }
             }
@@ -1010,14 +1253,19 @@ impl Component for AgentPanel {
         };
 
         // --- Media compatibility warning banner (`AP-11`) ---
-        let media_warning_banner = media_issue.as_ref().map(|issue| {
+        let is_instr_issue_ack =
+            media_issue_from_instructions && media_ack.read().as_deref() == media_issue_key.as_deref();
+        let media_warning_banner = media_issue.as_ref().filter(|_| !is_instr_issue_ack).map(|issue| {
             let core_switch = core.clone();
             let aid_sw = active_agent_id.clone();
             let mut do_send_anyway = dispatch_send.clone();
             let issue_key_for_anyway = media_issue_key.clone();
+            let from_instr = media_issue_from_instructions;
             let nudged = media_ack.read().as_deref() == media_issue_key.as_deref() && media_issue_key.is_some();
             MediaWarningBanner {
                 issue: issue.clone(),
+                from_instructions: from_instr,
+                avail_width: (composer_avail_w - 20.0).max(150.0),
                 nudged,
                 nudge_seq: *media_nudge_seq.read(),
                 on_use_best: EventHandler::new(move |target_id: ModelId| {
@@ -1037,7 +1285,11 @@ impl Component for AgentPanel {
                 }),
                 on_send_anyway: EventHandler::new(move |_| {
                     media_ack.set(issue_key_for_anyway.clone());
-                    do_send_anyway();
+                    let has_text = !composer_text.peek().trim().is_empty();
+                    let has_files = dock_state.is_some_and(|ds| !ds.staged_attachments.peek().is_empty());
+                    if has_text || has_files || !from_instr {
+                        do_send_anyway();
+                    }
                 }),
                 key: DiffKey::None,
             }
@@ -1188,20 +1440,33 @@ impl Component for AgentPanel {
                                     || matches!(&e.key, Key::Character(c) if c.eq_ignore_ascii_case("v"))))
                                 || (shift && !ctrl && !alt && !meta && e.code == Code::Insert) =>
                             {
-                                if let Some(mut ds) = dock_state
-                                    && let Ok(raw_clip) = freya::clipboard::Clipboard::get()
-                                {
-                                    let pasted = parse_clipboard_file_attachments(&raw_clip);
-                                    if !pasted.is_empty() {
+                                if let Some(mut ds) = dock_state {
+                                    let raw_clip = freya::clipboard::Clipboard::get().ok().unwrap_or_default();
+                                    let clip_paths = parse_clipboard_file_paths(&raw_clip);
+                                    if !clip_paths.is_empty() {
                                         e.stop_propagation();
                                         e.prevent_default();
-                                        let mut files = ds.staged_attachments.peek().clone();
-                                        for item in pasted {
-                                            if !files.iter().any(|f| f.path == item.path && !item.path.is_empty()) {
-                                                files.push(item);
-                                            }
+                                        let existing = ds.staged_attachments.peek().clone();
+                                        let (next_files, warn) = stage_attachment_paths(&existing, &clip_paths);
+                                        ds.staged_attachments.set(next_files);
+                                        if let Some(msg) = warn {
+                                            notice_text.set(Some(msg));
                                         }
-                                        ds.staged_attachments.set(files);
+                                        return false;
+                                    }
+                                    if raw_clip.is_empty()
+                                        && live_hub
+                                        && !static_snapshot
+                                        && let Some(img_path) = read_clipboard_image_to_temp_file()
+                                    {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        let existing = ds.staged_attachments.peek().clone();
+                                        let (next_files, warn) = stage_attachment_paths(&existing, &[img_path]);
+                                        ds.staged_attachments.set(next_files);
+                                        if let Some(msg) = warn {
+                                            notice_text.set(Some(msg));
+                                        }
                                         return false;
                                     }
                                 }
@@ -1342,7 +1607,9 @@ impl Component for AgentPanel {
         let instructions_active = enabled_instruction_count > 0;
         let composer_is_focused = composer_focus().is_focused();
         let composer_bg = theme.rgba(ThemeRole::SurfaceRaised).with_alpha(0.55).to_color();
-        let (composer_border_w, composer_border_col) = if composer_is_focused {
+        let (composer_border_w, composer_border_col) = if *drag_over.read() {
+            (1.5, theme.color(ThemeRole::Accent))
+        } else if composer_is_focused {
             (1.0, theme.rgba(ThemeRole::Accent).with_alpha(0.70).to_color())
         } else {
             (0.5, theme.rgba(ThemeRole::Border).with_alpha(0.80).to_color())
@@ -1354,7 +1621,7 @@ impl Component for AgentPanel {
             "Default".to_string()
         };
         let model_chip_effort = explicit_effort.map(|e| e.label().to_string());
-        let model_text_only = !selected_model.supports_images;
+        let model_text_only = effective_check_model.inputs_known && !effective_check_model.supports_images;
 
         let mut finish_for_mic = finish_dictation.clone();
         let mut finish_for_hold = finish_dictation;
@@ -1379,10 +1646,13 @@ impl Component for AgentPanel {
                     )
                     .child(
                         label()
+                            .width(Size::fill())
+                            .padding(Gaps::new(0.0, 6.0, 0.0, 0.0))
                             .text(active_tab_title)
                             .font_size(11.0)
                             .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
                     )
                     .maybe_child(attachments_row)
                     .maybe_child(media_warning_banner)
@@ -1399,8 +1669,27 @@ impl Component for AgentPanel {
                             .child(ComposerAttachButton {
                                 on_press: EventHandler::new(move |e: Event<PressEventData>| {
                                     e.stop_propagation();
-                                    if let Some(mut ds) = dock_state {
+                                    if live_hub && !static_snapshot {
+                                        pick_files_async("Attach files", true, dock_state, move |picked| {
+                                            if let Some(mut ds) = dock_state {
+                                                let existing = ds.staged_attachments.peek().clone();
+                                                let (next_files, warn) = stage_attachment_paths(&existing, &picked);
+                                                ds.staged_attachments.set(next_files);
+                                                if let Some(msg) = warn {
+                                                    notice_text.set(Some(msg));
+                                                } else {
+                                                    notice_text.set_if_modified(None);
+                                                }
+                                            }
+                                            composer_a11y_id.request_focus();
+                                        });
+                                    } else if let Some(mut ds) = dock_state {
                                         let mut files = ds.staged_attachments.peek().clone();
+                                        if files.len() >= MAX_ATTACH_FILES {
+                                            notice_text
+                                                .set(Some(format!("Only {MAX_ATTACH_FILES} files go with a request.")));
+                                            return;
+                                        }
                                         let next_idx = files.len() + 1;
                                         files.push(InstructionAttachment {
                                             name: format!("capture-{next_idx}.png"),
@@ -1424,6 +1713,7 @@ impl Component for AgentPanel {
                                         effort_label: model_chip_effort,
                                         text_only: model_text_only,
                                         expanded: model_card_open,
+                                        max_width: (composer_avail_w - 156.0).clamp(88.0, 210.0),
                                         on_sized: EventHandler::new(move |bounds: (f32, f32, f32, f32)| {
                                             if let Some(mut ds) = dock_state {
                                                 let next = Some(bounds);
@@ -1507,17 +1797,20 @@ impl Component for AgentPanel {
                             ),
                     )
                     .child(
-                        rect().padding(Gaps::new(0.0, 0.0, 0.0, 4.0)).child(
+                        rect().width(Size::fill()).padding(Gaps::new(0.0, 8.0, 0.0, 4.0)).child(
                             label()
+                                .width(Size::fill())
                                 .text(hint_text)
                                 .font_size(11.0)
                                 .color(theme.color(hint_role))
-                                .max_lines(1),
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
                         ),
                     ),
             );
 
         let on_panel_press = move |_: Event<PointerEventData>| {
+            drag_over.set_if_modified(false);
             if *agent_picker_open.peek() {
                 agent_picker_open.set(false);
             }
@@ -1535,6 +1828,7 @@ impl Component for AgentPanel {
         let agent_picker_overlay = AgentSwitcherPopover {
             open: *agent_picker_open.read(),
             agents: all_agents.clone(),
+            install_cmds: agent_install_cmds.clone(),
             active_agent_id: active_agent_id.clone(),
             composer_a11y_id,
             on_select: EventHandler::new({
@@ -1568,7 +1862,7 @@ impl Component for AgentPanel {
         let others_picker_overlay = OtherChatsPopover {
             open: *others_picker_open.read() && !other_convs.is_empty(),
             convs: same_tab_convs.clone(),
-            active_conv_id: current_conv_key,
+            active_conv_id: current_conv_id,
             agents: all_agents.clone(),
             on_select: EventHandler::new({
                 let core_sw = core.clone();
@@ -1610,12 +1904,14 @@ impl Component for AgentPanel {
         .explicit_model_id(explicit_model_id.clone())
         .explicit_effort(explicit_effort)
         .active_context_id(active_context_id.clone())
-        .staged_kinds(staged_kinds.clone())
+        .staged_kinds(combined_media_kinds)
         .accent(theme_accent)
         .static_snapshot(static_snapshot);
 
         // IP-01: Render AgentInstructionsPage as an animated overlay rather than early-returning.
+        let instr_check_model = effective_check_model.inputs_known.then_some(effective_check_model);
         let instructions_overlay = AgentInstructionsPage::new(instructions_open, instructions, theme_accent)
+            .active_model(instr_check_model)
             .composer_a11y_id(composer_a11y_id)
             .static_snapshot(static_snapshot);
 
@@ -1624,6 +1920,7 @@ impl Component for AgentPanel {
             let accent = theme.color(ThemeRole::Accent);
             let bg = mix_color(theme.color(ThemeRole::Surface), accent, 0.16);
             rect()
+                .interactive(false)
                 .layer(Layer::Relative(9))
                 .position(Position::new_absolute().top(8.0).left(8.0).right(8.0).bottom(8.0))
                 .corner_radius(CornerRadius::new_all(14.0))
@@ -1644,6 +1941,45 @@ impl Component for AgentPanel {
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
+            .on_sized(move |e: Event<SizedEventData>| {
+                let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
+                if *panel_area.peek() != next {
+                    panel_area.set(next);
+                }
+            })
+            .on_global_file_hover(move |e: Event<FileEventData>| {
+                if instructions_open {
+                    drag_over.set_if_modified(false);
+                    return;
+                }
+                let scale = (*Platform::get().current_window().scale_factor.peek()).max(0.25) as f32;
+                let (px, py, pw, ph) = *panel_area.peek();
+                let cx = (e.cursor.x as f32) / scale;
+                let cy = (e.cursor.y as f32) / scale;
+                let inside = pw > 1.0 && ph > 1.0 && cx >= px && cx <= px + pw && cy >= py && cy <= py + ph;
+                drag_over.set_if_modified(inside);
+            })
+            .on_global_file_hover_cancelled(move |_| {
+                drag_over.set_if_modified(false);
+            })
+            .on_file_drop(move |e: Event<FileEventData>| {
+                e.stop_propagation();
+                drag_over.set_if_modified(false);
+                if instructions_open || e.file_paths.is_empty() {
+                    return;
+                }
+                if let Some(mut ds) = dock_state {
+                    let existing = ds.staged_attachments.peek().clone();
+                    let (next_files, warn) = stage_attachment_paths(&existing, &e.file_paths);
+                    ds.staged_attachments.set(next_files);
+                    if let Some(msg) = warn {
+                        notice_text.set(Some(msg));
+                    } else {
+                        notice_text.set_if_modified(None);
+                    }
+                    composer_a11y_id.request_focus();
+                }
+            })
             .on_pointer_down(on_panel_press)
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
                 if has_live_dictation {
@@ -1707,6 +2043,7 @@ fn render_conversation_steps(
     theme: &crate::ui::theme::ResolvedTheme,
     mut follow: ConversationFollow,
     static_snapshot: bool,
+    max_bubble_files_w: f32,
 ) -> Vec<Element> {
     let mut elements = Vec::new();
     let steps = &conv.steps;
@@ -1736,6 +2073,7 @@ fn render_conversation_steps(
                         live: has_running,
                         agent_accent,
                         static_snapshot,
+                        max_header_width: (max_bubble_files_w + 36.0).max(160.0),
                         key: DiffKey::from(&format!("step-group-{group_id}")),
                     }
                     .into_element(),
@@ -1749,10 +2087,13 @@ fn render_conversation_steps(
                         .main_align(Alignment::center())
                         .child(
                             label()
+                                .width(Size::fill())
                                 .text(step.summary.clone())
                                 .font_size(11.0)
                                 .text_align(TextAlign::Center)
-                                .color(theme.color(ThemeRole::TextMuted)),
+                                .color(theme.color(ThemeRole::TextMuted))
+                                .max_lines(2)
+                                .text_overflow(TextOverflow::Ellipsis),
                         )
                         .into_element(),
                 );
@@ -1772,6 +2113,7 @@ fn render_conversation_steps(
                             text: step.summary.clone(),
                             files: step.files.clone(),
                             steer: step.steer,
+                            max_files_width: max_bubble_files_w,
                             key: DiffKey::from(&format!("user-{}", step.id.0)),
                         })
                         .into_element(),
@@ -1808,7 +2150,7 @@ fn render_conversation_steps(
             }
             StepKind::HtmlPage(page) => {
                 elements.push(
-                    AgentHtmlPageCard::new(conv.id, page.clone())
+                    AgentHtmlPageCard::new(conv.id, step.id, page.clone())
                         .key(step.id.0)
                         .into_element(),
                 );
@@ -1861,6 +2203,7 @@ struct StepGroupView {
     live: bool,
     agent_accent: Color,
     static_snapshot: bool,
+    max_header_width: f32,
     key: DiffKey,
 }
 
@@ -2027,16 +2370,27 @@ impl Component for StepGroupView {
                 .child(content_el)
         });
 
+        let mut group_w = use_state(|| self.max_header_width);
+        let head_max_w = ((*group_w.read()).min(self.max_header_width.max(200.0)) - 20.0).max(96.0);
+
         rect()
             .width(Size::fill())
             .spacing(2.0)
+            .on_sized(move |e: Event<SizedEventData>| {
+                let w = e.area.width();
+                if w > 40.0 && (*group_w.peek() - w).abs() > 1.0 {
+                    group_w.set(w);
+                }
+            })
             .child(
                 rect()
                     .a11y_id(head_a11y)
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt("Toggle agent steps")
+                    .max_width(Size::percent(100.0))
                     .height(Size::px(26.0))
+                    .overflow(Overflow::Clip)
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(6.0)
@@ -2053,6 +2407,7 @@ impl Component for StepGroupView {
                         RollingText::new(header_text)
                             .font_size(12.0)
                             .font_weight(FontWeight::MEDIUM)
+                            .max_width(head_max_w)
                             .color(head_col),
                     )
                     .child(
@@ -2125,22 +2480,30 @@ impl Component for StepRowView {
                 .into_element(),
         };
 
-        let mut text_col = rect().width(Size::flex(1.0)).spacing(1.0).child(
-            label()
-                .text(self.step.summary.clone())
-                .font_size(12.0)
-                .color(theme.color(ThemeRole::TextMuted))
-                .max_lines(2),
-        );
+        let mut text_col = rect()
+            .width(Size::flex(1.0))
+            .overflow(Overflow::Clip)
+            .spacing(1.0)
+            .child(
+                label()
+                    .width(Size::fill())
+                    .text(self.step.summary.clone())
+                    .font_size(12.0)
+                    .color(theme.color(ThemeRole::TextMuted))
+                    .max_lines(2)
+                    .text_overflow(TextOverflow::Ellipsis),
+            );
         if let Some(detail) = &self.step.detail
             && !detail.trim().is_empty()
         {
             text_col = text_col.child(
                 label()
+                    .width(Size::fill())
                     .text(detail.clone())
                     .font_size(11.0)
                     .color(theme.rgba(ThemeRole::TextMuted).with_alpha(0.75).to_color())
-                    .max_lines(2),
+                    .max_lines(2)
+                    .text_overflow(TextOverflow::Ellipsis),
             );
         }
 
@@ -2171,6 +2534,7 @@ struct UserMessageBubble {
     text: String,
     files: Vec<String>,
     steer: Option<SteerStatus>,
+    max_files_width: f32,
     key: DiffKey,
 }
 
@@ -2211,28 +2575,75 @@ impl Component for UserMessageBubble {
             Some(SteerStatus::Delivered) | None => None,
         };
 
-        // AP-06: Sent files BELOW text (`margin-top: 6px`).
+        // AP-06: Sent files BELOW text (`margin-top: 6px`), packed onto explicit wrapped rows with ellipsized names.
         let files_el = (!self.files.is_empty()).then(|| {
-            let mut row = rect()
-                .direction(Direction::Horizontal)
-                .spacing(4.0)
-                .margin(Gaps::new(6.0, 0.0, 0.0, 0.0));
-            for f in &self.files {
-                row = row.child(
-                    rect()
-                        .padding(Gaps::new(1.0, 9.0, 1.0, 9.0))
-                        .corner_radius(CornerRadius::new_all(999.0))
-                        .background(chip_bg)
-                        .child(
-                            label()
-                                .text(f.clone())
-                                .font_size(11.5)
-                                .color(theme.color(ThemeRole::Text))
-                                .max_lines(1),
-                        ),
-                );
+            let row_budget = self.max_files_width.max(120.0);
+            let max_single_name_w = (row_budget - 22.0).max(72.0);
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            let mut cur_row: Vec<String> = Vec::new();
+            let mut cur_w = 0.0f32;
+            for raw in &self.files {
+                let display = std::path::Path::new(raw)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw.as_str())
+                    .to_string();
+                let est_w = (display.chars().count() as f32 * 7.2 + 22.0).min(row_budget);
+                if !cur_row.is_empty() && cur_w + 4.0 + est_w > row_budget {
+                    rows.push(cur_row);
+                    cur_row = Vec::new();
+                    cur_w = 0.0;
+                }
+                if !cur_row.is_empty() {
+                    cur_w += 4.0;
+                }
+                cur_w += est_w;
+                cur_row.push(display);
             }
-            row
+            if !cur_row.is_empty() {
+                rows.push(cur_row);
+            }
+
+            let mut stack = rect()
+                .spacing(4.0)
+                .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                .cross_align(Alignment::end());
+            for group in rows {
+                let group_len = group.len();
+                let chip_max_name_w = if group_len <= 1 {
+                    max_single_name_w
+                } else {
+                    ((row_budget - 4.0 * (group_len - 1) as f32 - 18.0 * group_len as f32) / group_len as f32).max(56.0)
+                };
+                let mut row = rect()
+                    .height(Size::px(20.0))
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(4.0);
+                for name in group {
+                    row = row.child(
+                        rect()
+                            .height(Size::px(20.0))
+                            .padding(Gaps::new(0.0, 9.0, 0.0, 9.0))
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(chip_bg)
+                            .child(
+                                label()
+                                    .text(name)
+                                    .font_size(11.5)
+                                    .color(theme.color(ThemeRole::Text))
+                                    .max_lines(1)
+                                    .max_width(Size::px(chip_max_name_w))
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                    );
+                }
+                stack = stack.child(row);
+            }
+            stack
         });
 
         let copy_opacity = copy_fade.get().value().clamp(0.0, 1.0);
@@ -2443,6 +2854,7 @@ struct AgentChipButton {
     agent_id: String,
     agent_name: String,
     agent_accent: Color,
+    max_label_width: f32,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
@@ -2498,7 +2910,9 @@ impl Component for AgentChipButton {
                         .font_size(12.5)
                         .font_weight(FontWeight::SEMI_BOLD)
                         .color(theme.color(ThemeRole::Text))
-                        .max_lines(1),
+                        .max_lines(1)
+                        .max_width(Size::px(self.max_label_width))
+                        .text_overflow(TextOverflow::Ellipsis),
                 )
                 .child(
                     rect()
@@ -2647,6 +3061,7 @@ impl Component for OtherChatsButton {
 struct AgentSwitcherPopover {
     open: bool,
     agents: Vec<Agent>,
+    install_cmds: BTreeMap<AgentId, String>,
     active_agent_id: AgentId,
     composer_a11y_id: AccessibilityId,
     on_select: EventHandler<AgentId>,
@@ -2697,8 +3112,10 @@ impl Component for AgentSwitcherPopover {
             let is_highlighted = idx == active_cursor && ag.available;
             let aid = ag.id.clone();
             let on_sel = self.on_select.clone();
+            let install_cmd = self.install_cmds.get(&ag.id).cloned();
             rows = rows.child(AgentSwitcherRow {
                 agent: ag.clone(),
+                install_cmd,
                 is_current: is_cur,
                 highlighted: is_highlighted,
                 on_press: EventHandler::new(move |e: Event<PressEventData>| {
@@ -2801,6 +3218,7 @@ impl Component for AgentSwitcherPopover {
 #[derive(Clone, PartialEq)]
 struct AgentSwitcherRow {
     agent: Agent,
+    install_cmd: Option<String>,
     is_current: bool,
     highlighted: bool,
     on_press: EventHandler<Event<PressEventData>>,
@@ -2863,21 +3281,27 @@ impl Component for AgentSwitcherRow {
             .child(
                 rect()
                     .width(Size::flex(1.0))
+                    .overflow(Overflow::Clip)
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .spacing(8.0)
                     .child(agent_badge_emblem(&self.agent.id.0, 20.0, 12.5, 999.0, false))
                     .child(
-                        label()
-                            .text(self.agent.name.clone())
-                            .font_size(12.0)
-                            .font_weight(if self.is_current {
-                                FontWeight::SEMI_BOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .color(theme.color(ThemeRole::Text))
-                            .max_lines(1),
+                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                            label()
+                                .width(Size::fill())
+                                .text(self.agent.name.clone())
+                                .font_size(12.0)
+                                .font_weight(if self.is_current {
+                                    FontWeight::SEMI_BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .color(theme.color(ThemeRole::Text))
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
                     ),
             )
             .maybe_child(if self.is_current {
@@ -2908,9 +3332,11 @@ impl Component for AgentSwitcherRow {
             });
 
         if !enabled {
-            KitTooltip::new(format!("Install: {}", agent_install_command(&self.agent.id.0)))
-                .child(row)
-                .into_element()
+            let cmd = self
+                .install_cmd
+                .as_deref()
+                .unwrap_or_else(|| agent_install_command(&self.agent.id.0));
+            KitTooltip::new(format!("Install: {cmd}")).child(row).into_element()
         } else {
             row.into_element()
         }
@@ -3020,7 +3446,7 @@ impl Component for OtherChatsPopover {
             } else {
                 "New conversation".to_string()
             };
-            let can_dismiss = conv.status != ConversationStatus::Working && !is_current;
+            let can_dismiss = conv.status != ConversationStatus::Working;
             let cid = conv.id;
             let on_sel = self.on_select.clone();
             let on_dim = self.on_dismiss.clone();
@@ -3192,9 +3618,11 @@ impl Component for OtherChatRow {
             .child(
                 rect()
                     .width(Size::flex(1.0))
+                    .overflow(Overflow::Clip)
                     .spacing(1.0)
                     .child(
                         label()
+                            .width(Size::fill())
                             .text(self.title.clone())
                             .font_size(12.0)
                             .font_weight(if self.is_current {
@@ -3203,14 +3631,17 @@ impl Component for OtherChatRow {
                                 FontWeight::MEDIUM
                             })
                             .color(theme.color(ThemeRole::Text))
-                            .max_lines(1),
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
                     )
                     .child(
                         label()
+                            .width(Size::fill())
                             .text(self.detail.clone())
                             .font_size(10.5)
                             .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
                     ),
             )
             .maybe_child(
@@ -3238,6 +3669,7 @@ impl Component for OtherChatRow {
 #[derive(Clone, PartialEq)]
 struct StagedMediaTile {
     file: InstructionAttachment,
+    static_snapshot: bool,
     on_remove: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
@@ -3261,6 +3693,36 @@ impl Component for StagedMediaTile {
             Color::from_argb(235, 0, 0, 0),
         );
 
+        let inner_preview: Element = if is_previewable_local_image(&self.file) {
+            AttachmentImagePreview {
+                path: PathBuf::from(&self.file.path),
+                size: 72.0,
+                static_snapshot: self.static_snapshot,
+                key: DiffKey::from(&self.file.path),
+            }
+            .into_element()
+        } else {
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .center()
+                .spacing(3.0)
+                .child(Icon::new("new-tab-image").size(22.0).role(ThemeRole::Accent))
+                .child(
+                    rect().width(Size::fill()).padding(Gaps::new(0.0, 5.0, 0.0, 5.0)).child(
+                        label()
+                            .width(Size::fill())
+                            .text(self.file.name.clone())
+                            .font_size(9.5)
+                            .text_align(TextAlign::Center)
+                            .color(theme.color(ThemeRole::TextMuted))
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    ),
+                )
+                .into_element()
+        };
+
         KitTooltip::new(tip).child(
             rect()
                 .width(Size::px(72.0))
@@ -3274,18 +3736,7 @@ impl Component for StagedMediaTile {
                         .alignment(BorderAlignment::Inner)
                         .fill(theme.rgba(ThemeRole::Border).with_alpha(0.80).to_color()),
                 )
-                .center()
-                .spacing(3.0)
-                .child(Icon::new("new-tab-image").size(22.0).role(ThemeRole::Accent))
-                .child(
-                    rect().padding(Gaps::new(0.0, 5.0, 0.0, 5.0)).child(
-                        label()
-                            .text(self.file.name.clone())
-                            .font_size(9.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
-                    ),
-                )
+                .child(inner_preview)
                 .maybe_child(is_video.then(|| {
                     rect()
                         .position(Position::new_absolute().top(23.0).left(23.0))
@@ -3329,6 +3780,8 @@ impl Component for StagedMediaTile {
 #[derive(Clone, PartialEq)]
 struct StagedFileChip {
     file: InstructionAttachment,
+    max_name_width: f32,
+    max_chip_width: f32,
     on_remove: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
@@ -3344,54 +3797,63 @@ impl Component for StagedFileChip {
         let theme = use_theme();
         let remove_fb = use_interactive_feedback(true);
         let on_remove = self.on_remove.clone();
+        let size_str = format_file_size(self.file.size_bytes);
+        let tip = format!("{} \u{00b7} {size_str}", self.file.name);
         let x_bg = remove_fb.background(
             Color::TRANSPARENT,
             theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(),
             theme.rgba(ThemeRole::Text).with_alpha(0.24).to_color(),
         );
 
-        rect()
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(6.0)
-            .padding(Gaps::new(3.0, 4.0, 3.0, 10.0))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(theme.rgba(ThemeRole::Text).with_alpha(0.10).to_color())
-            .child(
-                label()
-                    .text(self.file.name.clone())
-                    .font_size(12.0)
-                    .color(theme.color(ThemeRole::Text))
-                    .max_lines(1),
-            )
-            .child(
-                label()
-                    .text(format_file_size(self.file.size_bytes))
-                    .font_size(11.0)
-                    .color(theme.color(ThemeRole::TextMuted))
-                    .max_lines(1),
-            )
-            .child(
-                KitTooltip::new(format!("Remove {}", self.file.name)).child(
-                    rect()
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt(format!("Remove {}", self.file.name))
-                        .width(Size::px(18.0))
-                        .height(Size::px(18.0))
-                        .corner_radius(CornerRadius::new_all(999.0))
-                        .background(x_bg)
-                        .center()
-                        .cursor(CursorIcon::Pointer)
-                        .on_pointer_over(remove_fb.on_pointer_over())
-                        .on_pointer_out(remove_fb.on_pointer_out())
-                        .on_press(move |e: Event<PressEventData>| on_remove.call(e))
-                        .child(Icon::new("close").size(10.0).role(if remove_fb.is_hovered() {
-                            ThemeRole::Text
-                        } else {
-                            ThemeRole::TextMuted
-                        })),
+        KitTooltip::new(tip).child(
+            rect()
+                .height(Size::px(24.0))
+                .max_width(Size::px(self.max_chip_width))
+                .overflow(Overflow::Clip)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(6.0)
+                .padding(Gaps::new(0.0, 4.0, 0.0, 10.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(theme.rgba(ThemeRole::Text).with_alpha(0.10).to_color())
+                .child(
+                    label()
+                        .text(self.file.name.clone())
+                        .font_size(12.0)
+                        .color(theme.color(ThemeRole::Text))
+                        .max_lines(1)
+                        .max_width(Size::px(self.max_name_width))
+                        .text_overflow(TextOverflow::Ellipsis),
+                )
+                .child(
+                    label()
+                        .text(size_str)
+                        .font_size(11.0)
+                        .color(theme.color(ThemeRole::TextMuted))
+                        .max_lines(1),
+                )
+                .child(
+                    KitTooltip::new(format!("Remove {}", self.file.name)).child(
+                        rect()
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(format!("Remove {}", self.file.name))
+                            .width(Size::px(18.0))
+                            .height(Size::px(18.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(x_bg)
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_pointer_over(remove_fb.on_pointer_over())
+                            .on_pointer_out(remove_fb.on_pointer_out())
+                            .on_press(move |e: Event<PressEventData>| on_remove.call(e))
+                            .child(Icon::new("close").size(10.0).role(if remove_fb.is_hovered() {
+                                ThemeRole::Text
+                            } else {
+                                ThemeRole::TextMuted
+                            })),
+                    ),
                 ),
-            )
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -3402,6 +3864,8 @@ impl Component for StagedFileChip {
 #[derive(Clone, PartialEq)]
 struct MediaWarningBanner {
     issue: MediaCompatibilityIssue,
+    from_instructions: bool,
+    avail_width: f32,
     nudged: bool,
     nudge_seq: u64,
     on_use_best: EventHandler<ModelId>,
@@ -3451,11 +3915,26 @@ impl Component for MediaWarningBanner {
             .map(|k| match k {
                 AttachmentKind::Image => "images",
                 AttachmentKind::Video => "videos",
+                AttachmentKind::Audio => "audio",
                 AttachmentKind::Pdf => "PDFs",
                 AttachmentKind::Document => "documents",
             })
             .collect();
         let things_text = things.join(" or ");
+        let body_suffix = if self.from_instructions {
+            format!(
+                " can't read {things_text} attached to your active instructions. The agent would only get the file's name, so it can't tell what is in it."
+            )
+        } else {
+            format!(
+                " can't read {things_text}. The agent would only get the file's name, so it can't tell what is in it."
+            )
+        };
+        let ack_label = if self.from_instructions {
+            "Keep anyway"
+        } else {
+            "Send anyway"
+        };
 
         let border_w = if self.nudged { 1.5 } else { 0.5 };
         let border_col = if self.nudged {
@@ -3467,6 +3946,88 @@ impl Component for MediaWarningBanner {
         let on_use = self.on_use_best.clone();
         let on_pick = self.on_pick.clone();
         let on_anyway = self.on_send_anyway.clone();
+
+        let suggestion_pair = self
+            .issue
+            .suggested_model_id
+            .clone()
+            .zip(self.issue.suggested_model_name.clone());
+        let primary_label = suggestion_pair
+            .as_ref()
+            .map(|(_, target_name)| format!("Use {}", short_model_name(target_name)));
+        let est_primary_w = primary_label
+            .as_ref()
+            .map(|s| s.chars().count() as f32 * 7.2 + 24.0)
+            .unwrap_or(0.0);
+        let est_secondary_w = 56.0 + 6.0 + (ack_label.chars().count() as f32 * 7.2 + 22.0);
+        let split_action_rows = suggestion_pair.is_some() && (est_primary_w + 6.0 + est_secondary_w > self.avail_width);
+
+        let primary_btn = suggestion_pair.map(|(target_id, target_name)| SmallActionButton {
+            label: format!("Use {}", short_model_name(&target_name)),
+            tooltip: Some(format!("Switch to {target_name}")),
+            primary: true,
+            max_label_width: (self.avail_width - 24.0).max(96.0),
+            on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                on_use.call(target_id.clone());
+            }),
+            key: DiffKey::None,
+        });
+        let pick_btn = SmallActionButton {
+            label: "Pick…".to_string(),
+            tooltip: Some("Choose another model".to_string()),
+            primary: false,
+            max_label_width: 120.0,
+            on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                on_pick.call(());
+            }),
+            key: DiffKey::None,
+        };
+        let ack_btn = SmallActionButton {
+            label: ack_label.to_string(),
+            tooltip: None,
+            primary: false,
+            max_label_width: 140.0,
+            on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                on_anyway.call(());
+            }),
+            key: DiffKey::None,
+        };
+
+        let actions_el: Element = if split_action_rows {
+            rect()
+                .width(Size::fill())
+                .spacing(6.0)
+                .maybe_child(primary_btn.map(|btn| {
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .child(btn)
+                }))
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(6.0)
+                        .child(pick_btn)
+                        .child(ack_btn),
+                )
+                .into_element()
+        } else {
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(6.0)
+                .maybe_child(primary_btn)
+                .child(pick_btn)
+                .child(ack_btn)
+                .into_element()
+        };
 
         rect()
             .width(Size::fill())
@@ -3488,53 +4049,9 @@ impl Component for MediaWarningBanner {
                     .line_height(1.4)
                     .color(theme.color(ThemeRole::Text))
                     .span(Span::new(self.issue.model_name.clone()).font_weight(FontWeight::SEMI_BOLD))
-                    .span(Span::new(format!(
-                        " can't read {things_text}. The agent would only get the file's name, so it can't tell what is in it."
-                    ))),
+                    .span(Span::new(body_suffix)),
             )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .maybe_child(
-                        self.issue
-                            .suggested_model_id
-                            .clone()
-                            .zip(self.issue.suggested_model_name.clone())
-                            .map(|(target_id, target_name)| SmallActionButton {
-                                label: format!("Use {target_name}"),
-                                tooltip: Some("Switch to a model that can read it".to_string()),
-                                primary: true,
-                                on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                    e.stop_propagation();
-                                    on_use.call(target_id.clone());
-                                }),
-                                key: DiffKey::None,
-                            }),
-                    )
-                    .child(SmallActionButton {
-                        label: "Pick…".to_string(),
-                        tooltip: Some("Choose another model".to_string()),
-                        primary: false,
-                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            on_pick.call(());
-                        }),
-                        key: DiffKey::None,
-                    })
-                    .child(SmallActionButton {
-                        label: "Send anyway".to_string(),
-                        tooltip: None,
-                        primary: false,
-                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            on_anyway.call(());
-                        }),
-                        key: DiffKey::None,
-                    }),
-            )
+            .child(actions_el)
     }
 
     fn render_key(&self) -> DiffKey {
@@ -3547,6 +4064,7 @@ struct SmallActionButton {
     label: String,
     tooltip: Option<String>,
     primary: bool,
+    max_label_width: f32,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
@@ -3623,7 +4141,9 @@ impl Component for SmallActionButton {
                         FontWeight::NORMAL
                     })
                     .color(fg)
-                    .max_lines(1),
+                    .max_lines(1)
+                    .max_width(Size::px(self.max_label_width))
+                    .text_overflow(TextOverflow::Ellipsis),
             );
 
         if let Some(tip) = &self.tooltip {
@@ -3709,6 +4229,7 @@ struct ComposerModelChip {
     effort_label: Option<String>,
     text_only: bool,
     expanded: bool,
+    max_width: f32,
     on_sized: EventHandler<(f32, f32, f32, f32)>,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
@@ -3748,6 +4269,13 @@ impl Component for ComposerModelChip {
         let on_sized = self.on_sized.clone();
         let on_press = self.on_press.clone();
 
+        let effort_reserve = self
+            .effort_label
+            .as_ref()
+            .map_or(0.0, |eff| eff.chars().count() as f32 * 7.0 + 10.0);
+        let dot_reserve = if self.text_only { 12.0 } else { 0.0 };
+        let model_max_w = (self.max_width - 39.0 - effort_reserve - dot_reserve).max(32.0);
+
         KitTooltip::new(tip).child(
             rect()
                 .a11y_id(a11y_id)
@@ -3755,7 +4283,8 @@ impl Component for ComposerModelChip {
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt("Select model and effort")
                 .height(Size::px(32.0))
-                .max_width(Size::px(220.0))
+                .max_width(Size::px(self.max_width))
+                .overflow(Overflow::Clip)
                 .padding(Gaps::new(0.0, 10.0, 0.0, 7.0))
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(bg)
@@ -3777,6 +4306,7 @@ impl Component for ComposerModelChip {
                     RollingText::new(self.model_name.clone())
                         .font_size(12.0)
                         .font_weight(FontWeight::MEDIUM)
+                        .max_width(model_max_w)
                         .color(text_col),
                 )
                 .maybe_child(self.effort_label.as_ref().map(|eff| {
@@ -4152,61 +4682,13 @@ pub fn matches_dictation_hold_key(e: &KeyboardEventData, hold_key: &str) -> bool
     crate::input::key_stroke_from_event(&e.key, e.code, e.modifiers) == Some(expected)
 }
 
-fn percent_decode_uri_path(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
-        {
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Parses clipboard text containing copied file paths or `file://` URIs into [`InstructionAttachment`]s (`AGK-04`).
 /// Returns empty if any non-comment line is not an existing regular file so ordinary text pastes stay untouched.
 pub fn parse_clipboard_file_attachments(raw: &str) -> Vec<InstructionAttachment> {
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let path_str = if let Some(rest) = trimmed.strip_prefix("file://localhost") {
-            percent_decode_uri_path(rest)
-        } else if let Some(rest) = trimmed.strip_prefix("file://") {
-            percent_decode_uri_path(rest)
-        } else if trimmed.starts_with('/') {
-            trimmed.to_string()
-        } else {
-            return Vec::new();
-        };
-        let path = std::path::Path::new(&path_str);
-        let Ok(meta) = std::fs::metadata(path) else {
-            return Vec::new();
-        };
-        if !meta.is_file() {
-            return Vec::new();
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| path_str.clone());
-        out.push(InstructionAttachment {
-            kind: AttachmentKind::from_filename(&name),
-            name,
-            path: path_str,
-            size_bytes: meta.len(),
-        });
+    let paths = parse_clipboard_file_paths(raw);
+    if paths.is_empty() {
+        return Vec::new();
     }
-    out
+    let (staged, _) = stage_attachment_paths(&[], &paths);
+    staged
 }

@@ -482,7 +482,15 @@ impl Component for WebChatPanel {
                                         }),
                                 ),
                         )
-                        .child(label().text(hint_text).font_size(11.0).color(hint_color).max_lines(1)),
+                        .child(
+                            label()
+                                .width(Size::fill())
+                                .text(hint_text)
+                                .font_size(11.0)
+                                .color(hint_color)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
                 )
                 .child(rect().width(Size::fill()).height(Size::px(0.5)).background(divider_col))
         });
@@ -525,13 +533,19 @@ impl Component for WebChatPanel {
                     .main_align(Alignment::SpaceBetween)
                     .spacing(8.0)
                     .child(
-                        rect().width(Size::flex(1.0)).spacing(2.0).child(
-                            label()
-                                .text(format!("Ask {}: {}", site.name, prompt))
-                                .font_size(11.0)
-                                .color(theme.color(ThemeRole::Text))
-                                .max_lines(2),
-                        ),
+                        rect()
+                            .width(Size::flex(1.0))
+                            .overflow(Overflow::Clip)
+                            .spacing(2.0)
+                            .child(
+                                label()
+                                    .width(Size::fill())
+                                    .text(format!("Ask {}: {}", site.name, prompt))
+                                    .font_size(11.0)
+                                    .color(theme.color(ThemeRole::Text))
+                                    .max_lines(2)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
                     )
                     .child(
                         rect()
@@ -1003,7 +1017,9 @@ impl Component for WebChatSiteTab {
                         .font_size(12.0)
                         .font_weight(FontWeight::SEMI_BOLD)
                         .color(theme.color(ThemeRole::Text))
-                        .max_lines(1),
+                        .max_lines(1)
+                        .max_width(Size::px(140.0))
+                        .text_overflow(TextOverflow::Ellipsis),
                 )
             }))
             .maybe_child(self.replying.then(|| {

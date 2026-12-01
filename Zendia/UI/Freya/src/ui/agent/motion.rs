@@ -172,6 +172,7 @@ pub struct RollingText {
     pub font_size: f32,
     pub font_weight: FontWeight,
     pub color: Option<Color>,
+    pub max_width: Option<f32>,
     key: DiffKey,
 }
 
@@ -188,6 +189,7 @@ impl RollingText {
             font_size: 12.5,
             font_weight: FontWeight::MEDIUM,
             color: None,
+            max_width: None,
             key: DiffKey::None,
         }
     }
@@ -204,6 +206,11 @@ impl RollingText {
 
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    pub fn max_width(mut self, max_width: f32) -> Self {
+        self.max_width = Some(max_width.max(16.0));
         self
     }
 }
@@ -245,24 +252,32 @@ impl Component for RollingText {
         let text_color = self.color.unwrap_or_else(|| theme.color(ThemeRole::TextMuted));
         let prev = prev_text.read().clone();
         let curr = curr_text.read().clone();
+        let est_new_w = (curr.chars().count() as f32 * self.font_size * 0.56).max(8.0);
+        let exceeds_max = self.max_width.is_some_and(|mw| est_new_w > mw);
 
-        if raw_t >= 0.995 || prev == curr {
-            return rect()
+        if raw_t >= 0.995 || prev == curr || exceeds_max {
+            let mut lbl = label()
+                .text(curr)
+                .font_size(self.font_size)
+                .font_weight(self.font_weight)
+                .color(text_color)
+                .max_lines(1)
+                .text_overflow(TextOverflow::Ellipsis);
+            if let Some(mw) = self.max_width {
+                lbl = lbl.max_width(Size::px(mw));
+            }
+            let mut wrap = rect()
+                .overflow(Overflow::Clip)
                 .on_sized(move |e: Event<SizedEventData>| {
                     let w = e.area.width();
                     if w > 0.0 && measured_w.peek().is_none_or(|old| (old - w).abs() > 0.5) {
                         measured_w.set(Some(w));
                     }
-                })
-                .child(
-                    label()
-                        .text(curr)
-                        .font_size(self.font_size)
-                        .font_weight(self.font_weight)
-                        .color(text_color)
-                        .max_lines(1),
-                )
-                .into_element();
+                });
+            if let Some(mw) = self.max_width {
+                wrap = wrap.max_width(Size::px(mw));
+            }
+            return wrap.child(lbl).into_element();
         }
 
         let (prefix_chars, suffix_chars) = shared_ends(&prev, &curr);
@@ -339,16 +354,20 @@ impl Component for RollingText {
             .child(arriving_row)
             .maybe_child(leaving_overlay);
 
-        let est_new_w = (curr.chars().count() as f32 * self.font_size * 0.56).max(8.0);
         let glide_t = glide.get().value().clamp(0.0, 1.0);
         let mut container = rect()
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
             .overflow(Overflow::Clip);
+        if let Some(mw) = self.max_width {
+            container = container.max_width(Size::px(mw));
+        }
         if let Some(old_w) = *prev_w.read()
             && (est_new_w - old_w).abs() > 0.5
         {
-            container = container.min_width(Size::px(old_w + (est_new_w - old_w) * glide_t));
+            let target_w = self.max_width.map_or(est_new_w, |mw| est_new_w.min(mw));
+            let start_w = self.max_width.map_or(old_w, |mw| old_w.min(mw));
+            container = container.min_width(Size::px(start_w + (target_w - start_w) * glide_t));
         }
 
         container
@@ -442,23 +461,41 @@ impl Component for WorkingRow {
         };
 
         // AM-04: "Starting…" has no clock until elapsed_secs > 0; proportional font in TextMuted.
+        let mut row_w = use_state(|| 260.0f32);
         let clock = (self.elapsed_secs > 0).then(|| format_duration_secs(self.elapsed_secs));
+        let clock_reserve = clock.as_ref().map_or(32.0, |c| 40.0 + c.chars().count() as f32 * 7.5);
+        let max_status_w = (*row_w.read() - clock_reserve).max(72.0);
 
         rect()
             .width(Size::fill())
             .height(Size::px(26.0))
+            .overflow(Overflow::Clip)
             .opacity(opacity)
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
             .spacing(8.0)
             .padding(Gaps::new(0.0, 4.0, 0.0, 4.0))
+            .on_sized(move |e: Event<SizedEventData>| {
+                let w = e.area.width();
+                if w > 40.0 && (*row_w.peek() - w).abs() > 1.0 {
+                    row_w.set(w);
+                }
+            })
             .child(WorkingRing::new(16.0).color(self.accent))
             .child(
                 RollingText::new(self.status_word.clone())
                     .font_size(12.5)
+                    .max_width(max_status_w)
                     .color(theme.color(ThemeRole::TextMuted)),
             )
-            .maybe_child(clock.map(|c| label().text(c).font_size(12.0).color(theme.color(ThemeRole::TextMuted))))
+            .maybe_child(clock.map(|c| {
+                label()
+                    .text(c)
+                    .font_size(12.0)
+                    .color(theme.color(ThemeRole::TextMuted))
+                    .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis)
+            }))
     }
 
     fn render_key(&self) -> DiffKey {

@@ -231,6 +231,7 @@ impl Component for InstallCardBody {
                                             .text(subtitle)
                                             .font_size(theme.font_sizes.sm)
                                             .max_lines(4)
+                                            .text_overflow(TextOverflow::Ellipsis)
                                             .color(theme.color(if failed {
                                                 ThemeRole::Danger
                                             } else {

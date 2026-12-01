@@ -13,7 +13,10 @@
 //! - `72×72` `radius: 16 px` dashed `+` file slot turning accent on hover, or `EXT` document tile / media preview tile
 //!   with corner `×` remove button, plus inline warning error banner and auto-growing guideline textarea up to `260 px`.
 
-use crate::ui::agent::{agent_input_colors, colored_zen_icon, dashed_rounded_box_fill};
+use crate::ui::agent::attachments::{
+    AttachmentImagePreview, is_previewable_local_image, pick_files_async, validate_file_path,
+};
+use crate::ui::agent::{agent_input_colors, colored_zen_icon, dashed_rounded_box_fill, try_use_agent_ui_views};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
     Icon, IconButton, KitSwitch, KitTooltip, TextField, focus_ring_border, mix_color, use_interactive_feedback,
@@ -22,11 +25,13 @@ use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
+use std::path::PathBuf;
 use std::time::Duration;
 use zendia_browser_core::agent::{
-    AgentInstruction, AttachmentKind, InstructionAttachment, InstructionId, format_file_size,
+    AgentInstruction, AttachmentKind, InstructionAttachment, InstructionId, format_file_size, model_supports_kind,
 };
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::model::ModelInfo;
 
 const MAX_INSTRUCTION_TITLE_CHARS: usize = 80;
 const MAX_INSTRUCTION_BODY_CHARS: usize = 4000;
@@ -60,6 +65,7 @@ pub(crate) fn estimate_autogrow_height(
 pub struct AgentInstructionsPage {
     pub open: bool,
     pub instructions: Vec<AgentInstruction>,
+    pub active_model: Option<ModelInfo>,
     pub accent: Color,
     pub composer_a11y_id: Option<AccessibilityId>,
     pub static_snapshot: bool,
@@ -77,11 +83,17 @@ impl AgentInstructionsPage {
         Self {
             open,
             instructions,
+            active_model: None,
             accent,
             composer_a11y_id: None,
             static_snapshot: false,
             key: DiffKey::None,
         }
+    }
+
+    pub fn active_model(mut self, model: Option<ModelInfo>) -> Self {
+        self.active_model = model;
+        self
     }
 
     pub fn composer_a11y_id(mut self, id: AccessibilityId) -> Self {
@@ -105,6 +117,8 @@ impl Component for AgentInstructionsPage {
         let mut last_open = use_state(|| self.open);
         let mut focus_new_id = use_state(|| None::<InstructionId>);
         let mut pending_focus_new = use_state(|| false);
+        let mut pending_drop_file = use_state(|| None::<InstructionAttachment>);
+        let mut page_error_msg = use_state(|| None::<String>);
         let mut prev_count = use_state(|| self.instructions.len());
         let composer_id = self.composer_a11y_id;
 
@@ -131,13 +145,20 @@ impl Component for AgentInstructionsPage {
             }
         }
 
-        // Auto-focus a newly added instruction's title field only after clicking "Add instruction".
-        if *pending_focus_new.peek()
-            && self.instructions.len() > *prev_count.peek()
+        // Auto-focus a newly added instruction's title field (and attach any pending dropped file).
+        if self.instructions.len() > *prev_count.peek()
             && let Some(last) = self.instructions.last()
         {
-            pending_focus_new.set(false);
-            focus_new_id.set(Some(last.id));
+            if *pending_focus_new.peek() {
+                pending_focus_new.set(false);
+                focus_new_id.set(Some(last.id));
+            }
+            if let Some(att) = pending_drop_file.write().take() {
+                core.invoke_or_log(Command::AgentInstructionSetFile {
+                    id: last.id,
+                    file: Some(att),
+                });
+            }
         }
         prev_count.set_if_modified(self.instructions.len());
 
@@ -205,13 +226,15 @@ impl Component for AgentInstructionsPage {
                     }),
             )
             .child(
-                rect().width(Size::flex(1.0)).child(
+                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                     label()
+                        .width(Size::fill())
                         .text("Agent instructions")
                         .font_size(15.0)
                         .font_weight(FontWeight::SEMI_BOLD)
                         .color(theme.color(ThemeRole::Text))
-                        .max_lines(1),
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
                 ),
             )
             .child(
@@ -252,12 +275,21 @@ impl Component for AgentInstructionsPage {
         } else {
             for (idx, item) in self.instructions.iter().enumerate() {
                 list = list.child(
-                    InstructionCard::new(item.clone(), idx, focus_target == Some(item.id), self.static_snapshot)
-                        .key(item.id.0),
+                    InstructionCard::new(
+                        item.clone(),
+                        idx,
+                        focus_target == Some(item.id),
+                        self.active_model.clone(),
+                        self.static_snapshot,
+                    )
+                    .key(item.id.0),
                 );
             }
         }
         list = list.child(add_button);
+        if let Some(msg) = page_error_msg.read().clone() {
+            list = list.child(label().text(msg).font_size(11.0).color(theme.color(ThemeRole::Warning)));
+        }
 
         let body = ScrollView::new()
             .width(Size::fill())
@@ -273,7 +305,15 @@ impl Component for AgentInstructionsPage {
         };
 
         let is_open = self.open;
+        let core_page_drop = core.clone();
+        let single_unattached_id = if self.instructions.len() == 1 && self.instructions[0].file.is_none() {
+            Some(self.instructions[0].id)
+        } else {
+            None
+        };
+        let has_no_instructions = self.instructions.is_empty();
         rect()
+            .interactive(is_open)
             .layer(Layer::Relative(80))
             .position(Position::new_absolute().top(0.0).left(0.0))
             .width(Size::percent(100.0))
@@ -285,6 +325,53 @@ impl Component for AgentInstructionsPage {
             .spacing(12.0)
             .background(panel_bg)
             .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+            .on_file_drop(move |e: Event<FileEventData>| {
+                e.stop_propagation();
+                if !is_open {
+                    return;
+                }
+                let Some(first) = e.file_paths.first() else {
+                    return;
+                };
+                if has_no_instructions {
+                    match validate_file_path(first) {
+                        Ok(att) => {
+                            if e.file_paths.len() > 1 {
+                                page_error_msg.set(Some(
+                                    "Only one file goes with an instruction: the first was kept.".to_string(),
+                                ));
+                            } else {
+                                page_error_msg.set_if_modified(None);
+                            }
+                            pending_drop_file.set(Some(att));
+                            pending_focus_new.set(true);
+                            core_page_drop.invoke_or_log(Command::AgentInstructionAdd);
+                        }
+                        Err(msg) => {
+                            page_error_msg.set(Some(msg));
+                        }
+                    }
+                } else if let Some(target_id) = single_unattached_id {
+                    match validate_file_path(first) {
+                        Ok(att) => {
+                            if e.file_paths.len() > 1 {
+                                page_error_msg.set(Some(
+                                    "Only one file goes with an instruction: the first was kept.".to_string(),
+                                ));
+                            } else {
+                                page_error_msg.set_if_modified(None);
+                            }
+                            core_page_drop.invoke_or_log(Command::AgentInstructionSetFile {
+                                id: target_id,
+                                file: Some(att),
+                            });
+                        }
+                        Err(msg) => {
+                            page_error_msg.set(Some(msg));
+                        }
+                    }
+                }
+            })
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
                 if is_open && e.key == Key::Named(NamedKey::Escape) {
                     e.stop_propagation();
@@ -434,6 +521,7 @@ impl Component for InstructionDoneButton {
 
 #[derive(Clone, PartialEq)]
 struct InstructionFileAddSlot {
+    drag_active: bool,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
@@ -451,10 +539,10 @@ impl Component for InstructionFileAddSlot {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
-        let t = fb.hover_progress();
+        let t = if self.drag_active { 1.0 } else { fb.hover_progress() };
         let bg = mix_color(
             Color::TRANSPARENT,
-            theme.rgba(ThemeRole::Accent).with_alpha(0.12).to_color(),
+            theme.rgba(ThemeRole::Accent).with_alpha(0.14).to_color(),
             t,
         );
         let stroke = mix_color(
@@ -462,7 +550,7 @@ impl Component for InstructionFileAddSlot {
             theme.color(ThemeRole::Accent),
             t,
         );
-        let icon_role = if fb.is_hovered() {
+        let icon_role = if self.drag_active || fb.is_hovered() {
             ThemeRole::Accent
         } else {
             ThemeRole::TextMuted
@@ -551,6 +639,7 @@ struct InstructionCard {
     item: AgentInstruction,
     index: usize,
     auto_focus_title: bool,
+    active_model: Option<ModelInfo>,
     static_snapshot: bool,
     key: DiffKey,
 }
@@ -562,11 +651,18 @@ impl KeyExt for InstructionCard {
 }
 
 impl InstructionCard {
-    fn new(item: AgentInstruction, index: usize, auto_focus_title: bool, static_snapshot: bool) -> Self {
+    fn new(
+        item: AgentInstruction,
+        index: usize,
+        auto_focus_title: bool,
+        active_model: Option<ModelInfo>,
+        static_snapshot: bool,
+    ) -> Self {
         Self {
             item,
             index,
             auto_focus_title,
+            active_model,
             static_snapshot,
             key: DiffKey::None,
         }
@@ -577,12 +673,16 @@ impl Component for InstructionCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let dock_state = try_use_dock_state();
+        let live_hub = try_use_agent_ui_views().is_some_and(|r| r.has_live_hub()) && !self.static_snapshot;
         let mut title_state = use_state(|| self.item.title.clone());
         let mut text_state = use_state(|| self.item.text.clone());
         let mut last_item_title = use_state(|| self.item.title.clone());
         let mut last_item_text = use_state(|| self.item.text.clone());
         let mut error_msg = use_state(|| None::<String>);
         let mut textarea_width = use_state(|| 240.0f32);
+        let mut card_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
+        let mut file_drag_over = use_state(|| false);
         let title_a11y_id = use_a11y();
         let text_a11y_id = use_a11y();
         let title_focus = use_focus(title_a11y_id);
@@ -613,19 +713,23 @@ impl Component for InstructionCard {
             motion::zendia_ease_out(local, Ease::Out)
         };
 
-        if *last_item_title.peek() != self.item.title {
+        let title_is_focused = title_focus().is_focused();
+        let text_is_focused = text_focus().is_focused();
+        if !title_is_focused && *last_item_title.peek() != self.item.title {
             last_item_title.set(self.item.title.clone());
             title_state.set(self.item.title.clone());
         }
-        if *last_item_text.peek() != self.item.text {
+        if !text_is_focused && *last_item_text.peek() != self.item.text {
             last_item_text.set(self.item.text.clone());
             text_state.set(self.item.text.clone());
         }
 
         let enabled = self.item.enabled;
-        let card_focused = title_focus().is_focused() || text_focus().is_focused();
+        let card_focused = title_is_focused || text_is_focused;
         let card_bg = theme.rgba(ThemeRole::SurfaceRaised).with_alpha(0.70).to_color();
-        let (card_border_w, card_border_col) = if card_focused {
+        let (card_border_w, card_border_col) = if *file_drag_over.read() {
+            (1.5, theme.color(ThemeRole::Accent))
+        } else if card_focused {
             (1.0, theme.rgba(ThemeRole::Accent).with_alpha(0.70).to_color())
         } else {
             (0.5, theme.rgba(ThemeRole::Border).with_alpha(0.80).to_color())
@@ -675,20 +779,32 @@ impl Component for InstructionCard {
                     key: DiffKey::None,
                 });
 
-            let inner: Element = if is_media {
+            let inner: Element = if is_previewable_local_image(file) {
+                AttachmentImagePreview {
+                    path: PathBuf::from(&file.path),
+                    size: 72.0,
+                    static_snapshot: self.static_snapshot,
+                    key: DiffKey::from(&file.path),
+                }
+                .into_element()
+            } else if is_media {
                 let is_video = file.kind == AttachmentKind::Video;
                 rect()
                     .width(Size::fill())
                     .height(Size::fill())
+                    .padding(Gaps::new(0.0, 5.0, 0.0, 5.0))
                     .center()
                     .spacing(3.0)
                     .child(Icon::new("new-tab-image").size(22.0).role(ThemeRole::TextMuted))
                     .child(
                         label()
+                            .width(Size::fill())
                             .text(file.name.clone())
                             .font_size(9.5)
+                            .text_align(TextAlign::Center)
                             .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
                     )
                     .maybe_child(is_video.then(|| {
                         rect()
@@ -710,18 +826,24 @@ impl Component for InstructionCard {
                     .spacing(4.0)
                     .child(
                         label()
+                            .width(Size::fill())
                             .text(ext)
                             .font_size(15.0)
                             .font_weight(FontWeight::BOLD)
+                            .text_align(TextAlign::Center)
                             .color(theme.color(ThemeRole::Accent))
-                            .max_lines(1),
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
                     )
                     .child(
                         label()
+                            .width(Size::fill())
                             .text(file.name.clone())
                             .font_size(10.0)
+                            .text_align(TextAlign::Center)
                             .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
                     )
                     .into_element()
             };
@@ -745,21 +867,41 @@ impl Component for InstructionCard {
                 )
                 .into_element()
         } else {
+            let core_pick = core_attach.clone();
             InstructionFileAddSlot {
+                drag_active: *file_drag_over.read(),
                 on_press: EventHandler::new(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    let sample = InstructionAttachment {
-                        name: "style-guide.md".to_string(),
-                        path: "/home/user/docs/style-guide.md".to_string(),
-                        size_bytes: 4_820,
-                        kind: AttachmentKind::Document,
-                    };
-                    if sample.size_bytes > MAX_INSTRUCTION_FILE_BYTES {
-                        error_msg.set(Some(format!("{} is over 25 MB", sample.name)));
-                        return;
+                    if live_hub {
+                        let core_picked = core_pick.clone();
+                        pick_files_async("Attach reference file", false, dock_state, move |picked| {
+                            let Some(first) = picked.first() else {
+                                return;
+                            };
+                            match validate_file_path(first) {
+                                Ok(att) => {
+                                    error_msg.set_if_modified(None);
+                                    core_picked.invoke_or_log(Command::AgentInstructionSetFile { id, file: Some(att) });
+                                }
+                                Err(msg) => {
+                                    error_msg.set(Some(msg));
+                                }
+                            }
+                        });
+                    } else {
+                        let sample = InstructionAttachment {
+                            name: "style-guide.md".to_string(),
+                            path: "/home/user/docs/style-guide.md".to_string(),
+                            size_bytes: 4_820,
+                            kind: AttachmentKind::Document,
+                        };
+                        if sample.size_bytes > MAX_INSTRUCTION_FILE_BYTES {
+                            error_msg.set(Some(format!("{} is over 25 MB", sample.name)));
+                            return;
+                        }
+                        error_msg.set_if_modified(None);
+                        core_pick.invoke_or_log(Command::AgentInstructionSetFile { id, file: Some(sample) });
                     }
-                    error_msg.set_if_modified(None);
-                    core_attach.invoke_or_log(Command::AgentInstructionSetFile { id, file: Some(sample) });
                 }),
                 key: DiffKey::None,
             }
@@ -771,6 +913,7 @@ impl Component for InstructionCard {
         let text_bg = theme.rgba(ThemeRole::Surface).with_alpha(0.60).to_color();
         let dim_opacity = if enabled { 1.0 } else { 0.55 };
         let err = error_msg.read().clone();
+        let core_drop = core.clone();
 
         rect()
             .width(Size::fill())
@@ -786,6 +929,46 @@ impl Component for InstructionCard {
                     .alignment(BorderAlignment::Inner)
                     .fill(card_border_col),
             )
+            .on_sized(move |e: Event<SizedEventData>| {
+                let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
+                if *card_area.peek() != next {
+                    card_area.set(next);
+                }
+            })
+            .on_global_file_hover(move |e: Event<FileEventData>| {
+                let scale = (*Platform::get().current_window().scale_factor.peek()).max(0.25) as f32;
+                let (cx, cy, cw, ch) = *card_area.peek();
+                let px = (e.cursor.x as f32) / scale;
+                let py = (e.cursor.y as f32) / scale;
+                let inside = cw > 1.0 && ch > 1.0 && px >= cx && px <= cx + cw && py >= cy && py <= cy + ch;
+                file_drag_over.set_if_modified(inside);
+            })
+            .on_global_file_hover_cancelled(move |_| {
+                file_drag_over.set_if_modified(false);
+            })
+            .on_file_drop(move |e: Event<FileEventData>| {
+                e.stop_propagation();
+                file_drag_over.set_if_modified(false);
+                let Some(first) = e.file_paths.first() else {
+                    return;
+                };
+                let multi_warn = e.file_paths.len() > 1;
+                match validate_file_path(first) {
+                    Ok(att) => {
+                        if multi_warn {
+                            error_msg.set(Some(
+                                "Only one file goes with an instruction: the first was kept.".to_string(),
+                            ));
+                        } else {
+                            error_msg.set_if_modified(None);
+                        }
+                        core_drop.invoke_or_log(Command::AgentInstructionSetFile { id, file: Some(att) });
+                    }
+                    Err(msg) => {
+                        error_msg.set(Some(msg));
+                    }
+                }
+            })
             .child(
                 rect()
                     .width(Size::fill())
@@ -919,6 +1102,34 @@ impl Component for InstructionCard {
                     ),
             )
             .maybe_child(err.map(|msg| label().text(msg).font_size(11.0).color(theme.color(ThemeRole::Warning))))
+            .maybe_child(
+                if enabled
+                    && let Some(ref file) = self.item.file
+                    && file.kind != AttachmentKind::Document
+                    && let Some(ref m) = self.active_model
+                    && m.inputs_known
+                    && !model_supports_kind(m, file.kind)
+                {
+                    let kind_label = match file.kind {
+                        AttachmentKind::Image => "images",
+                        AttachmentKind::Video => "videos",
+                        AttachmentKind::Audio => "audio",
+                        AttachmentKind::Pdf => "PDFs",
+                        AttachmentKind::Document => "files",
+                    };
+                    Some(
+                        label()
+                            .text(format!(
+                                "{} can't read {kind_label} — only {}'s name will be seen.",
+                                m.name, file.name
+                            ))
+                            .font_size(11.0)
+                            .color(theme.color(ThemeRole::Warning)),
+                    )
+                } else {
+                    None
+                },
+            )
     }
 
     fn render_key(&self) -> DiffKey {

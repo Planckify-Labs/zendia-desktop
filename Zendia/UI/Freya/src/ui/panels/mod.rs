@@ -226,7 +226,7 @@ pub fn slide_keep_open_contains(
 
 /// Returns whether a slide-mode panel must stay open despite the pointer leaving (`DF-13`).
 fn slide_panel_keep_open(model: &BrowserModel, ds: DockHostState, panel_id: &SidePanelId) -> bool {
-    if ds.is_slide_resizing(panel_id) {
+    if ds.is_slide_resizing(panel_id) || *ds.file_picker_depth.peek() > 0 {
         return true;
     }
     match panel_id.0.as_str() {
@@ -241,10 +241,13 @@ fn slide_panel_keep_open(model: &BrowserModel, ds: DockHostState, panel_id: &Sid
                 });
             *ds.slide_keep_open.peek()
                 || *ds.model_card_open.peek()
+                || *ds.agent_picker_open.peek()
+                || *ds.others_picker_open.peek()
                 || *ds.instructions_open.peek()
                 || *ds.dictation.peek() != DictationState::Idle
                 || pending_confirm
         }
+        AGENTS_PANEL_ID => *ds.agents_new_picker_open.peek(),
         WEBCHAT_PANEL_ID => *ds.webchat_accounts_open.peek() || *ds.webchat_add_site_open.peek(),
         _ => false,
     }
@@ -887,11 +890,30 @@ impl Component for DockFrame {
                 e.stop_propagation();
                 if pid_esc.0 == AGENT_PANEL_ID {
                     if *ds.model_card_open.peek() {
-                        ds.model_card_open.set(false);
+                        if *ds.model_card_submenu_open.peek() {
+                            ds.model_card_submenu_open.set(false);
+                        } else if *ds.model_card_list_view.peek() {
+                            ds.model_card_list_view.set(false);
+                        } else {
+                            ds.model_card_open.set(false);
+                        }
                         return;
                     }
                     if *ds.instructions_open.peek() {
                         ds.instructions_open.set(false);
+                        return;
+                    }
+                    if *ds.agent_picker_open.peek() {
+                        ds.agent_picker_open.set(false);
+                        return;
+                    }
+                    if *ds.others_picker_open.peek() {
+                        ds.others_picker_open.set(false);
+                        return;
+                    }
+                } else if pid_esc.0 == AGENTS_PANEL_ID {
+                    if *ds.agents_new_picker_open.peek() {
+                        ds.agents_new_picker_open.set(false);
                         return;
                     }
                 } else if pid_esc.0 == WEBCHAT_PANEL_ID {
@@ -1064,22 +1086,30 @@ impl Component for GenericSidePanel {
             .height(Size::px(44.0))
             .padding(Gaps::new(0.0, 8.0, 0.0, 12.0))
             .direction(Direction::Horizontal)
+            .content(Content::Flex)
             .cross_align(Alignment::center())
             .main_align(Alignment::SpaceBetween)
             .spacing(8.0)
             .child(
                 rect()
+                    .width(Size::flex(1.0))
+                    .overflow(Overflow::Clip)
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .spacing(7.0)
                     .child(Icon::new(icon_name.clone()).size(14.0).role(ThemeRole::Accent))
                     .child(
-                        label()
-                            .text(title.clone())
-                            .font_size(12.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(theme.color(ThemeRole::Text))
-                            .max_lines(1),
+                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                            label()
+                                .width(Size::fill())
+                                .text(title.clone())
+                                .font_size(12.5)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(theme.color(ThemeRole::Text))
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
                     ),
             )
             .child(
@@ -1596,7 +1626,9 @@ impl Component for DockClosedPill {
                 .into_element()
         };
 
-        let measured_w = *pill_width.read();
+        let max_pill_w = (stage_w - 32.0).clamp(120.0, 480.0);
+        let max_label_w = (max_pill_w - 44.0).max(76.0);
+        let measured_w = (*pill_width.read()).min(max_pill_w);
         let pill_left = ((stage_w - measured_w) * 0.5).max(8.0);
 
         // XIX-06: Position the pill directly without a full-width wrapper so bottom-edge page clicks pass through
@@ -1606,6 +1638,8 @@ impl Component for DockClosedPill {
             .position(Position::new_absolute().bottom(16.0).left(pill_left))
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(info.text.clone())
+            .max_width(Size::px(max_pill_w))
+            .overflow(Overflow::Clip)
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
             .spacing(8.0)
@@ -1646,7 +1680,9 @@ impl Component for DockClosedPill {
                     .font_size(12.0)
                     .font_weight(FontWeight::MEDIUM)
                     .color(theme.color(ThemeRole::Text))
-                    .max_lines(1),
+                    .max_lines(1)
+                    .max_width(Size::px(max_label_w))
+                    .text_overflow(TextOverflow::Ellipsis),
             );
 
         if (scale - 1.0).abs() > 0.002 {

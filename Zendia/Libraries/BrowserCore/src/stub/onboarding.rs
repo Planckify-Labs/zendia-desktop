@@ -160,17 +160,23 @@ impl StubBackend {
     }
 
     fn apply_agent_choice(&self, agent_id: &str) -> CommandResult {
-        let is_core_agent = {
+        if self.current_agent_source().is_some() {
+            return self.invoke(Command::AgentSelect {
+                agent_id: Some(AgentId::new(agent_id)),
+            });
+        }
+        let matched_id = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state
                 .model
                 .agents
                 .iter()
-                .any(|agent| agent.available && agent.id.0 == agent_id)
+                .find(|agent| agent.available && crate::agent::same_agent_id(&agent.id.0, agent_id))
+                .map(|agent| agent.id.clone())
         };
-        if is_core_agent {
+        if let Some(target_id) = matched_id {
             self.invoke(Command::AgentSelect {
-                agent_id: Some(AgentId::new(agent_id)),
+                agent_id: Some(target_id),
             })
         } else {
             eprintln!("zendia: stub onboarding agent selection `{agent_id}` — AgentServer CLI connector not wired yet");

@@ -83,6 +83,7 @@ impl StubBackend {
             Command::AgentSummarizeCaptcha { tab_id } => self.handle_summarize_captcha(tab_id),
             Command::AgentLog { tab_id } => self.handle_agent_log(tab_id),
             Command::AgentList => self.handle_panel_toggle(SidePanelId::new(AGENTS_PANEL_ID)),
+            Command::AgentRefresh => self.handle_agent_refresh(),
             Command::AgentDismiss { conversation_id } => self.handle_agent_dismiss(conversation_id),
             Command::AgentObserve { .. }
             | Command::AgentAct { .. }
@@ -212,6 +213,17 @@ impl StubBackend {
             return source.send(conversation_id, tab_id, agent_id, prompt, files);
         }
 
+        let display_files: Vec<String> = files
+            .into_iter()
+            .map(|p| {
+                std::path::Path::new(&p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&p)
+                    .to_string()
+            })
+            .collect();
+
         let (updated, active_changed) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let is_service_down = state
@@ -243,7 +255,7 @@ impl StubBackend {
                     },
                     StepStatus::Completed,
                 );
-                user_step.files = files;
+                user_step.files = display_files;
                 if was_working {
                     user_step.steer = Some(SteerStatus::Queued);
                     state.model.conversations[pos].steps.push(user_step);
@@ -326,7 +338,7 @@ impl StubBackend {
                     },
                     StepStatus::Completed,
                 );
-                user_step.files = files;
+                user_step.files = display_files;
 
                 let reply_step_id = StepId(state.next_step_id);
                 state.next_step_id += 1;
@@ -756,7 +768,8 @@ impl StubBackend {
 
     fn handle_agent_switch_conversation(&self, conversation_id: ConversationId) -> CommandResult {
         if let Some(source) = self.current_agent_source() {
-            return source.switch_conversation(conversation_id);
+            let tab_id = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab;
+            return source.switch_conversation(conversation_id, tab_id);
         }
         let (tab_id, updated) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -932,6 +945,14 @@ impl StubBackend {
             crate::toasts::push_toast(&mut state.model.toasts, toast.clone());
         }
         self.bus.publish(Event::ToastShown { toast });
+        Ok(())
+    }
+
+    fn handle_agent_refresh(&self) -> CommandResult {
+        if let Some(source) = self.current_agent_source() {
+            source.refresh_agents()?;
+            let _ = source.refresh_models(None);
+        }
         Ok(())
     }
 
@@ -1312,5 +1333,196 @@ mod tests {
                 .iter()
                 .any(|s| matches!(s.steer, Some(SteerStatus::Queued | SteerStatus::Steering)))
         );
+    }
+
+    #[test]
+    fn ui_bridge_updates_and_preserves_measured_html_page_height_and_handles_send_prompt() {
+        use crate::agent::AgentHtmlPage;
+        use zendia_automation::AutomationResponse;
+
+        let core = StubBackend::new();
+        let conv = Conversation {
+            id: ConversationId(42),
+            agent_id: AgentId::new("claude"),
+            tab_id: Some(TabId(1)),
+            title: "Chart view".to_string(),
+            model_id: ModelId::new("claude-sonnet-4"),
+            status: ConversationStatus::Finished,
+            steps: vec![ConversationStep::simple(
+                StepId(500),
+                StepKind::HtmlPage(AgentHtmlPage {
+                    id: "chart-a".to_string(),
+                    title: "Chart".to_string(),
+                    height: 200,
+                    css: String::new(),
+                    html: "<div>chart</div>".to_string(),
+                    js: String::new(),
+                    draft: false,
+                    revision: 1,
+                }),
+                "Chart",
+                StepStatus::Completed,
+            )],
+            unseen: false,
+            elapsed_secs: 3,
+        };
+        core.feed_conversation_updated(conv.clone());
+
+        // Dynamic ResizeObserver height update clamps and updates StepKind::HtmlPage in-place.
+        core.feed_automation_response(
+            TabId(99),
+            AutomationResponse::AgentUiBridge {
+                conversation_id: 42,
+                page_id: Some("chart-a".to_string()),
+                action: "height".to_string(),
+                text: None,
+                url: None,
+                tab: None,
+                height: Some(360),
+            },
+        );
+        let updated = core.model();
+        let step_page = match &updated
+            .conversations
+            .iter()
+            .find(|c| c.id == ConversationId(42))
+            .unwrap()
+            .steps[0]
+            .kind
+        {
+            StepKind::HtmlPage(p) => p.clone(),
+            other => panic!("expected HtmlPage, got {other:?}"),
+        };
+        assert_eq!(step_page.height, 360);
+
+        // Subsequent conversation update at the same revision preserves the measured 360px height.
+        core.feed_conversation_updated(conv);
+        let after_feed = core.model();
+        let preserved = match &after_feed
+            .conversations
+            .iter()
+            .find(|c| c.id == ConversationId(42))
+            .unwrap()
+            .steps[0]
+            .kind
+        {
+            StepKind::HtmlPage(p) => p.height,
+            other => panic!("expected HtmlPage, got {other:?}"),
+        };
+        assert_eq!(preserved, 360);
+
+        // Bridge `sendPrompt` alias triggers a follow-up prompt in stub mode.
+        core.feed_automation_response(
+            TabId(99),
+            AutomationResponse::AgentUiBridge {
+                conversation_id: 42,
+                page_id: Some("chart-a".to_string()),
+                action: "sendPrompt".to_string(),
+                text: Some("Drill into Q4".to_string()),
+                url: None,
+                tab: None,
+                height: None,
+            },
+        );
+        let after_prompt = core.model();
+        let c42 = after_prompt
+            .conversations
+            .iter()
+            .find(|c| c.id == ConversationId(42))
+            .unwrap();
+        assert!(
+            c42.steps
+                .iter()
+                .any(|s| s.kind == StepKind::UserPrompt && s.summary == "Drill into Q4")
+        );
+    }
+
+    #[test]
+    fn active_instructions_agent_id_normalization_and_crash_cleanup_work() {
+        use crate::agent::{AttachmentKind, RosterGroup, RosterKind, WorkSummary, derive_roster_state_with_work};
+
+        let core = StubBackend::new();
+        let mut model = core.model();
+        model.agent_instructions = vec![
+            AgentInstruction {
+                id: InstructionId(1),
+                enabled: true,
+                title: "Blank".into(),
+                text: "   ".into(),
+                file: None,
+            },
+            AgentInstruction {
+                id: InstructionId(2),
+                enabled: true,
+                title: "File only".into(),
+                text: String::new(),
+                file: Some(InstructionAttachment {
+                    name: "ref.md".into(),
+                    path: "/tmp/ref.md".into(),
+                    size_bytes: 12,
+                    kind: AttachmentKind::Document,
+                }),
+            },
+            AgentInstruction {
+                id: InstructionId(3),
+                enabled: false,
+                title: "Disabled".into(),
+                text: "Ignore".into(),
+                file: None,
+            },
+        ];
+        // Empty enabled instruction does not count; file-only enabled instruction does.
+        assert_eq!(model.active_instruction_count(), 1);
+
+        // `claude` <-> `claude-code` normalization resolves catalog agent, models, and selections either way.
+        assert!(model.agent(&AgentId::new("claude")).is_some());
+        assert!(!model.models_for_agent(&AgentId::new("claude")).is_empty());
+        model.agent_selections.insert(
+            AgentId::new("claude"),
+            crate::agent::AgentSelection {
+                model_id: Some(ModelId::new("claude-haiku-4-5")),
+                effort: Some(ModelEffort::Low),
+                context_id: None,
+            },
+        );
+        assert_eq!(
+            model.selection_for_agent(&AgentId::new("claude-code")).unwrap().effort,
+            Some(ModelEffort::Low)
+        );
+        assert_eq!(
+            model
+                .effective_model_for_agent(&AgentId::new("claude-code"))
+                .unwrap()
+                .id,
+            ModelId::new("claude-haiku-4-5")
+        );
+
+        // Paused WorkSummary maps to RosterGroup::NeedsYou / RosterKind::Paused.
+        let mut paused_conv = model.conversations[0].clone();
+        paused_conv.status = ConversationStatus::WaitingForUser;
+        paused_conv.steps = vec![ConversationStep::simple(
+            StepId(1),
+            StepKind::UserPrompt,
+            "Batch check",
+            StepStatus::Completed,
+        )];
+        let st = derive_roster_state_with_work(
+            &paused_conv,
+            false,
+            Some(&WorkSummary {
+                done: 2,
+                total: 5,
+                blocked: 0,
+                paused_reason: Some("2 turns with no progress".into()),
+            }),
+        );
+        assert_eq!(st.group, RosterGroup::NeedsYou);
+        assert_eq!(st.kind, RosterKind::Paused);
+
+        // Crash cleanup stops active working conversations without deleting traces.
+        model.conversations[0].status = ConversationStatus::Working;
+        core.replace_model(model);
+        core.mark_agent_conversations_stopped();
+        assert_eq!(core.model().conversations[0].status, ConversationStatus::Stopped);
     }
 }

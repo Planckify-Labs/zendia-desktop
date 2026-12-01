@@ -307,11 +307,118 @@ pub fn effort_stop_index(fraction: f32, count: usize) -> usize {
 }
 
 /// Capability tag shown beside a model row in the model list (`(label, is_good)`), matching `ZendiaAgentDock.sys.mjs`.
+/// Checks whether `model` is known to support a given `AttachmentKind`.
+/// Models whose input capabilities are unknown (`!model.inputs_known`) return `true` ("maybe"),
+/// leaving modality verification to the agent's prompt guard rather than guessing.
+pub fn model_supports_kind(model: &ModelInfo, kind: AttachmentKind) -> bool {
+    if !model.inputs_known {
+        return true;
+    }
+    match kind {
+        AttachmentKind::Image => model.supports_images,
+        AttachmentKind::Video => model.supports_video,
+        AttachmentKind::Audio => model.supports_audio,
+        AttachmentKind::Pdf => model.supports_pdf,
+        AttachmentKind::Document => true,
+    }
+}
+
+/// Infers `(inputs_known, supports_images, supports_video, supports_audio, supports_pdf)` from a model ID or label
+/// when the CLI catalog does not declare explicit input modalities.
+pub fn infer_model_capabilities(id_or_name: &str) -> (bool, bool, bool, bool, bool) {
+    let lower = id_or_name.to_ascii_lowercase();
+    let has_vision_marker = lower.contains("-vl")
+        || lower.contains("_vl")
+        || lower.contains("/vl")
+        || lower.contains("vision")
+        || lower.contains("multimodal")
+        || lower.contains("omni")
+        || lower.contains("pixtral")
+        || lower.contains("llava")
+        || lower.contains("paligemma")
+        || lower.contains("janus")
+        || lower.contains("glm-4v")
+        || lower.contains("glm4v");
+
+    if !has_vision_marker {
+        let is_text_only = lower.contains("deepseek")
+            || lower.contains("minimax")
+            || lower.contains("glm-")
+            || lower.contains("glm4")
+            || lower.contains("qwen-coder")
+            || lower.contains("qwen2.5-coder")
+            || lower.contains("qwen3-coder")
+            || lower.contains("qwq")
+            || lower.contains("gpt-oss")
+            || lower.contains("gpt-3.5")
+            || lower.contains("o1-mini")
+            || lower.contains("o1-preview")
+            || lower.contains("o3-mini")
+            || lower.contains("codestral")
+            || lower.contains("devstral")
+            || lower.contains("mixtral")
+            || lower.contains("mistral-7b")
+            || lower.contains("mistral-nemo")
+            || lower.contains("mistral-tiny")
+            || lower.contains("kimi-k2")
+            || lower.contains("codellama")
+            || lower.contains("starcoder")
+            || lower.contains("command-r")
+            || lower.contains("llama-3-")
+            || lower.contains("llama-3.1")
+            || lower.contains("llama-3.3")
+            || lower.contains("gemma-2")
+            || lower.contains("gemma2")
+            || lower.contains("phi-3")
+            || lower.contains("phi-4")
+            || lower.contains("nemotron")
+            || lower.contains("olmo");
+        if is_text_only {
+            return (true, false, false, false, false);
+        }
+    }
+
+    if lower.contains("gemini") {
+        return (true, true, true, true, true);
+    }
+    if has_vision_marker
+        || lower.contains("claude")
+        || lower.contains("gpt-4")
+        || lower.contains("gpt-5")
+        || lower.contains("o4-mini")
+        || lower == "o1"
+        || lower.starts_with("o1-")
+        || lower == "o3"
+        || lower.starts_with("o3-")
+        || lower.contains("/o1")
+        || lower.contains("/o3")
+        || lower.contains("grok-2")
+        || lower.contains("grok-3")
+        || lower.contains("grok-4")
+        || lower.contains("llama-4")
+        || lower.contains("gemma-3")
+        || lower.contains("mistral-small-3")
+        || lower == "auto"
+    {
+        return (true, true, false, false, true);
+    }
+
+    (false, true, true, true, true)
+}
+
 pub fn model_media_tag(model: &ModelInfo, staged_kinds: &[AttachmentKind]) -> Option<(String, bool)> {
+    if !model.inputs_known {
+        return None;
+    }
     let media_kinds: Vec<AttachmentKind> = staged_kinds
         .iter()
         .copied()
-        .filter(|k| matches!(k, AttachmentKind::Image | AttachmentKind::Video | AttachmentKind::Pdf))
+        .filter(|k| {
+            matches!(
+                k,
+                AttachmentKind::Image | AttachmentKind::Video | AttachmentKind::Audio | AttachmentKind::Pdf
+            )
+        })
         .collect();
     if !media_kinds.is_empty() {
         let mut unsupported: Vec<&'static str> = Vec::new();
@@ -319,6 +426,7 @@ pub fn model_media_tag(model: &ModelInfo, staged_kinds: &[AttachmentKind]) -> Op
             let (supported, name) = match kind {
                 AttachmentKind::Image => (model.supports_images, "images"),
                 AttachmentKind::Video => (model.supports_video, "video"),
+                AttachmentKind::Audio => (model.supports_audio, "audio"),
                 AttachmentKind::Pdf => (model.supports_pdf, "PDFs"),
                 AttachmentKind::Document => (true, "files"),
             };
@@ -331,7 +439,7 @@ pub fn model_media_tag(model: &ModelInfo, staged_kinds: &[AttachmentKind]) -> Op
         }
         return Some((format!("cannot read {}", unsupported.join(", ")), false));
     }
-    if !model.supports_images && !model.supports_video && !model.supports_pdf {
+    if !model.supports_images && !model.supports_video && !model.supports_audio && !model.supports_pdf {
         return Some(("text only".to_string(), false));
     }
     None
@@ -386,6 +494,7 @@ pub fn search_models<'a>(models: &'a [ModelInfo], query: &str) -> Vec<&'a ModelI
 pub enum AttachmentKind {
     Image,
     Video,
+    Audio,
     Pdf,
     Document,
 }
@@ -398,11 +507,16 @@ impl AttachmentKind {
             .any(|ext| lower.ends_with(ext))
         {
             Self::Image
-        } else if [".mp4", ".m4v", ".webm", ".mov", ".ogv"]
+        } else if [".mp4", ".m4v", ".webm", ".mov", ".ogv", ".mkv"]
             .iter()
             .any(|ext| lower.ends_with(ext))
         {
             Self::Video
+        } else if [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".opus", ".aac", ".weba"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+        {
+            Self::Audio
         } else if lower.ends_with(".pdf") {
             Self::Pdf
         } else {
@@ -444,14 +558,12 @@ pub fn check_media_compatibility(
     all_models: &[ModelInfo],
     kinds: &[AttachmentKind],
 ) -> Option<MediaCompatibilityIssue> {
+    if !current.inputs_known {
+        return None;
+    }
     let mut unsupported = Vec::new();
     for kind in kinds {
-        let supported = match kind {
-            AttachmentKind::Image => current.supports_images,
-            AttachmentKind::Video => current.supports_video,
-            AttachmentKind::Pdf => current.supports_pdf,
-            AttachmentKind::Document => true,
-        };
+        let supported = model_supports_kind(current, *kind);
         if !supported && !unsupported.contains(kind) {
             unsupported.push(*kind);
         }
@@ -459,14 +571,9 @@ pub fn check_media_compatibility(
     if unsupported.is_empty() {
         return None;
     }
-    let best = all_models.iter().find(|m| {
-        unsupported.iter().all(|kind| match kind {
-            AttachmentKind::Image => m.supports_images,
-            AttachmentKind::Video => m.supports_video,
-            AttachmentKind::Pdf => m.supports_pdf,
-            AttachmentKind::Document => true,
-        })
-    });
+    let best = all_models
+        .iter()
+        .find(|m| m.inputs_known && unsupported.iter().all(|&kind| model_supports_kind(m, kind)));
     Some(MediaCompatibilityIssue {
         model_name: current.name.clone(),
         unsupported_kinds: unsupported,
@@ -1186,8 +1293,28 @@ fn last_answer_line(steps: &[crate::model::ConversationStep]) -> String {
     String::new()
 }
 
+/// Returns `true` when two agent identifiers name the same CLI driver (normalizing `claude-code` and `claude`).
+pub fn same_agent_id(a: &str, b: &str) -> bool {
+    fn canon(s: &str) -> &str {
+        match s {
+            "claude-code" | "claude" => "claude",
+            other => other,
+        }
+    }
+    canon(a) == canon(b)
+}
+
 /// Derives the rich 12-state roster status for `conv` (`AG-04`).
 pub fn derive_roster_state(conv: &crate::model::Conversation, captcha_holds: bool) -> RosterEntryState {
+    derive_roster_state_with_work(conv, captcha_holds, None)
+}
+
+/// Derives the rich 12-state roster status for `conv` including optional `WorkSummary` pause/block state (`AG-04`).
+pub fn derive_roster_state_with_work(
+    conv: &crate::model::Conversation,
+    captcha_holds: bool,
+    work: Option<&WorkSummary>,
+) -> RosterEntryState {
     if let Some(prompt) = conv.steps.iter().rev().find_map(|step| match &step.kind {
         crate::model::StepKind::Confirmation { resolved: None, prompt } => Some(prompt.as_str()),
         _ => None,
@@ -1266,6 +1393,25 @@ pub fn derive_roster_state(conv: &crate::model::Conversation, captcha_holds: boo
             label: "Stopped with an error".to_string(),
             detail: strip_one_line(&err_step.summary, 140),
         };
+    }
+
+    if let Some(w) = work {
+        if let Some(reason) = w.paused_reason.as_deref().filter(|s| !s.trim().is_empty()) {
+            return RosterEntryState {
+                group: RosterGroup::NeedsYou,
+                kind: RosterKind::Paused,
+                label: "Paused".to_string(),
+                detail: strip_one_line(reason, 140),
+            };
+        }
+        if w.blocked > 0 {
+            return RosterEntryState {
+                group: RosterGroup::NeedsYou,
+                kind: RosterKind::Blocked,
+                label: "Blocked on you".to_string(),
+                detail: format!("{} blocked · {}/{} done", w.blocked, w.done, w.total),
+            };
+        }
     }
 
     if conv.status == crate::model::ConversationStatus::WaitingForUser {
@@ -1410,6 +1556,23 @@ pub struct WorkListProgress {
     pub done: usize,
     pub other: usize,
     pub total: usize,
+}
+
+/// Computes segmented work-list progress from `WorkSummary` when present, falling back to tool/thinking step counts (`AG-06`).
+pub fn work_progress_from_summary(
+    work: Option<&WorkSummary>,
+    steps: &[crate::model::ConversationStep],
+) -> Option<WorkListProgress> {
+    if let Some(w) = work
+        && w.total > 0
+    {
+        return Some(WorkListProgress {
+            done: w.done as usize,
+            other: w.blocked as usize,
+            total: w.total as usize,
+        });
+    }
+    work_list_progress(steps)
 }
 
 /// Computes segmented step progress for the latest turn when at least two tool/thinking steps exist (`AG-06`).
@@ -1861,7 +2024,9 @@ mod tests {
         let text_only = ModelInfo {
             supports_images: false,
             supports_video: false,
+            supports_audio: false,
             supports_pdf: false,
+            inputs_known: true,
             ..ModelInfo::simple(
                 ModelId::new("haiku"),
                 "Claude Haiku",
@@ -1875,6 +2040,20 @@ mod tests {
             model_media_tag(&text_only, &[AttachmentKind::Image]),
             Some(("cannot read images".to_string(), false))
         );
+        assert_eq!(
+            model_media_tag(&text_only, &[AttachmentKind::Audio]),
+            Some(("cannot read audio".to_string(), false))
+        );
+        let unknown = ModelInfo {
+            inputs_known: false,
+            ..text_only.clone()
+        };
+        assert_eq!(model_media_tag(&unknown, &[]), None);
+        assert_eq!(model_media_tag(&unknown, &[AttachmentKind::Image]), None);
+        assert!(
+            check_media_compatibility(&unknown, std::slice::from_ref(&text_only), &[AttachmentKind::Image]).is_none()
+        );
+
         let vision = ModelInfo {
             supports_images: true,
             ..text_only
@@ -1883,6 +2062,16 @@ mod tests {
         assert_eq!(
             model_media_tag(&vision, &[AttachmentKind::Image]),
             Some(("reads it".to_string(), true))
+        );
+        assert_eq!(AttachmentKind::from_filename("voice.mp3"), AttachmentKind::Audio);
+        assert_eq!(infer_model_capabilities("o3-mini"), (true, false, false, false, false));
+        assert_eq!(
+            infer_model_capabilities("deepseek-chat"),
+            (true, false, false, false, false)
+        );
+        assert_eq!(
+            infer_model_capabilities("gemini-2.5-pro"),
+            (true, true, true, true, true)
         );
     }
 

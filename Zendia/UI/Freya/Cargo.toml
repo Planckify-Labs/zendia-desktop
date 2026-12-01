@@ -30,6 +30,7 @@ freya = { version = "0.5.4", features = ["engine"] }
 hub-protocol = { workspace = true }
 libc = "0.2"
 libipc_rust = { workspace = true }
+rfd = "0.17"
 serde_json = "1"
 zendia-automation = { workspace = true }
 zendia-browser-core = { workspace = true }

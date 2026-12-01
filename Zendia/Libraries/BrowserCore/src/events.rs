@@ -174,13 +174,14 @@ pub enum Event {
     AgentDrivingTabsChanged {
         driving_tabs: BTreeMap<TabId, AgentId>,
     },
-    /// Auxiliary metadata for a conversation changed (touched tabs, restored unsent prompt, log path, work progress).
+    /// Auxiliary metadata for a conversation changed (touched tabs, restored unsent prompt, log path, work progress, timestamp).
     ConversationMetaChanged {
         conversation_id: ConversationId,
         tabs: Vec<TabId>,
         unsent: Option<String>,
         log_path: Option<String>,
         work: Option<WorkSummary>,
+        updated_at_ms: Option<u64>,
     },
     /// Saved agent instruction guidelines changed.
     AgentInstructionsChanged {

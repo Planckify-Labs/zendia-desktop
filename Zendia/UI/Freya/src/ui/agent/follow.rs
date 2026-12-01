@@ -495,7 +495,9 @@ impl Component for JumpToLatest {
                     .font_size(12.0)
                     .font_weight(FontWeight::MEDIUM)
                     .color(theme.color(ThemeRole::Text))
-                    .max_lines(1),
+                    .max_lines(1)
+                    .max_width(Size::px(220.0))
+                    .text_overflow(TextOverflow::Ellipsis),
             )
             .into_element()
     }
