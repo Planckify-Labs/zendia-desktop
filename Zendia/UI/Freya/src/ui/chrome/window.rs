@@ -769,9 +769,11 @@ impl Component for WindowShell {
             );
 
         let chrome_opacity = if inactive_dim { 0.8 } else { 1.0 };
+        let library_visible = library_state.is_some() && (library_open || library_progress > 0.001);
         // With multiple toolbars and the sidebar in place, the top toolbar belongs to the page's column, so the sidebar
-        // keeps the window's full height beside it.
-        let (window_top_bar, column_top_bar) = if layout.top_toolbar_beside_sidebar() {
+        // keeps the window's full height beside it. The library takes the sidebar's place and runs edge to edge as
+        // well, so while it shows, the top bar (even compact mode's resting strip) stays over the page.
+        let (window_top_bar, column_top_bar) = if layout.top_toolbar_beside_sidebar() || library_visible {
             (None, in_flow_top_bar)
         } else {
             (in_flow_top_bar, None)
@@ -914,7 +916,6 @@ impl Component for WindowShell {
                 align_left: sidebar_side == SidebarSide::Right,
             });
 
-        let library_visible = library_state.is_some() && (library_open || library_progress > 0.001);
         let docked_margin_factor = compact_margin_anim.get().value().clamp(0.0, 1.0);
         let body = if library_visible {
             let space_count = core.model().read().spaces.len();
