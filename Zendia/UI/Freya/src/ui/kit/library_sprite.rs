@@ -25,11 +25,17 @@ static DRAWABLE_SPRITE: LazyLock<Option<Bytes>> = LazyLock::new(|| {
 });
 
 /// Rewrites what the renderer cannot draw as the file says it: it ignores the style sheet and the masks, and without
-/// a `viewBox` it draws one file unit per screen pixel, so the frames drift on a scaled screen.
+/// a `viewBox` it draws one file unit per screen pixel, so the frames drift on a scaled screen. On a fractional scale
+/// the strip's box rounds to a slightly different aspect ratio than 36:1, and the default `xMidYMid meet` then shrinks
+/// it and centers it, moving the first frame off the button's center; `none` fills the box exactly.
 fn drawable_sprite(svg: &str) -> String {
     let size = r#"width="648" height="18""#;
     let svg = svg
-        .replacen(size, &format!(r#"viewBox="0 0 648 18" {size}"#), 1)
+        .replacen(
+            size,
+            &format!(r#"viewBox="0 0 648 18" preserveAspectRatio="none" {size}"#),
+            1,
+        )
         // The style sheet keeps the glow shapes invisible in the light scheme.
         .replace(
             r#"class="zen-library-glow"#,

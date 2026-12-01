@@ -832,7 +832,7 @@ impl Component for SidebarFrame {
                 .maybe_child(show_space_switcher.then_some(SpaceSwitcher {
                     spaces,
                     active_space: active_space_id,
-                    compact: true,
+                    compact: false,
                     vertical: true,
                     max_width: None,
                 }))

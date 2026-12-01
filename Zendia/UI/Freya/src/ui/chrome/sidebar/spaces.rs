@@ -411,9 +411,11 @@ impl Component for SpaceSwitcher {
     }
 }
 
-/// Height of a space button in the collapsed sidebar's vertical switcher.
-const VERTICAL_ITEM_HEIGHT: f32 = 24.0;
-const VERTICAL_GAP: f32 = 2.0;
+/// Size of a space button in the collapsed sidebar's vertical switcher. It matches the dense foot buttons below it
+/// (26px, 4px apart), so the whole column sits on one grid.
+const VERTICAL_ITEM_HEIGHT: f32 = 26.0;
+const VERTICAL_ITEM_WIDTH: f32 = 26.0;
+const VERTICAL_GAP: f32 = 4.0;
 /// Smallest dot row that is still easy to point at.
 const VERTICAL_MIN_DOT: f32 = 10.0;
 const VERTICAL_MAX_DOT: f32 = 14.0;
@@ -703,7 +705,7 @@ impl Component for SpaceSwitcherButton {
             base_size
         };
         let (rendered_w, rendered_h) = if self.vertical {
-            (28.0, main_size)
+            (VERTICAL_ITEM_WIDTH, main_size)
         } else {
             (main_size, if self.compact { 20.0 } else { 24.0 })
         };
