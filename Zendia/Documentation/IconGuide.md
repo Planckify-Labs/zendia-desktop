@@ -16,6 +16,12 @@ the rest are sourced. Written 2026-12-05, before the icon redesign.
 - Menus give icons to some items and not others (the app menu at 15px, the context menu by item).
 - Pairs such as `camera` / `camera-fill` and `security` / `security-fill` exist, but which one a screen uses is decided
   case by case, not by rule.
+- The 138 are not all of them. There are also **24 space icons** (`selectable/`, the icons people pick for a space),
+  **about 30 icons drawn inline** in feature code outside the table (the agent panel's chevrons, paperclip, microphone
+  and approval shield; web chat's reload, put back, pop out and accounts; eight in the Vim picker; the onboarding's
+  play, pause and sound; the window controls; the address bar's floating bar; the Vim hint cursor), and **brand
+  logos** (AI chat sites, agents, onboarding apps). Section 9 covers them, and the features that have no icons of
+  their own.
 
 ## 2. Principles
 
@@ -258,10 +264,77 @@ From WWDC25 220 and 361 (Icon Composer):
   there is no system mask, so we ship the masked shape ourselves.
 - **Background:** a soft light-to-dark gradient, not flat white or black.
 
-## 9. How to do the redesign
+## 9. Icons for features
 
-1. **List meanings, not files.** Turn the 138 drawings into the meanings the UI needs, merge duplicates, and drop the
-   ones that fail the metaphor test. Mark each meaning: mono only or with a duotone variant (section 3), and still or
+Features built after the placeholders arrived took whatever icon was nearby, so many icons in Zendia mean nothing
+related to what they're on. The agent panel is the clearest case. The redesign covers every feature's meanings, not
+only the 138 files.
+
+### What's borrowed today (audit, 2026-12-05)
+
+| Feature | Shows | For | Problem |
+| --- | --- | --- | --- |
+| Agent side panel | `chat` | The Agent panel | Same icon as the Chat feature, so the two can't be told apart |
+| Agents (sidebar) | `layers` (a space icon) | The list of agents | Layers say nothing about agents |
+| Web chat | `globe` | AI chat sites in a panel | The globe already means "a website" in the sidebar, picker, history, downloads and spaces |
+| Agent composer | `sparkles` | Agent instructions | Sparkles also mean "What's new", a plugin action, space appearance, a generated view, "Your agent", and the fallback for an unknown agent's logo: at least nine meanings |
+| Agent attachments | `new-tab-image` | A file that isn't a picture, and any audio or video | That is Zen's "new tab" drawing |
+| Agent composer | A drawn square | Stop generating | Not an icon at all, so it can't follow the set |
+| Agent panel, about, downloads, settings, overlays | `warning` (a space icon) | Errors | A user-pickable space icon standing in for the UI's error and warning, which aren't told apart |
+| Agent panel, web chat | Inline SVGs | Chevrons, attachment, microphone, approval, reload, put back, pop out, accounts | Drawn separately from the set, so they won't change with it |
+| Page panes, history | `u-turn-to-left` | "Move to own tab" | A U-turn reads as "go back" |
+| Extensions menu, settings | `sliders` | "Extension Options", "Ladybird Settings" | Two different settings share one mark beside `settings` |
+| Downloads, settings, about, plugins, screenshots, tabs | `reload` | Reload the page, retry, restart a plugin, reset to default, check for updates | One drawing, five actions |
+| Media, page media button | `lock` (a space icon) | Locked media | Borrowed from the space set |
+
+### Meanings to create
+
+These have no icon today, or only a borrowed one. Each gets a name in `ICON_TABLE`, a drawing, and its variants:
+
+| Area | Meanings |
+| --- | --- |
+| **Agent** | Agent (the panel), agents (the list), new agent, agent instructions, an agent working (animated), unknown agent, send, stop generating, attach, attachment kinds (document, image, video, audio, archive, code), dictation (listening, animated), approve and deny a tool call, tool call, generated view, model |
+| **Chat and web chat** | Chat, web chat, put the reply back in the page, pop out to a tab, signed-in account |
+| **Status** | Error and warning as two icons, success, information, "What's new" |
+| **Actions now sharing `reload`** | Retry, restart, reset to default, check for updates (reload stays for the page) |
+| **Tabs and panes** | Move to own tab, split, unsplit, drag to rearrange |
+| **Downloads** | Queue, scheduler, torrent, debrid account, archive (extract, test, repair), link grabber, video download, speed limit (most of these screens use text today; they get icons only where the rules in sections 2 and 5 say so) |
+| **Settings** | Extension options, browser engine settings, each settings page's header |
+| **Window** | Minimise, maximise, restore, close, drawn in the set rather than inline |
+
+**Sparkles mean "made by AI" and nothing else:** a generated view, an AI suggestion, an agent's draft. They're no
+longer the agent panel's, the instructions', "What's new"'s or a plugin's icon. Because AI runs through all of
+Zendia, sparkles must not decorate features; they mark content an AI produced.
+
+### Other kinds of icons
+
+- **Space icons** (`selectable/`, `spaces/icon_catalog.rs`): a separate, larger and more expressive set that people
+  pick to name their spaces. Drawn in the same filled, rounded style, but **never used as interface icons**. Today
+  `warning`, `lock`, `layers`, `chat`, `globe`, `book` and others are borrowed from it.
+- **Brand logos** (AI chat sites, coding agents, onboarding apps, search engines): never redrawn in our style. Use
+  the brand's own mark, a one-colour version only where the brand provides one, fitted to a common optical box so they
+  line up. They are content, like favicons, so they don't flip with the glass.
+- **Window controls:** part of the set, at the Regular size, matching the platform's order.
+
+### Rules for every new feature
+
+1. **Name the meanings first.** A feature's plan lists the icons it needs: the meaning, where it shows, its sizes,
+   variants and whether it animates. This happens before UI work, as the downloads and site panel briefs do.
+2. **Never borrow across meanings.** If no icon means what the feature needs, show a text label, and add the meaning
+   to the backlog table above. A borrowed icon teaches users the wrong meaning and is harder to undo than a missing
+   one.
+3. **No inline SVGs in feature code.** Every icon goes through `ICON_TABLE`, so the whole set changes in one place.
+   (The spinner and the library sprite are drawn by `ui/kit` and stay there.)
+4. **Aliases are synonyms only.** `copy` → `edit-copy` is fine; `agents` → `layers` or `webchat` → `globe` is not.
+   An alias may only name the same meaning.
+5. **Review against the meaning table.** A change that adds an icon checks that its meaning isn't taken, and passes
+   the metaphor test with its label hidden.
+
+## 10. How to do the redesign
+
+1. **List meanings, not files.** Turn the 138 drawings, the inline SVGs and the borrowed space icons into the meanings
+   the UI needs (section 9 lists the ones missing today), merge duplicates, and drop the ones that fail the metaphor
+   test. Mark each meaning: mono only or with a duotone variant (section 3), and still or
    animated, with which kind of motion (section 6).
 2. **Decide where icons go:** bars, sidebar and lists yes; menus by the rules in section 5.
 3. **Draw each meaning** at Small, Regular and Large, with the Outline, Fill, Slash and Duotone variants it needs,
