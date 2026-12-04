@@ -348,6 +348,7 @@ impl StubBackend {
                 name: Some("zendia basics".to_string()),
                 space_id: active_space,
                 tab_id: None,
+                parent_folder_id: None,
             });
         }
 

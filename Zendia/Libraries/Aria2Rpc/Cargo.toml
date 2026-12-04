@@ -1,0 +1,15 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-aria2-rpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "aria2's JSON-RPC (HTTP and WebSocket, loopback only) over Zendia's downloads"
+
+[dependencies]
+base64 = "0.22"
+serde_json = "1"
+sha1 = "0.10"

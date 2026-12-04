@@ -86,6 +86,7 @@ generic embedder channel.
 - `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
+- `UI/Qt/HubConnection.h`
 - `Services/Hub/View.cpp`
 - `Services/WebContent/ConnectionFromClient.cpp`
 - `Services/WebContent/ConnectionFromClient.h`
@@ -93,6 +94,55 @@ generic embedder channel.
 - `Services/WebContent/PageClient.h`
 - `Services/WebContent/WebContentClient.ipc`
 - `Services/WebContent/WebContentServer.ipc`
+
+### Downloads hand-over (seam)
+
+Thin hand-over in the Hub and `LibWebView` (`zendia_set_download_offers`, `zendia_download_offered`,
+`zendia_answer_download_offer`, `zendia_start_page_download`, and `zendia_cookies_for_url`) so GET downloads over
+`http(s)`, `ftp(s)` and `magnet:` can be offered to Zendia's sandboxed `DownloadServer` before `FileDownloader` adopts
+them, while `blob:`, `data:`, `POST`, renderer-owned downloads and declined offers stay on `FileDownloader`.
+
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `UI/Qt/HubConnection.h`
+
+### Screenshots handed to the UI (seam)
+
+`zendia_take_screenshot` / `zendia_screenshot_taken` and `ViewImplementation::take_screenshot_bitmap`: the Freya UI's
+screenshot tool (the old fork's Firefox Screenshots: region, visible, full page, preview, copy, download) needs the
+bitmap itself instead of a file the engine saves. Visible shots come from the displayed frame, full pages from the
+renderer's document screenshot, as `take_screenshot` does.
+
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `UI/Qt/HubConnection.h`
+
+### Clearing one site's data (seam)
+
+`zendia_site_data_info` / `zendia_clear_site_data`, `Application::clear_site_data`, `CookieJar::expire_cookies_for_domain`
+and `StorageJar::all_bottles`: the site panel's "Clear cookies and site data…" (the old fork's
+`SiteDataManager.remove`) removes the cookies and web storage of a base domain and its subdomains, and Page Info asks
+what a site stores (cookies, and how many bytes of web storage). Upstream clears only by time.
+
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/CookieJar.cpp`
+- `Libraries/LibWebView/CookieJar.h`
+- `Libraries/LibWebView/StorageJar.cpp`
+- `Libraries/LibWebView/StorageJar.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubServer.ipc`
 
 ### Web compatibility data
 

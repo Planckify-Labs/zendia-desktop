@@ -859,6 +859,8 @@ pub struct LibraryCursorRing {
     pub fill: bool,
     pub row_key: Option<String>,
     pub child: Element,
+    /// Sized to its content instead of the row (chips laid side by side).
+    pub hug: bool,
 }
 
 impl LibraryCursorRing {
@@ -869,7 +871,14 @@ impl LibraryCursorRing {
             fill: true,
             row_key: None,
             child: child.into_element(),
+            hug: false,
         }
+    }
+
+    /// Sizes the ring to its content, for chips that sit side by side.
+    pub fn hug(mut self, hug: bool) -> Self {
+        self.hug = hug;
+        self
     }
 
     pub fn corner_radius(mut self, radius: f32) -> Self {
@@ -948,7 +957,7 @@ impl Component for LibraryCursorRing {
 
         let tracked_key = self.row_key.clone();
         rect()
-            .width(Size::fill())
+            .width(if self.hug { Size::auto() } else { Size::fill() })
             .corner_radius(CornerRadius::new_all(self.corner_radius))
             .background(fill)
             .border(Border::new().width(2.0).alignment(BorderAlignment::Inner).fill(ring))

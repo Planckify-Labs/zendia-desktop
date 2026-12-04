@@ -145,6 +145,74 @@ pub enum Event {
     },
     /// All completed, failed, and cancelled downloads were cleared from the list.
     DownloadsClearedFinished,
+    /// Settings -> Downloads preferences changed (network, capture, site rules, site logins).
+    DownloadPrefsChanged {
+        prefs: crate::download_prefs::DownloadPrefs,
+    },
+    /// DownloadServer reported adapters, learned host limits or a network test result.
+    DownloadNetworkStatusChanged {
+        status: crate::download_prefs::DownloadNetworkStatus,
+    },
+    /// The torrent add dialog opened, loaded its metadata, failed, or closed (`None`).
+    TorrentAddChanged {
+        state: Option<crate::downloads::torrents::TorrentAddState>,
+    },
+    /// Live peers, trackers and pieces of the torrent whose details are open (`None` when closed).
+    TorrentDetailsChanged {
+        details: Option<crate::downloads::torrents::TorrentDetailsView>,
+    },
+    /// The torrent session started, stopped, or reported its port and blocklist size.
+    TorrentSessionChanged {
+        session: crate::downloads::torrents::TorrentSessionView,
+    },
+    /// The add download dialog opened, probed, or closed (`None`).
+    DownloadAddChanged {
+        state: Option<crate::downloads::add::AddDialogState>,
+    },
+    /// The link grabber changed.
+    GrabberChanged {
+        grabber: crate::downloads::grabber::GrabberState,
+    },
+    /// The aria2 RPC started (its port and secret) or stopped.
+    Aria2Changed {
+        state: Option<(u16, String)>,
+    },
+    /// The add-account sheet changed.
+    DebridSignInChanged {
+        state: Option<crate::downloads::debrid::SignInState>,
+    },
+    /// The button's look-up or its feedback changed.
+    MediaLookupChanged {
+        lookup: Option<crate::downloads::video::ButtonLookup>,
+        feedback: Option<String>,
+    },
+    /// The pointer moved onto a video, or off it (`None`).
+    MediaHoverChanged {
+        hover: Option<crate::downloads::video::MediaHover>,
+    },
+    /// The video panel opened, changed or closed.
+    VideoPanelChanged {
+        panel: Option<Box<crate::downloads::video::VideoPanel>>,
+    },
+    /// The helper programs' state changed.
+    HelpersChanged {
+        helpers: crate::downloads::video::HelpersView,
+    },
+    /// Queues, schedules, quota usage or retries changed.
+    DownloadQueuesChanged {
+        queues: crate::downloads::queues::QueueState,
+    },
+    /// Held notifications, a counting-down power action, full screen, or a clipboard offer changed.
+    DownloadAttentionChanged {
+        held: Vec<crate::downloads::add::HeldNotification>,
+        pending_power: Option<crate::downloads::add::PendingPowerAction>,
+        fullscreen: bool,
+        clipboard_offer: Option<String>,
+    },
+    /// RSS feeds, items, rules or history changed.
+    RssChanged {
+        rss: crate::downloads::rss::RssState,
+    },
     /// The library's Media opt-in flag, scanned items, or scanned folders changed.
     LibraryMediaChanged {
         enabled: bool,
@@ -220,8 +288,30 @@ pub enum Event {
     SiteInfoUpdated {
         info: SiteInfo,
     },
+    BookmarkFoldersChanged {
+        folders: Vec<crate::model::BookmarkFolder>,
+    },
     SiteDataCleared {
         origin: String,
+    },
+    /// The order of the site panel's extension tiles changed (Move Up / Move Down).
+    ExtensionOrderChanged {
+        order: Vec<crate::modules::ExtensionId>,
+    },
+    /// The hosts whose pages the content blocker leaves alone (Tracking Protection turned off for the site).
+    ContentBlockerExceptionsChanged {
+        hosts: Vec<String>,
+    },
+    /// Whether the tab's page can be shown in reader view, and whether it is.
+    TabReaderStateChanged {
+        tab_id: TabId,
+        available: bool,
+        active: bool,
+    },
+    /// Whether the tab is capturing from the microphone (the site panel lists it as in use).
+    TabMicrophoneInUseChanged {
+        tab_id: TabId,
+        in_use: bool,
     },
     ModeChanged {
         mode: InputMode,
@@ -409,6 +499,23 @@ pub enum ViewRequest {
     PaletteOpen { initial_query: Option<String> },
     /// Toggle the site data panel.
     SitePanelToggle,
+    /// Open the identity popup ("Site information for <host>") from the site panel's security pill.
+    IdentityPopupOpen,
+    /// Open (or focus) Page Info for `tab_id`'s page on `section`.
+    PageInfoOpen {
+        tab_id: TabId,
+        section: crate::site_info::PageInfoSection,
+    },
+    /// Ask "Removing cookies and site data may log you out of websites…" for `base_domain`.
+    ClearSiteDataConfirm { base_domain: String },
+    /// Start the screenshot tool on `tab_id`'s page (the old fork's Firefox Screenshots).
+    ScreenshotOpen { tab_id: TabId },
+    /// Open the bookmark panel for `bookmark_id` under the site button: "Add bookmark" when `is_new`, otherwise
+    /// "Edit bookmark".
+    BookmarkEditorOpen {
+        bookmark_id: crate::model::BookmarkId,
+        is_new: bool,
+    },
     /// Open the all-keymaps which-key popup (`<leader>?`).
     WhichKeyAll { mode: InputMode },
     /// Toggle the app menu.
@@ -495,6 +602,8 @@ pub enum ViewRequest {
     WindowMinimize,
     /// Toggle maximize/restore on the current browser window (`<leader>qM`).
     WindowToggleMaximize,
+    /// Toggle full screen on the current browser window (`F11`).
+    WindowToggleFullscreen,
     /// Close the current browser window (`<leader>qw`).
     WindowClose,
     /// Keyboard navigation or action inside the open library panel.
@@ -504,6 +613,20 @@ pub enum ViewRequest {
     },
     /// Toggle the accounts dropdown menu inside the Web Chat panel (`webchat.accounts`).
     WebChatAccountsToggle,
+    /// Open the floating URL prompt to start a new download (`download.prompt_url` / `"Download URL..."`).
+    DownloadUrlPromptOpen,
+    /// Open the Download Details popover anchored to `download_id` (`download.open_details`).
+    OpenDownloadDetails { download_id: DownloadId },
+    /// Close the Download Details popover (`download.close_details`).
+    CloseDownloadDetails,
+    /// Open the properties sheet of a download (`download.properties.open`).
+    OpenDownloadProperties { download_id: DownloadId },
+    /// Ask for the password of a download's archive.
+    OpenArchivePassword { download_id: DownloadId },
+    /// Show the link grabber.
+    OpenGrabber,
+    /// Gather links from the current page into the grabber (`page`, `selection`, `images`, `media`).
+    GrabberCollect { scope: String },
 }
 
 /// Returned when the core's event bus has been dropped.

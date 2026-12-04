@@ -220,6 +220,9 @@ impl Component for PageArea {
         let sidebar_state = try_use_sidebar_state();
         let page_ctx = try_consume_context::<PageSurfaceContext>();
         let mut area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
+        // The download button over videos: the last video reported, kept while the pointer is on the button.
+        let media_button_hovered = use_state(|| false);
+        let mut last_media = use_state(|| None::<zendia_browser_core::downloads::video::MediaHover>);
         let resize_preview = use_state(|| None::<(SplitGroupId, SplitNode)>);
         let rearrange_drag = use_state(|| None::<TabId>);
         let mut last_key = use_state(|| None::<(bool, u64)>);
@@ -656,6 +659,42 @@ impl Component for PageArea {
             .into_element()
         });
 
+        let media_button = {
+            let now = core.model().read().media_hover.clone();
+            if now.is_some() && *last_media.peek() != now {
+                last_media.set(now.clone());
+            }
+            let shown = now.or_else(|| {
+                if *media_button_hovered.read() {
+                    last_media.peek().clone()
+                } else {
+                    None
+                }
+            });
+            shown.and_then(|h| {
+                let pane = panes.iter().find(|pane| pane.tab_id == h.tab_id)?;
+                let (x, y, w, ph) = pane_pixels(pane.rect, size, in_split);
+                let (lookup, feedback) = {
+                    let m = core.model().read();
+                    (m.media_lookup.clone(), m.media_feedback.clone())
+                };
+                Some(
+                    crate::ui::page::media_button::MediaButton {
+                        video: (x + h.x * w, y + h.y * ph, h.width * w, h.height * ph),
+                        file_label: h.src.is_some().then(|| h.label()),
+                        is_video: h.is_video,
+                        protected: h.protected,
+                        page_dark: h.page_dark,
+                        corner: h.corner.clone().unwrap_or_else(|| "top-right".into()),
+                        area_height: size.1,
+                        lookup,
+                        feedback,
+                        hovered: media_button_hovered,
+                    }
+                    .into_element(),
+                )
+            })
+        };
         let glance_layer = glance_layer_phase.and_then(|(phase, elapsed_ms)| {
             let glance = match &run {
                 Some(run) if pinned_progress.is_none() => {
@@ -721,6 +760,7 @@ impl Component for PageArea {
             .maybe_child(share_receive_overlay)
             .maybe_child(glance_layer)
             .child(RegionPickerOverlay)
+            .maybe_child(media_button)
     }
 
     fn render_key(&self) -> DiffKey {

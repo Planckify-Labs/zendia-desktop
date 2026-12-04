@@ -1,0 +1,23 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-download-helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Managed external media/gallery helper installation, verification, and supervision"
+
+[dependencies]
+hex = "0.4"
+pgp = { version = "0.21", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.9"
+zendia-download-extract = { workspace = true }
+zendia-download-protocol = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

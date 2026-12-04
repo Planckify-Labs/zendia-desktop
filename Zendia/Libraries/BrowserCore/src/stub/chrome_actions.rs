@@ -267,12 +267,9 @@ impl StubBackend {
     }
 
     fn handle_explorer_add_folder(&self) -> CommandResult {
-        self.handle_folder_create(None, None, None)?;
+        let folder_id = self.create_folder(None, None, None, None)?;
         let (new_folder_id, updated_focus) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(folder_id) = state.model.folders.last().map(|f| f.id) else {
-                return Ok(());
-            };
             if state.model.focus.surface == Some(FocusSurface::Explorer) {
                 let _ = state.model.focus.clear_selection();
                 state.model.focus.cursor = Some(FocusTarget::Folder(folder_id));
@@ -486,8 +483,7 @@ impl StubBackend {
             return Ok(());
         }
         let dest_folder = if create_new {
-            self.handle_folder_create(None, None, None)?;
-            self.model().folders.last().map(|f| f.id)
+            Some(self.create_folder(None, None, None, None)?)
         } else {
             folder_id
         };
@@ -620,8 +616,8 @@ impl StubBackend {
                     if next_local == local_pos {
                         return None;
                     }
-                    let target_global = space_folder_indices[next_local].0;
-                    Some(ReorderPlan::Folder(folder_id, target_global, parent))
+                    // `folder.reorder` takes the index among the folder's siblings.
+                    Some(ReorderPlan::Folder(folder_id, next_local, parent))
                 }
                 FocusTarget::Tab(tab_id) => {
                     let tab = state.model.tab(tab_id)?;

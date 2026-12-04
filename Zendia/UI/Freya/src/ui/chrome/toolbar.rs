@@ -883,6 +883,7 @@ impl Component for LocationBar {
 
         let floating_open = addr_state.is_some_and(|s| *s.open.read());
         let site_panel_open = addr_state.is_some_and(|s| *s.site_panel_open.read());
+        let identity_open = addr_state.is_some_and(|s| s.identity_popup.read().is_some());
         let is_web_page = site_info.security.is_web_page();
 
         let shown_text = if floating_open {
@@ -982,14 +983,16 @@ impl Component for LocationBar {
         });
 
         let site_core = core.clone();
-        let site_btn_bg = if site_panel_open || site_btn_hovered() {
+        let site_btn_bg = if site_panel_open || identity_open || site_btn_hovered() {
             palette.surface_pill_hover
         } else {
             Color::TRANSPARENT
         };
         // Matches Zen's `#zen-site-data-icon-button`: present at the right end of the URL bar in both single-toolbar
-        // and multiple-toolbar layouts so the user always has a direct button for Site Data and Extensions.
-        let site_button = (!floating_open).then(|| {
+        // and multiple-toolbar layouts so the user always has a direct button for Site Data and Extensions. Like the
+        // fork's, it is hidden on the empty tab (`:root[zen-has-empty-tab]`) and while the floating bar is open.
+        let on_empty_tab = active_url.is_empty() || active_url == "about:newtab";
+        let site_button = (!floating_open && !on_empty_tab).then(|| {
             rect()
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::Button)
@@ -1012,11 +1015,22 @@ impl Component for LocationBar {
                     e.stop_propagation();
                     site_core.invoke_or_log(Command::SitePanelToggle);
                 })
-                .child(Icon::new("sliders").size(12.5).role(if site_panel_open {
-                    ThemeRole::Text
+                // While the identity popup is open the identity icon takes the button's place, as in the fork.
+                .child(if identity_open {
+                    Icon::new(site_info.security.toolbar_icon())
+                        .size(12.5)
+                        .role(if site_info.security.is_warning() {
+                            ThemeRole::Danger
+                        } else {
+                            ThemeRole::Text
+                        })
                 } else {
-                    ThemeRole::TextMuted
-                }))
+                    Icon::new("sliders").size(12.5).role(if site_panel_open {
+                        ThemeRole::Text
+                    } else {
+                        ThemeRole::TextMuted
+                    })
+                })
         });
 
         let id_core = core.clone();

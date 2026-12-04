@@ -78,6 +78,12 @@ impl App for GalleryApp {
         let library_spaces_state = use_provide_spaces_view_state();
         let library_routing_state = use_provide_space_routing_view_state();
         let media_preview_state = use_provide_media_preview_state();
+        let download_details_state = crate::ui::downloads::use_provide_download_details_state();
+        let properties_state = crate::ui::downloads::properties::use_provide_download_properties_state();
+        let archive_password_state = crate::ui::downloads::archive_password::use_provide_archive_password_state();
+        let grabber_open = crate::ui::library::sections::downloads::use_provide_grabber_open();
+        let torrent_tab = use_state(|| "overview");
+        use_provide_context(move || crate::ui::downloads::torrent_details::TorrentDetailsTabHint(torrent_tab));
         let onboarding_state = use_provide_onboarding_state(true);
         let space_editing_state = use_provide_space_editing_state();
         let share_state = use_provide_share_state();
@@ -139,6 +145,27 @@ impl App for GalleryApp {
                         let items = gallery_core.model().library_media;
                         media_preview_state.handle_view_request(request, &items);
                     }
+                    ViewRequest::OpenDownloadDetails { .. } | ViewRequest::CloseDownloadDetails => {
+                        if matches!(request, ViewRequest::OpenDownloadDetails { .. }) {
+                            menu_state.close_all();
+                        }
+                        download_details_state.handle_view_request(request);
+                    }
+                    ViewRequest::OpenDownloadProperties { download_id } => {
+                        menu_state.close_all();
+                        let mut open = properties_state.0;
+                        open.set(Some(*download_id));
+                    }
+                    ViewRequest::OpenArchivePassword { download_id } => {
+                        menu_state.close_all();
+                        let mut open = archive_password_state.0;
+                        open.set(Some(*download_id));
+                    }
+                    ViewRequest::OpenGrabber => {
+                        let mut open = grabber_open.0;
+                        open.set(true);
+                    }
+                    ViewRequest::GrabberCollect { .. } => {}
                     ViewRequest::LocationFocus => {
                         menu_state.close_all();
                         share_state.close();
@@ -167,10 +194,28 @@ impl App for GalleryApp {
                         share_state.close();
                         address_bar_state.open_actions(initial_query.clone());
                     }
+                    ViewRequest::DownloadUrlPromptOpen => {
+                        menu_state.close_all();
+                        share_state.close();
+                        address_bar_state.open_download_url(None);
+                    }
                     ViewRequest::SitePanelToggle => {
                         menu_state.close_all();
                         share_state.close();
                         address_bar_state.toggle_site_panel(None);
+                    }
+                    // The screenshot tool overlay is not built yet (SitePanelBriefs/S4).
+                    ViewRequest::ScreenshotOpen { .. } => {}
+                    ViewRequest::IdentityPopupOpen => {}
+                    ViewRequest::PageInfoOpen { .. } => {}
+                    ViewRequest::ClearSiteDataConfirm { base_domain } => {
+                        let mut confirm = address_bar_state.clear_data_confirm;
+                        confirm.set(Some(base_domain.clone()));
+                    }
+                    ViewRequest::BookmarkEditorOpen { bookmark_id, is_new } => {
+                        menu_state.close_all();
+                        share_state.close();
+                        address_bar_state.open_bookmark_panel(*bookmark_id, *is_new);
                     }
                     ViewRequest::AppMenuToggle => {
                         address_bar_state.close();
@@ -281,6 +326,7 @@ impl App for GalleryApp {
                     | ViewRequest::PageFind
                     | ViewRequest::WindowMinimize
                     | ViewRequest::WindowToggleMaximize
+                    | ViewRequest::WindowToggleFullscreen
                     | ViewRequest::WindowClose
                     | ViewRequest::LibraryVimAction { .. }
                     | ViewRequest::ExtensionPopupOpen { .. }
@@ -445,8 +491,9 @@ impl App for GalleryApp {
                                     vim_picker_state.close();
                                     region_picker_state.stop();
                                     media_preview_state.close();
-                                    if section_id != "library-media" {
+                                    if section_id != "library-media" && section_id != "torrents" {
                                         library_state.close();
+                                        download_details_state.close();
                                     }
                                     if section_id != "agent-panel" && section_id != "settings" {
                                         dock_state.open_panels.set(Vec::new());
@@ -566,6 +613,13 @@ impl App for GalleryApp {
             .child(AddressBarLayer)
             .child(VimPickerOverlay)
             .child(MediaPreviewOverlay)
+            .child(crate::ui::downloads::DownloadDetailsLayer)
+            .child(crate::ui::downloads::torrent_add::TorrentAddLayer)
+            .child(crate::ui::downloads::add_dialog::AddDownloadLayer)
+            .child(crate::ui::downloads::properties::DownloadPropertiesLayer)
+            .child(crate::ui::downloads::archive_password::ArchivePasswordLayer)
+            .child(crate::ui::downloads::click_n_load::ClickNLoadLayer)
+            .child(crate::ui::downloads::video_panel::VideoPanelLayer)
             .child(OnboardingOverlay)
             .child(GradientGeneratorOverlay)
             .child(ShareConfirmOverlay)

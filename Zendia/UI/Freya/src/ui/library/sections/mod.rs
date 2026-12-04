@@ -7,8 +7,10 @@
 //! The library's sections, one file each. Each draws only its body; the shell in [`super::Library`] draws the rail.
 
 pub mod downloads;
+pub mod grabber;
 pub mod history;
 pub mod media;
+pub mod queues;
 pub mod space_routing;
 pub mod spaces;
 

@@ -10,6 +10,7 @@
 
 pub mod controls;
 pub mod declared;
+pub mod flags;
 pub mod focus_trap;
 pub mod icons;
 pub mod interactive;
@@ -28,6 +29,7 @@ pub mod transitions;
 
 pub use controls::{IconButton, KitCheckbox, KitChip, KitSlider, KitSwitch};
 pub use declared::{DeclaredUi, command_from_action, render_ui_node};
+pub use flags::Flag;
 pub use focus_trap::{focus_ring_border, handle_modal_tab_key, next_focus_trap_index};
 pub use icons::{ICON_TABLE, Icon, canonical_icon_name, icon_raw_bytes, prepare_svg_for_rendering};
 pub use interactive::{InteractiveFeedback, mix_color, press_scale_for, use_interactive_feedback};

@@ -1,0 +1,32 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-torrent-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sandboxed BitTorrent session, peer/piece inspection, blocklist, and RSS service"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "zendia-torrent-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+quick-xml = "0.41"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+zendia-download-protocol = { workspace = true }
+zendia-sandbox = { workspace = true }
+zendia-service = { workspace = true }
+
+[dev-dependencies]
+zendia-download-lab = { workspace = true }

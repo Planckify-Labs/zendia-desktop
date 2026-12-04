@@ -11,8 +11,10 @@ pub mod find_bar;
 pub mod glance;
 pub mod glance_motion;
 pub mod keymap_context;
+pub mod media_button;
 pub mod overlay;
 pub mod page_area;
+pub mod screenshot;
 pub mod surface;
 pub mod surface_store;
 

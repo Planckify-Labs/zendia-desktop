@@ -29,6 +29,18 @@ pub enum SandboxProfile {
     AgentServer { trace_dir: PathBuf },
     /// Runs profile scripts: IPC and read-only access to the config directory, no network.
     InputServer { config_dir: PathBuf },
+    /// Streams untrusted network files and supervises helper processes: IPC, outbound network, read-write access to
+    /// `download_dirs` and `state_dir`, and execute access to `helper_dir` and system runtime libraries.
+    DownloadServer {
+        download_dirs: Vec<PathBuf>,
+        state_dir: PathBuf,
+        helper_dir: PathBuf,
+    },
+    /// Runs the BitTorrent session: IPC, outbound network, and read-write access to `download_dirs` and `state_dir`.
+    TorrentServer {
+        download_dirs: Vec<PathBuf>,
+        state_dir: PathBuf,
+    },
 }
 
 /// Outcome of attempting to enter a sandbox profile.
@@ -220,9 +232,10 @@ mod linux {
         } & handled_fs;
 
         let ro_dir_access = READ_DIR_ACCESS & handled_fs;
+        let ro_exec_dir_access = (READ_DIR_ACCESS | LANDLOCK_ACCESS_FS_EXECUTE) & handled_fs;
         let ro_file_access = READ_FILE_ACCESS & handled_fs;
 
-        let add_path = |path: &Path, writable: bool| {
+        let add_path_with = |path: &Path, writable: bool, executable: bool| {
             if !path.exists() {
                 return;
             }
@@ -235,13 +248,19 @@ mod linux {
                 return;
             }
             let is_dir = path.is_dir();
-            let allowed_access = if writable && is_dir {
+            let allowed_access = if writable && is_dir && executable {
+                (rw_access | LANDLOCK_ACCESS_FS_EXECUTE) & handled_fs
+            } else if writable && is_dir {
                 rw_access
+            } else if is_dir && executable {
+                ro_exec_dir_access
             } else if is_dir {
                 ro_dir_access
             } else if writable {
                 (LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE)
                     & handled_fs
+            } else if executable {
+                (LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_EXECUTE) & handled_fs
             } else {
                 ro_file_access
             };
@@ -263,6 +282,8 @@ mod linux {
             unsafe { libc::close(fd) };
         };
 
+        let add_path = |path: &Path, writable: bool| add_path_with(path, writable, false);
+
         // Timezone data is read-only and harmless for timestamps/alarms.
         add_path(Path::new("/etc/localtime"), false);
 
@@ -282,6 +303,40 @@ mod linux {
             }
             SandboxProfile::InputServer { config_dir } => {
                 add_path(config_dir, false);
+            }
+            SandboxProfile::DownloadServer {
+                download_dirs,
+                state_dir,
+                helper_dir,
+            } => {
+                for sys_exec in ["/usr", "/lib", "/lib64", "/bin"] {
+                    add_path_with(Path::new(sys_exec), false, true);
+                }
+                for sys_ro in ["/etc", "/dev/urandom", "/proc/self"] {
+                    add_path(Path::new(sys_ro), false);
+                }
+                // Helpers are installed here (after their signatures and digests are checked) and run from here.
+                add_path_with(helper_dir, true, true);
+                // Helpers run with standard input from /dev/null.
+                add_path(Path::new("/dev/null"), true);
+                add_path(state_dir, true);
+                add_path(Path::new("/tmp"), true);
+                for dir in download_dirs {
+                    add_path(dir, true);
+                }
+            }
+            SandboxProfile::TorrentServer {
+                download_dirs,
+                state_dir,
+            } => {
+                for sys_ro in ["/usr", "/lib", "/lib64", "/etc", "/dev/urandom", "/proc/self"] {
+                    add_path(Path::new(sys_ro), false);
+                }
+                add_path(state_dir, true);
+                add_path(Path::new("/tmp"), true);
+                for dir in download_dirs {
+                    add_path(dir, true);
+                }
             }
         }
 
@@ -514,5 +569,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(libc::WIFEXITED(status), "child did not exit cleanly");
         assert_eq!(libc::WEXITSTATUS(status), 0, "sandbox assertions failed in child");
+    }
+
+    /// The helpers folder of the download server's sandbox: written to, and helpers run from it with standard input
+    /// from /dev/null and their output piped (as the helper runner does). The sandboxed part runs in a fresh process
+    /// (this test binary again), not in a fork of the multi-threaded test process, where spawning programs is unsafe.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn download_server_sandbox_runs_helpers_from_where_they_may_run() {
+        const CHILD: &str = "ZENDIA_SANDBOX_HELPER_CHILD";
+        if let Some(base) = std::env::var_os(CHILD) {
+            let base = PathBuf::from(base);
+            let dl_dir = base.join("downloads");
+            let state_dir = base.join("state");
+            let helper_dir = base.join("profile").join("download-helpers");
+            let tool = helper_dir.join("tool");
+            match enter_sandbox(&SandboxProfile::DownloadServer {
+                download_dirs: vec![dl_dir.clone()],
+                state_dir,
+                helper_dir: helper_dir.clone(),
+            }) {
+                Ok(SandboxOutcome::Enforced) => {}
+                // No Landlock here: nothing to check.
+                _ => return,
+            }
+            let run_in = |cwd: &std::path::Path, program: &std::path::Path| {
+                std::process::Command::new(program)
+                    .current_dir(cwd)
+                    .env("TMPDIR", cwd)
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .map(|o| o.status.success())
+                    .map_err(|e| e.to_string())
+            };
+            let work = helper_dir.join(".zendia-video-1");
+            std::fs::create_dir_all(&work).expect("make a work folder in the helpers folder");
+            std::fs::write(work.join("cookies.txt"), b"#").expect("write in the helpers folder");
+            assert_eq!(run_in(&work, &tool), Ok(true), "a helper runs from the helpers folder");
+            assert_eq!(
+                run_in(&dl_dir, &tool),
+                Ok(true),
+                "with its work folder in a download folder too"
+            );
+            let copied = helper_dir.join("tool2");
+            std::fs::copy(&tool, &copied).expect("install a helper");
+            assert_eq!(run_in(&work, &copied), Ok(true), "a newly installed helper runs");
+            return;
+        }
+        let base = PathBuf::from(format!("/dev/shm/zendia-dl-helper-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let helper_dir = base.join("profile").join("download-helpers");
+        std::fs::create_dir_all(base.join("downloads")).unwrap();
+        std::fs::create_dir_all(&helper_dir).unwrap();
+        std::fs::copy("/bin/true", helper_dir.join("tool")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::download_server_sandbox_runs_helpers_from_where_they_may_run",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &base)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            out.status.success(),
+            "the sandboxed check failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn download_server_sandbox_allows_network_and_download_dir_only() {
+        let base = PathBuf::from(format!("/dev/shm/zendia-dl-sandbox-test-{}", std::process::id()));
+        let dl_dir = base.join("downloads");
+        let state_dir = base.join("state");
+        let helper_dir = base.join("helpers");
+        let forbidden_dir = base.join("forbidden");
+        let _ = std::fs::create_dir_all(&dl_dir);
+        let _ = std::fs::create_dir_all(&state_dir);
+        let _ = std::fs::create_dir_all(&helper_dir);
+        let _ = std::fs::create_dir_all(&forbidden_dir);
+
+        // SAFETY: single-threaded fork in an isolated test child that exits immediately via _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let outcome = enter_sandbox(&SandboxProfile::DownloadServer {
+                download_dirs: vec![dl_dir.clone()],
+                state_dir: state_dir.clone(),
+                helper_dir: helper_dir.clone(),
+            });
+            let code = match outcome {
+                Ok(SandboxOutcome::Enforced) => {
+                    let ok_dl = std::fs::write(dl_dir.join("file.zdl.part"), b"data").is_ok();
+                    let ok_state = std::fs::write(state_dir.join("state.json"), b"{}").is_ok();
+                    let ok_net = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
+                    let denied_other = std::fs::write(forbidden_dir.join("escape.txt"), b"no").is_err();
+                    if ok_dl && ok_state && ok_net && denied_other {
+                        0
+                    } else {
+                        2
+                    }
+                }
+                Ok(SandboxOutcome::Degraded { .. } | SandboxOutcome::Disabled) => 0,
+                Err(_) => 1,
+            };
+            // SAFETY: immediate child exit without running parent destructors.
+            unsafe { libc::_exit(code) };
+        }
+        let mut status = 0i32;
+        // SAFETY: waiting on child pid.
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(libc::WIFEXITED(status), "child did not exit cleanly");
+        assert_eq!(
+            libc::WEXITSTATUS(status),
+            0,
+            "download_server sandbox assertions failed"
+        );
     }
 }

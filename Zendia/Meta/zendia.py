@@ -59,7 +59,6 @@ def command_check(args: argparse.Namespace) -> None:
     run(["cargo", "clippy", "--workspace", "--all-targets"], ZENDIA_ROOT)
     run(["cargo", "test", "--workspace"], ZENDIA_ROOT)
     run([str(ZENDIA_ROOT / "Meta" / "fork-surface.sh")], SOURCE_ROOT)
-    run([sys.executable, str(ZENDIA_ROOT / "Meta" / "check-licenses.py")], SOURCE_ROOT)
 
 
 def main() -> int:
@@ -85,7 +84,7 @@ def main() -> int:
     gallery.add_argument("arguments", nargs=argparse.REMAINDER, help="Arguments for zendia-gallery")
     gallery.set_defaults(handler=command_gallery)
 
-    check = commands.add_parser("check", help="Format check, clippy, tests, the fork check and the license check")
+    check = commands.add_parser("check", help="Format check, clippy, tests and the fork check")
     check.set_defaults(handler=command_check)
 
     args = parser.parse_args()

@@ -439,8 +439,91 @@ impl AgentAdapter {
         }
     }
 
+    /// The agents' download tools (Settings -> Downloads -> Automation can turn them off).
+    fn downloads_call(&self, call: &Value) -> Result<Value, String> {
+        use zendia_browser_core::downloads::add::StartWhen;
+        use zendia_browser_core::downloads::format_bytes;
+        use zendia_browser_core::downloads::video::ButtonLookup;
+        if !self.core.model().download_prefs.outside.agents {
+            return Err("Agents may not manage downloads: Settings -> Downloads -> Automation turns this on".into());
+        }
+        let op = call.get("op").and_then(Value::as_str).unwrap_or("");
+        let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+        let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        // A look-up answers from the download server: wait for it here (this runs on its own thread).
+        let wait_lookup = |url: &str| -> Result<ButtonLookup, String> {
+            self.core.look_up_video_for_outside(url).map_err(|e| e.to_string())?;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            loop {
+                if let Some(answer) = self.core.video_lookup_for_outside(url) {
+                    return answer;
+                }
+                if std::time::Instant::now() > until {
+                    return Err("yt-dlp did not answer within two minutes".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        };
+        match op {
+            "list" => Ok(Value::Array(self.core.downloads_for_outside())),
+            "add" => {
+                let url = s("url").ok_or("missing url")?;
+                if let Some(quality) = s("quality") {
+                    wait_lookup(&url)?;
+                    self.core
+                        .download_video_for_outside(&url, &quality)
+                        .map_err(|e| e.to_string())?;
+                    return Ok(json!({ "text": format!("Added the video in {quality}.") }));
+                }
+                let later = args.get("later").and_then(Value::as_bool).unwrap_or(false);
+                let start = if later { StartWhen::Later } else { StartWhen::Now };
+                match self
+                    .core
+                    .add_from_outside(&url, s("folder"), None, start)
+                    .map_err(|e| e.to_string())?
+                {
+                    Some(id) => Ok(json!({ "text": format!("Added as download {}.", id.0), "id": id.0 })),
+                    None => Ok(
+                        json!({ "text": "It is a torrent: the torrent dialog opened for the user to choose its files." }),
+                    ),
+                }
+            }
+            "control" => {
+                let id = args.get("id").and_then(Value::as_u64).ok_or("missing id")?;
+                let action = s("action").ok_or("missing action")?;
+                self.core.control_from_outside(id, &action).map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
+            "video_lookup" => {
+                let url = s("url").ok_or("missing url")?;
+                let ButtonLookup::Ready { title, picks, best, .. } = wait_lookup(&url)? else {
+                    return Err("no qualities found".into());
+                };
+                let mut lines = vec![format!(
+                    "{}{}",
+                    title.unwrap_or_else(|| url.clone()),
+                    best.map(|b| format!(" (up to {b})")).unwrap_or_default()
+                )];
+                lines.push("Qualities (pass the id as downloads_add's quality):".into());
+                for p in picks {
+                    lines.push(format!(
+                        "- {} ({}){}",
+                        p.id,
+                        p.label,
+                        p.estimate
+                            .map(|e| format!(", about {}", format_bytes(e)))
+                            .unwrap_or_default()
+                    ));
+                }
+                Ok(json!({ "text": lines.join("\n") }))
+            }
+            other => Err(format!("unknown downloads call `{other}`")),
+        }
+    }
+
     fn dispatch_host_call(&self, func: &str, args: &Value) -> Result<Value, String> {
         match func {
+            "downloads" => self.downloads_call(args),
             "tabs_list" => {
                 let model = self.core.model();
                 let list: Vec<Value> = model

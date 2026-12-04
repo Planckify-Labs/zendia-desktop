@@ -184,6 +184,11 @@ pub trait BrowserHost: Send + Sync {
     fn network_drain(&self, tab_id: u64) -> Result<Vec<Value>, String>;
     fn page_screenshot(&self, tab_id: u64) -> Result<(String, u32, u32), String>;
     fn media_check(&self, tab_id: u64, sample_ms: u32) -> Result<Value, String>;
+    /// Zendia's downloads: `list`, `add`, `control`, `video_lookup` with their arguments.
+    fn downloads(&self, op: &str, args: &Value) -> Result<Value, String> {
+        let _ = (op, args);
+        Err("Downloads are not available here".to_string())
+    }
     fn may_steal_focus(&self) -> bool {
         false
     }
@@ -882,6 +887,65 @@ pub fn format_observation(page: &Value, tab_label: Option<&str>) -> String {
 }
 
 /// Returns the 19 MCP tool JSON schemas for `tools/list`.
+/// Zendia's downloads for agents (and MCP clients): list, add, control, look a video up. Settings can turn them off.
+pub fn download_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "downloads_list",
+            "description": "List Zendia's downloads, newest first: id, name, address, status (queued, active, paused, waiting, complete, error, removed), sizes, speed, folder.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "description": "Only downloads with this status" },
+                    "limit": { "type": "integer", "description": "At most this many (default 30)" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "downloads_add",
+            "description": "Download a file (http, https, ftp) or a magnet link with Zendia's download manager. For a video page, give `quality` (from downloads_video_lookup: best, 1080p, audio, mp3, …) to download it as a video.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string" },
+                    "folder": { "type": "string", "description": "Where to save it (the default folder if left out)" },
+                    "later": { "type": "boolean", "description": "Put it in Download later instead of starting it" },
+                    "quality": { "type": "string", "description": "Download a video page as a video, in this quality" }
+                },
+                "required": ["url"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "downloads_control",
+            "description": "Pause, resume, cancel, retry or remove a download by its id from downloads_list. Removing asks the user first; the file stays.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer" },
+                    "action": { "type": "string", "enum": ["pause", "resume", "cancel", "retry", "remove"] }
+                },
+                "required": ["id", "action"],
+                "additionalProperties": false
+            },
+            "annotations": { "destructiveHint": true }
+        }),
+        json!({
+            "name": "downloads_video_lookup",
+            "description": "Look a video or sound page up with yt-dlp (about 1,700 sites): its title and the qualities it offers with their sizes, for downloads_add's `quality`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "url": { "type": "string" } },
+                "required": ["url"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+    ]
+}
+
 pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
     let tab_prop = json!({
         "type": "string",
@@ -1140,6 +1204,7 @@ pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
     ];
     defs.extend(ui_tool_definitions());
     defs.extend(work_tool_definitions());
+    defs.extend(download_tool_definitions());
     defs
 }
 
@@ -2285,6 +2350,59 @@ impl AgentToolbox {
                     Ok((Some(format!("Closed {raw} {}", quote(&label_title))), McpToolResult::ok(text)))
                 })
             }
+            "downloads_list" => self.run_step(name, "Listed the downloads", || {
+                let v = self.host.downloads("list", args)?;
+                let rows = v.as_array().cloned().unwrap_or_default();
+                let want = args.get("status").and_then(Value::as_str);
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30).clamp(1, 200) as usize;
+                let lines: Vec<String> = rows
+                    .iter()
+                    .filter(|r| want.is_none_or(|w| r.get("status").and_then(Value::as_str) == Some(w)))
+                    .take(limit)
+                    .map(|r| {
+                        let size = match (r["done_bytes"].as_u64(), r["total_bytes"].as_u64()) {
+                            (Some(d), Some(t)) if t > 0 => format!("{d} of {t} bytes ({}%)", d * 100 / t),
+                            (Some(d), _) => format!("{d} bytes"),
+                            _ => String::new(),
+                        };
+                        format!(
+                            "{} · {} · {} · {}{}",
+                            r["id"],
+                            r["name"].as_str().unwrap_or(""),
+                            r["status"].as_str().unwrap_or(""),
+                            size,
+                            r["error"].as_str().map(|e| format!(" · {e}")).unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                let text = if lines.is_empty() { "No downloads.".to_string() } else { lines.join("\n") };
+                Ok((None, McpToolResult::ok(text)))
+            }),
+            "downloads_add" => {
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                self.run_step(name, &format!("Download {url}"), || {
+                    let v = self.host.downloads("add", args)?;
+                    Ok((None, McpToolResult::ok(v.get("text").and_then(Value::as_str).unwrap_or("Added.").to_string())))
+                })
+            }
+            "downloads_control" => {
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("").to_string();
+                let id = args.get("id").and_then(Value::as_u64).unwrap_or(0);
+                self.run_step(name, &format!("{action} download {id}"), || {
+                    if action == "remove" && !self.hooks.confirm(&format!("remove download {id} from the list")) {
+                        return Ok((None, McpToolResult::err("The user declined this.")));
+                    }
+                    self.host.downloads("control", args)?;
+                    Ok((None, McpToolResult::ok(format!("Done: {action} download {id}"))))
+                })
+            }
+            "downloads_video_lookup" => {
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                self.run_step(name, &format!("Looked up {url}"), || {
+                    let v = self.host.downloads("video_lookup", args)?;
+                    Ok((None, McpToolResult::ok(v.get("text").and_then(Value::as_str).unwrap_or("").to_string())))
+                })
+            }
             "browser_action" => {
                 let id = args.get("id").and_then(Value::as_str).unwrap_or("");
                 let Some(def) = self.actions.iter().find(|a| a.id == id).cloned() else {
@@ -2432,6 +2550,164 @@ impl McpSession for AgentToolbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host with downloads only: every page call fails.
+    struct DownloadsHost {
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl BrowserHost for DownloadsHost {
+        fn tabs_list(&self) -> Result<Vec<HostTabInfo>, String> {
+            Ok(Vec::new())
+        }
+        fn tab_open(&self, _: Option<&str>, _: bool, _: Option<u64>) -> Result<HostTabInfo, String> {
+            Err("no".into())
+        }
+        fn tab_switch(&self, _: u64, _: bool) -> Result<(), String> {
+            Err("no".into())
+        }
+        fn tab_close(&self, _: u64) -> Result<(), String> {
+            Err("no".into())
+        }
+        fn page_navigate(&self, _: u64, _: &str) -> Result<(), String> {
+            Err("no".into())
+        }
+        fn tab_reload(&self, _: u64) -> Result<(), String> {
+            Err("no".into())
+        }
+        fn browser_action(&self, _: u64, _: &str, _: &Value) -> Result<Value, String> {
+            Err("no".into())
+        }
+        fn page_observe(&self, _: u64, _: bool, _: Option<&str>) -> Result<Value, String> {
+            Err("no".into())
+        }
+        fn page_act(
+            &self,
+            _: u64,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: bool,
+        ) -> Result<Value, String> {
+            Err("no".into())
+        }
+        fn page_extract(&self, _: u64, _: &str, _: usize, _: usize) -> Result<Value, String> {
+            Err("no".into())
+        }
+        fn page_fetch(&self, _: u64, _: &str, _: &str, _: &Value, _: Option<&str>) -> Result<Value, String> {
+            Err("no".into())
+        }
+        fn page_version(&self, _: u64) -> Result<Value, String> {
+            Err("no".into())
+        }
+        fn network_start(&self, _: u64) -> Result<(), String> {
+            Err("no".into())
+        }
+        fn network_drain(&self, _: u64) -> Result<Vec<Value>, String> {
+            Err("no".into())
+        }
+        fn page_screenshot(&self, _: u64) -> Result<(String, u32, u32), String> {
+            Err("no".into())
+        }
+        fn media_check(&self, _: u64, _: u32) -> Result<Value, String> {
+            Err("no".into())
+        }
+        fn downloads(&self, op: &str, args: &Value) -> Result<Value, String> {
+            self.calls.lock().unwrap().push((op.to_string(), args.clone()));
+            match op {
+                "list" => Ok(json!([
+                    {"id": 2, "name": "b.iso", "status": "active", "done_bytes": 50, "total_bytes": 200},
+                    {"id": 1, "name": "a.zip", "status": "error", "done_bytes": 0, "error": "File not found on server (HTTP 404)"}
+                ])),
+                "add" => Ok(json!({"text": "Added as download 3."})),
+                _ => Ok(json!({"ok": true})),
+            }
+        }
+    }
+
+    struct Hooks {
+        allow: bool,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl ToolboxHooks for Hooks {
+        fn working_tab(&self) -> u64 {
+            0
+        }
+        fn retarget(&self, _: u64) {}
+        fn step_started(&self, _: &str, _: &str) -> u64 {
+            1
+        }
+        fn step_finished(&self, _: u64, _: &str, _: bool, _: Option<&str>) {}
+        fn confirm(&self, question: &str) -> bool {
+            self.asked.lock().unwrap().push(question.to_string());
+            self.allow
+        }
+        fn on_ui(&self, _: ToolUiOutput) -> String {
+            String::new()
+        }
+        fn on_work(&self, _: &str, _: &Value) -> Result<String, String> {
+            Err("no".into())
+        }
+        fn claim_tab(&self, _: u64) -> Option<String> {
+            None
+        }
+        fn owner_note(&self, _: u64) -> Option<String> {
+            None
+        }
+        fn take_notes(&self) -> String {
+            String::new()
+        }
+        fn is_opened(&self, _: u64) -> bool {
+            false
+        }
+        fn mark_opened(&self, _: u64) {}
+        fn agent_color(&self) -> String {
+            String::new()
+        }
+        fn result_limit(&self) -> Option<usize> {
+            None
+        }
+        fn network_enabled(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn download_tools_list_add_and_ask_before_removing() {
+        let host = Arc::new(DownloadsHost {
+            calls: Mutex::new(Vec::new()),
+        });
+        let hooks = Arc::new(Hooks {
+            allow: false,
+            asked: Mutex::new(Vec::new()),
+        });
+        let tb = AgentToolbox::new(
+            host.clone(),
+            hooks.clone(),
+            Arc::new(Mutex::new(NetworkLog::default())),
+            Vec::new(),
+            None,
+        );
+        assert!(
+            tool_definitions(&[])
+                .iter()
+                .any(|d| d["name"] == "downloads_video_lookup")
+        );
+        let (r, _) = tb.execute_tool("downloads_list", &json!({"status": "error"}));
+        assert!(!r.is_error);
+        assert!(r.text.contains("a.zip") && r.text.contains("404") && !r.text.contains("b.iso"));
+        let (r, _) = tb.execute_tool("downloads_add", &json!({"url": "https://example.org/c.zip"}));
+        assert_eq!(r.text, "Added as download 3.");
+        // Removing asks first; declined, nothing is removed.
+        let (r, _) = tb.execute_tool("downloads_control", &json!({"id": 1, "action": "remove"}));
+        assert!(r.is_error && r.text.contains("declined"));
+        assert_eq!(hooks.asked.lock().unwrap().len(), 1);
+        assert!(!host.calls.lock().unwrap().iter().any(|(op, _)| op == "control"));
+        let (r, _) = tb.execute_tool("downloads_control", &json!({"id": 2, "action": "pause"}));
+        assert!(!r.is_error && r.text.contains("pause download 2"));
+    }
 
     #[test]
     fn normalizes_agy_wrappers_and_act_aliases() {

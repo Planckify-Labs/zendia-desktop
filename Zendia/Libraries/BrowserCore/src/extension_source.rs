@@ -23,6 +23,23 @@ pub trait ExtensionSource: Send + Sync {
 
     /// Uninstalls an extension.
     fn remove(&self, extension_id: &ExtensionId) -> CommandResult;
+    /// The per-site access choices for `extension_id` on `url` in tab `tab` (`None` for MV2 extensions).
+    fn origin_controls(
+        &self,
+        _extension_id: &ExtensionId,
+        _tab: Option<i64>,
+        _url: &str,
+    ) -> Option<crate::modules::OriginControls> {
+        None
+    }
+    /// Sets the site access for `url`'s host: `always` for "Always Allow on <host>", otherwise "Only When Clicked".
+    fn set_site_access(&self, _extension_id: &ExtensionId, _url: &str, _always: bool) -> CommandResult {
+        Ok(())
+    }
+    /// Removes `extension_id` without asking, for a removal the user already confirmed in the browser's own dialog.
+    fn remove_confirmed(&self, extension_id: &ExtensionId) -> CommandResult {
+        self.remove(extension_id)
+    }
 
     /// Reloads an installed extension from disk or package store.
     fn reload(&self, extension_id: &ExtensionId) -> CommandResult;

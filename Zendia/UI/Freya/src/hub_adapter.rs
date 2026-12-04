@@ -21,6 +21,9 @@ use zendia_browser_core::stub::StubBackend;
 use zendia_browser_core::tab_source::{PointerEventKind, PointerStep, TabSource, TabUpdate, TouchStage};
 use zendia_browser_core::vim_keys::{FieldEdit, VimCommand};
 
+/// A screenshot answer: width, height and RGBA pixels.
+type ScreenshotPixels = (u32, u32, Vec<u8>);
+
 struct QueuedPointerAction {
     view_id: u64,
     step: PointerStep,
@@ -145,6 +148,10 @@ pub struct HubTabAdapter {
     agent_ui_views: Mutex<HashMap<u64, (u64, String)>>,
     /// Active permission prompts requested by Hub views (`ViewRequestPermission`).
     pending_permission_prompts: Mutex<Vec<PendingPermissionPrompt>>,
+    /// Screenshot tool captures: request id -> RGBA, or `None` when the Hub could not take it.
+    screenshot_results: Mutex<HashMap<u64, Option<ScreenshotPixels>>>,
+    /// The screenshot tool's latest hover box: `(request number, box in viewport CSS pixels)`.
+    element_box: Arc<Mutex<(u64, Option<[f32; 4]>)>>,
     /// Reactive UI observer notified whenever `pending_permission_prompts` changes.
     permission_prompts_observer: Mutex<Option<PermissionPromptsObserver>>,
     /// Sink receiving unsolicited `AutomationResponse::DictationText` pushes from hidden dictation views.
@@ -177,6 +184,8 @@ impl HubTabAdapter {
             sync_automation_waiters: Mutex::new(HashMap::new()),
             agent_ui_views: Mutex::new(HashMap::new()),
             pending_permission_prompts: Mutex::new(Vec::new()),
+            screenshot_results: Mutex::new(HashMap::new()),
+            element_box: Arc::new(Mutex::new((0, None))),
             permission_prompts_observer: Mutex::new(None),
             dictation_text_sink: Mutex::new(None),
             pointer_worker: Mutex::new(None),
@@ -256,7 +265,7 @@ impl HubTabAdapter {
             let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
             let entry = media.entry(view_id).or_default();
             if !media_url.is_empty() {
-                entry.url = media_url;
+                entry.url = media_url.clone();
             }
             entry.is_loading = state.is_loading;
             entry.is_capturing_audio = state.is_capturing_audio;
@@ -266,6 +275,45 @@ impl HubTabAdapter {
             if !state.crash_overlay_active {
                 entry.crashed = false;
             }
+        }
+        // The engine's permission manager keeps location, microphone and notification decisions; mirror them so the
+        // site panel lists what the user answered in a prompt, and the microphone while the page captures from it.
+        if self.has_view(view_id) && !media_url.is_empty() {
+            use zendia_browser_core::site_info::{PermissionState, SitePermissionKind};
+            let rows: Vec<(SitePermissionKind, Option<PermissionState>)> = [
+                (
+                    Web_Permissions_PermissionName::Geolocation,
+                    SitePermissionKind::Location,
+                ),
+                (
+                    Web_Permissions_PermissionName::Microphone,
+                    SitePermissionKind::Microphone,
+                ),
+                (
+                    Web_Permissions_PermissionName::Notifications,
+                    SitePermissionKind::Notifications,
+                ),
+            ]
+            .into_iter()
+            .map(|(name, kind)| {
+                let decision = state
+                    .site_permission_rows
+                    .iter()
+                    .find(|row| row.name == name)
+                    .and_then(|row| match row.decision {
+                        Some(WebView_PermissionDecision::Allow) => Some(PermissionState::Allow),
+                        Some(WebView_PermissionDecision::AllowOnce) if row.one_time_grant_is_live => {
+                            Some(PermissionState::Allow)
+                        }
+                        Some(WebView_PermissionDecision::Block) => Some(PermissionState::Block),
+                        _ => None,
+                    });
+                (kind, decision)
+            })
+            .collect();
+            self.core.feed_engine_site_permissions(&media_url, &rows);
+            self.core
+                .feed_tab_microphone_in_use(self.tab_id_for_view(view_id), state.is_capturing_audio);
         }
         self.core
             .feed_zoom_level_for_tab(self.tab_id_for_view(view_id), caps.zoom_level);
@@ -373,6 +421,9 @@ impl HubTabAdapter {
         if self.has_view(view_id) {
             self.post_automation(view_id, AutomationRequest::Init { watch_mutations: false }, true);
             self.post_automation(view_id, self.glance_config(), true);
+            self.post_automation(view_id, self.download_keys_config(), true);
+            // The site panel shows its reader button only on pages that can be read in reader view.
+            self.post_automation(view_id, AutomationRequest::ReaderableCheck, true);
         }
     }
 
@@ -383,6 +434,24 @@ impl HubTabAdapter {
             trigger: settings
                 .glance_enabled
                 .then(|| settings.glance_trigger.as_str().to_string()),
+        }
+    }
+
+    /// The keys that send a clicked link to Zendia's download engine, or leave it to the browser.
+    fn download_keys_config(&self) -> AutomationRequest {
+        let capture = self.core.model().download_prefs.capture;
+        AutomationRequest::DownloadKeysConfig {
+            force: capture.force_key.page_name().map(str::to_string),
+            skip: capture.skip_key.page_name().map(str::to_string),
+        }
+    }
+
+    /// Tells every tab's page the download capture keys, after the capture settings changed.
+    pub fn push_download_keys_config(&self) {
+        let request = self.download_keys_config();
+        let views: Vec<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
+        for view_id in views {
+            self.post_automation(view_id, request.clone(), true);
         }
     }
 
@@ -429,6 +498,88 @@ impl HubTabAdapter {
             .dictation_text_sink
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(Box::new(sink));
+    }
+
+    /// Asks the Hub for `view_id`'s visible area or whole page as a bitmap; [`Self::take_screenshot_result`] gives it.
+    pub fn request_screenshot(&self, view_id: u64, full_page: bool) -> u64 {
+        static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+        let request_id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+        hub::connection().post_or_log(server::ZendiaTakeScreenshot {
+            view_id,
+            request_id,
+            screenshot_type: if full_page {
+                WebView_ViewImplementation_ScreenshotType::Full
+            } else {
+                WebView_ViewImplementation_ScreenshotType::Visible
+            },
+        });
+        request_id
+    }
+
+    pub fn on_screenshot_taken(&self, request_id: u64, rgba: Option<(u32, u32, Vec<u8>)>) {
+        self.screenshot_results
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(request_id, rgba);
+    }
+
+    /// `None` while the capture is on its way; `Some(None)` when it failed.
+    pub fn take_screenshot_result(&self, request_id: u64) -> Option<Option<(u32, u32, Vec<u8>)>> {
+        self.screenshot_results
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&request_id)
+    }
+
+    /// Asks `tab_id`'s page for the element box under `(x, y)` on a worker thread; [`Self::element_box`] has the
+    /// newest answer.
+    pub fn request_element_box(self: &Arc<Self>, tab_id: TabId, x: f32, y: f32) -> u64 {
+        let slot = Arc::clone(&self.element_box);
+        let number = {
+            let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+            guard.0 += 1;
+            guard.0
+        };
+        let adapter = Arc::clone(self);
+        std::thread::spawn(move || {
+            let answer = adapter.eval_automation_sync(
+                tab_id,
+                AutomationRequest::ElementBoxAt { x, y },
+                std::time::Duration::from_millis(400),
+            );
+            let rect = match answer {
+                Ok(AutomationResponse::ElementBox { x, y, width, height }) if width > 0.0 && height > 0.0 => {
+                    Some([x, y, width, height])
+                }
+                _ => None,
+            };
+            let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+            // Only the newest question's answer counts.
+            if guard.0 == number {
+                *guard = (number, rect);
+            }
+        });
+        number
+    }
+
+    pub fn element_box(&self) -> Option<[f32; 4]> {
+        self.element_box.lock().unwrap_or_else(|error| error.into_inner()).1
+    }
+
+    /// Mirrors the engine's site settings (Tracking Protection exceptions, autoplay rules) from the Hub's settings
+    /// JSON, at startup and whenever the Hub reports a change.
+    pub fn on_settings_json(&self, json: &[u8]) {
+        let settings = crate::settings::Settings::from_json(json);
+        self.core
+            .feed_engine_site_settings(settings.content_blocker_disabled_sites, settings.autoplay_site_filters);
+    }
+
+    fn post_settings_change(&self, changes: serde_json::Value) {
+        static NEXT_CHANGE_ID: AtomicU64 = AtomicU64::new(1);
+        hub::connection().post_or_log(server::UpdateSettings {
+            change_id: NEXT_CHANGE_ID.fetch_add(1, Ordering::Relaxed),
+            changes_json: libipc_rust::wire::ByteString(changes.to_string().into_bytes()),
+        });
     }
 
     /// Installs a UI observer notified whenever pending Hub permission prompts change.
@@ -1205,6 +1356,10 @@ impl HubTabAdapter {
         for url in urls {
             let _ = self.open_url_tab(Some(url), None, true);
         }
+        // Only downloads were asked for: the window still gets a tab.
+        if self.core.model().tabs.is_empty() {
+            let _ = self.open_url_tab(None, None, true);
+        }
         hub::connection().post_or_log(server::UiDidStart);
     }
 
@@ -1343,6 +1498,14 @@ impl HubTabAdapter {
 
     /// Creates a new Hub view, adopts it as a tab, and loads `url` (or the configured new tab page).
     pub fn open_url_tab(&self, url: Option<URL_URL>, after: Option<TabId>, activate_tab: bool) -> CommandResult {
+        // `zendia --download <url>`: a download, not a tab.
+        if let Some(u) = url.as_ref()
+            && let s = u.as_str()
+            && s.starts_with(zendia_browser_core::stub::HANDOVER_SCHEME)
+            && self.core.take_handover(s)
+        {
+            return Ok(());
+        }
         self.open_url_tab_returning_id(url, after, activate_tab).map(|_| ())
     }
 
@@ -1725,7 +1888,8 @@ impl TabSource for HubTabAdapter {
         let decision = match state {
             zendia_browser_core::site_info::PermissionState::Allow => Some(WebView_PermissionDecision::Allow),
             zendia_browser_core::site_info::PermissionState::Block => Some(WebView_PermissionDecision::Block),
-            zendia_browser_core::site_info::PermissionState::Prompt => None,
+            // The engine's three kinds take only allow, block or ask.
+            _ => None,
         };
         let target = {
             let media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
@@ -1746,6 +1910,41 @@ impl TabSource for HubTabAdapter {
                 decision,
             });
         }
+        Ok(())
+    }
+
+    fn site_data_info(&self, url: &str) -> Option<zendia_browser_core::site_info::SiteDataUsage> {
+        let reply = hub::connection()
+            .send_sync(server::ZendiaSiteDataInfo {
+                url: URL_URL::from_serialization(url),
+            })
+            .ok()?;
+        Some(zendia_browser_core::site_info::SiteDataUsage {
+            base_domain: reply.base_domain.as_str().ok()?.to_string(),
+            has_cookies: reply.has_cookies,
+            has_storage: reply.has_storage,
+            storage_bytes: reply.storage_bytes,
+        })
+    }
+
+    fn clear_site_data(&self, base_domain: &str) -> CommandResult {
+        hub::connection().post_or_log(server::ZendiaClearSiteData {
+            base_domain: libipc_rust::wire::Utf8String::from(base_domain),
+        });
+        Ok(())
+    }
+
+    fn set_content_blocker_disabled_sites(&self, hosts: &[String]) -> CommandResult {
+        self.post_settings_change(serde_json::json!({ "contentBlockers": { "disabledSites": hosts } }));
+        Ok(())
+    }
+
+    fn set_autoplay_site_filters(&self, filters: &[(String, String)]) -> CommandResult {
+        let filters: Vec<serde_json::Value> = filters
+            .iter()
+            .map(|(filter, policy)| serde_json::json!({ "filter": filter, "policy": policy }))
+            .collect();
+        self.post_settings_change(serde_json::json!({ "autoplay": { "siteFilters": filters } }));
         Ok(())
     }
 

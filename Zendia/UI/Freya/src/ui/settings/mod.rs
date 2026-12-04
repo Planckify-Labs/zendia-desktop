@@ -50,6 +50,7 @@ const SETTINGS_GROUP_HINT_KEYS: &[(SettingsGroupId, &str)] = &[
     (SettingsGroupId::Vim, "h"),
     (SettingsGroupId::Agents, "l"),
     (SettingsGroupId::WebChat, "q"),
+    (SettingsGroupId::Downloads, "o"),
     (SettingsGroupId::Plugins, "w"),
     (SettingsGroupId::Extensions, "e"),
 ];
@@ -564,6 +565,9 @@ impl Component for SettingsView {
                 SettingsGroupId::Vim => VimSettingsGroup.into_element(),
                 SettingsGroupId::Agents => AgentsSettingsGroup.into_element(),
                 SettingsGroupId::WebChat => WebChatSettingsGroup.into_element(),
+                SettingsGroupId::Downloads => {
+                    crate::ui::downloads::settings::DownloadsSettingsGroup::default().into_element()
+                }
                 SettingsGroupId::Plugins => PluginsGroup.into_element(),
                 SettingsGroupId::Extensions => ExtensionsAndServicesGroup.into_element(),
             }

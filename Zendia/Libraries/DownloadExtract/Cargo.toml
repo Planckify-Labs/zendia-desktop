@@ -1,0 +1,21 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-download-extract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe archive inspection, integrity testing, and extraction for downloaded archives"
+
+[dependencies]
+crc32fast = "1.5"
+flate2 = "1.1"
+lzma-rs = "0.3"
+serde = { version = "1", features = ["derive"] }
+tar = { version = "0.4", default-features = false }
+zendia-download-protocol = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

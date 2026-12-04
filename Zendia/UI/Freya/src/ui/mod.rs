@@ -9,11 +9,13 @@
 pub mod agent;
 pub mod chrome;
 pub mod core_view;
+pub mod downloads;
 pub mod extensions;
 pub mod kit;
 pub mod library;
 pub mod onboarding;
 pub mod page;
+pub mod page_info;
 pub mod panels;
 pub mod settings;
 pub mod share;

@@ -18,6 +18,7 @@ use crate::contributions::{
     ContributionId, ContributionSource, Contributions, MenuEntryKind, SidePanelEntry, SidePanelId, SidePanelLayout,
     SidePanelSide, ToolbarArea, ToolbarItem, ToolbarItemKind, ToolbarPlacement, ToolbarPlacementRules,
 };
+use crate::download_source::DownloadSource;
 use crate::events::{Event, EventBus, Subscription, ViewRequest};
 use crate::extension_source::ExtensionSource;
 use crate::input_state::StatuslineSettings;
@@ -25,11 +26,11 @@ use crate::menus::{APP_MENU_VIM_MODE_ID, builtin_menu_entries};
 use crate::model::{
     Agent, AgentId, Bookmark, BookmarkId, BrowserModel, ChatSite, ChatSiteId, Conversation, ConversationId,
     ConversationStatus, ConversationStep, Download, DownloadId, DownloadStatus, Essential, Folder, FolderId,
-    HistoryEntry, HistoryEntryId, InputMode, LayoutSettings, MediaSession, ModelEffort, ModelId, ModelInfo,
-    NotificationId, PinnedTab, ServiceId, ServiceState, ServiceStatus, SidebarNotification, SidebarNotificationLink,
-    SidebarSide, Space, SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId, StepId, StepKind, StepStatus,
-    Tab, TabId, TabKind, TabMoveTarget, ThemeOverrides, ThemeScheme, ThemeSettings, ToolbarLayout, WhichKeyState,
-    Window, WindowId,
+    HistoryEntry, HistoryEntryId, InputMode, LayoutSettings, MAX_FOLDER_DEPTH, MediaSession, ModelEffort, ModelId,
+    ModelInfo, NotificationId, PinnedTab, ServiceId, ServiceState, ServiceStatus, SidebarNotification,
+    SidebarNotificationLink, SidebarSide, Space, SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId,
+    StepId, StepKind, StepStatus, Tab, TabId, TabKind, TabMoveTarget, ThemeOverrides, ThemeScheme, ThemeSettings,
+    ToolbarLayout, WhichKeyState, Window, WindowId,
 };
 use crate::picker::{PickerRequest, PickerRequestId};
 use crate::region::RegionCapture;
@@ -42,10 +43,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 mod agent;
+mod archives;
 mod chrome_actions;
+mod debrid;
+mod outside;
+pub use outside::{HANDOVER_SCHEME, handover_address, parse_handover};
+mod download_prefs;
 mod focus;
+mod grabber;
 mod input_state;
 mod library_media;
+mod managing;
 mod onboarding;
 mod page_actions;
 mod page_layouts;
@@ -53,6 +61,9 @@ mod pickers;
 pub mod settings_modules;
 mod split_actions;
 mod tab_actions;
+mod torrents;
+mod video;
+mod video_button;
 mod vim;
 mod yank_webchat_actions;
 
@@ -88,6 +99,9 @@ struct StubState {
     next_split_id: u64,
     next_conversation_id: u64,
     next_step_id: u64,
+    next_download_id: u64,
+    downloads_loaded_from_store: bool,
+    startup_resume_downloads: Vec<Download>,
     debug_input_step: usize,
     /// The last tab opened, so a command that opens a tab through the engine can find it.
     last_opened_tab: Option<TabId>,
@@ -110,6 +124,63 @@ struct StubState {
     user_keymap_json: Option<String>,
     vim: vim::VimState,
     captcha_watch: crate::captcha::CaptchaWatchService,
+    /// Where the core's own site permission decisions persist (`site-settings.json`); `None` keeps them in memory.
+    site_store_path: Option<std::path::PathBuf>,
+    /// Where bookmarks persist (`bookmarks.json`); `None` keeps them in memory.
+    bookmark_store_path: Option<std::path::PathBuf>,
+    /// Autoplay site rules from the engine that name no origin the core can key (set in `about:settings` as a bare
+    /// host, for instance). They are sent back untouched with every change.
+    autoplay_passthrough: Vec<(String, String)>,
+    /// Where the download preferences persist (`downloads/download-prefs.json`); `None` keeps them in memory.
+    download_prefs_path: Option<std::path::PathBuf>,
+    next_network_test_id: u64,
+    /// Engine downloads handed to Ladybird after a bot check, waiting for the Hub to report the browser's download of
+    /// the same URL so that it continues the same row.
+    browser_handoffs: Vec<(String, DownloadId)>,
+    /// Request ids of the torrent add dialog's metadata reads.
+    next_torrent_request_id: u64,
+    /// `<profile>/downloads/rss.json`.
+    rss_path: Option<std::path::PathBuf>,
+    /// `<profile>/downloads/queues.json`.
+    queues_path: Option<std::path::PathBuf>,
+    /// Request ids of the add dialog's probes.
+    next_add_request_id: u64,
+    /// A web page from the add dialog handed to yt-dlp: the panel's request, and the dialog to bring back when
+    /// yt-dlp finds no video there.
+    /// The last video under the pointer: its button stays up while the pointer is on it, after the page has
+    /// reported the pointer gone from the video.
+    last_media_hover: Option<crate::downloads::video::MediaHover>,
+    /// Video panels that already looked for a newer yt-dlp after a failure, and the one waiting for it.
+    update_retried: std::collections::HashSet<u64>,
+    retry_after_update: Option<u64>,
+    /// The button's look-ups: request to page, pages already looked up, and a press waiting for its look-up
+    /// (page, and the pick: none for the best).
+    button_requests: std::collections::HashMap<u64, String>,
+    button_cache: std::collections::HashMap<String, crate::downloads::video::ButtonLookup>,
+    button_pending: Option<(String, Option<String>)>,
+    /// Why a page's last look-up failed (kept for the agents' tools, which ask again later).
+    button_failed: std::collections::HashMap<String, String>,
+    /// Helpers installed by themselves this session (each is tried once at startup).
+    auto_install_tried: std::collections::HashSet<String>,
+    /// Debrid account checks waiting for their answer.
+    debrid_checks: std::collections::HashMap<u64, debrid::DebridCheck>,
+    /// Panels whose yt-dlp failure waits for gallery-dl's answer: request, and yt-dlp's message.
+    gallery_checks: std::collections::HashMap<u64, String>,
+    /// Many rows are being added at once (a playlist): the queues are looked at when they are all in.
+    adding_batch: bool,
+    /// Videos whose download button was hidden: tab, and the file or page it plays.
+    video_button_hidden: Vec<(crate::model::TabId, String)>,
+    video_fallback: Option<(
+        u64,
+        Box<crate::downloads::add::AddDialogState>,
+        Box<crate::downloads::add::ProbeInfo>,
+    )>,
+    /// What each of the grabber's server requests is for.
+    grabber_requests: std::collections::HashMap<u64, crate::downloads::grabber_requests::GrabRequest>,
+    /// When the scheduler last looked (Unix seconds).
+    scheduler_checked_at: u64,
+    /// The library is open (the view says so); toasts about downloads then stay quiet.
+    library_open: bool,
 }
 
 type ClipboardReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -120,6 +191,8 @@ pub struct StubBackend {
     tab_source: Mutex<Option<Arc<dyn TabSource>>>,
     extension_source: Mutex<Option<Arc<dyn ExtensionSource>>>,
     agent_source: Mutex<Option<Arc<dyn AgentSource>>>,
+    download_source: Mutex<Option<Arc<dyn DownloadSource>>>,
+    secret_store: Mutex<Option<Arc<dyn crate::download_prefs::SecretStore>>>,
     clipboard_reader: Mutex<Option<ClipboardReader>>,
     bus: EventBus,
 }
@@ -158,6 +231,7 @@ impl StubBackend {
             .max()
             .unwrap_or(0)
             + 1;
+        let next_download_id = model.downloads.iter().map(|d| d.id.0).max().unwrap_or(0) + 1;
 
         Self {
             state: Mutex::new(StubState {
@@ -167,6 +241,9 @@ impl StubBackend {
                 next_split_id,
                 next_conversation_id,
                 next_step_id,
+                next_download_id,
+                downloads_loaded_from_store: false,
+                startup_resume_downloads: Vec::new(),
                 debug_input_step: 0,
                 last_opened_tab: None,
                 suppress_bg_tab_toast: false,
@@ -184,10 +261,38 @@ impl StubBackend {
                 user_keymap_json: None,
                 vim: vim::VimState::default(),
                 captcha_watch: crate::captcha::CaptchaWatchService::default(),
+                site_store_path: None,
+                bookmark_store_path: None,
+                autoplay_passthrough: Vec::new(),
+                download_prefs_path: None,
+                next_network_test_id: 1,
+                browser_handoffs: Vec::new(),
+                next_torrent_request_id: 0,
+                rss_path: None,
+                queues_path: None,
+                next_add_request_id: 0,
+                video_fallback: None,
+                adding_batch: false,
+                video_button_hidden: Vec::new(),
+                last_media_hover: None,
+                gallery_checks: std::collections::HashMap::new(),
+                debrid_checks: std::collections::HashMap::new(),
+                auto_install_tried: std::collections::HashSet::new(),
+                button_requests: std::collections::HashMap::new(),
+                button_cache: std::collections::HashMap::new(),
+                button_pending: None,
+                button_failed: std::collections::HashMap::new(),
+                update_retried: std::collections::HashSet::new(),
+                retry_after_update: None,
+                grabber_requests: Default::default(),
+                scheduler_checked_at: 0,
+                library_open: false,
             }),
             tab_source: Mutex::new(None),
             extension_source: Mutex::new(None),
             agent_source: Mutex::new(None),
+            download_source: Mutex::new(None),
+            secret_store: Mutex::new(None),
             clipboard_reader: Mutex::new(None),
             bus: EventBus::new(),
         }
@@ -284,6 +389,10 @@ impl StubBackend {
             state.model.settings.vim_leader = record.vim_leader;
             state.model.settings.vim_timeoutlen = record.vim_timeoutlen;
             state.model.settings.dictation_hold_key = record.dictation_hold_key;
+            state.model.settings.downloads_resume_on_start = record.downloads_resume_on_start;
+            state.model.settings.downloads_default_connections = record.downloads_default_connections.clamp(1, 128);
+            state.model.settings.downloads_preserve_server_mtime = record.downloads_preserve_server_mtime;
+            state.model.settings.global_download_speed_limit = record.global_download_speed_limit;
             if let Some(shield) = record.shield_enabled {
                 state.model.shield_enabled = shield;
             }
@@ -315,6 +424,10 @@ impl StubBackend {
             vim_timeoutlen: state.model.settings.vim_timeoutlen,
             dictation_hold_key: state.model.settings.dictation_hold_key.clone(),
             shield_enabled: Some(state.model.shield_enabled),
+            downloads_resume_on_start: state.model.settings.downloads_resume_on_start,
+            downloads_default_connections: state.model.settings.downloads_default_connections,
+            downloads_preserve_server_mtime: state.model.settings.downloads_preserve_server_mtime,
+            global_download_speed_limit: state.model.settings.global_download_speed_limit,
         }
     }
 
@@ -425,6 +538,85 @@ impl StubBackend {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    /// Attaches a real [`DownloadSource`] (replacing sample downloads unless persisted downloads were already loaded)
+    /// and dispatches any downloads queued for auto-resume at startup.
+    pub fn attach_download_source(&self, source: Arc<dyn DownloadSource>) {
+        *self.download_source.lock().unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&source));
+        let (cleared_samples, to_resume) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut cleared = false;
+            if !state.downloads_loaded_from_store {
+                state.model.downloads.clear();
+                state.next_download_id = 1;
+                state.downloads_loaded_from_store = true;
+                cleared = true;
+            }
+            let queued = std::mem::take(&mut state.startup_resume_downloads);
+            (cleared, queued)
+        };
+        if cleared_samples {
+            self.bus.publish(Event::ModelReplaced);
+        }
+        let default_dir = source.default_download_dir();
+        for dl in to_resume {
+            let spec = crate::download_source::build_download_spec(&dl, &default_dir, !dl.filename.is_empty());
+            let _ = source.resume(&dl, spec);
+        }
+    }
+
+    pub(crate) fn current_download_source(&self) -> Option<Arc<dyn DownloadSource>> {
+        self.download_source
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// Loads persisted `<profile>/downloads/downloads.json` records into the core on startup, honoring
+    /// `downloads.resume_on_start`.
+    pub fn apply_downloads_store_profile(&self, record: Option<crate::downloads_store::DownloadsStoreRecord>) {
+        let to_resume = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.downloads_loaded_from_store = true;
+            let resume_on_start = state.model.settings.downloads_resume_on_start;
+            match record {
+                Some(rec) => {
+                    let (normalized, resume_list) =
+                        crate::downloads_store::prepare_startup_downloads(rec.downloads, resume_on_start);
+                    let max_id = normalized.iter().map(|d| d.id.0).max().unwrap_or(0);
+                    state.next_download_id = rec.next_download_id.max(max_id + 1);
+                    state.model.downloads = normalized;
+                    if self.current_download_source().is_some() {
+                        resume_list
+                    } else {
+                        state.startup_resume_downloads = resume_list;
+                        Vec::new()
+                    }
+                }
+                None => {
+                    state.model.downloads.clear();
+                    state.next_download_id = 1;
+                    Vec::new()
+                }
+            }
+        };
+        self.bus.publish(Event::ModelReplaced);
+        if let Some(source) = self.current_download_source() {
+            let default_dir = source.default_download_dir();
+            for dl in to_resume {
+                let spec = crate::download_source::build_download_spec(&dl, &default_dir, !dl.filename.is_empty());
+                let _ = source.resume(&dl, spec);
+            }
+        }
+    }
+
+    /// Captures a persistable [`crate::downloads_store::DownloadsStoreRecord`] from the current model.
+    pub fn downloads_store_record(&self) -> crate::downloads_store::DownloadsStoreRecord {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut rec = crate::downloads_store::record_from_downloads(&state.model.downloads);
+        rec.next_download_id = rec.next_download_id.max(state.next_download_id);
+        rec
     }
 
     /// Updates `ServiceId::AgentServer`'s health status.
@@ -1549,10 +1741,13 @@ impl StubBackend {
         perm_state: PermissionState,
     ) -> CommandResult {
         let (origin_key, url) = self.resolve_site_origin(origin, "site.permission.set")?;
-        if let Some(source) = self.current_tab_source() {
+        let source = self.current_tab_source();
+        if permission.is_engine_permission()
+            && let Some(source) = &source
+        {
             let _ = source.set_site_permission(&origin_key, permission, perm_state);
         }
-        let updated = {
+        let (updated, autoplay_filters, store) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let bookmarked = state.model.is_url_bookmarked(&url);
             let entry = state
@@ -1562,32 +1757,249 @@ impl StubBackend {
                 .or_insert_with(|| SiteInfo::for_url(&url));
             entry.set_permission(permission, perm_state);
             entry.bookmarked = bookmarked;
-            entry.clone()
+            let updated = entry.clone();
+            let autoplay_filters =
+                (permission == SitePermissionKind::Autoplay).then(|| Self::autoplay_filters_locked(&state));
+            let store = crate::site_store::is_core_stored(permission).then(|| {
+                (
+                    state.site_store_path.clone(),
+                    crate::site_store::record_from_sites(state.model.site_info.values(), &state.model.extension_order),
+                )
+            });
+            (updated, autoplay_filters, store)
         };
+        if let (Some(filters), Some(source)) = (autoplay_filters, &source) {
+            let _ = source.set_autoplay_site_filters(&filters);
+        }
+        if let Some((Some(path), record)) = store
+            && let Err(error) = crate::site_store::save_site_store_to(&path, &record)
+        {
+            eprintln!("zendia: failed to save site-settings.json: {error}");
+        }
         self.bus.publish(Event::SiteInfoUpdated { info: updated });
         Ok(())
     }
 
+    /// Every autoplay rule to send the engine: the sites with a decision, then the rules the core cannot key.
+    fn autoplay_filters_locked(state: &StubState) -> Vec<(String, String)> {
+        let mut filters: Vec<(String, String)> = state
+            .model
+            .site_info
+            .values()
+            .filter_map(|info| {
+                let policy = match info.permission_state(SitePermissionKind::Autoplay) {
+                    PermissionState::Allow => "allow-audio-and-video",
+                    PermissionState::Block => "block-audio",
+                    PermissionState::BlockAll => "block-audio-and-video",
+                    _ => return None,
+                };
+                Some((info.origin.clone(), policy.to_string()))
+            })
+            .collect();
+        filters.extend(state.autoplay_passthrough.iter().cloned());
+        filters
+    }
+
     fn handle_site_tracking_protection_toggle(&self, origin: Option<String>) -> CommandResult {
-        let (origin_key, url) = self.resolve_site_origin(origin, "site.tracking_protection.toggle")?;
+        let (_origin_key, url) = self.resolve_site_origin(origin, "site.tracking_protection.toggle")?;
+        let Some(host) = crate::site_info::content_blocking_host(&url) else {
+            return Ok(());
+        };
+        let (hosts, active_tab) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let hosts = &mut state.model.content_blocker_disabled_hosts;
+            if !hosts.remove(&host) {
+                hosts.insert(host);
+            }
+            let hosts: Vec<String> = hosts.iter().cloned().collect();
+            (hosts, state.model.active_tab)
+        };
+        self.bus
+            .publish(Event::ContentBlockerExceptionsChanged { hosts: hosts.clone() });
+        // The fork reloads the page so the change takes effect.
+        if let Some(source) = self.current_tab_source() {
+            let _ = source.set_content_blocker_disabled_sites(&hosts);
+            if let Some(tab_id) = active_tab {
+                let _ = source.reload(tab_id, false);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the core's own site decisions from `site-settings.json`, and where to save them from now on.
+    pub fn apply_site_store(&self, path: Option<std::path::PathBuf>, record: crate::site_store::SiteStoreRecord) {
+        let updated: Vec<SiteInfo> = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.site_store_path = path;
+            state.model.extension_order = record
+                .extension_order
+                .iter()
+                .map(|id| crate::modules::ExtensionId::new(id.clone()))
+                .collect();
+            let order = state.model.extension_order.clone();
+            crate::modules::apply_extension_order(&mut state.model.site_extensions, &order);
+            let mut updated = Vec::new();
+            for origin in record.sites.keys() {
+                let permissions = crate::site_store::permissions_for(&record, origin);
+                if permissions.is_empty() {
+                    continue;
+                }
+                let entry = state
+                    .model
+                    .site_info
+                    .entry(origin.clone())
+                    .or_insert_with(|| SiteInfo::for_url(origin));
+                for perm in permissions {
+                    entry.set_permission(perm.kind, perm.state);
+                }
+                updated.push(entry.clone());
+            }
+            updated
+        };
+        for info in updated {
+            self.bus.publish(Event::SiteInfoUpdated { info });
+        }
+    }
+
+    /// Mirrors the engine's site settings: the hosts the content blocker skips, and its per-site autoplay rules as
+    /// `(filter, policy)`. Called with the settings the Hub gives at startup and with every change it reports.
+    pub fn feed_engine_site_settings(&self, disabled_hosts: Vec<String>, autoplay: Vec<(String, String)>) {
+        let mut updated = Vec::new();
+        let hosts_changed = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let next: std::collections::BTreeSet<String> =
+                disabled_hosts.iter().map(|host| host.to_ascii_lowercase()).collect();
+            let hosts_changed = state.model.content_blocker_disabled_hosts != next;
+            state.model.content_blocker_disabled_hosts = next;
+
+            let mut keyed: BTreeMap<String, PermissionState> = BTreeMap::new();
+            let mut passthrough = Vec::new();
+            for (filter, policy) in autoplay {
+                let decision = match policy.as_str() {
+                    "allow-audio-and-video" => PermissionState::Allow,
+                    "block-audio" => PermissionState::Block,
+                    "block-audio-and-video" => PermissionState::BlockAll,
+                    _ => continue,
+                };
+                if filter.contains("://") {
+                    keyed.insert(origin_for_url(&filter), decision);
+                } else {
+                    passthrough.push((filter, policy));
+                }
+            }
+            state.autoplay_passthrough = passthrough;
+            let origins: Vec<String> = state
+                .model
+                .site_info
+                .keys()
+                .cloned()
+                .chain(keyed.keys().cloned())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            for origin in origins {
+                let want = keyed.get(&origin).copied().unwrap_or(PermissionState::Prompt);
+                let entry = state
+                    .model
+                    .site_info
+                    .entry(origin.clone())
+                    .or_insert_with(|| SiteInfo::for_url(&origin));
+                if entry.permission_state(SitePermissionKind::Autoplay) != want {
+                    entry.set_permission(SitePermissionKind::Autoplay, want);
+                    updated.push(entry.clone());
+                }
+            }
+            hosts_changed
+        };
+        if hosts_changed {
+            let hosts = self.model().content_blocker_disabled_hosts.iter().cloned().collect();
+            self.bus.publish(Event::ContentBlockerExceptionsChanged { hosts });
+        }
+        for info in updated {
+            self.bus.publish(Event::SiteInfoUpdated { info });
+        }
+    }
+
+    /// Mirrors the decisions the engine's permission manager holds for the page at `url`: `rows` lists every kind
+    /// the engine stores, with `None` for "ask". Prompts the user answered show up in the site panel this way.
+    pub fn feed_engine_site_permissions(&self, url: &str, rows: &[(SitePermissionKind, Option<PermissionState>)]) {
+        if crate::site_info::content_blocking_host(url).is_none() && !url.starts_with("file:") {
+            return;
+        }
+        let origin = origin_for_url(url);
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let bookmarked = state.model.is_url_bookmarked(&url);
+            let bookmarked = state.model.is_url_bookmarked(url);
             let entry = state
                 .model
                 .site_info
-                .entry(origin_key)
-                .or_insert_with(|| SiteInfo::for_url(&url));
-            entry.tracking_protection_enabled = !entry.tracking_protection_enabled;
+                .entry(origin)
+                .or_insert_with(|| SiteInfo::for_url(url));
+            let mut changed = false;
+            for (kind, decision) in rows {
+                let want = decision.unwrap_or(PermissionState::Prompt);
+                if entry.permission_state(*kind) != want {
+                    entry.set_permission(*kind, want);
+                    changed = true;
+                }
+            }
             entry.bookmarked = bookmarked;
-            entry.clone()
+            changed.then(|| entry.clone())
         };
-        self.bus.publish(Event::SiteInfoUpdated { info: updated });
-        Ok(())
+        if let Some(info) = updated {
+            self.bus.publish(Event::SiteInfoUpdated { info });
+        }
+    }
+
+    /// Records whether `tab_id` is capturing from the microphone, for the site panel's in-use row.
+    pub fn feed_tab_microphone_in_use(&self, tab_id: TabId, in_use: bool) {
+        let changed = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let set = &mut state.model.tab_microphone_in_use;
+            if in_use {
+                set.insert(tab_id)
+            } else {
+                set.remove(&tab_id)
+            }
+        };
+        if changed {
+            self.bus.publish(Event::TabMicrophoneInUseChanged { tab_id, in_use });
+        }
+    }
+
+    /// Records whether `tab_id`'s page can be shown in reader view, and whether it is.
+    pub fn feed_tab_reader_state(&self, tab_id: TabId, available: Option<bool>, active: Option<bool>) {
+        let next = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let current = state.model.tab_reader.get(&tab_id).copied().unwrap_or((false, false));
+            let next = (available.unwrap_or(current.0), active.unwrap_or(current.1));
+            if next == current {
+                return;
+            }
+            state.model.tab_reader.insert(tab_id, next);
+            next
+        };
+        self.bus.publish(Event::TabReaderStateChanged {
+            tab_id,
+            available: next.0,
+            active: next.1,
+        });
     }
 
     fn handle_site_clear_data(&self, origin: Option<String>) -> CommandResult {
         let (origin_key, url) = self.resolve_site_origin(origin, "site.clear_data")?;
+        // With the engine, ask first, for the whole base domain, as the fork's `gIdentityHandler.clearSiteData` does.
+        if let Some(source) = self.current_tab_source() {
+            if let Some(usage) = source
+                .site_data_info(&url)
+                .filter(|usage| !usage.base_domain.is_empty())
+            {
+                self.request_view(ViewRequest::ClearSiteDataConfirm {
+                    base_domain: usage.base_domain,
+                });
+            }
+            return Ok(());
+        }
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let bookmarked = state.model.is_url_bookmarked(&url);
@@ -1632,6 +2044,8 @@ impl StubBackend {
                     favicon: tab.favicon.clone(),
                     folder: None,
                     created_at_unix: 1_764_000_000,
+                    folder_id: crate::model::BOOKMARKS_TOOLBAR,
+                    spaces: Vec::new(),
                 });
             }
             let bookmarked = state.model.is_url_bookmarked(&tab.url);
@@ -1649,6 +2063,190 @@ impl StubBackend {
         };
         self.bus.publish(Event::BookmarksChanged { bookmarks });
         self.bus.publish(Event::SiteInfoUpdated { info: updated_site });
+        Ok(())
+    }
+
+    /// Takes bookmarks from `bookmarks.json` (none yet means none: the sample bookmarks are the gallery's), and where
+    /// to save them from now on.
+    pub fn apply_bookmark_store(
+        &self,
+        path: Option<std::path::PathBuf>,
+        record: Option<crate::bookmark_store::BookmarkStoreRecord>,
+    ) {
+        let (folders, bookmarks) = record
+            .as_ref()
+            .map(crate::bookmark_store::model_from)
+            .unwrap_or_else(|| (crate::model::root_bookmark_folders(), Vec::new()));
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.bookmark_store_path = path;
+            state.model.bookmark_folders = folders.clone();
+            state.model.bookmarks = bookmarks.clone();
+        }
+        self.bus.publish(Event::BookmarkFoldersChanged { folders });
+        self.bus.publish(Event::BookmarksChanged { bookmarks });
+    }
+
+    /// Publishes the bookmarks, the site info of the pages whose bookmarked state may have changed, and saves.
+    fn publish_bookmarks(&self, urls: &[String], folders_changed: bool) {
+        let (bookmarks, folders, sites, path, record) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut sites = Vec::new();
+            for url in urls {
+                let bookmarked = state.model.is_url_bookmarked(url);
+                let entry = state
+                    .model
+                    .site_info
+                    .entry(origin_for_url(url))
+                    .or_insert_with(|| SiteInfo::for_url(url));
+                entry.bookmarked = bookmarked;
+                sites.push(entry.clone());
+            }
+            let record = crate::bookmark_store::record_from(&state.model.bookmark_folders, &state.model.bookmarks);
+            (
+                state.model.bookmarks.clone(),
+                state.model.bookmark_folders.clone(),
+                sites,
+                state.bookmark_store_path.clone(),
+                record,
+            )
+        };
+        if folders_changed {
+            self.bus.publish(Event::BookmarkFoldersChanged { folders });
+        }
+        self.bus.publish(Event::BookmarksChanged { bookmarks });
+        for info in sites {
+            self.bus.publish(Event::SiteInfoUpdated { info });
+        }
+        if let Some(path) = path
+            && let Err(error) = crate::bookmark_store::save_bookmark_store_to(&path, &record)
+        {
+            eprintln!("zendia: failed to save bookmarks.json: {error}");
+        }
+    }
+
+    /// The fork's star: bookmarks the page in the Bookmarks Toolbar if it is not yet ("Add bookmark"), and opens the
+    /// bookmark panel on it either way.
+    fn handle_site_bookmark_edit(&self, tab_id: Option<TabId>) -> CommandResult {
+        let target = self.resolve_target_tab(tab_id, "site.bookmark.edit")?;
+        let (bookmark_id, is_new, url) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(tab) = state.model.tab(target).cloned() else {
+                return Err(CommandError::TargetNotFound {
+                    command: "site.bookmark.edit".to_string(),
+                    target: format!("tab {}", target.0),
+                });
+            };
+            let normalized = tab.url.trim().trim_end_matches('/').to_ascii_lowercase();
+            let existing = state
+                .model
+                .bookmarks
+                .iter()
+                .find(|b| b.url.trim().trim_end_matches('/').to_ascii_lowercase() == normalized)
+                .map(|b| b.id);
+            match existing {
+                Some(id) => (id, false, tab.url.clone()),
+                None => {
+                    let next_id = state.model.bookmarks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    state.model.bookmarks.push(Bookmark {
+                        id: BookmarkId(next_id),
+                        url: tab.url.clone(),
+                        title: tab.display_title(),
+                        favicon: tab.favicon.clone(),
+                        folder: Some("Bookmarks Toolbar".to_string()),
+                        created_at_unix: now,
+                        folder_id: crate::model::BOOKMARKS_TOOLBAR,
+                        spaces: Vec::new(),
+                    });
+                    (BookmarkId(next_id), true, tab.url.clone())
+                }
+            }
+        };
+        if is_new {
+            self.publish_bookmarks(&[url], false);
+        }
+        self.request_view(ViewRequest::BookmarkEditorOpen { bookmark_id, is_new });
+        Ok(())
+    }
+
+    fn handle_bookmark_update(
+        &self,
+        bookmark_id: BookmarkId,
+        title: String,
+        folder_id: u64,
+        spaces: Vec<SpaceId>,
+    ) -> CommandResult {
+        let url = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let folder_title = state
+                .model
+                .bookmark_folders
+                .iter()
+                .find(|f| f.id == folder_id)
+                .map(|f| f.title.clone());
+            let Some(folder_title) = folder_title else {
+                return Err(CommandError::InvalidArgument {
+                    command: "bookmark.update".to_string(),
+                    message: format!("unknown bookmark folder {folder_id}"),
+                });
+            };
+            let Some(bookmark) = state.model.bookmarks.iter_mut().find(|b| b.id == bookmark_id) else {
+                return Err(CommandError::TargetNotFound {
+                    command: "bookmark.update".to_string(),
+                    target: format!("bookmark {}", bookmark_id.0),
+                });
+            };
+            bookmark.title = title;
+            bookmark.folder_id = folder_id;
+            bookmark.folder = Some(folder_title);
+            bookmark.spaces = spaces;
+            bookmark.url.clone()
+        };
+        self.publish_bookmarks(&[url], false);
+        Ok(())
+    }
+
+    fn handle_bookmark_remove(&self, bookmark_id: BookmarkId) -> CommandResult {
+        let url = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(pos) = state.model.bookmarks.iter().position(|b| b.id == bookmark_id) else {
+                return Ok(());
+            };
+            state.model.bookmarks.remove(pos).url
+        };
+        self.publish_bookmarks(&[url], false);
+        Ok(())
+    }
+
+    fn handle_bookmark_folder_create(&self, parent: u64, title: String) -> CommandResult {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !state.model.bookmark_folders.iter().any(|f| f.id == parent) {
+                return Err(CommandError::InvalidArgument {
+                    command: "bookmark.folder.create".to_string(),
+                    message: format!("unknown parent folder {parent}"),
+                });
+            }
+            let id = state
+                .model
+                .bookmark_folders
+                .iter()
+                .map(|f| f.id)
+                .max()
+                .unwrap_or(3)
+                .max(3)
+                + 1;
+            state.model.bookmark_folders.push(crate::model::BookmarkFolder {
+                id,
+                title,
+                parent: Some(parent),
+            });
+        }
+        self.publish_bookmarks(&[], true);
         Ok(())
     }
 
@@ -2831,13 +3429,18 @@ impl StubBackend {
     fn handle_folder_unload_tabs(&self, folder_id: FolderId) -> CommandResult {
         let tab_ids: Vec<TabId> = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(folder) = state.model.folder(folder_id) else {
+            if state.model.folder(folder_id).is_none() {
                 return Err(CommandError::TargetNotFound {
                     command: "folder.unload_tabs".to_string(),
                     target: format!("folder {}", folder_id.0),
                 });
-            };
-            folder.tab_ids.clone()
+            }
+            state
+                .model
+                .folder_tabs_deep(folder_id)
+                .iter()
+                .map(|tab| tab.id)
+                .collect()
         };
         for tab_id in tab_ids {
             let _ = self.handle_tab_unload(tab_id);
@@ -2845,38 +3448,127 @@ impl StubBackend {
         Ok(())
     }
 
+    /// Moves `folder_id` (with everything inside it) to position `target_index` among the folders of
+    /// `parent_folder_id`, or among the space's top-level folders for `None`.
     fn handle_folder_reorder(
         &self,
         folder_id: FolderId,
         target_index: usize,
         parent_folder_id: Option<FolderId>,
     ) -> CommandResult {
-        let (folders, folder_parents) = {
+        let (folders, folder_parents, expanded_parent) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(from_idx) = state.model.folders.iter().position(|f| f.id == folder_id) else {
+            let Some(space_id) = state.model.folder(folder_id).map(|folder| folder.space_id) else {
                 return Err(CommandError::TargetNotFound {
                     command: "folder.reorder".to_string(),
                     target: format!("folder {}", folder_id.0),
                 });
             };
+            if let Some(parent_id) = parent_folder_id {
+                let Some(parent) = state.model.folder(parent_id) else {
+                    return Err(CommandError::TargetNotFound {
+                        command: "folder.reorder".to_string(),
+                        target: format!("folder {}", parent_id.0),
+                    });
+                };
+                if parent.space_id != space_id {
+                    return Err(CommandError::InvalidArgument {
+                        command: "folder.reorder".to_string(),
+                        message: "a folder can only move into a folder of its own space".to_string(),
+                    });
+                }
+                if state.model.folder_is_within(parent_id, folder_id) {
+                    return Err(CommandError::InvalidArgument {
+                        command: "folder.reorder".to_string(),
+                        message: "a folder cannot move into itself".to_string(),
+                    });
+                }
+                if !state.model.can_nest_folder(folder_id, Some(parent_id)) {
+                    return Err(CommandError::Failed(format!(
+                        "folders nest at most {MAX_FOLDER_DEPTH} levels deep"
+                    )));
+                }
+            }
+
+            let from_idx = state
+                .model
+                .folders
+                .iter()
+                .position(|f| f.id == folder_id)
+                .expect("folder found above");
             let folder = state.model.folders.remove(from_idx);
-            let clamped = target_index.min(state.model.folders.len());
-            state.model.folders.insert(clamped, folder);
             match parent_folder_id {
-                Some(parent_id) if parent_id != folder_id && state.model.folder(parent_id).is_some() => {
+                Some(parent_id) => {
                     state.model.folder_parents.insert(folder_id, parent_id);
                 }
-                _ => {
+                None => {
                     state.model.folder_parents.remove(&folder_id);
                 }
             }
+            // Siblings are the destination's other child folders; the moved folder goes before the sibling now at
+            // `target_index`, or after the last one.
+            let sibling_ids: Vec<FolderId> = state
+                .model
+                .child_folders(space_id, parent_folder_id)
+                .into_iter()
+                .map(|f| f.id)
+                .collect();
+            let insert_at = match sibling_ids.get(target_index) {
+                Some(before) => state
+                    .model
+                    .folders
+                    .iter()
+                    .position(|f| f.id == *before)
+                    .unwrap_or(state.model.folders.len()),
+                None => match sibling_ids.last() {
+                    Some(last) => {
+                        let last_pos = state.model.folders.iter().position(|f| f.id == *last).unwrap_or(0);
+                        last_pos + 1
+                    }
+                    None => match parent_folder_id.and_then(|p| state.model.folders.iter().position(|f| f.id == p)) {
+                        Some(parent_pos) => parent_pos + 1,
+                        None => state.model.folders.len(),
+                    },
+                },
+            };
+            let insert_at = insert_at.min(state.model.folders.len());
+            state.model.folders.insert(insert_at, folder);
+
+            // Dropping into a collapsed folder opens it, so the folder stays in sight.
+            let mut expanded_parent = None;
+            if let Some(parent_id) = parent_folder_id
+                && let Some(parent) = state.model.folders.iter_mut().find(|f| f.id == parent_id)
+                && parent.collapsed
+            {
+                parent.collapsed = false;
+                expanded_parent = Some(parent.clone());
+            }
+            (
+                state.model.folders.clone(),
+                state.model.folder_parents.clone(),
+                expanded_parent,
+            )
+        };
+        self.bus.publish(Event::FolderHierarchyChanged {
+            folders,
+            folder_parents,
+        });
+        if let Some(folder) = expanded_parent {
+            self.bus.publish(Event::FolderUpdated { folder });
+        }
+        self.sync_explorer_cursor_after_mutation();
+        Ok(())
+    }
+
+    fn publish_folder_hierarchy(&self) {
+        let (folders, folder_parents) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             (state.model.folders.clone(), state.model.folder_parents.clone())
         };
         self.bus.publish(Event::FolderHierarchyChanged {
             folders,
             folder_parents,
         });
-        Ok(())
     }
 
     fn handle_tab_detach_to_new_window(&self, tab_id: TabId) -> CommandResult {
@@ -3151,10 +3843,39 @@ impl StubBackend {
         name: Option<String>,
         space_id: Option<SpaceId>,
         tab_id: Option<TabId>,
+        parent_folder_id: Option<FolderId>,
     ) -> CommandResult {
-        let (folder, moved_tab_id) = {
+        let unnamed = name.as_deref().is_none_or(|n| n.trim().is_empty());
+        let folder_id = self.create_folder(name, space_id, tab_id, parent_folder_id)?;
+        // An unnamed folder opens straight into its inline rename, as "New Folder…" promises.
+        if unnamed {
+            self.request_view(ViewRequest::FolderRename { folder_id });
+        }
+        Ok(())
+    }
+
+    /// Creates a folder (inside `parent_folder_id` if given) and returns its id.
+    pub(crate) fn create_folder(
+        &self,
+        name: Option<String>,
+        space_id: Option<SpaceId>,
+        tab_id: Option<TabId>,
+        parent_folder_id: Option<FolderId>,
+    ) -> Result<FolderId, CommandError> {
+        let (folder, moved_tab_id, parent) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let target_space = space_id
+            if let Some(parent_id) = parent_folder_id
+                && state.model.folder(parent_id).is_none()
+            {
+                return Err(CommandError::TargetNotFound {
+                    command: "folder.create".to_string(),
+                    target: format!("folder {}", parent_id.0),
+                });
+            }
+            let target_space = parent_folder_id
+                .and_then(|id| state.model.folder(id))
+                .map(|folder| folder.space_id)
+                .or(space_id)
                 .or_else(|| tab_id.and_then(|id| state.model.tab(id)).and_then(|t| t.space_id))
                 .or(state.model.active_space)
                 .ok_or_else(|| CommandError::TargetNotFound {
@@ -3175,10 +3896,30 @@ impl StubBackend {
                     target: format!("tab {}", id.0),
                 });
             }
+            // A folder made from a tab that already sits in a folder goes inside that folder, where the tab was.
+            let parent = parent_folder_id.or_else(|| {
+                tab_id
+                    .and_then(|id| state.model.tab(id))
+                    .and_then(|tab| tab.folder_id)
+                    .filter(|folder_id| {
+                        state
+                            .model
+                            .folder(*folder_id)
+                            .is_some_and(|f| f.space_id == target_space)
+                    })
+            });
+            if let Some(parent_id) = parent
+                && state.model.folder_depth(parent_id) + 1 >= MAX_FOLDER_DEPTH
+            {
+                return Err(CommandError::Failed(format!(
+                    "folders nest at most {MAX_FOLDER_DEPTH} levels deep"
+                )));
+            }
 
             let folder_id = FolderId(state.next_folder_id);
             state.next_folder_id += 1;
             let folder_name = name
+                .as_ref()
                 .map(|n| n.trim().to_string())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "New Folder".to_string());
@@ -3190,16 +3931,38 @@ impl StubBackend {
                 collapsed: false,
                 tab_ids: Vec::new(),
             };
-            state.model.folders.push(folder.clone());
-            (folder, tab_id)
+            // A new subfolder goes after its parent's other subfolders.
+            let insert_at = match parent {
+                Some(parent_id) => {
+                    let mut subtree = state.model.folder_subtree(parent_id);
+                    subtree.retain(|id| *id != folder_id);
+                    subtree
+                        .last()
+                        .and_then(|last| state.model.folders.iter().position(|f| f.id == *last))
+                        .map(|pos| pos + 1)
+                        .unwrap_or(state.model.folders.len())
+                }
+                None => state.model.folders.len(),
+            };
+            state.model.folders.insert(insert_at, folder.clone());
+            if let Some(parent_id) = parent {
+                state.model.folder_parents.insert(folder_id, parent_id);
+                if let Some(parent_folder) = state.model.folders.iter_mut().find(|f| f.id == parent_id) {
+                    parent_folder.collapsed = false;
+                }
+            }
+            (folder, tab_id, parent)
         };
 
         let folder_id = folder.id;
         self.bus.publish(Event::FolderCreated { folder });
+        if parent.is_some() {
+            self.publish_folder_hierarchy();
+        }
         if let Some(tab_id) = moved_tab_id {
             self.handle_tab_move(tab_id, TabMoveTarget::Folder { folder_id, index: 0 })?;
         }
-        Ok(())
+        Ok(folder_id)
     }
 
     fn handle_folder_rename(&self, folder_id: FolderId, name: String) -> CommandResult {
@@ -3256,8 +4019,9 @@ impl StubBackend {
         Ok(())
     }
 
+    /// Removes the folder and puts what was inside it, tabs and subfolders, where the folder was.
     fn handle_folder_unpack(&self, folder_id: FolderId) -> CommandResult {
-        let updated_tabs = {
+        let (updated_tabs, updated_parent) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(pos) = state.model.folders.iter().position(|f| f.id == folder_id) else {
                 return Err(CommandError::TargetNotFound {
@@ -3265,44 +4029,92 @@ impl StubBackend {
                     target: format!("folder {}", folder_id.0),
                 });
             };
+            let parent = state.model.folder_parent(folder_id);
+            let child_ids: Vec<FolderId> = {
+                let space_id = state.model.folders[pos].space_id;
+                state
+                    .model
+                    .child_folders(space_id, Some(folder_id))
+                    .into_iter()
+                    .map(|f| f.id)
+                    .collect()
+            };
             let folder = state.model.folders.remove(pos);
+            state.model.folder_parents.remove(&folder_id);
+            for child in child_ids {
+                match parent {
+                    Some(parent_id) => {
+                        state.model.folder_parents.insert(child, parent_id);
+                    }
+                    None => {
+                        state.model.folder_parents.remove(&child);
+                    }
+                }
+            }
             let mut changed = Vec::new();
             for tab in &mut state.model.tabs {
                 if tab.folder_id == Some(folder_id) || folder.tab_ids.contains(&tab.id) {
-                    tab.folder_id = None;
+                    tab.folder_id = parent;
                     tab.space_id = Some(folder.space_id);
                     changed.push(tab.clone());
                 }
             }
-            changed
+            let mut updated_parent = None;
+            if let Some(parent_id) = parent
+                && let Some(parent_folder) = state.model.folders.iter_mut().find(|f| f.id == parent_id)
+            {
+                let at = parent_folder.tab_ids.len();
+                for (offset, tab) in changed.iter().enumerate() {
+                    if !parent_folder.tab_ids.contains(&tab.id) {
+                        parent_folder.tab_ids.insert(at + offset, tab.id);
+                    }
+                }
+                updated_parent = Some(parent_folder.clone());
+            }
+            (changed, updated_parent)
         };
         for tab in updated_tabs {
             self.bus.publish(Event::TabUpdated { tab });
         }
         self.bus.publish(Event::FolderDeleted { folder_id });
+        if let Some(folder) = updated_parent {
+            self.bus.publish(Event::FolderUpdated { folder });
+        }
+        self.publish_folder_hierarchy();
         Ok(())
     }
 
+    /// Deletes the folder, every folder inside it, and closes all their tabs.
     fn handle_folder_delete(&self, folder_id: FolderId) -> CommandResult {
-        let child_tabs = {
+        let (removed_folders, child_tabs) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(pos) = state.model.folders.iter().position(|f| f.id == folder_id) else {
+            if state.model.folder(folder_id).is_none() {
                 return Err(CommandError::TargetNotFound {
                     command: "folder.delete".to_string(),
                     target: format!("folder {}", folder_id.0),
                 });
-            };
-            let folder = state.model.folders.remove(pos);
-            let mut ids: Vec<TabId> = folder.tab_ids;
+            }
+            let subtree = state.model.folder_subtree(folder_id);
+            let mut ids: Vec<TabId> = Vec::new();
+            for id in &subtree {
+                if let Some(folder) = state.model.folder(*id) {
+                    ids.extend(folder.tab_ids.iter().copied());
+                }
+            }
             for tab in &state.model.tabs {
-                if tab.folder_id == Some(folder_id) && !ids.contains(&tab.id) {
+                if tab.folder_id.is_some_and(|f| subtree.contains(&f)) && !ids.contains(&tab.id) {
                     ids.push(tab.id);
                 }
             }
-            ids
+            state.model.folders.retain(|f| !subtree.contains(&f.id));
+            state.model.folder_parents.retain(|child, _| !subtree.contains(child));
+            (subtree, ids)
         };
 
-        self.bus.publish(Event::FolderDeleted { folder_id });
+        for id in removed_folders {
+            self.bus.publish(Event::FolderDeleted { folder_id: id });
+        }
+        self.publish_folder_hierarchy();
         let tab_source = self.current_tab_source();
         for tab_id in child_tabs {
             if let Some(source) = &tab_source {
@@ -4238,7 +5050,10 @@ impl BrowserCore for StubBackend {
             | Command::ShareOpen { .. }
             | Command::ShareConfirm { .. }
             | Command::ShareCancel) => self.handle_space_editing_or_share_command(command),
-            command @ (Command::DownloadOpen { .. }
+            command @ (Command::DownloadAdd { .. }
+            | Command::DownloadAddFromPage { .. }
+            | Command::DownloadPromptUrl
+            | Command::DownloadOpen { .. }
             | Command::DownloadShowInFolder { .. }
             | Command::DownloadPause { .. }
             | Command::DownloadResume { .. }
@@ -4248,6 +5063,14 @@ impl BrowserCore for StubBackend {
             | Command::DownloadClearFinished
             | Command::DownloadCopyLink { .. }
             | Command::DownloadToggleOpenWhenDone { .. }
+            | Command::DownloadStopKeep { .. }
+            | Command::DownloadVerify { .. }
+            | Command::DownloadSetConnections { .. }
+            | Command::DownloadSetSpeedLimit { .. }
+            | Command::DownloadSetGlobalSpeedLimit { .. }
+            | Command::DownloadStartOver { .. }
+            | Command::DownloadOpenDetails { .. }
+            | Command::DownloadCloseDetails
             | Command::DownloadTick
             | Command::LibraryMediaSetEnabled { .. }
             | Command::LibraryMediaRefresh
@@ -4257,6 +5080,112 @@ impl BrowserCore for StubBackend {
             | Command::LibraryMediaOpen { .. }
             | Command::LibraryMediaShowInFolder { .. }
             | Command::LibraryMediaCopy { .. }) => self.handle_library_media_command(command),
+            command @ (Command::DownloadPrefsSetNetwork { .. }
+            | Command::DownloadPrefsSetProxyPassword { .. }
+            | Command::DownloadPrefsSetCapture { .. }
+            | Command::DownloadSiteRuleSave { .. }
+            | Command::DownloadSiteRuleRemove { .. }
+            | Command::DownloadSiteLoginSave { .. }
+            | Command::DownloadSiteLoginRemove { .. }
+            | Command::DownloadNetworkRefresh
+            | Command::DownloadNetworkTest { .. }
+            | Command::DownloadHostLimitClear { .. }) => self.handle_download_prefs_command(command),
+            command @ (Command::DownloadAddDialogOpen { .. }
+            | Command::DownloadAddDialogProbe { .. }
+            | Command::DownloadAddDialogConfirm { .. }
+            | Command::DownloadAddDialogDuplicate { .. }
+            | Command::DownloadAddDialogClose
+            | Command::DownloadAddBatch { .. }
+            | Command::DownloadAddList { .. }
+            | Command::DownloadImportList { .. }
+            | Command::DownloadExportList { .. }
+            | Command::DownloadPropertiesOpen { .. }
+            | Command::DownloadPropertiesSave { .. }
+            | Command::DownloadDelete { .. }
+            | Command::DownloadDeleteCompleted { .. }
+            | Command::DownloadRedownload { .. }
+            | Command::DownloadArchiveTest { .. }
+            | Command::DownloadArchiveExtract { .. }
+            | Command::DownloadArchiveCancel { .. }
+            | Command::DownloadArchiveRepair { .. }
+            | Command::DownloadArchiveDismiss { .. }
+            | Command::DownloadArchiveAskPassword { .. }
+            | Command::DownloadGrabberAdd { .. }
+            | Command::DownloadGrabberCollect { .. }
+            | Command::DownloadGrabberToggle { .. }
+            | Command::DownloadGrabberExpandPackage { .. }
+            | Command::DownloadGrabberRename { .. }
+            | Command::DownloadGrabberRemove { .. }
+            | Command::DownloadGrabberClear
+            | Command::DownloadGrabberLookUp
+            | Command::DownloadGrabberStart { .. }
+            | Command::DownloadGrabberZipOpen { .. }
+            | Command::DownloadGrabberZipToggle { .. }
+            | Command::DownloadGrabberZipFetch
+            | Command::DownloadGrabberZipClose
+            | Command::DownloadClickNLoadAnswer { .. }
+            | Command::DownloadPrefsSetClickNLoad { .. }
+            | Command::DownloadGrabberSetFilters { .. }
+            | Command::DownloadPrefsSetOutside { .. }
+            | Command::DownloadAria2NewSecret
+            | Command::DownloadAccountsChoose { .. }
+            | Command::DownloadAccountsSignIn { .. }
+            | Command::DownloadAccountsAddToken { .. }
+            | Command::DownloadAccountsSignInPassword { .. }
+            | Command::DownloadAccountsCancelSignIn
+            | Command::DownloadAccountsRemove { .. }
+            | Command::DownloadAccountsMove { .. }
+            | Command::DownloadAccountsRefresh
+            | Command::DownloadPrefsSetAccounts { .. }
+            | Command::DownloadSetDirect { .. }
+            | Command::DownloadVideoButton
+            | Command::DownloadVideoGalleryLimit { .. }
+            | Command::DownloadVideoButtonHide
+            | Command::DownloadVideoButtonPick { .. }
+            | Command::DownloadVideoOpen { .. }
+            | Command::DownloadVideoPick { .. }
+            | Command::DownloadVideoFormat { .. }
+            | Command::DownloadVideoToggleEntry { .. }
+            | Command::DownloadVideoTickAll { .. }
+            | Command::DownloadVideoWholePlaylist { .. }
+            | Command::DownloadVideoStart { .. }
+            | Command::DownloadVideoClose
+            | Command::DownloadHelpersRefresh
+            | Command::DownloadHelpersInstall { .. }
+            | Command::DownloadHelpersRollBack { .. }
+            | Command::DownloadHelpersCheckUpdates
+            | Command::DownloadHelpersSetOwn { .. }
+            | Command::DownloadVideoSetOptions { .. }
+            | Command::DownloadPrefsSetVideo { .. }
+            | Command::DownloadArchivePassword { .. }
+            | Command::DownloadArchiveAddPassword { .. }
+            | Command::DownloadArchiveForgetPasswords
+            | Command::DownloadPrefsSetArchives { .. }
+            | Command::DownloadQueueSave { .. }
+            | Command::DownloadQueueRemove { .. }
+            | Command::DownloadQueueStart { .. }
+            | Command::DownloadQueueStop { .. }
+            | Command::DownloadQueueMoveItem { .. }
+            | Command::DownloadQueueAssign { .. }
+            | Command::DownloadPowerCancel
+            | Command::DownloadPrefsSetGeneral { .. }
+            | Command::DownloadClipboardAnswer { .. }) => self.handle_managing_command(command),
+            command @ (Command::DownloadTorrentOpen { .. }
+            | Command::DownloadTorrentConfirm { .. }
+            | Command::DownloadTorrentDismiss
+            | Command::DownloadTorrentSetFiles { .. }
+            | Command::DownloadTorrentSetLimits { .. }
+            | Command::DownloadTorrentRecheck { .. }
+            | Command::DownloadTorrentAnnounce { .. }
+            | Command::DownloadTorrentWatch { .. }
+            | Command::DownloadPrefsSetTorrents { .. }
+            | Command::DownloadTorrentRefreshLists
+            | Command::DownloadRssFeedSave { .. }
+            | Command::DownloadRssFeedRemove { .. }
+            | Command::DownloadRssFeedRefresh { .. }
+            | Command::DownloadRssRuleSave { .. }
+            | Command::DownloadRssRuleRemove { .. }
+            | Command::DownloadRssTake { .. }) => self.handle_torrent_command(command),
             command @ (Command::OnboardingOpen
             | Command::OnboardingRestart
             | Command::OnboardingGoto { .. }
@@ -4282,13 +5211,36 @@ impl BrowserCore for StubBackend {
             } => self.handle_site_permission_set(origin, permission, state),
             Command::SiteTrackingProtectionToggle { origin } => self.handle_site_tracking_protection_toggle(origin),
             Command::SiteClearData { origin } => self.handle_site_clear_data(origin),
+            Command::SiteClearDataConfirm { base_domain } => {
+                if let Some(source) = self.current_tab_source() {
+                    source.clear_site_data(&base_domain)?;
+                }
+                let suffix = format!(".{base_domain}");
+                let cleared: Vec<SiteInfo> = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state
+                        .model
+                        .site_info
+                        .values_mut()
+                        .filter(|info| info.host == base_domain || info.host.ends_with(&suffix))
+                        .map(|info| {
+                            info.clear_data();
+                            info.clone()
+                        })
+                        .collect()
+                };
+                for info in cleared {
+                    self.bus.publish(Event::SiteDataCleared {
+                        origin: info.origin.clone(),
+                    });
+                    self.bus.publish(Event::SiteInfoUpdated { info });
+                }
+                Ok(())
+            }
             Command::SiteBookmarkToggle { tab_id } => self.handle_site_bookmark_toggle(tab_id),
             Command::SiteScreenshot { tab_id } => {
                 let target = self.resolve_target_tab(tab_id, &name)?;
-                eprintln!(
-                    "zendia: stub site.screenshot for tab {} — capture service not connected yet",
-                    target.0
-                );
+                self.request_view(ViewRequest::ScreenshotOpen { tab_id: target });
                 Ok(())
             }
             Command::SiteShare { tab_id } => {
@@ -4318,6 +5270,69 @@ impl BrowserCore for StubBackend {
                 } else {
                     self.show_toast("Reader view is not available on this page".to_string(), None, None);
                     Ok(())
+                }
+            }
+            Command::SiteBookmarkEdit { tab_id } => self.handle_site_bookmark_edit(tab_id),
+            Command::SiteIdentityOpen => {
+                self.request_view(ViewRequest::IdentityPopupOpen);
+                Ok(())
+            }
+            Command::PageInfoOpen { tab_id, section } => {
+                let target = self.resolve_target_tab(tab_id, "page_info.open")?;
+                self.request_view(ViewRequest::PageInfoOpen {
+                    tab_id: target,
+                    section,
+                });
+                Ok(())
+            }
+            Command::DownloadRecordFile { path, url } => {
+                static NEXT_LOCAL_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
+                let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+                let filename = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.feed_page_download_upsert(
+                    NEXT_LOCAL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    url,
+                    filename,
+                    Some(path),
+                    size.unwrap_or(0),
+                    size,
+                    None,
+                    crate::model::DownloadStatus::Completed,
+                    false,
+                    0,
+                    true,
+                );
+                Ok(())
+            }
+            Command::BookmarkUpdate {
+                bookmark_id,
+                title,
+                folder_id,
+                spaces,
+            } => self.handle_bookmark_update(bookmark_id, title, folder_id, spaces),
+            Command::BookmarkRemove { bookmark_id } => self.handle_bookmark_remove(bookmark_id),
+            Command::BookmarkFolderCreate { parent, title } => self.handle_bookmark_folder_create(parent, title),
+            Command::SiteGetExtensions => {
+                let url = crate::site_info::GET_EXTENSIONS_URL;
+                let open_tab = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state
+                        .model
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.url.trim_end_matches('/') == url.trim_end_matches('/'))
+                        .map(|tab| tab.id)
+                };
+                match open_tab {
+                    Some(tab_id) => self.invoke(Command::TabActivate { tab_id }),
+                    None => self.invoke(Command::TabNew {
+                        url: Some(url.to_string()),
+                        after: None,
+                        activate: true,
+                    }),
                 }
             }
             Command::SettingsSetSearchEngine {
@@ -4503,7 +5518,12 @@ impl BrowserCore for StubBackend {
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 self.handle_tab_move_to_space(target, space_id)
             }
-            Command::FolderCreate { name, space_id, tab_id } => self.handle_folder_create(name, space_id, tab_id),
+            Command::FolderCreate {
+                name,
+                space_id,
+                tab_id,
+                parent_folder_id,
+            } => self.handle_folder_create(name, space_id, tab_id, parent_folder_id),
             Command::FolderRename { folder_id, name } => self.handle_folder_rename(folder_id, name),
             Command::FolderStartRename { folder_id } => self.handle_folder_start_rename(folder_id),
             Command::FolderDelete { folder_id } => self.handle_folder_delete(folder_id),
@@ -4832,6 +5852,10 @@ impl BrowserCore for StubBackend {
             | Command::ExtensionInvokeAction { .. }
             | Command::ExtensionInvokeActionFromKeyboard { .. }
             | Command::ExtensionRemove { .. }
+            | Command::ExtensionUninstall { .. }
+            | Command::ExtensionMove { .. }
+            | Command::ExtensionReport { .. }
+            | Command::ExtensionSetSiteAccess { .. }
             | Command::ExtensionReload { .. }
             | Command::ExtensionInstallPath { .. }
             | Command::ExtensionOpenOptions { .. }
@@ -4856,6 +5880,43 @@ impl BrowserCore for StubBackend {
     fn invoke_in(&self, window: WindowId, command: Command) -> CommandResult {
         let _scope = InvokingWindowScope::enter(window);
         self.invoke(command)
+    }
+
+    fn site_data_usage(&self, url: &str) -> Option<crate::site_info::SiteDataUsage> {
+        self.current_tab_source()?.site_data_info(url)
+    }
+
+    fn extension_action_menu(&self, extension_id: &crate::modules::ExtensionId) -> crate::modules::ExtensionActionMenu {
+        let (tab, url) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            match state.model.active_tab() {
+                Some(tab) => (tab.view_id, tab.url.clone()),
+                None => (None, String::new()),
+            }
+        };
+        let target_json = serde_json::json!({
+            "tabId": tab,
+            "pageUrl": url,
+            "contexts": ["action"],
+        })
+        .to_string();
+        let items = self
+            .extension_context_menu_items(&target_json)
+            .into_iter()
+            .filter(|group| group.extension_id == *extension_id)
+            .flat_map(|group| {
+                if group.kind == "group" {
+                    group.children
+                } else {
+                    vec![group]
+                }
+            })
+            .collect();
+        crate::modules::ExtensionActionMenu {
+            items,
+            origin_controls: self.extension_origin_controls(extension_id),
+            target_json,
+        }
     }
 
     fn commands(&self) -> Vec<CommandDescriptor> {
@@ -5216,6 +6277,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         let work_spec = TabId(14);
         let ui_spec_folder = FolderId(1);
         let engine_folder = FolderId(2);
+        let design_folder = FolderId(3);
 
         let tabs = vec![
             Tab {
@@ -5336,7 +6398,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 id: folder_tokens,
                 view_id: None,
                 space_id: Some(default_space),
-                folder_id: Some(ui_spec_folder),
+                folder_id: Some(design_folder),
                 split_group_id: None,
                 kind: TabKind::Normal,
                 title: "Design Tokens — Zendia".to_string(),
@@ -5519,7 +6581,16 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 name: "UI Spec".to_string(),
                 icon: "folder".to_string(),
                 collapsed: false,
-                tab_ids: vec![folder_docs, folder_tokens],
+                tab_ids: vec![folder_docs],
+            },
+            // Nested inside "UI Spec" through `folder_parents` below.
+            Folder {
+                id: design_folder,
+                space_id: default_space,
+                name: "Design".to_string(),
+                icon: "folder".to_string(),
+                collapsed: false,
+                tab_ids: vec![folder_tokens],
             },
             Folder {
                 id: engine_folder,
@@ -5599,6 +6670,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             file_exists: true,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
         Download {
             id: DownloadId(2),
@@ -5613,6 +6685,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             file_exists: true,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
     ];
 
@@ -5655,6 +6728,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             favicon: Some("book".to_string()),
             folder: Some("Top Sites".to_string()),
             created_at_unix: 1_763_900_000,
+            folder_id: crate::model::BOOKMARKS_TOOLBAR,
+            spaces: Vec::new(),
         },
         Bookmark {
             id: BookmarkId(2),
@@ -5663,6 +6738,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             favicon: Some("media-play".to_string()),
             folder: Some("Top Sites".to_string()),
             created_at_unix: 1_763_900_100,
+            folder_id: crate::model::BOOKMARKS_TOOLBAR,
+            spaces: Vec::new(),
         },
         Bookmark {
             id: BookmarkId(3),
@@ -5671,6 +6748,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             favicon: Some("flame".to_string()),
             folder: Some("Top Sites".to_string()),
             created_at_unix: 1_763_900_200,
+            folder_id: crate::model::BOOKMARKS_TOOLBAR,
+            spaces: Vec::new(),
         },
         Bookmark {
             id: BookmarkId(4),
@@ -5679,6 +6758,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             favicon: Some("extension".to_string()),
             folder: Some("Top Sites".to_string()),
             created_at_unix: 1_763_900_300,
+            folder_id: crate::model::BOOKMARKS_TOOLBAR,
+            spaces: Vec::new(),
         },
         Bookmark {
             id: BookmarkId(5),
@@ -5687,6 +6768,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             favicon: Some("book".to_string()),
             folder: Some("Engineering".to_string()),
             created_at_unix: 1_763_910_000,
+            folder_id: crate::model::BOOKMARKS_TOOLBAR,
+            spaces: Vec::new(),
         },
     ];
 
@@ -5711,7 +6794,10 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             state: PermissionState::Allow,
         },
     ];
-    site_info.insert(zendia_site.origin.clone(), zendia_site);
+    // Sample decisions belong to the sample tabs only: the real window starts with none, and must never save them.
+    if include_sample_tabs {
+        site_info.insert(zendia_site.origin.clone(), zendia_site);
+    }
 
     let site_extensions = crate::modules::unpinned_site_extensions(&crate::modules::sample_extensions());
 
@@ -5968,6 +7054,26 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         folders,
         split_groups,
         downloads,
+        download_prefs: crate::download_prefs::DownloadPrefs::default(),
+        download_network: crate::download_prefs::DownloadNetworkStatus::default(),
+        torrent_add: None,
+        torrent_details: None,
+        torrent_session: crate::downloads::torrents::TorrentSessionView::default(),
+        rss: crate::downloads::rss::RssState::default(),
+        download_add: None,
+        grabber: Default::default(),
+        video_panel: None,
+        debrid_sign_in: None,
+        aria2: None,
+        media_hover: None,
+        media_lookup: None,
+        media_feedback: None,
+        helpers: Default::default(),
+        download_queues: crate::downloads::queues::QueueState::default(),
+        held_notifications: Vec::new(),
+        pending_power: None,
+        window_fullscreen: false,
+        clipboard_offer: None,
         library_media_enabled: false,
         library_media: Vec::new(),
         library_media_folders: Vec::new(),
@@ -6037,13 +7143,22 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         pinned_urls,
         unloaded_tabs: std::collections::BTreeSet::new(),
         collapsed_pinned_spaces: std::collections::BTreeSet::new(),
-        folder_parents: BTreeMap::new(),
+        folder_parents: if include_sample_tabs {
+            BTreeMap::from([(FolderId(3), FolderId(1))])
+        } else {
+            BTreeMap::new()
+        },
         system_prefers_dark: None,
         page_hints: None,
         visual_caret: None,
         page_flash: None,
         chip_flash: None,
         page_find: crate::model::PageFind::default(),
+        extension_order: Vec::new(),
+        bookmark_folders: crate::model::root_bookmark_folders(),
+        content_blocker_disabled_hosts: std::collections::BTreeSet::new(),
+        tab_reader: BTreeMap::new(),
+        tab_microphone_in_use: std::collections::BTreeSet::new(),
     }
 }
 
@@ -7104,6 +8219,7 @@ mod tests {
             name: Some("Reading".to_string()),
             space_id: Some(SpaceId(1)),
             tab_id: Some(normal_tab),
+            parent_folder_id: None,
         })
         .unwrap();
         let created_id = core.model().folders.iter().find(|f| f.name == "Reading").unwrap().id;
@@ -7127,6 +8243,180 @@ mod tests {
             view_model.apply_event(&event);
         }
         assert_eq!(view_model, core.model());
+    }
+
+    #[test]
+    fn folders_nest_move_and_unpack_into_their_parent() {
+        let core = StubBackend::new();
+        let mut view_model = core.model();
+        let sub = core.subscribe();
+        let ui_spec = FolderId(1);
+        let engine = FolderId(2);
+        let design = FolderId(3);
+        let space = SpaceId(1);
+        let ids = |folders: Vec<&Folder>| folders.into_iter().map(|f| f.id).collect::<Vec<_>>();
+
+        // The sample nests "Design" in "UI Spec"; the drawn order puts a folder's subfolders right after it.
+        assert_eq!(core.model().folder_parent(design), Some(ui_spec));
+        assert_eq!(ids(core.model().child_folders(space, None)), vec![ui_spec, engine]);
+        assert_eq!(
+            ids(core.model().folders_in_drawn_order(space)),
+            vec![ui_spec, design, engine]
+        );
+        assert_eq!(core.model().folder_path(design), "UI Spec / Design");
+
+        // A new subfolder lands inside its parent, after the parent's other subfolders, and opens its rename.
+        core.invoke(Command::FolderCreate {
+            name: None,
+            space_id: None,
+            tab_id: None,
+            parent_folder_id: Some(ui_spec),
+        })
+        .unwrap();
+        let research = core.model().child_folders(space, Some(ui_spec))[1].id;
+        assert_eq!(core.model().folder(research).unwrap().name, "New Folder");
+        assert_eq!(
+            ids(core.model().folders_in_drawn_order(space)),
+            vec![ui_spec, design, research, engine]
+        );
+
+        // Moving "Engine" into "Design", then before "Design" among UI Spec's subfolders.
+        core.invoke(Command::FolderReorder {
+            folder_id: engine,
+            target_index: usize::MAX,
+            parent_folder_id: Some(design),
+        })
+        .unwrap();
+        assert_eq!(core.model().folder_parent(engine), Some(design));
+        assert_eq!(core.model().folder_depth(engine), 2);
+        core.invoke(Command::FolderReorder {
+            folder_id: engine,
+            target_index: 0,
+            parent_folder_id: Some(ui_spec),
+        })
+        .unwrap();
+        assert_eq!(
+            ids(core.model().child_folders(space, Some(ui_spec))),
+            vec![engine, design, research]
+        );
+
+        // A folder cannot move into itself or anything inside it.
+        assert!(
+            core.invoke(Command::FolderReorder {
+                folder_id: ui_spec,
+                target_index: 0,
+                parent_folder_id: Some(design),
+            })
+            .is_err()
+        );
+        assert_eq!(core.model().folder_parent(ui_spec), None);
+
+        // Unpacking "UI Spec" hands its tabs and subfolders to the top level, where it was.
+        let docs_tab = core.model().folder_tabs(ui_spec)[0].id;
+        core.invoke(Command::FolderUnpack { folder_id: ui_spec }).unwrap();
+        assert_eq!(core.model().tab(docs_tab).unwrap().folder_id, None);
+        assert_eq!(
+            ids(core.model().child_folders(space, None)),
+            vec![engine, design, research]
+        );
+
+        // Unpacking a subfolder hands its tabs to its parent.
+        core.invoke(Command::FolderReorder {
+            folder_id: design,
+            target_index: 0,
+            parent_folder_id: Some(research),
+        })
+        .unwrap();
+        let tokens_tab = core.model().folder_tabs(design)[0].id;
+        core.invoke(Command::FolderUnpack { folder_id: design }).unwrap();
+        assert_eq!(core.model().tab(tokens_tab).unwrap().folder_id, Some(research));
+        assert!(core.model().folder(research).unwrap().tab_ids.contains(&tokens_tab));
+
+        while let Ok(event) = sub.try_recv() {
+            view_model.apply_event(&event);
+        }
+        assert_eq!(view_model, core.model());
+    }
+
+    #[test]
+    fn folders_refuse_nesting_past_the_depth_limit() {
+        let core = StubBackend::new();
+        let space = SpaceId(1);
+        let mut parent = FolderId(1);
+        // "UI Spec" is level 1; add levels until the limit.
+        for level in 2..=MAX_FOLDER_DEPTH {
+            core.invoke(Command::FolderCreate {
+                name: Some(format!("Level {level}")),
+                space_id: None,
+                tab_id: None,
+                parent_folder_id: Some(parent),
+            })
+            .unwrap();
+            parent = core
+                .model()
+                .child_folders(space, Some(parent))
+                .last()
+                .map(|f| f.id)
+                .unwrap();
+        }
+        assert_eq!(core.model().folder_depth(parent), MAX_FOLDER_DEPTH - 1);
+        assert!(
+            core.invoke(Command::FolderCreate {
+                name: Some("Too deep".to_string()),
+                space_id: None,
+                tab_id: None,
+                parent_folder_id: Some(parent),
+            })
+            .is_err()
+        );
+        // "Design" holds no subfolders, so it fits in the deepest folder's parent but not in the deepest folder.
+        let deepest_parent = core.model().folder_parent(parent).unwrap();
+        assert!(!core.model().can_nest_folder(FolderId(2), Some(parent)));
+        assert!(core.model().can_nest_folder(FolderId(2), Some(deepest_parent)));
+        // "UI Spec"'s whole chain cannot go under "Engine": it would be MAX + 1 levels deep.
+        assert!(!core.model().can_nest_folder(FolderId(1), Some(FolderId(2))));
+    }
+
+    #[test]
+    fn folder_delete_removes_subfolders_and_closes_their_tabs() {
+        let core = StubBackend::new();
+        let mut view_model = core.model();
+        let sub = core.subscribe();
+        let tokens_tab = core.model().folder_tabs(FolderId(3))[0].id;
+        core.invoke(Command::FolderDelete { folder_id: FolderId(1) }).unwrap();
+        assert!(core.model().folder(FolderId(1)).is_none());
+        assert!(core.model().folder(FolderId(3)).is_none());
+        assert!(core.model().tab(tokens_tab).is_none());
+        assert!(!core.model().folder_parents.contains_key(&FolderId(3)));
+        while let Ok(event) = sub.try_recv() {
+            view_model.apply_event(&event);
+        }
+        assert_eq!(view_model, core.model());
+    }
+
+    #[test]
+    fn collapsed_folders_hide_subfolders_but_keep_the_active_tab_on_the_outermost() {
+        let core = StubBackend::new();
+        let tokens_tab = core.model().folder_tabs(FolderId(3))[0].id;
+        core.invoke(Command::TabActivate { tab_id: tokens_tab }).unwrap();
+        core.invoke(Command::FolderToggleCollapsed { folder_id: FolderId(1) })
+            .unwrap();
+        let model = core.model();
+        assert!(model.folder_hidden_by_ancestor(FolderId(3)));
+        assert_eq!(model.outermost_collapsed_folder(FolderId(3)), Some(FolderId(1)));
+        assert_eq!(
+            model
+                .visible_folder_tabs(FolderId(1))
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>(),
+            vec![tokens_tab]
+        );
+        assert!(model.visible_folder_tabs(FolderId(3)).is_empty());
+        let rows = crate::focus::explorer_targets(&model);
+        assert!(rows.contains(&crate::focus::FocusTarget::Folder(FolderId(1))));
+        assert!(!rows.contains(&crate::focus::FocusTarget::Folder(FolderId(3))));
+        assert!(rows.contains(&crate::focus::FocusTarget::Tab(tokens_tab)));
     }
 
     #[test]
@@ -7312,6 +8602,200 @@ mod tests {
     }
 
     #[test]
+    fn site_controls_mirror_the_engine_and_store_the_rest() {
+        let core = StubBackend::new();
+        let url = core.model().active_tab().map(|tab| tab.url.clone()).unwrap();
+        let host = crate::site_info::content_blocking_host(&url);
+
+        // Tracking Protection follows the engine's blocker exceptions, and toggling writes them.
+        if let Some(host) = host.clone() {
+            core.feed_engine_site_settings(vec![host.clone()], Vec::new());
+            assert!(!core.model().active_site_info().tracking_protection_enabled);
+            core.invoke(Command::SiteTrackingProtectionToggle { origin: None })
+                .unwrap();
+            assert!(core.model().active_site_info().tracking_protection_enabled);
+            assert!(!core.model().content_blocker_disabled_hosts.contains(&host));
+        }
+
+        // Autoplay rules from the engine become the site's autoplay row; bare hosts pass through untouched.
+        let origin = crate::site_info::origin_for_url(&url);
+        core.feed_engine_site_settings(
+            Vec::new(),
+            vec![
+                (origin.clone(), "block-audio-and-video".to_string()),
+                ("bare.example".to_string(), "allow-audio-and-video".to_string()),
+            ],
+        );
+        assert_eq!(
+            core.model()
+                .active_site_info()
+                .permission_state(SitePermissionKind::Autoplay),
+            PermissionState::BlockAll
+        );
+        assert_eq!(
+            StubBackend::autoplay_filters_locked(&core.state.lock().unwrap()),
+            vec![
+                (origin.clone(), "block-audio-and-video".to_string()),
+                ("bare.example".to_string(), "allow-audio-and-video".to_string()),
+            ]
+        );
+
+        // The engine's own permission rows appear, and "ask" removes them.
+        core.feed_engine_site_permissions(&url, &[(SitePermissionKind::Location, Some(PermissionState::Block))]);
+        assert_eq!(
+            core.model()
+                .active_site_info()
+                .permission_state(SitePermissionKind::Location),
+            PermissionState::Block
+        );
+        core.feed_engine_site_permissions(&url, &[(SitePermissionKind::Location, None)]);
+        assert_eq!(
+            core.model()
+                .active_site_info()
+                .permission_state(SitePermissionKind::Location),
+            PermissionState::Prompt
+        );
+
+        // A microphone in use shows as an allowed row until the capture stops.
+        let tab = core.model().active_tab.unwrap();
+        core.feed_tab_microphone_in_use(tab, true);
+        assert!(
+            core.model()
+                .active_site_info()
+                .visible_permissions()
+                .iter()
+                .any(|row| row.kind == SitePermissionKind::Microphone && row.state == PermissionState::Allow)
+        );
+        core.feed_tab_microphone_in_use(tab, false);
+        assert!(core.model().active_site_info().in_use.is_empty());
+
+        // Kinds the engine does not store are saved to site-settings.json and come back.
+        let dir = std::env::temp_dir().join(format!("zendia-site-controls-{}", std::process::id()));
+        let path = dir.join("site-settings.json");
+        core.apply_site_store(Some(path.clone()), Default::default());
+        core.invoke(Command::SitePermissionSet {
+            origin: None,
+            permission: SitePermissionKind::Xr,
+            state: PermissionState::Allow,
+        })
+        .unwrap();
+        let record = crate::site_store::load_site_store_from(&path).unwrap();
+        let fresh = StubBackend::new();
+        fresh.apply_site_store(None, record);
+        assert_eq!(
+            fresh
+                .model()
+                .site_info_for_url(&url)
+                .permission_state(SitePermissionKind::Xr),
+            PermissionState::Allow
+        );
+        let _ = std::fs::remove_dir_all(dir);
+
+        // Reader view: a new document resets it.
+        core.feed_tab_reader_state(tab, Some(true), Some(true));
+        assert!(core.model().active_site_info().reader_mode_active);
+        core.on_tab_navigated(tab, Some("https://other.example/"));
+        assert!(!core.model().active_site_info().reader_mode_active);
+    }
+
+    #[test]
+    fn bookmark_editor_adds_edits_moves_and_saves_bookmarks() {
+        let core = StubBackend::new();
+        let dir = std::env::temp_dir().join(format!("zendia-bookmark-flow-{}", std::process::id()));
+        let path = dir.join("bookmarks.json");
+        core.apply_bookmark_store(Some(path.clone()), None);
+        assert!(
+            core.model().bookmarks.is_empty(),
+            "the real window starts with no sample bookmarks"
+        );
+        let sub = core.subscribe();
+
+        core.invoke(Command::SiteBookmarkEdit { tab_id: None }).unwrap();
+        let bookmark = core.model().bookmarks[0].clone();
+        assert_eq!(bookmark.folder_id, crate::model::BOOKMARKS_TOOLBAR);
+        assert!(core.model().active_site_info().bookmarked);
+        let mut opened = None;
+        while let Ok(event) = sub.try_recv() {
+            if let Event::ViewRequested {
+                request: ViewRequest::BookmarkEditorOpen { bookmark_id, is_new },
+                ..
+            } = event
+            {
+                opened = Some((bookmark_id, is_new));
+            }
+        }
+        assert_eq!(opened, Some((bookmark.id, true)));
+
+        core.invoke(Command::BookmarkFolderCreate {
+            parent: crate::model::OTHER_BOOKMARKS,
+            title: "New Folder".to_string(),
+        })
+        .unwrap();
+        let folder = core.model().bookmark_folders.last().unwrap().clone();
+        assert_eq!(folder.parent, Some(crate::model::OTHER_BOOKMARKS));
+        core.invoke(Command::BookmarkUpdate {
+            bookmark_id: bookmark.id,
+            title: "Renamed".to_string(),
+            folder_id: folder.id,
+            spaces: vec![SpaceId(1)],
+        })
+        .unwrap();
+
+        // A second click on a bookmarked page edits it rather than adding another.
+        core.invoke(Command::SiteBookmarkEdit { tab_id: None }).unwrap();
+        assert_eq!(core.model().bookmarks.len(), 1);
+
+        let fresh = StubBackend::new();
+        fresh.apply_bookmark_store(None, crate::bookmark_store::load_bookmark_store_from(&path).unwrap());
+        let saved = fresh.model().bookmarks[0].clone();
+        assert_eq!(
+            (saved.title.as_str(), saved.folder_id, saved.spaces.clone()),
+            ("Renamed", folder.id, vec![SpaceId(1)])
+        );
+        assert_eq!(saved.folder.as_deref(), Some("New Folder"));
+
+        core.invoke(Command::BookmarkRemove {
+            bookmark_id: bookmark.id,
+        })
+        .unwrap();
+        assert!(!core.model().active_site_info().bookmarked);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn site_get_extensions_opens_the_store_once_then_switches_to_it() {
+        let core = StubBackend::new();
+        let store = crate::site_info::GET_EXTENSIONS_URL;
+        let before = core.model().tabs.len();
+
+        core.invoke(Command::SiteGetExtensions).unwrap();
+        let store_tab = {
+            let model = core.model();
+            assert_eq!(model.tabs.len(), before + 1);
+            let active = model.active_tab().expect("the store tab is active");
+            assert_eq!(active.url, store);
+            active.id
+        };
+
+        let other = core
+            .model()
+            .tabs
+            .iter()
+            .find(|tab| tab.id != store_tab)
+            .map(|tab| tab.id)
+            .unwrap();
+        core.invoke(Command::TabActivate { tab_id: other }).unwrap();
+        core.invoke(Command::SiteGetExtensions).unwrap();
+        let model = core.model();
+        assert_eq!(
+            model.tabs.len(),
+            before + 1,
+            "a second click switches to the open store tab"
+        );
+        assert_eq!(model.active_tab().map(|tab| tab.id), Some(store_tab));
+    }
+
+    #[test]
     fn address_bar_palette_and_site_commands_handle_stub_state_and_events() {
         let core = StubBackend::new();
         let sub = core.subscribe();
@@ -7408,7 +8892,10 @@ mod tests {
         core.invoke(Command::SiteTrackingProtectionToggle { origin: None })
             .unwrap();
         assert_eq!(core.model().active_site_info().tracking_protection_enabled, !tp_before);
-        assert!(matches!(sub.try_recv().unwrap(), Event::SiteInfoUpdated { .. }));
+        assert!(matches!(
+            sub.try_recv().unwrap(),
+            Event::ContentBlockerExceptionsChanged { .. }
+        ));
 
         core.invoke(Command::SiteClearData { origin: None }).unwrap();
         assert!(core.model().active_site_info().data.is_empty());
@@ -7452,6 +8939,7 @@ mod tests {
             "site.share",
             "site.edit_style",
             "site.reader_mode.toggle",
+            "site.get_extensions",
             "settings.set_search_engine",
             "layout.toggle_compact_mode",
             "sidebar.toggle_side",

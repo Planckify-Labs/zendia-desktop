@@ -17,7 +17,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::{
     Icon, KitTooltip, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow, anchor_popup_origin,
-    focus_ring_border, use_interactive_feedback, use_last_some,
+    focus_ring_border, use_last_some,
 };
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -39,10 +39,9 @@ const EXT_TILE_WIDTH: f32 = 44.0;
 const EXT_TILE_HEIGHT: f32 = 34.0;
 const EXT_TILE_GAP: f32 = 8.0;
 const SECTION_LINK_FADE: Duration = Duration::from_millis(150);
-const EXT_MENU_WIDTH: f32 = 188.0;
-const EXT_MENU_HEIGHT: f32 = 108.0;
-const MORE_MENU_WIDTH: f32 = 216.0;
-const MORE_MENU_HEIGHT: f32 = 152.0;
+/// The fork's menus measure 203 px wide in its build (`#zenSiteDataActions`); the extension menu takes the same.
+const EXT_MENU_WIDTH: f32 = 203.0;
+const MORE_MENU_WIDTH: f32 = 203.0;
 
 /// Computes the global `(x, y)` origin for the Site Data Panel anchored to `anchor`, clamped inside `window_size`.
 pub fn compute_site_panel_origin(anchor: AnchorRect, panel_size: (f32, f32), window_size: (f32, f32)) -> (f32, f32) {
@@ -89,15 +88,22 @@ impl Component for SiteDataPanelOverlay {
         let est_height = 200.0 + ext_h + site_info.visible_permissions().len() as f32 * 42.0;
         let origin = compute_site_panel_origin(anchor, (SITE_PANEL_WIDTH, est_height), window_size);
         let seq = *open_seq.read();
+        // While one of the card's menus or its dialog is open, Escape closes that, not the panel.
+        let mut menu_open = use_state(|| false);
 
         PopupPresence::anchored(is_open, origin)
             .open_seq(seq)
-            .on_escape(move |_| state.close_site_panel())
+            .on_escape(move |_| {
+                if !*menu_open.peek() {
+                    state.close_site_panel();
+                }
+            })
             .on_backdrop_mouse_down(move |_| state.close_site_panel())
             .child(
                 PopupContent::new(seq).child(
                     SiteDataPanelCard::new(site_info, extensions)
                         .stagger_trigger(seq)
+                        .on_menu_open_changed(move |open: bool| menu_open.set_if_modified(open))
                         .on_close(move |_| state.close_site_panel()),
                 ),
             )
@@ -110,6 +116,8 @@ pub struct SiteDataPanelCard {
     site_info: SiteInfo,
     extensions: Vec<SiteExtension>,
     on_close: Option<EventHandler<()>>,
+    /// Told whether one of the card's menus or its dialog is open.
+    on_menu_open_changed: Option<EventHandler<bool>>,
     /// Each new value cascades the extension tiles in again (the panel's open count); `0` draws them at rest.
     stagger_trigger: u64,
     key: DiffKey,
@@ -127,6 +135,7 @@ impl SiteDataPanelCard {
             site_info,
             extensions,
             on_close: None,
+            on_menu_open_changed: None,
             stagger_trigger: 0,
             key: DiffKey::None,
         }
@@ -139,6 +148,11 @@ impl SiteDataPanelCard {
 
     pub fn on_close(mut self, handler: impl Into<EventHandler<()>>) -> Self {
         self.on_close = Some(handler.into());
+        self
+    }
+
+    pub fn on_menu_open_changed(mut self, handler: impl Into<EventHandler<bool>>) -> Self {
+        self.on_menu_open_changed = Some(handler.into());
         self
     }
 }
@@ -183,7 +197,6 @@ impl Component for SiteDataPanelCard {
         let mut more_hovered = use_state(|| false);
         let mut more_pressed = use_state(|| false);
         let mut more_anchor = use_state(AnchorRect::default);
-        let mut security_open = use_state(|| false);
         let mut security_hovered = use_state(|| false);
         let mut security_pressed = use_state(|| false);
         let mut reader_hovered = use_state(|| false);
@@ -203,6 +216,18 @@ impl Component for SiteDataPanelCard {
         let mut vim_cursor = use_state(|| 0usize);
         let mut vim_kbd_active = use_state(|| false);
         let mut sub_cursor = use_state(|| 0usize);
+        // The open extension menu's rows, asked from the extension when it opened.
+        let mut ext_menu_entries = use_state(Vec::<SiteMenuEntry>::new);
+        let mut remove_dialog = use_state(|| None::<(ExtensionId, String)>);
+        let mut remove_report = use_state(|| false);
+        let mut reported_menu_open = use_state(|| false);
+        let any_menu_open = ext_ctx_menu.read().is_some() || *more_open.read() || remove_dialog.read().is_some();
+        if *reported_menu_open.peek() != any_menu_open {
+            reported_menu_open.set(any_menu_open);
+            if let Some(handler) = &self.on_menu_open_changed {
+                handler.call(any_menu_open);
+            }
+        }
 
         let ext_hover_state = *ext_section_hovered.read();
         let ext_link_anim = use_animation_with_dependencies(&ext_hover_state, move |conf, hovered| {
@@ -249,16 +274,23 @@ impl Component for SiteDataPanelCard {
             ResolvedScheme::Dark => Color::from_argb(235, 255, 255, 255),
             ResolvedScheme::Light => Color::from_argb(228, 22, 24, 34),
         };
-        let muted_text = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(153, 255, 255, 255),
-            ResolvedScheme::Light => Color::from_argb(153, 22, 24, 34),
-        };
         let link_hover_bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
             ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.10).to_color(),
         };
 
-        let is_web = self.site_info.security.is_web_page();
+        // The fork's reader view is `about:reader`: no Share, no Settings section, and a "Not Secure" pill.
+        let reader_active = self.site_info.reader_mode_active;
+        let is_web = self.site_info.security.is_web_page() && !reader_active;
+        // The fork enables Share only when the page's scheme starts with `http`.
+        let can_share = self.site_info.origin.starts_with("http") && !reader_active;
+        let pill_state = if reader_active {
+            SiteSecurityState::NotSecure
+        } else {
+            self.site_info.security
+        };
+        // On secure internal pages the fork hides the whole footer, `...` included.
+        let show_footer = self.site_info.security != SiteSecurityState::Internal;
         let origin = self.site_info.origin.clone();
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
@@ -276,13 +308,10 @@ impl Component for SiteDataPanelCard {
                 icon: "share",
                 label: "Share This Page",
                 active: false,
-                enabled: is_web,
+                enabled: can_share,
                 on_press: EventHandler::new(move |_| {
-                    share_core.invoke_or_log(Command::ShareOpen {
-                        tab_id: None,
-                        space_id: None,
-                        folder_id: None,
-                    });
+                    // Linux has no share sheet, so the fork copies the URL and says so in a toast.
+                    share_core.invoke_or_log(Command::AddressBarCopyCurrentUrl);
                     if let Some(close) = &close_share {
                         close.call(());
                     }
@@ -310,15 +339,12 @@ impl Component for SiteDataPanelCard {
                 } else {
                     "bookmark-hollow"
                 },
-                label: if self.site_info.bookmarked {
-                    "Remove Bookmark"
-                } else {
-                    "Bookmark This Page"
-                },
+                label: "Bookmark This Page",
                 active: self.site_info.bookmarked,
-                enabled: is_web,
+                enabled: true,
                 on_press: EventHandler::new(move |_| {
-                    bookmark_core.invoke_or_log(Command::SiteBookmarkToggle { tab_id: None });
+                    // The fork's star: bookmark the page if needed and open the bookmark panel in place of this one.
+                    bookmark_core.invoke_or_log(Command::SiteBookmarkEdit { tab_id: None });
                 }),
                 key: DiffKey::from(&"site-act-bookmark"),
             }
@@ -349,6 +375,7 @@ impl Component for SiteDataPanelCard {
         };
 
         let stagger_trigger = self.stagger_trigger;
+        let tile_count = self.extensions.len();
         let ext_tiles: Vec<Element> = self
             .extensions
             .iter()
@@ -360,6 +387,7 @@ impl Component for SiteDataPanelCard {
                 let close_ext = self.on_close.clone();
                 let ctx_ext_id = ext_id.clone();
                 let ctx_ext_name = ext.name.clone();
+                let ctx_core = core.clone();
                 let tile = SiteExtensionTile {
                     extension: ext.clone(),
                     paused: extensions_paused,
@@ -379,6 +407,17 @@ impl Component for SiteDataPanelCard {
                     on_context_menu: EventHandler::new(move |anchor: AnchorRect| {
                         if let Some(id) = &ctx_ext_id {
                             more_open.set_if_modified(false);
+                            let removable = !ctx_core.model().peek().extension(id).is_some_and(|info| info.is_system);
+                            let menu = ctx_core.extension_action_menu(id);
+                            ext_menu_entries.set(extension_menu_entries(
+                                id,
+                                &ctx_ext_name,
+                                removable,
+                                &menu,
+                                index,
+                                tile_count,
+                            ));
+                            sub_cursor.set(0);
                             ext_ctx_menu.set(Some((id.clone(), ctx_ext_name.clone(), anchor)));
                         }
                     }),
@@ -407,9 +446,7 @@ impl Component for SiteDataPanelCard {
             .children(ext_tiles)
             .child(SiteAddExtensionTile {
                 on_press: EventHandler::new(move |_| {
-                    add_ext_core.invoke_or_log(Command::SettingsOpen {
-                        group: Some(SettingsGroupId::Extensions),
-                    });
+                    add_ext_core.invoke_or_log(Command::SiteGetExtensions);
                     if let Some(close) = &close_add_ext {
                         close.call(());
                     }
@@ -449,11 +486,8 @@ impl Component for SiteDataPanelCard {
             ext_grid_inner.into_element()
         };
 
-        let ext_manage_opacity = if *manage_hovered.read() {
-            0.95
-        } else {
-            (0.55 + ext_link_anim.get().value().clamp(0.0, 0.4)).clamp(0.55, 0.95)
-        };
+        // `.zen-site-data-section-header > label:nth-child(2)`: opacity 0, 0.5 while the section is hovered.
+        let ext_manage_opacity = ext_link_anim.get().value().clamp(0.0, 0.5);
         let extensions_section = rect()
             .width(Size::fill())
             .padding(Gaps::new(9.0, 9.0, 8.0, 9.0))
@@ -538,11 +572,8 @@ impl Component for SiteDataPanelCard {
         let tp_row = is_web.then(|| {
             let enabled = self.site_info.tracking_protection_enabled;
             SiteSettingRow {
-                icon: if enabled {
-                    "tracking-protection-fill"
-                } else {
-                    "tracking-protection"
-                },
+                // The fork keeps the filled shield whatever the state; only the circle's opacity changes.
+                icon: "tracking-protection-fill",
                 title: "Tracking Protection".to_string(),
                 subtitle: if enabled {
                     "Enabled".to_string()
@@ -567,18 +598,22 @@ impl Component for SiteDataPanelCard {
                 let perm_core = core.clone();
                 let perm_origin = origin.clone();
                 let kind = perm.kind;
-                let next_state = perm.state.toggled();
+                let current = perm.state;
+                let next_state = current.toggled();
                 SiteSettingRow {
                     icon: kind.icon(),
                     title: kind.label().to_string(),
-                    subtitle: perm.state.label().to_string(),
-                    active: perm.state == PermissionState::Allow,
+                    subtitle: current.label().to_string(),
+                    active: current.is_allowing(),
                     on_press: EventHandler::new(move |_| {
-                        perm_core.invoke_or_log(Command::SitePermissionSet {
-                            origin: Some(perm_origin.clone()),
-                            permission: kind,
-                            state: next_state,
-                        });
+                        // The fork leaves states other than allow and block (cookies for the session) as they are.
+                        if next_state != current {
+                            perm_core.invoke_or_log(Command::SitePermissionSet {
+                                origin: Some(perm_origin.clone()),
+                                permission: kind,
+                                state: next_state,
+                            });
+                        }
                     }),
                     key: DiffKey::from(&kind.as_str()),
                 }
@@ -586,39 +621,16 @@ impl Component for SiteDataPanelCard {
             })
             .collect();
 
-        let clear_core = core.clone();
-        let clear_origin = origin.clone();
-        let data_row = (!self.site_info.data.is_empty()).then(|| SiteSettingRow {
-            icon: "cookies-fill",
-            title: "Cookies & Site Data".to_string(),
-            subtitle: format!("{} · Clear", self.site_info.data.format_summary()),
-            active: false,
-            on_press: EventHandler::new(move |_| {
-                clear_core.invoke_or_log(Command::SiteClearData {
-                    origin: Some(clear_origin.clone()),
-                });
-            }),
-            key: DiffKey::from(&"site-setting-data"),
-        });
-
-        let internal_note = (!is_web && perm_rows.is_empty()).then(|| {
-            label()
-                .text("Built-in browser page — site permissions do not apply.")
-                .font_size(11.5)
-                .color(muted_text)
-        });
+        // The fork hides the Settings section when it has no rows.
+        let has_settings_rows = tp_row.is_some() || !perm_rows.is_empty();
 
         let settings_more_core = core.clone();
-        let close_settings_more = self.on_close.clone();
-        let settings_more_opacity = if *settings_more_hovered.read() {
-            0.85
-        } else {
-            settings_link_anim.get().value().clamp(0.0, 1.0)
-        };
+        let settings_more_opacity = settings_link_anim.get().value().clamp(0.0, 0.5);
         let settings_section = rect()
             .width(Size::fill())
             .padding(Gaps::new(9.0, 9.0, 8.0, 9.0))
-            .spacing(8.0)
+            // `.zen-site-data-section { gap: 2px }` between the header and the list; each row is 42 px tall.
+            .spacing(2.0)
             .on_pointer_over(move |_| settings_section_hovered.set_if_modified(true))
             .on_pointer_out(move |_| settings_section_hovered.set_if_modified(false))
             .child(
@@ -651,10 +663,11 @@ impl Component for SiteDataPanelCard {
                             .on_pointer_out(move |_| settings_more_hovered.set_if_modified(false))
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
-                                settings_more_core.invoke_or_log(Command::SettingsOpen { group: None });
-                                if let Some(close) = &close_settings_more {
-                                    close.call(());
-                                }
+                                // The fork's "More" opens Page Info on Permissions and leaves the panel open.
+                                settings_more_core.invoke_or_log(Command::PageInfoOpen {
+                                    tab_id: None,
+                                    section: zendia_browser_core::site_info::PageInfoSection::Permissions,
+                                });
                             })
                             .child(
                                 label()
@@ -665,14 +678,14 @@ impl Component for SiteDataPanelCard {
                             )
                     })),
             )
-            .maybe_child(tp_row)
-            .children(perm_rows)
-            .maybe_child(data_row)
-            .maybe_child(internal_note);
+            // `#zen-site-data-settings-list`: no gap between rows (the section's 2 px gap is above the list). The fork
+            // lists the site's permissions first and Tracking Protection last.
+            .child(rect().width(Size::fill()).children(perm_rows).maybe_child(tp_row));
 
         // Footer (`#zen-site-data-footer`): Security pill (hidden on internal pages) + optional Reader Mode + `...`.
         let show_security_badge = self.site_info.security != SiteSecurityState::Internal;
-        let is_warning = self.site_info.security.is_warning();
+        // `#zen-site-data-security-info:not([identity="secure"]) *` is red in the fork, "Extension" included.
+        let is_warning = pill_state != SiteSecurityState::Secure;
         let interactive_rest = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.055).to_color(),
             ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.055).to_color(),
@@ -682,9 +695,10 @@ impl Component for SiteDataPanelCard {
             ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.105).to_color(),
         };
         let sec_fg = if is_warning {
+            // `light-dark(var(--color-red-70), var(--color-red-30))` from the fork's build: #69172d / #ff8998.
             match theme.scheme {
-                ResolvedScheme::Dark => Color::from_rgb(240, 114, 126),
-                ResolvedScheme::Light => Color::from_rgb(196, 36, 62),
+                ResolvedScheme::Dark => Color::from_rgb(0xff, 0x89, 0x98),
+                ResolvedScheme::Light => Color::from_rgb(0x69, 0x17, 0x2d),
             }
         } else {
             match theme.scheme {
@@ -693,7 +707,7 @@ impl Component for SiteDataPanelCard {
             }
         };
 
-        let sec_icon: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(self.site_info.security.icon()) {
+        let sec_icon: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(pill_state.icon()) {
             SvgViewer::new((("zendia-icon", canonical), bytes))
                 .width(Size::px(15.0))
                 .height(Size::px(15.0))
@@ -701,48 +715,14 @@ impl Component for SiteDataPanelCard {
                 .show_loader(false)
                 .into_element()
         } else {
-            Icon::new(self.site_info.security.icon())
+            Icon::new(pill_state.icon())
                 .size(15.0)
                 .role(if is_warning { ThemeRole::Danger } else { ThemeRole::Text })
                 .into_element()
         };
 
-        let drawer_bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.06).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.05).to_color(),
-        };
-
-        let security_details = (show_security_badge && *security_open.read()).then(|| {
-            let detail_text = match self.site_info.security {
-                SiteSecurityState::Secure => {
-                    "Connection is encrypted (HTTPS). Information sent to this site is private."
-                }
-                SiteSecurityState::NotSecure => {
-                    "Connection is not secure (HTTP). Sensitive information should not be entered here."
-                }
-                SiteSecurityState::File => "Viewing a local file on this device.",
-                SiteSecurityState::Local => "Viewing a local browser resource.",
-                SiteSecurityState::Extension => "Page provided by an installed extension.",
-                SiteSecurityState::Internal => "Built-in Zendia page.",
-            };
-            rect()
-                .width(Size::fill())
-                .padding(Gaps::new(8.0, 9.0, 8.0, 9.0))
-                .spacing(4.0)
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(drawer_bg)
-                .child(
-                    label()
-                        .text(self.site_info.origin.clone())
-                        .font_size(11.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(primary_text)
-                        .max_lines(1)
-                        .text_overflow(TextOverflow::Ellipsis),
-                )
-                .child(label().text(detail_text).font_size(11.0).color(muted_text))
-        });
-
+        let pill_core = core.clone();
+        let pill_key_core = core.clone();
         let security_badge = show_security_badge.then(|| {
             rect()
                 .a11y_id(sec_a11y)
@@ -750,7 +730,7 @@ impl Component for SiteDataPanelCard {
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(format!(
                     "Connection security: {}. Click for details.",
-                    self.site_info.security.label()
+                    pill_state.label()
                 ))
                 .height(Size::px(30.0))
                 .padding(Gaps::new(0.0, 10.0, 0.0, 8.0))
@@ -758,7 +738,7 @@ impl Component for SiteDataPanelCard {
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::center())
                 .corner_radius(CornerRadius::new_all(6.0))
-                .background(if *security_hovered.read() || *security_open.read() {
+                .background(if *security_hovered.read() {
                     interactive_hover
                 } else {
                     interactive_rest
@@ -775,29 +755,19 @@ impl Component for SiteDataPanelCard {
                 .on_global_pointer_up(move |_| security_pressed.set_if_modified(false))
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    let next = !*security_open.peek();
-                    security_open.set(next);
-                    if next {
-                        more_open.set_if_modified(false);
-                        ext_ctx_menu.set_if_modified(None);
-                    }
+                    pill_core.invoke_or_log(Command::SiteIdentityOpen);
                 })
                 .on_key_down(move |e: Event<KeyboardEventData>| {
                     if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
                         e.stop_propagation();
                         e.prevent_default();
-                        let next = !*security_open.peek();
-                        security_open.set(next);
-                        if next {
-                            more_open.set_if_modified(false);
-                            ext_ctx_menu.set_if_modified(None);
-                        }
+                        pill_key_core.invoke_or_log(Command::SiteIdentityOpen);
                     }
                 })
                 .child(sec_icon)
                 .child(
                     label()
-                        .text(self.site_info.security.label())
+                        .text(pill_state.label())
                         .font_size(12.5)
                         .font_weight(FontWeight::SEMI_BOLD)
                         .color(sec_fg),
@@ -806,46 +776,62 @@ impl Component for SiteDataPanelCard {
 
         let reader_core = core.clone();
         let close_reader = self.on_close.clone();
-        let reader_button = (is_web && self.site_info.reader_mode_available).then(|| {
-            KitTooltip::new("Enter Reader Mode").child(
-                rect()
-                    .a11y_id(reader_a11y)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt("Enter Reader Mode")
-                    .width(Size::px(30.0))
-                    .height(Size::px(30.0))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .background(if *reader_hovered.read() {
-                        interactive_hover
-                    } else {
-                        interactive_rest
-                    })
-                    .scale(if *reader_pressed.read() { 0.95 } else { 1.0 })
-                    .border(focus_ring_border(
-                        reader_focus() == Focus::Keyboard,
-                        &theme,
-                        Border::new(),
-                    ))
-                    .center()
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(move |_| reader_hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| {
-                        reader_hovered.set_if_modified(false);
-                        reader_pressed.set_if_modified(false);
-                    })
-                    .on_pointer_down(move |_| reader_pressed.set_if_modified(true))
-                    .on_global_pointer_up(move |_| reader_pressed.set_if_modified(false))
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        reader_core.invoke_or_log(Command::SiteReaderModeToggle { tab_id: None });
-                        if let Some(close) = &close_reader {
-                            close.call(());
-                        }
-                    })
-                    .child(Icon::new("reader-mode").size(16.0).role(ThemeRole::Text)),
-            )
-        });
+        // `#zen-site-data-reader-mode`: shown only on pages reader view can read, or while in it; when hidden it keeps
+        // its 30 px slot (`visibility: hidden`). Active in reader view, with the icon in the theme's primary colour.
+        let show_reader = (is_web || reader_active) && (self.site_info.reader_mode_available || reader_active);
+        let reader_label = if reader_active {
+            "Close Reader View"
+        } else {
+            "Enter Reader Mode"
+        };
+        let reader_button: Element = if show_reader {
+            KitTooltip::new(reader_label)
+                .child(
+                    rect()
+                        .a11y_id(reader_a11y)
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(reader_label)
+                        .width(Size::px(30.0))
+                        .height(Size::px(30.0))
+                        .corner_radius(CornerRadius::new_all(6.0))
+                        .background(if *reader_hovered.read() {
+                            interactive_hover
+                        } else {
+                            interactive_rest
+                        })
+                        .scale(if *reader_pressed.read() { 0.95 } else { 1.0 })
+                        .border(focus_ring_border(
+                            reader_focus() == Focus::Keyboard,
+                            &theme,
+                            Border::new(),
+                        ))
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| reader_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| {
+                            reader_hovered.set_if_modified(false);
+                            reader_pressed.set_if_modified(false);
+                        })
+                        .on_pointer_down(move |_| reader_pressed.set_if_modified(true))
+                        .on_global_pointer_up(move |_| reader_pressed.set_if_modified(false))
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            reader_core.invoke_or_log(Command::SiteReaderModeToggle { tab_id: None });
+                            if let Some(close) = &close_reader {
+                                close.call(());
+                            }
+                        })
+                        .child(Icon::new("reader-mode").size(16.0).role(if reader_active {
+                            ThemeRole::Accent
+                        } else {
+                            ThemeRole::Text
+                        })),
+                )
+                .into_element()
+        } else {
+            rect().width(Size::px(30.0)).height(Size::px(30.0)).into_element()
+        };
 
         let more_button = rect()
             .a11y_id(more_a11y)
@@ -883,7 +869,6 @@ impl Component for SiteDataPanelCard {
                 let next = !*more_open.peek();
                 more_open.set(next);
                 if next {
-                    security_open.set_if_modified(false);
                     ext_ctx_menu.set_if_modified(None);
                 }
             })
@@ -894,7 +879,6 @@ impl Component for SiteDataPanelCard {
                     let next = !*more_open.peek();
                     more_open.set(next);
                     if next {
-                        security_open.set_if_modified(false);
                         ext_ctx_menu.set_if_modified(None);
                     }
                 }
@@ -917,225 +901,69 @@ impl Component for SiteDataPanelCard {
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
-                    .spacing(6.0)
+                    // `#zen-site-data-footer { gap: 8px }`.
+                    .spacing(8.0)
+                    // The fork's order: the pill, the reader button beside it, then `...` at the far end.
                     .maybe_child(security_badge)
+                    .child(reader_button)
                     .child(rect().width(Size::flex(1.0)))
-                    .maybe_child(reader_button)
                     .child(more_button),
-            )
-            .maybe_child(security_details);
+            );
 
-        // Anchored popup menu for `...` (`#zenSiteDataActions` in `popups.inc:65-72`).
-        let more_clear_core = core.clone();
-        let more_clear_origin = origin;
-        let more_manage_core = core.clone();
-        let more_addons_core = core.clone();
-        let more_settings_core = core.clone();
-        let close_more_manage = self.on_close.clone();
-        let close_more_addons = self.on_close.clone();
-        let close_more_settings = self.on_close.clone();
+        // `#zenSiteDataActions`: opens below the `...` button, its left edge on the button's (`after_start`).
+        let actions_entries = actions_menu_entries(&origin);
         let more_popup = (*more_open.read()).then(|| {
             let anchor = *more_anchor.read();
+            let height = site_menu_height(&actions_entries);
             let (ox, oy) = anchor_popup_origin(
                 anchor,
-                (MORE_MENU_WIDTH, MORE_MENU_HEIGHT),
+                (MORE_MENU_WIDTH, height),
                 window_size,
-                PopupHorizontalAlign::End,
-                4.0,
+                PopupHorizontalAlign::Start,
+                0.0,
                 8.0,
             );
+            let entries = actions_entries.clone();
+            let run_core = core.clone();
+            let run_close = self.on_close.clone();
             rect()
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
                 .position(Position::new_global().left(ox).top(oy))
-                .width(Size::px(MORE_MENU_WIDTH))
-                .padding(Gaps::new_all(4.0))
-                .spacing(2.0)
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(panel_bg)
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(border_color),
-                )
-                .shadow(theme.shadows.float_drop.to_shadow())
-                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                .child(SitePopupMenuRow {
-                    icon: "trash",
-                    label: "Clear Cookies and Site Data",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        more_clear_core.invoke_or_log(Command::SiteClearData {
-                            origin: Some(more_clear_origin.clone()),
-                        });
+                .child(SiteMenuCard {
+                    entries: actions_entries.clone(),
+                    width: MORE_MENU_WIDTH,
+                    cursor: (*vim_kbd_active.read()).then(|| *sub_cursor.read()),
+                    on_activate: EventHandler::new(move |index: usize| {
                         more_open.set(false);
-                    }),
-                })
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::px(1.0))
-                        .margin(Gaps::new(2.0, 4.0, 2.0, 4.0))
-                        .background(divider_color),
-                )
-                .child(SitePopupMenuRow {
-                    icon: "settings",
-                    label: "Manage Extensions",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        more_manage_core.invoke_or_log(Command::SettingsOpen {
-                            group: Some(SettingsGroupId::Extensions),
-                        });
-                        more_open.set(false);
-                        if let Some(close) = &close_more_manage {
-                            close.call(());
-                        }
-                    }),
-                })
-                .child(SitePopupMenuRow {
-                    icon: "plus",
-                    label: "Add Extensions",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        more_addons_core.invoke_or_log(Command::SettingsOpen {
-                            group: Some(SettingsGroupId::Extensions),
-                        });
-                        more_open.set(false);
-                        if let Some(close) = &close_more_addons {
-                            close.call(());
-                        }
-                    }),
-                })
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::px(1.0))
-                        .margin(Gaps::new(2.0, 4.0, 2.0, 4.0))
-                        .background(divider_color),
-                )
-                .child(SitePopupMenuRow {
-                    icon: "sliders",
-                    label: "All Site Settings",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        more_settings_core.invoke_or_log(Command::SettingsOpen { group: None });
-                        more_open.set(false);
-                        if let Some(close) = &close_more_settings {
-                            close.call(());
+                        if let Some(SiteMenuEntry::Item { action, .. }) = entries.get(index) {
+                            run_site_menu_action(&run_core, &run_close, remove_dialog, remove_report, action.clone());
                         }
                     }),
                 })
         });
 
-        // Anchored right-click context menu for an extension tile (`#unified-extensions-context-menu`).
-        // It stays mounted for its exit motion, showing the extension it was opened for.
+        // `#unified-extensions-context-menu` for a tile: opens where the pointer was, as a context menu does. It stays
+        // mounted for its exit motion, showing the extension it was opened for.
         let ctx_menu_now = ext_ctx_menu.read().clone();
         let ctx_menu_open = ctx_menu_now.is_some();
         let shown_ctx_menu = use_last_some(&ctx_menu_now);
+        let ext_entries = ext_menu_entries.read().clone();
         let ext_menu_popup = shown_ctx_menu.map(|(ext_id, _ext_name, anchor)| {
             let menu_seq = ext_id.0.bytes().fold(u64::from(anchor.x.to_bits()), |h, b| {
                 h.wrapping_mul(31).wrapping_add(u64::from(b))
             });
-            let pin_core = core.clone();
-            let opt_core = core.clone();
-            let manage_core = core.clone();
-            let remove_core = core.clone();
-            let pin_id = ext_id.clone();
-            let opt_id = ext_id.clone();
-            let remove_id = ext_id.clone();
-            let has_options = core
-                .model()
-                .peek()
-                .extension(&ext_id)
-                .and_then(|e| e.options_url.as_ref())
-                .is_some();
-            let close_on_opt = self.on_close.clone();
-            let close_on_manage = self.on_close.clone();
-            let menu_height = if has_options {
-                EXT_MENU_HEIGHT + 30.0
-            } else {
-                EXT_MENU_HEIGHT
-            };
+            let height = site_menu_height(&ext_entries);
             let (ox, oy) = anchor_popup_origin(
                 anchor,
-                (EXT_MENU_WIDTH, menu_height),
+                (EXT_MENU_WIDTH, height),
                 window_size,
-                PopupHorizontalAlign::Auto,
-                4.0,
+                PopupHorizontalAlign::Start,
+                0.0,
                 8.0,
             );
-            let card = rect()
-                .width(Size::px(EXT_MENU_WIDTH))
-                .padding(Gaps::new_all(4.0))
-                .spacing(2.0)
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(panel_bg)
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(border_color),
-                )
-                .shadow(theme.shadows.float_drop.to_shadow())
-                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                .child(SitePopupMenuRow {
-                    icon: "pin",
-                    label: "Pin to Toolbar",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        pin_core.invoke_or_log(Command::ExtensionSetToolbarPinned {
-                            extension_id: pin_id.clone(),
-                            pinned: true,
-                        });
-                        ext_ctx_menu.set(None);
-                    }),
-                })
-                .maybe_child(has_options.then(|| SitePopupMenuRow {
-                    icon: "sliders",
-                    label: "Extension Options",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        opt_core.invoke_or_log(Command::ExtensionOpenOptions {
-                            extension_id: opt_id.clone(),
-                        });
-                        ext_ctx_menu.set(None);
-                        if let Some(close) = &close_on_opt {
-                            close.call(());
-                        }
-                    }),
-                }))
-                .child(SitePopupMenuRow {
-                    icon: "settings",
-                    label: "Manage Extension",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        manage_core.invoke_or_log(Command::SettingsOpen {
-                            group: Some(SettingsGroupId::Extensions),
-                        });
-                        ext_ctx_menu.set(None);
-                        if let Some(close) = &close_on_manage {
-                            close.call(());
-                        }
-                    }),
-                })
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::px(1.0))
-                        .margin(Gaps::new(2.0, 4.0, 2.0, 4.0))
-                        .background(divider_color),
-                )
-                .child(SitePopupMenuRow {
-                    icon: "trash",
-                    label: "Remove Extension",
-                    danger: true,
-                    on_press: EventHandler::new(move |_| {
-                        remove_core.invoke_or_log(Command::ExtensionRemove {
-                            extension_id: remove_id.clone(),
-                        });
-                        ext_ctx_menu.set(None);
-                    }),
-                });
+            let entries = ext_entries.clone();
+            let run_core = core.clone();
+            let run_close = self.on_close.clone();
             rect()
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
                 .position(Position::new_global().left(ox).top(oy))
@@ -1143,8 +971,50 @@ impl Component for SiteDataPanelCard {
                     PopupPresence::inline(ctx_menu_open)
                         .open_seq(menu_seq)
                         .animate_on_mount(true)
-                        .child(card),
+                        .child(SiteMenuCard {
+                            entries: ext_entries.clone(),
+                            width: EXT_MENU_WIDTH,
+                            cursor: (*vim_kbd_active.read()).then(|| *sub_cursor.read()),
+                            on_activate: EventHandler::new(move |index: usize| {
+                                ext_ctx_menu.set(None);
+                                if let Some(SiteMenuEntry::Item { action, .. }) = entries.get(index) {
+                                    run_site_menu_action(
+                                        &run_core,
+                                        &run_close,
+                                        remove_dialog,
+                                        remove_report,
+                                        action.clone(),
+                                    );
+                                }
+                            }),
+                        }),
                 )
+        });
+
+        // "Remove <name>?" (`BrowserAddonUI.removeAddon`), modal over the window.
+        let remove_popup = remove_dialog.read().clone().map(|(ext_id, name)| {
+            let confirm_core = core.clone();
+            let confirm_close = self.on_close.clone();
+            let report = *remove_report.read();
+            RemoveExtensionDialog {
+                name,
+                report,
+                on_toggle_report: EventHandler::new(move |_| {
+                    let next = !*remove_report.peek();
+                    remove_report.set(next);
+                }),
+                on_cancel: EventHandler::new(move |_| remove_dialog.set(None)),
+                on_remove: EventHandler::new(move |_| {
+                    remove_dialog.set(None);
+                    confirm_core.invoke_or_log(Command::ExtensionUninstall {
+                        extension_id: ext_id.clone(),
+                        report: *remove_report.peek(),
+                    });
+                    if let Some(close) = &confirm_close {
+                        close.call(());
+                    }
+                }),
+            }
         });
 
         let core_vim = core.clone();
@@ -1157,7 +1027,7 @@ impl Component for SiteDataPanelCard {
             .map(|p| (p.kind, p.state))
             .collect();
         let vim_exts: Vec<SiteExtension> = self.extensions.clone();
-        let vim_reader_avail = is_web && self.site_info.reader_mode_available;
+        let vim_reader_avail = show_reader;
 
         rect()
             .a11y_role(AccessibilityRole::Dialog)
@@ -1210,108 +1080,64 @@ impl Component for SiteDataPanelCard {
                     &e,
                     crate::ui::kit::list_nav::ListNavConfig::menu().with_vim_keys(true),
                 );
-                // Sub-popup navigation (`ext_ctx_menu` or `more_open`, `MN-01`).
-                let ext_ctx = ext_ctx_menu.peek().clone();
-                if let Some((ctx_id, _, _)) = ext_ctx {
-                    let has_opt = core_vim
-                        .model()
-                        .peek()
-                        .extension(&ctx_id)
-                        .and_then(|ex| ex.options_url.as_ref())
-                        .is_some();
-                    let n = if has_opt { 4 } else { 3 };
+                // Sub-popup navigation (`ext_ctx_menu` or `more_open`, `MN-01`): the cursor walks the rows that can
+                // be chosen, skipping separators, headers and disabled rows.
+                let open_menu: Option<(Vec<SiteMenuEntry>, bool)> = if ext_ctx_menu.peek().is_some() {
+                    Some((ext_menu_entries.peek().clone(), true))
+                } else if *more_open.peek() {
+                    Some((actions_menu_entries(&vim_origin), false))
+                } else {
+                    None
+                };
+                if let Some((entries, is_ext)) = open_menu {
                     e.stop_propagation();
                     e.prevent_default();
-                    match nav {
-                        Some(crate::ui::kit::list_nav::ListNavAction::MoveNext) => {
-                            let c = *sub_cursor.peek();
-                            sub_cursor.set((c + 1) % n);
-                        }
-                        Some(crate::ui::kit::list_nav::ListNavAction::MovePrev) => {
-                            let c = *sub_cursor.peek();
-                            sub_cursor.set((c + n - 1) % n);
-                        }
-                        Some(
-                            crate::ui::kit::list_nav::ListNavAction::Dismiss
-                            | crate::ui::kit::list_nav::ListNavAction::CloseSubmenu,
-                        ) => {
-                            ext_ctx_menu.set(None);
-                        }
-                        Some(crate::ui::kit::list_nav::ListNavAction::Activate) => {
-                            let c = (*sub_cursor.peek()).min(n - 1);
-                            ext_ctx_menu.set(None);
-                            match (has_opt, c) {
-                                (_, 0) => {
-                                    core_vim.invoke_or_log(Command::ExtensionSetToolbarPinned {
-                                        extension_id: ctx_id,
-                                        pinned: true,
-                                    });
-                                }
-                                (true, 1) => {
-                                    core_vim.invoke_or_log(Command::ExtensionOpenOptions { extension_id: ctx_id });
-                                    if let Some(close) = &close_vim {
-                                        close.call(());
-                                    }
-                                }
-                                (true, 2) | (false, 1) => {
-                                    core_vim.invoke_or_log(Command::SettingsOpen {
-                                        group: Some(SettingsGroupId::Extensions),
-                                    });
-                                    if let Some(close) = &close_vim {
-                                        close.call(());
-                                    }
-                                }
-                                _ => {
-                                    core_vim.invoke_or_log(Command::ExtensionRemove { extension_id: ctx_id });
-                                }
-                            }
-                        }
-                        _ => {}
+                    vim_kbd_active.set_if_modified(true);
+                    let actionable: Vec<usize> = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| entry.is_actionable())
+                        .map(|(index, _)| index)
+                        .collect();
+                    if actionable.is_empty() {
+                        return;
                     }
-                    return;
-                }
-                if *more_open.peek() {
-                    let n = 4usize;
-                    e.stop_propagation();
-                    e.prevent_default();
+                    let current = *sub_cursor.peek();
+                    let at = actionable.iter().position(|&index| index == current);
+                    let close_menu = |mut ext_ctx_menu: State<Option<(ExtensionId, String, AnchorRect)>>,
+                                      mut more_open: State<bool>| {
+                        if is_ext {
+                            ext_ctx_menu.set(None);
+                        } else {
+                            more_open.set(false);
+                        }
+                    };
                     match nav {
                         Some(crate::ui::kit::list_nav::ListNavAction::MoveNext) => {
-                            let c = *sub_cursor.peek();
-                            sub_cursor.set((c + 1) % n);
+                            let next = at.map(|i| (i + 1) % actionable.len()).unwrap_or(0);
+                            sub_cursor.set(actionable[next]);
                         }
                         Some(crate::ui::kit::list_nav::ListNavAction::MovePrev) => {
-                            let c = *sub_cursor.peek();
-                            sub_cursor.set((c + n - 1) % n);
+                            let prev = at
+                                .map(|i| (i + actionable.len() - 1) % actionable.len())
+                                .unwrap_or(actionable.len() - 1);
+                            sub_cursor.set(actionable[prev]);
                         }
                         Some(
                             crate::ui::kit::list_nav::ListNavAction::Dismiss
                             | crate::ui::kit::list_nav::ListNavAction::CloseSubmenu,
-                        ) => {
-                            more_open.set(false);
-                        }
+                        ) => close_menu(ext_ctx_menu, more_open),
                         Some(crate::ui::kit::list_nav::ListNavAction::Activate) => {
-                            let c = (*sub_cursor.peek()).min(n - 1);
-                            more_open.set(false);
-                            match c {
-                                0 => {
-                                    core_vim.invoke_or_log(Command::SiteClearData {
-                                        origin: Some(vim_origin.clone()),
-                                    });
-                                }
-                                1 | 2 => {
-                                    core_vim.invoke_or_log(Command::SettingsOpen {
-                                        group: Some(SettingsGroupId::Extensions),
-                                    });
-                                    if let Some(close) = &close_vim {
-                                        close.call(());
-                                    }
-                                }
-                                _ => {
-                                    core_vim.invoke_or_log(Command::SettingsOpen { group: None });
-                                    if let Some(close) = &close_vim {
-                                        close.call(());
-                                    }
-                                }
+                            let index = at.map(|i| actionable[i]).unwrap_or(actionable[0]);
+                            close_menu(ext_ctx_menu, more_open);
+                            if let Some(SiteMenuEntry::Item { action, .. }) = entries.get(index) {
+                                run_site_menu_action(
+                                    &core_vim,
+                                    &close_vim,
+                                    remove_dialog,
+                                    remove_report,
+                                    action.clone(),
+                                );
                             }
                         }
                         _ => {}
@@ -1329,20 +1155,17 @@ impl Component for SiteDataPanelCard {
                     AddExtension,
                     TrackingProtection,
                     Permission(zendia_browser_core::site_info::SitePermissionKind, PermissionState),
-                    ClearData,
                     Security,
                     ReaderMode,
                     MoreMenu,
                 }
                 let mut slots = Vec::new();
                 let mut hdr = Vec::new();
-                if is_web {
+                if can_share {
                     hdr.push(PanelSlot::Share);
                 }
                 hdr.push(PanelSlot::Screenshot);
-                if is_web {
-                    hdr.push(PanelSlot::Bookmark);
-                }
+                hdr.push(PanelSlot::Bookmark);
                 if reverse_header {
                     hdr.reverse();
                 }
@@ -1353,20 +1176,19 @@ impl Component for SiteDataPanelCard {
                     }
                 }
                 slots.push(PanelSlot::AddExtension);
+                for &(kind, st) in &vim_perms {
+                    slots.push(PanelSlot::Permission(kind, st));
+                }
                 if is_web {
                     slots.push(PanelSlot::TrackingProtection);
-                    for &(kind, st) in &vim_perms {
-                        slots.push(PanelSlot::Permission(kind, st));
-                    }
-                    slots.push(PanelSlot::ClearData);
                 }
-                if show_security_badge {
+                if show_footer {
                     slots.push(PanelSlot::Security);
+                    if vim_reader_avail {
+                        slots.push(PanelSlot::ReaderMode);
+                    }
+                    slots.push(PanelSlot::MoreMenu);
                 }
-                if vim_reader_avail {
-                    slots.push(PanelSlot::ReaderMode);
-                }
-                slots.push(PanelSlot::MoreMenu);
 
                 let total = slots.len();
                 if total == 0 {
@@ -1406,11 +1228,7 @@ impl Component for SiteDataPanelCard {
                         let idx = (*vim_cursor.peek()).min(total - 1);
                         match &slots[idx] {
                             PanelSlot::Share => {
-                                core_vim.invoke_or_log(Command::ShareOpen {
-                                    tab_id: None,
-                                    space_id: None,
-                                    folder_id: None,
-                                });
+                                core_vim.invoke_or_log(Command::AddressBarCopyCurrentUrl);
                                 if let Some(close) = &close_vim {
                                     close.call(());
                                 }
@@ -1422,7 +1240,7 @@ impl Component for SiteDataPanelCard {
                                 }
                             }
                             PanelSlot::Bookmark => {
-                                core_vim.invoke_or_log(Command::SiteBookmarkToggle { tab_id: None });
+                                core_vim.invoke_or_log(Command::SiteBookmarkEdit { tab_id: None });
                             }
                             PanelSlot::Extension(ext) => {
                                 if let Some(id) = ext.extension_id() {
@@ -1436,9 +1254,7 @@ impl Component for SiteDataPanelCard {
                                 }
                             }
                             PanelSlot::AddExtension => {
-                                core_vim.invoke_or_log(Command::SettingsOpen {
-                                    group: Some(SettingsGroupId::Extensions),
-                                });
+                                core_vim.invoke_or_log(Command::SiteGetExtensions);
                                 if let Some(close) = &close_vim {
                                     close.call(());
                                 }
@@ -1459,14 +1275,8 @@ impl Component for SiteDataPanelCard {
                                     state: next_state,
                                 });
                             }
-                            PanelSlot::ClearData => {
-                                core_vim.invoke_or_log(Command::SiteClearData {
-                                    origin: Some(vim_origin.clone()),
-                                });
-                            }
                             PanelSlot::Security => {
-                                let next = !*security_open.peek();
-                                security_open.set(next);
+                                core_vim.invoke_or_log(Command::SiteIdentityOpen);
                             }
                             PanelSlot::ReaderMode => {
                                 core_vim.invoke_or_log(Command::SiteReaderModeToggle { tab_id: None });
@@ -1485,10 +1295,11 @@ impl Component for SiteDataPanelCard {
             })
             .child(action_row)
             .child(extensions_section)
-            .child(settings_section)
-            .child(footer)
+            .maybe_child(has_settings_rows.then_some(settings_section))
+            .maybe_child(show_footer.then_some(footer))
             .maybe_child(more_popup)
             .maybe_child(ext_menu_popup)
+            .maybe_child(remove_popup)
     }
 
     fn render_key(&self) -> DiffKey {
@@ -1496,84 +1307,554 @@ impl Component for SiteDataPanelCard {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct SitePopupMenuRow {
-    icon: &'static str,
-    label: &'static str,
-    danger: bool,
-    on_press: EventHandler<()>,
+/// A menu row's checkbox or radio mark, as Firefox draws them in the fork's menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuMark {
+    None,
+    Check(bool),
+    Radio(bool),
 }
 
-impl Component for SitePopupMenuRow {
-    fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
-        let feedback = use_interactive_feedback(true);
-        let a11y_id = use_a11y();
-        let focus = use_focus(a11y_id);
+/// What choosing a menu row does.
+#[derive(Clone, Debug, PartialEq)]
+enum SiteMenuAction {
+    /// Runs the command; the site panel stays open.
+    Invoke(Command),
+    /// Runs the command and closes the site panel.
+    InvokeAndClose(Command),
+    /// Asks "Remove <name>?" first.
+    ConfirmRemove { extension_id: ExtensionId, name: String },
+    /// Closes the menu only.
+    Nothing,
+}
 
-        let text_color = if self.danger {
-            theme.color(ThemeRole::Danger)
-        } else {
-            match theme.scheme {
-                ResolvedScheme::Dark => Color::from_argb(235, 255, 255, 255),
-                ResolvedScheme::Light => Color::from_argb(232, 22, 24, 34),
-            }
-        };
-        let icon_role = if self.danger {
-            ThemeRole::Danger
-        } else {
-            ThemeRole::TextMuted
-        };
-        let (hover_bg, pressed_bg) = match theme.scheme {
-            ResolvedScheme::Dark => (
-                Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
-                Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color(),
-            ),
-            ResolvedScheme::Light => (
-                Rgba::from_rgb_alpha(0, 0, 0, 0.08).to_color(),
-                Rgba::from_rgb_alpha(0, 0, 0, 0.13).to_color(),
-            ),
-        };
-        let bg = feedback.background(Color::TRANSPARENT, hover_bg, pressed_bg);
-        let on_press = self.on_press.clone();
-        let key_press = self.on_press.clone();
+#[derive(Clone, Debug, PartialEq)]
+enum SiteMenuEntry {
+    Item {
+        label: String,
+        enabled: bool,
+        mark: MenuMark,
+        action: SiteMenuAction,
+    },
+    /// A disabled label heading a group (origin controls).
+    Header(String),
+    Separator,
+}
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::MenuItem)
-            .a11y_alt(self.label)
-            .width(Size::fill())
-            .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
-            .spacing(8.0)
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
-            .cursor(CursorIcon::Pointer)
-            .scale(feedback.scale())
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_press.call(());
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
-                    e.stop_propagation();
-                    e.prevent_default();
-                    key_press.call(());
-                }
-            })
-            .child(Icon::new(self.icon).size(13.0).role(icon_role))
-            .child(label().text(self.label).font_size(12.0).color(text_color).max_lines(1))
+impl SiteMenuEntry {
+    fn item(label: impl Into<String>, action: SiteMenuAction) -> Self {
+        Self::Item {
+            label: label.into(),
+            enabled: true,
+            mark: MenuMark::None,
+            action,
+        }
     }
 
-    fn render_key(&self) -> DiffKey {
-        DiffKey::from(&self.label)
+    fn is_actionable(&self) -> bool {
+        matches!(self, Self::Item { enabled: true, .. })
+    }
+}
+
+/// `#zenSiteDataActions` (`popups.inc:65-72`): no icons, Firefox's wording.
+fn actions_menu_entries(origin: &str) -> Vec<SiteMenuEntry> {
+    vec![
+        SiteMenuEntry::item(
+            "Clear cookies and site data\u{2026}",
+            SiteMenuAction::Invoke(Command::SiteClearData {
+                origin: Some(origin.to_string()),
+            }),
+        ),
+        SiteMenuEntry::Separator,
+        SiteMenuEntry::item(
+            "Manage Extensions",
+            SiteMenuAction::InvokeAndClose(Command::SettingsOpen {
+                group: Some(SettingsGroupId::Extensions),
+            }),
+        ),
+        SiteMenuEntry::item(
+            "Add Extensions",
+            SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions),
+        ),
+        SiteMenuEntry::Separator,
+        SiteMenuEntry::item(
+            "All Site Settings",
+            SiteMenuAction::Invoke(Command::PageInfoOpen {
+                tab_id: None,
+                section: zendia_browser_core::site_info::PageInfoSection::Permissions,
+            }),
+        ),
+    ]
+}
+
+/// `#unified-extensions-context-menu` as `gUnifiedExtensions.updateContextMenu` fills it for a tile in the panel:
+/// the extension's own items, its site access, Pin to Toolbar, Move Up/Down, then Manage, Remove and Report.
+/// `index` is the tile's place among `count` tiles. Every row but Move Up and Move Down closes the site panel.
+fn extension_menu_entries(
+    ext_id: &ExtensionId,
+    name: &str,
+    removable: bool,
+    menu: &zendia_browser_core::modules::ExtensionActionMenu,
+    index: usize,
+    count: usize,
+) -> Vec<SiteMenuEntry> {
+    let mut entries = Vec::new();
+    for item in &menu.items {
+        if item.kind == "separator" {
+            entries.push(SiteMenuEntry::Separator);
+            continue;
+        }
+        entries.push(SiteMenuEntry::Item {
+            label: item.title.clone(),
+            enabled: item.enabled,
+            mark: match item.kind.as_str() {
+                "checkbox" => MenuMark::Check(item.checked),
+                "radio" => MenuMark::Radio(item.checked),
+                _ => MenuMark::None,
+            },
+            action: SiteMenuAction::InvokeAndClose(Command::ExtensionContextMenuClick {
+                extension_id: ext_id.clone(),
+                item_id: item.item_id.clone(),
+                target_json: menu.target_json.clone(),
+            }),
+        });
+    }
+    if !menu.items.is_empty() {
+        entries.push(SiteMenuEntry::Separator);
+    }
+    if let Some(controls) = &menu.origin_controls {
+        entries.push(SiteMenuEntry::Header(if controls.no_access {
+            "Extension Can\u{2019}t Read and Change Data".to_string()
+        } else {
+            "Extension Can Read and Change Data:".to_string()
+        }));
+        if !controls.no_access {
+            if controls.all_domains {
+                entries.push(SiteMenuEntry::Item {
+                    label: "On All Sites".to_string(),
+                    enabled: true,
+                    mark: MenuMark::Radio(controls.has_access),
+                    action: SiteMenuAction::Nothing,
+                });
+            }
+            if controls.when_clicked {
+                entries.push(SiteMenuEntry::Item {
+                    label: "Only When Clicked".to_string(),
+                    enabled: true,
+                    mark: MenuMark::Radio(!controls.has_access),
+                    action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetSiteAccess {
+                        extension_id: ext_id.clone(),
+                        always: false,
+                    }),
+                });
+            }
+            if controls.always_on {
+                entries.push(SiteMenuEntry::Item {
+                    label: format!("Always Allow on {}", controls.host),
+                    enabled: true,
+                    mark: MenuMark::Radio(controls.has_access),
+                    action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetSiteAccess {
+                        extension_id: ext_id.clone(),
+                        always: true,
+                    }),
+                });
+            }
+        }
+        entries.push(SiteMenuEntry::Separator);
+    }
+    entries.push(SiteMenuEntry::Item {
+        label: "Pin to Toolbar".to_string(),
+        enabled: true,
+        mark: MenuMark::Check(false),
+        action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetToolbarPinned {
+            extension_id: ext_id.clone(),
+            pinned: true,
+        }),
+    });
+    if index > 0 {
+        entries.push(SiteMenuEntry::item(
+            "Move Up",
+            SiteMenuAction::Invoke(Command::ExtensionMove {
+                extension_id: ext_id.clone(),
+                delta: -1,
+            }),
+        ));
+    }
+    if index + 1 < count {
+        entries.push(SiteMenuEntry::item(
+            "Move Down",
+            SiteMenuAction::Invoke(Command::ExtensionMove {
+                extension_id: ext_id.clone(),
+                delta: 1,
+            }),
+        ));
+    }
+    entries.push(SiteMenuEntry::Separator);
+    entries.push(SiteMenuEntry::item(
+        "Manage Extension",
+        SiteMenuAction::InvokeAndClose(Command::SettingsOpen {
+            group: Some(SettingsGroupId::Extensions),
+        }),
+    ));
+    entries.push(SiteMenuEntry::Item {
+        label: "Remove Extension".to_string(),
+        enabled: removable,
+        mark: MenuMark::None,
+        action: SiteMenuAction::ConfirmRemove {
+            extension_id: ext_id.clone(),
+            name: name.to_string(),
+        },
+    });
+    entries.push(SiteMenuEntry::item(
+        "Report Extension",
+        SiteMenuAction::InvokeAndClose(Command::ExtensionReport {
+            extension_id: ext_id.clone(),
+        }),
+    ));
+    entries
+}
+
+/// Runs a menu row's action for the panel.
+fn run_site_menu_action(
+    core: &crate::ui::core_view::CoreView,
+    on_close: &Option<EventHandler<()>>,
+    mut remove_dialog: State<Option<(ExtensionId, String)>>,
+    mut remove_report: State<bool>,
+    action: SiteMenuAction,
+) {
+    match action {
+        SiteMenuAction::Invoke(command) => {
+            core.invoke_or_log(command);
+        }
+        SiteMenuAction::InvokeAndClose(command) => {
+            core.invoke_or_log(command);
+            if let Some(close) = on_close {
+                close.call(());
+            }
+        }
+        SiteMenuAction::ConfirmRemove { extension_id, name } => {
+            remove_report.set(false);
+            remove_dialog.set(Some((extension_id, name)));
+        }
+        SiteMenuAction::Nothing => {}
+    }
+}
+
+/// "Remove <name>?" with "Report this extension to Planckify Labs", Cancel and Remove, centred in the window as the
+/// fork's prompt is (`25-ext-remove-prompt-dark.png`).
+#[derive(Clone, PartialEq)]
+struct RemoveExtensionDialog {
+    name: String,
+    report: bool,
+    on_toggle_report: EventHandler<()>,
+    on_cancel: EventHandler<()>,
+    on_remove: EventHandler<()>,
+}
+
+impl Component for RemoveExtensionDialog {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let dark = theme.scheme.is_dark();
+        let (bg, border, text, button_bg, primary_bg, primary_text) = if dark {
+            (
+                Color::from_rgb(31, 31, 31),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color(),
+                Color::from_rgb(238, 238, 236),
+                Color::from_rgb(59, 59, 59),
+                Color::from_rgb(232, 232, 232),
+                Color::from_rgb(21, 20, 26),
+            )
+        } else {
+            (
+                Color::from_rgb(249, 249, 251),
+                Rgba::from_rgb_alpha(0, 0, 0, 0.18).to_color(),
+                Color::from_rgb(21, 20, 26),
+                Color::from_rgb(230, 230, 232),
+                Color::from_rgb(21, 20, 26),
+                Color::WHITE,
+            )
+        };
+        let toggle = self.on_toggle_report.clone();
+        let cancel = self.on_cancel.clone();
+        let cancel_key = self.on_cancel.clone();
+        let remove = self.on_remove.clone();
+        let remove_key = self.on_remove.clone();
+        let button = |text_label: &'static str, fill: Color, ink: Color, handler: EventHandler<()>| {
+            rect()
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(text_label)
+                .padding(Gaps::new(8.0, 14.0, 8.0, 14.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(fill)
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    handler.call(());
+                })
+                .child(
+                    label()
+                        .text(text_label)
+                        .font_size(13.333)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(ink),
+                )
+        };
+        rect()
+            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 2))
+            .position(Position::new_global().left(0.0).top(0.0))
+            .width(Size::window_percent(100.0))
+            .height(Size::window_percent(100.0))
+            .center()
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .on_global_key_down(move |e: Event<KeyboardEventData>| match e.key {
+                Key::Named(NamedKey::Escape) => {
+                    e.stop_propagation();
+                    cancel_key.call(());
+                }
+                Key::Named(NamedKey::Enter) => {
+                    e.stop_propagation();
+                    remove_key.call(());
+                }
+                _ => {}
+            })
+            .child(
+                rect()
+                    .a11y_role(AccessibilityRole::Dialog)
+                    .a11y_alt(format!("Remove {}?", self.name))
+                    .width(Size::px(425.0))
+                    .padding(Gaps::new(28.0, 28.0, 24.0, 28.0))
+                    .spacing(16.0)
+                    .corner_radius(CornerRadius::new_all(12.0))
+                    .background(bg)
+                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                    .shadow(theme.shadows.float_drop.to_shadow())
+                    .child(
+                        label()
+                            .text(format!("Remove {}?", self.name))
+                            .font_size(14.0)
+                            .font_weight(FontWeight::BOLD)
+                            .color(text),
+                    )
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(9.0)
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                toggle.call(());
+                            })
+                            .child(
+                                rect()
+                                    .width(Size::px(14.0))
+                                    .height(Size::px(14.0))
+                                    .corner_radius(CornerRadius::new_all(3.0))
+                                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                                    .background(if self.report {
+                                        theme.color(ThemeRole::Accent)
+                                    } else {
+                                        button_bg
+                                    })
+                                    .center()
+                                    .maybe_child(
+                                        self.report.then(|| Icon::new("check").size(10.0).color(primary_text)),
+                                    ),
+                            )
+                            .child(
+                                label()
+                                    .text("Report this extension to Planckify Labs")
+                                    .font_size(13.333)
+                                    .color(text),
+                            ),
+                    )
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .direction(Direction::Horizontal)
+                            .main_align(Alignment::End)
+                            .spacing(12.0)
+                            .child(button("Cancel", button_bg, text, cancel))
+                            .child(button("Remove", primary_bg, primary_text, remove)),
+                    ),
+            )
+    }
+}
+
+const MENU_ROW_HEIGHT: f32 = 25.0;
+const MENU_SEPARATOR_HEIGHT: f32 = 8.0;
+const MENU_PADDING: f32 = 5.0;
+
+/// The height `entries` take in a [`SiteMenuCard`], for placing the menu before it is drawn.
+fn site_menu_height(entries: &[SiteMenuEntry]) -> f32 {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            SiteMenuEntry::Separator => MENU_SEPARATOR_HEIGHT,
+            _ => MENU_ROW_HEIGHT,
+        })
+        .sum::<f32>()
+        + MENU_PADDING * 2.0
+        + 2.0
+}
+
+/// A menu drawn like the fork's Firefox menus on Linux: square, a 1 px border, 25 px rows of 13.3 px text, 8 px
+/// separators, a mark column when any row has a checkbox or radio.
+#[derive(Clone, PartialEq)]
+struct SiteMenuCard {
+    entries: Vec<SiteMenuEntry>,
+    width: f32,
+    /// The row the keyboard cursor is on, if any.
+    cursor: Option<usize>,
+    on_activate: EventHandler<usize>,
+}
+
+impl Component for SiteMenuCard {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let mut hovered = use_state(|| None::<usize>);
+        let (bg, border, separator, text, disabled_text, hover_bg) = match theme.scheme {
+            ResolvedScheme::Dark => (
+                Color::from_rgb(31, 31, 31),
+                Color::from_rgb(81, 81, 80),
+                Color::from_rgb(62, 62, 62),
+                Color::from_rgb(238, 238, 236),
+                Color::from_argb(110, 238, 238, 236),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
+            ),
+            ResolvedScheme::Light => (
+                Color::from_rgb(249, 249, 251),
+                Color::from_rgb(205, 205, 207),
+                Color::from_rgb(224, 224, 226),
+                Color::from_rgb(21, 20, 26),
+                Color::from_argb(110, 21, 20, 26),
+                Rgba::from_rgb_alpha(0, 0, 0, 0.08).to_color(),
+            ),
+        };
+        let has_marks = self.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                SiteMenuEntry::Item {
+                    mark: MenuMark::Check(_) | MenuMark::Radio(_),
+                    ..
+                }
+            )
+        });
+        let text_left = if has_marks { 32.0 } else { 12.0 };
+        // Absolute children are placed from the row's content box, which starts after its left padding.
+        let mark_left = 10.0 - text_left;
+        let hovered_row = *hovered.read();
+        let cursor = self.cursor;
+        let rows: Vec<Element> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| match entry {
+                SiteMenuEntry::Separator => rect()
+                    .key(index)
+                    .width(Size::fill())
+                    .height(Size::px(MENU_SEPARATOR_HEIGHT))
+                    .padding(Gaps::new(0.0, 0.0, 0.0, 8.0))
+                    .main_align(Alignment::center())
+                    .child(rect().width(Size::fill()).height(Size::px(1.0)).background(separator))
+                    .into_element(),
+                SiteMenuEntry::Header(label_text) => rect()
+                    .key(index)
+                    .width(Size::fill())
+                    .height(Size::px(MENU_ROW_HEIGHT))
+                    .padding(Gaps::new(0.0, 12.0, 0.0, text_left))
+                    .main_align(Alignment::center())
+                    .child(
+                        label()
+                            .text(label_text.clone())
+                            .font_size(13.333)
+                            .color(disabled_text)
+                            .max_lines(1),
+                    )
+                    .into_element(),
+                SiteMenuEntry::Item {
+                    label: label_text,
+                    enabled,
+                    mark,
+                    ..
+                } => {
+                    let enabled = *enabled;
+                    let highlighted = enabled && (hovered_row == Some(index) || cursor == Some(index));
+                    let on_activate = self.on_activate.clone();
+                    let mark_el: Option<Element> = match mark {
+                        MenuMark::None => None,
+                        MenuMark::Check(checked) => Some(
+                            rect()
+                                .position(Position::new_absolute().left(mark_left).top(6.0))
+                                .width(Size::px(13.0))
+                                .height(Size::px(13.0))
+                                .corner_radius(CornerRadius::new_all(2.0))
+                                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                                .background(if *checked {
+                                    theme.color(ThemeRole::Accent)
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .into_element(),
+                        ),
+                        MenuMark::Radio(checked) => Some(
+                            rect()
+                                .position(Position::new_absolute().left(mark_left).top(6.0))
+                                .width(Size::px(13.0))
+                                .height(Size::px(13.0))
+                                .corner_radius(CornerRadius::new_all(999.0))
+                                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                                .center()
+                                .maybe_child(checked.then(|| {
+                                    rect()
+                                        .width(Size::px(7.0))
+                                        .height(Size::px(7.0))
+                                        .corner_radius(CornerRadius::new_all(999.0))
+                                        .background(text)
+                                }))
+                                .into_element(),
+                        ),
+                    };
+                    rect()
+                        .key(index)
+                        .a11y_role(AccessibilityRole::MenuItem)
+                        .a11y_alt(label_text.clone())
+                        .width(Size::fill())
+                        .height(Size::px(MENU_ROW_HEIGHT))
+                        .padding(Gaps::new(0.0, 12.0, 0.0, text_left))
+                        .main_align(Alignment::center())
+                        .background(if highlighted { hover_bg } else { Color::TRANSPARENT })
+                        .on_pointer_over(move |_| hovered.set_if_modified(Some(index)))
+                        .on_pointer_out(move |_| {
+                            if *hovered.peek() == Some(index) {
+                                hovered.set(None);
+                            }
+                        })
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            if enabled {
+                                on_activate.call(index);
+                            }
+                        })
+                        .child(
+                            label()
+                                .text(label_text.clone())
+                                .font_size(13.333)
+                                .color(if enabled { text } else { disabled_text })
+                                .max_lines(1),
+                        )
+                        .maybe_child(mark_el)
+                        .into_element()
+                }
+            })
+            .collect();
+        rect()
+            .width(Size::px(self.width))
+            .padding(Gaps::new_all(MENU_PADDING))
+            .background(bg)
+            .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .children(rows)
     }
 }
 
@@ -1939,18 +2220,13 @@ impl Component for SiteExtensionTile {
                 .on_mouse_down(move |e: Event<MouseEventData>| {
                     if e.button == Some(MouseButton::Right) {
                         e.stop_propagation();
-                        let measured = *tile_area.peek();
-                        let anchor = if measured.width > 0.0 && measured.height > 0.0 {
-                            measured
-                        } else {
-                            AnchorRect {
-                                x: e.global_location.x as f32,
-                                y: e.global_location.y as f32,
-                                width: 1.0,
-                                height: 1.0,
-                            }
-                        };
-                        on_context_menu.call(anchor);
+                        // A context menu opens at the pointer, as the fork's does.
+                        on_context_menu.call(AnchorRect {
+                            x: e.global_location.x as f32,
+                            y: e.global_location.y as f32,
+                            width: 0.0,
+                            height: 0.0,
+                        });
                     }
                 })
                 .on_press(move |e: Event<PressEventData>| {
@@ -2027,33 +2303,31 @@ impl Component for SiteAddExtensionTile {
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
         let on_press = self.on_press.clone();
 
-        KitTooltip::new("Add Extensions").child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Add Extensions")
-                .width(Size::px(EXT_TILE_WIDTH))
-                .height(Size::px(EXT_TILE_HEIGHT))
-                .corner_radius(CornerRadius::new_all(6.0))
-                .background(bg)
-                .border(border)
-                .scale(tile_scale)
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(move |_| hovered.set_if_modified(true))
-                .on_pointer_out(move |_| {
-                    hovered.set_if_modified(false);
-                    pressed.set_if_modified(false);
-                })
-                .on_pointer_down(move |_| pressed.set_if_modified(true))
-                .on_global_pointer_up(move |_| pressed.set_if_modified(false))
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    on_press.call(());
-                })
-                .child(Icon::new("plus").size(16.0).role(ThemeRole::Text)),
-        )
+        rect()
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
+            .a11y_role(AccessibilityRole::Button)
+            .a11y_alt("Add Extensions")
+            .width(Size::px(EXT_TILE_WIDTH))
+            .height(Size::px(EXT_TILE_HEIGHT))
+            .corner_radius(CornerRadius::new_all(6.0))
+            .background(bg)
+            .border(border)
+            .scale(tile_scale)
+            .center()
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| {
+                hovered.set_if_modified(false);
+                pressed.set_if_modified(false);
+            })
+            .on_pointer_down(move |_| pressed.set_if_modified(true))
+            .on_global_pointer_up(move |_| pressed.set_if_modified(false))
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                on_press.call(());
+            })
+            .child(Icon::new("plus").size(16.0).role(ThemeRole::Text))
     }
 }
 
@@ -2106,13 +2380,10 @@ impl Component for SiteSettingRow {
         });
         let circle_scale = circle_scale_anim.get().value();
 
-        // Exact `--zen-sidebar-themed-icon-fill` with opacity 1.0 when enabled/allow, 0.6 when disabled/block.
-        let (themed_bg, themed_fg) = themed_icon_fill(&theme);
-        let (circle_bg, glyph_color, circle_opacity) = if self.active {
-            (themed_bg, themed_fg, 1.0f32)
-        } else {
-            (themed_bg, themed_fg, 0.52f32)
-        };
+        // `--zen-sidebar-themed-icon-fill` on the circle (`::before`), at full opacity when allowed or enabled and 60 %
+        // otherwise. The glyph stays at full opacity and does not scale.
+        let (circle_bg, glyph_color) = themed_icon_fill(&theme);
+        let circle_opacity = if self.active { 1.0f32 } else { 0.6f32 };
 
         let title_color = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb(235, 255, 255, 255),
@@ -2143,7 +2414,8 @@ impl Component for SiteSettingRow {
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(format!("{}: {}", self.title, self.subtitle))
             .width(Size::fill())
-            .padding(Gaps::new(2.0, 2.0, 2.0, 0.0))
+            // 42 px rows: the 34 px icon box with 4 px above and below, as `18-permissions-dark.png` measures.
+            .padding(Gaps::new(4.0, 0.0, 4.0, 0.0))
             .spacing(8.0)
             .direction(Direction::Horizontal)
             .content(Content::Flex)
@@ -2166,12 +2438,29 @@ impl Component for SiteSettingRow {
                 rect()
                     .width(Size::px(34.0))
                     .height(Size::px(34.0))
-                    .corner_radius(CornerRadius::new_all(999.0))
-                    .background(circle_bg)
-                    .opacity(circle_opacity)
-                    .scale(circle_scale)
                     .center()
-                    .child(glyph),
+                    .child(
+                        // `::before { inset: 1px; width/height: var(--size-item-large) }`: a 32 px circle.
+                        rect()
+                            .position(Position::new_absolute().top(1.0).left(1.0))
+                            .width(Size::px(32.0))
+                            .height(Size::px(32.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(circle_bg)
+                            .opacity(circle_opacity)
+                            .scale(circle_scale)
+                            .interactive(false),
+                    )
+                    .child(
+                        // Absolute too, so it paints above the circle rather than under it.
+                        rect()
+                            .position(Position::new_absolute().top(0.0).left(0.0))
+                            .width(Size::px(34.0))
+                            .height(Size::px(34.0))
+                            .center()
+                            .interactive(false)
+                            .child(glyph),
+                    ),
             )
             .child(
                 rect()

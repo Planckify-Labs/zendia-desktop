@@ -247,6 +247,13 @@ private:
     virtual void view_set_is_fullscreen(u64 view_id, Web::ViewportIsFullscreen is_fullscreen) override;
     virtual void view_reset_site_permissions(u64 view_id, URL::Origin origin) override;
     virtual void view_embedder_message(u64 view_id, u64 request_id, String world, String script) override;
+    virtual void zendia_set_download_offers(bool enabled) override;
+    virtual void zendia_answer_download_offer(u64 offer_id, bool taken) override;
+    virtual void zendia_start_page_download(Optional<u64> view_id, URL::URL url, Optional<ByteString> destination) override;
+    virtual Messages::HubServer::ZendiaCookiesForUrlResponse zendia_cookies_for_url(Optional<u64> view_id, URL::URL url) override;
+    virtual void zendia_take_screenshot(u64 view_id, u64 request_id, WebView::ViewImplementation::ScreenshotType screenshot_type) override;
+    virtual Messages::HubServer::ZendiaSiteDataInfoResponse zendia_site_data_info(URL::URL url) override;
+    virtual void zendia_clear_site_data(String base_domain) override;
 };
 
 }

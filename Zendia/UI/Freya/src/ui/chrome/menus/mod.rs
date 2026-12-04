@@ -147,6 +147,7 @@ pub fn open_hub_context_menu(
 
     let core_request = PageContextMenuRequest {
         tab_id,
+        page_url: tab.map(|t| t.url.clone()).filter(|u| !u.is_empty()),
         kind,
         position: (request.widget_position.x, request.widget_position.y),
         is_editable: request.is_editable,
@@ -212,7 +213,19 @@ fn convert_extension_menu_items(
 ) -> Vec<zendia_browser_core::menus::ResolvedMenuItem> {
     use zendia_browser_core::contributions::MenuEntryKind;
     use zendia_browser_core::menus::ResolvedMenuItem;
-    items
+    // One extension's group shows its only item directly, or a submenu named after the extension for several, as
+    // Firefox shows them.
+    let flattened: Vec<zendia_browser_core::modules::ExtensionContextMenuItem> = items
+        .iter()
+        .flat_map(|item| {
+            if item.kind == "group" && item.children.len() == 1 {
+                item.children.clone()
+            } else {
+                vec![item.clone()]
+            }
+        })
+        .collect();
+    flattened
         .iter()
         .enumerate()
         .map(|(idx, item)| {

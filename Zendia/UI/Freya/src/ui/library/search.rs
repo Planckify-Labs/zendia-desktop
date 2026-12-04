@@ -713,6 +713,7 @@ impl Component for FilterChipButton {
         rect().child(
             LibraryCursorRing::new(self.focused && !disabled, chip_el)
                 .corner_radius(SEARCH_RADIUS)
+                .hug(true)
                 .row_key(self.row_key.clone()),
         )
     }

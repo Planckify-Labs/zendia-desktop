@@ -30,7 +30,9 @@
 #include <LibWebCommon/WebDriver/Input.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
+#include <LibWebView/CookieJar.h>
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportReview.h>
 #include <LibWebView/HelperProcess.h>
@@ -1604,6 +1606,61 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
 
     if (headless_mode) {
         Application::the().display_error_dialog(MUST(String::formatted("External URL handling is unavailable in headless mode: {}", url)));
+        return;
+    }
+
+    if (url.scheme() == "magnet"sv && Application::the().zendia_download_offers_enabled()) {
+        Optional<String> referrer;
+        if (this->url().scheme() == "http"sv || this->url().scheme() == "https"sv)
+            referrer = this->url().serialize();
+        auto view_id = m_view_id;
+        auto is_private = this->is_private();
+        auto fallback_url = url;
+        Application::the().offer_zendia_download(
+            Application::ZendiaDownloadOffer {
+                .view_id = view_id,
+                .url = url,
+                .method = "GET"_string,
+                .referrer = move(referrer),
+                .suggested_filename = {},
+                .total_size = {},
+                .mime_type = {},
+                .is_private = is_private,
+                .cookie_header = {},
+                .user_agent = Application::the().user_agent_string(),
+            },
+            [view_id, fallback_url = move(fallback_url), initiator_origin, action, request_source = *request_source]() mutable {
+                auto view = ViewImplementation::find_view_by_id(view_id);
+                if (!view.has_value() || view->m_external_url_confirmation_pending)
+                    return;
+                view->m_external_url_confirmation_pending = true;
+                auto url_for_callback = fallback_url;
+                Application::the().resolve_external_url_handler(fallback_url, [view_id, url = move(url_for_callback), initiator_origin = move(initiator_origin), action, request_source](RefPtr<ExternalURLHandler> handler) mutable {
+                    auto view = ViewImplementation::find_view_by_id(view_id);
+                    if (!view.has_value())
+                        return;
+                    if (!handler) {
+                        Application::the().display_error_dialog(MUST(String::formatted("No application is registered to open {}", url)));
+                        view->complete_external_url_request();
+                        return;
+                    }
+                    if (handler->is_ladybird()) {
+                        view->complete_external_url_request();
+                        if (request_source == ExternalURLRequestSource::Page)
+                            view->m_external_url_request_policy.allow_next_request();
+                        return;
+                    }
+                    if (action == ExternalURLAction::Launch) {
+                        handler->launch(url, [view_id](bool success) {
+                            if (!success && ViewImplementation::find_view_by_id(view_id).has_value())
+                                Application::the().display_error_dialog("Unable to open external URL"sv);
+                        });
+                        view->complete_external_url_request();
+                        return;
+                    }
+                    view->complete_external_url_request();
+                });
+            });
         return;
     }
 
@@ -5613,6 +5670,24 @@ NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_screenshot(Sc
     return promise;
 }
 
+NonnullRefPtr<Core::Promise<NonnullRefPtr<Gfx::Bitmap>>> ViewImplementation::take_screenshot_bitmap(ScreenshotType type)
+{
+    if (m_pending_screenshot || m_pending_bitmap_screenshot)
+        return Core::Promise<NonnullRefPtr<Gfx::Bitmap>>::rejected(Error::from_string_literal("A screenshot request is already in progress"));
+
+    if (type == ScreenshotType::Visible) {
+        if (auto frame = m_backing_stores->displayed_frame(); frame.has_value() && frame->shared_image_buffer) {
+            if (auto visible_bitmap = frame->shared_image_buffer->bitmap_if_present())
+                return Core::Promise<NonnullRefPtr<Gfx::Bitmap>>::resolved(visible_bitmap.release_nonnull());
+        }
+    }
+
+    auto promise = Core::Promise<NonnullRefPtr<Gfx::Bitmap>>::construct();
+    m_pending_bitmap_screenshot = promise;
+    page().async_take_document_screenshot();
+    return promise;
+}
+
 void ViewImplementation::take_and_save_screenshot(ScreenshotType type)
 {
     report_saved_screenshot(*take_screenshot(type));
@@ -5643,6 +5718,21 @@ NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_dom_node_scre
 
 void ViewImplementation::did_receive_screenshot(Badge<WebContentPage>, Gfx::ShareableBitmap const& screenshot)
 {
+    if (m_pending_bitmap_screenshot) {
+        auto pending = move(m_pending_bitmap_screenshot);
+        auto const* bitmap = screenshot.bitmap();
+        if (!bitmap) {
+            pending->reject(Error::from_string_literal("Failed to take a screenshot"));
+            return;
+        }
+        auto copy = bitmap->clone();
+        if (copy.is_error())
+            pending->reject(copy.release_error());
+        else
+            pending->resolve(copy.release_value());
+        return;
+    }
+
     // A renderer answers a screenshot request; any other screenshot it sends is misbehavior.
     if (!m_pending_screenshot) {
         page().client().did_misbehave("did_take_screenshot"sv, "no screenshot was requested"sv);
@@ -6037,6 +6127,35 @@ void ViewImplementation::download_url(URL::URL const& url, PromptForPath prompt_
         suggested_filename = image_filename_with_extension(move(suggested_filename), *image_mime_type);
 
     if (prompt_for_path == PromptForPath::No) {
+        auto const scheme = url.scheme();
+        bool const scheme_eligible_for_zendia = scheme == "http"sv || scheme == "https"sv || scheme == "ftp"sv || scheme == "ftps"sv || scheme == "ftpes"sv;
+        if (scheme_eligible_for_zendia && Application::the().zendia_download_offers_enabled()) {
+            Optional<String> referrer;
+            if (this->url().scheme() == "http"sv || this->url().scheme() == "https"sv)
+                referrer = this->url().serialize();
+            String cookie_header;
+            if (auto* cookie_jar = session().cookie_jar.ptr())
+                cookie_header = cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+            auto is_private = this->is_private();
+            Application::the().offer_zendia_download(
+                Application::ZendiaDownloadOffer {
+                    .view_id = m_view_id,
+                    .url = url,
+                    .method = "GET"_string,
+                    .referrer = move(referrer),
+                    .suggested_filename = suggested_filename,
+                    .total_size = {},
+                    .mime_type = image_mime_type,
+                    .is_private = is_private,
+                    .cookie_header = move(cookie_header),
+                    .user_agent = Application::the().user_agent_string(),
+                },
+                [is_private, url, suggested_filename]() {
+                    if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
+                        Application::the().file_downloader().download_file(is_private, url, download_path.release_value(), FileDownloader::MayReplaceDestination::No);
+                });
+            return;
+        }
         if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
             Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No);
         return;

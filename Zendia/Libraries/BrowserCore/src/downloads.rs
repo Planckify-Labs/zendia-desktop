@@ -7,8 +7,26 @@
 //! Library Downloads section logic: file classification, search and filter predicates, day grouping, human-readable
 //! transfer formatting, and row context menus.
 
+pub mod add;
+pub mod archives;
+pub mod batch;
+pub mod categories;
+pub mod debrid;
+pub mod finish;
+pub mod geo;
+pub mod grabber;
+pub mod grabber_requests;
+pub mod queues;
+pub mod rss;
+pub mod scheduler;
+pub mod torrents;
+pub mod video;
+
 use crate::menus::ResolvedMenuItem;
-use crate::model::{Download, DownloadId, DownloadStatus};
+use crate::model::{
+    ChecksumAlgorithm, Download, DownloadChecksum, DownloadError, DownloadErrorKind, DownloadId, DownloadLogEntry,
+    DownloadLogLevel, DownloadOwner, DownloadSegment, DownloadStatus,
+};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -183,12 +201,45 @@ pub fn has_file(download: &Download) -> bool {
 
 /// Returns whether a download is still active or paused with partial data.
 pub fn is_pending(download: &Download) -> bool {
-    matches!(download.status, DownloadStatus::InProgress | DownloadStatus::Paused)
+    matches!(
+        download.status,
+        DownloadStatus::Queued
+            | DownloadStatus::Probing
+            | DownloadStatus::InProgress
+            | DownloadStatus::Paused
+            | DownloadStatus::Verifying
+            | DownloadStatus::WaitingToRetry { .. }
+    )
+}
+
+/// Returns whether a download is actively transferring, probing, or verifying.
+pub fn is_active_transfer(download: &Download) -> bool {
+    matches!(
+        download.status,
+        DownloadStatus::Probing
+            | DownloadStatus::InProgress
+            | DownloadStatus::Verifying
+            | DownloadStatus::WaitingToRetry { .. }
+    )
 }
 
 /// Returns whether a download can be paused.
+///
+/// Endless live streams expose `"Stop and keep"` (`can_stop_keep`) rather than `"Pause"`.
 pub fn can_pause(download: &Download) -> bool {
-    download.status == DownloadStatus::InProgress
+    !download.is_endless
+        && matches!(
+            download.status,
+            DownloadStatus::Queued
+                | DownloadStatus::Probing
+                | DownloadStatus::InProgress
+                | DownloadStatus::WaitingToRetry { .. }
+        )
+}
+
+/// Returns whether an endless/live stream can be stopped while keeping all bytes received so far.
+pub fn can_stop_keep(download: &Download) -> bool {
+    download.is_endless && matches!(download.status, DownloadStatus::InProgress | DownloadStatus::Probing)
 }
 
 /// Returns whether a download can be resumed.
@@ -198,22 +249,56 @@ pub fn can_resume(download: &Download) -> bool {
 
 /// Returns whether a download can be retried.
 pub fn can_retry(download: &Download) -> bool {
-    matches!(
+    let retryable_state = matches!(
         download.status,
-        DownloadStatus::Failed { .. } | DownloadStatus::Cancelled
-    )
+        DownloadStatus::Failed { .. } | DownloadStatus::Damaged { .. } | DownloadStatus::Cancelled
+    );
+    retryable_state && (download.owner == DownloadOwner::Engine || download.simulated)
+}
+
+/// Returns whether a download can discard partial state and start over from byte 0.
+pub fn can_start_over(download: &Download) -> bool {
+    let eligible = matches!(
+        download.status,
+        DownloadStatus::Failed { .. }
+            | DownloadStatus::Damaged { .. }
+            | DownloadStatus::Paused
+            | DownloadStatus::Cancelled
+    );
+    eligible && (download.owner == DownloadOwner::Engine || download.simulated)
+}
+
+/// Returns whether `"Start over"` is the primary recovery action (`Damaged` or `FileChanged`).
+pub fn needs_start_over(download: &Download) -> bool {
+    matches!(download.status, DownloadStatus::Damaged { .. })
+        || download.error_info.as_ref().is_some_and(|err| {
+            matches!(
+                err.kind,
+                DownloadErrorKind::FileChanged | DownloadErrorKind::Damaged | DownloadErrorKind::ChecksumMismatch
+            )
+        })
 }
 
 /// Returns whether a download can be cancelled.
 pub fn can_cancel(download: &Download) -> bool {
-    matches!(download.status, DownloadStatus::InProgress | DownloadStatus::Paused)
+    matches!(
+        download.status,
+        DownloadStatus::Queued
+            | DownloadStatus::Probing
+            | DownloadStatus::InProgress
+            | DownloadStatus::Paused
+            | DownloadStatus::WaitingToRetry { .. }
+    )
 }
 
-/// Returns whether a download is finished (completed, failed, or cancelled) and eligible for Clear Finished.
+/// Returns whether a download is finished (completed, failed, damaged, or cancelled) and eligible for Clear Finished.
 pub fn is_finished(download: &Download) -> bool {
     matches!(
         download.status,
-        DownloadStatus::Completed | DownloadStatus::Failed { .. } | DownloadStatus::Cancelled
+        DownloadStatus::Completed
+            | DownloadStatus::Failed { .. }
+            | DownloadStatus::Damaged { .. }
+            | DownloadStatus::Cancelled
     )
 }
 
@@ -223,13 +308,13 @@ pub fn progress_fraction(download: &Download) -> Option<f32> {
     Some((download.bytes_received as f64 / total as f64).clamp(0.0, 1.0) as f32)
 }
 
-/// Aggregate progress across all `InProgress` downloads in `0.0..=1.0`, or `None` when no download is active.
+/// Aggregate progress across all active downloads in `0.0..=1.0`, or `None` when no download is active.
 pub fn aggregate_active_progress(downloads: &[Download]) -> Option<f32> {
     let mut active_count = 0usize;
     let mut received_total: u128 = 0;
     let mut size_total: u128 = 0;
     for dl in downloads {
-        if dl.status != DownloadStatus::InProgress {
+        if !is_active_transfer(dl) {
             continue;
         }
         active_count += 1;
@@ -454,12 +539,70 @@ pub fn display_host(url: &str) -> String {
     cleaned.split('/').next().unwrap_or("").to_string()
 }
 
+/// A torrent row's subtitle: how much is here, the transfer speed while downloading, and its seeding state.
+fn torrent_status_line(download: &Download, info: &torrents::TorrentInfo) -> String {
+    use zendia_download_protocol::torrent::TorrentPhase;
+    if download.status == DownloadStatus::Cancelled {
+        return "Canceled".to_string();
+    }
+    let mut parts = Vec::new();
+    match info.phase {
+        TorrentPhase::Downloading => {
+            parts.push(format_transfer_bytes(download.bytes_received, download.total_bytes));
+            if let Some(speed) = download.speed_bytes_per_sec.filter(|s| *s > 0) {
+                parts.push(format_speed(speed));
+                if let Some(total) = download.total_bytes
+                    && let Some(eta) = format_time_left(download.bytes_received, total, speed)
+                {
+                    parts.push(eta);
+                }
+            }
+        }
+        TorrentPhase::FetchingMetadata | TorrentPhase::Checking | TorrentPhase::Error => {}
+        _ => {
+            if let Some(total) = download.total_bytes.filter(|t| *t > 0) {
+                parts.push(format_bytes(total));
+            }
+        }
+    }
+    if let DownloadStatus::Failed { reason } = &download.status {
+        parts.push(reason.clone());
+    } else if let Some(state) = torrents::row_status_text(download) {
+        parts.push(state);
+    }
+    parts.join(" · ")
+}
+
 /// Formats the status subtitle under a download's filename, matching Zen's Downloads section.
 pub fn format_status_line(download: &Download, now_unix: u64) -> String {
+    if let Some(info) = download.torrent.as_ref() {
+        return torrent_status_line(download, info);
+    }
+    if download.status == DownloadStatus::Completed
+        && let Some(archive) = download.archive.as_ref()
+    {
+        return archive.summary();
+    }
     match &download.status {
+        DownloadStatus::Queued => "Queued".to_string(),
+        DownloadStatus::Probing => {
+            if download.open_when_done {
+                "Opens when finished".to_string()
+            } else {
+                "Starting…".to_string()
+            }
+        }
         DownloadStatus::InProgress => {
             if download.open_when_done {
                 return "Opens when finished".to_string();
+            }
+            if download.is_endless {
+                let mut parts = vec![format_transfer_bytes(download.bytes_received, None)];
+                if let Some(speed) = download.speed_bytes_per_sec.filter(|s| *s > 0) {
+                    parts.push(format_speed(speed));
+                }
+                parts.push("Live stream".to_string());
+                return parts.join(" · ");
             }
             let mut parts = vec![format_transfer_bytes(download.bytes_received, download.total_bytes)];
             if let Some(speed) = download.speed_bytes_per_sec.filter(|s| *s > 0) {
@@ -470,7 +613,19 @@ pub fn format_status_line(download: &Download, now_unix: u64) -> String {
                     parts.push(eta);
                 }
             }
+            if download.owner == DownloadOwner::Page {
+                parts.push("Saved by page".to_string());
+            }
             parts.join(" · ")
+        }
+        DownloadStatus::Verifying => "Verifying checksum…".to_string(),
+        DownloadStatus::WaitingToRetry { retry_at_unix, attempt } => {
+            let secs = retry_at_unix.saturating_sub(now_unix);
+            if secs > 0 {
+                format!("Retrying in {secs}s · attempt {attempt}")
+            } else {
+                format!("Retrying · attempt {attempt}")
+            }
         }
         DownloadStatus::Paused => {
             let progress = format_transfer_bytes(download.bytes_received, download.total_bytes);
@@ -485,9 +640,13 @@ pub fn format_status_line(download: &Download, now_unix: u64) -> String {
             if size > 0 {
                 parts.push(format_bytes(size));
             }
-            let host = display_host(&download.url);
-            if !host.is_empty() {
-                parts.push(host);
+            if download.owner == DownloadOwner::Page {
+                parts.push("Saved by page".to_string());
+            } else {
+                let host = display_host(&download.url);
+                if !host.is_empty() {
+                    parts.push(host);
+                }
             }
             if download.updated_at_unix > 0 {
                 let today_index = now_unix / SECS_PER_DAY;
@@ -507,12 +666,27 @@ pub fn format_status_line(download: &Download, now_unix: u64) -> String {
                 format!("Failed · {}", reason.trim())
             }
         }
+        DownloadStatus::Damaged { reason } => {
+            if reason.trim().is_empty() {
+                "Damaged".to_string()
+            } else {
+                format!("Damaged · {}", reason.trim())
+            }
+        }
         DownloadStatus::Cancelled => "Canceled".to_string(),
     }
 }
 
 /// Builds the context menu entries for a download row.
 pub fn build_download_context_menu(download: &Download) -> Vec<ResolvedMenuItem> {
+    build_download_context_menu_with_queues(download, &[])
+}
+
+/// The row menu with a "Move to Queue" submenu listing `queues` (id and name).
+pub fn build_download_context_menu_with_queues(
+    download: &Download,
+    queues: &[(String, String)],
+) -> Vec<ResolvedMenuItem> {
     let id = download.id.0.to_string();
     let mut items = Vec::new();
 
@@ -525,6 +699,16 @@ pub fn build_download_context_menu(download: &Download) -> Vec<ResolvedMenuItem>
         item
     };
 
+    if can_stop_keep(download) {
+        items.push(action_item(
+            "download.ctx.stop_keep",
+            "Stop and Keep".to_string(),
+            "download.stop_keep",
+            "check",
+            true,
+            true,
+        ));
+    }
     if can_pause(download) {
         items.push(action_item(
             "download.ctx.pause",
@@ -545,7 +729,16 @@ pub fn build_download_context_menu(download: &Download) -> Vec<ResolvedMenuItem>
             true,
         ));
     }
-    if can_retry(download) {
+    if needs_start_over(download) && can_start_over(download) {
+        items.push(action_item(
+            "download.ctx.start_over",
+            "Start Over".to_string(),
+            "download.start_over",
+            "reload",
+            true,
+            true,
+        ));
+    } else if can_retry(download) {
         items.push(action_item(
             "download.ctx.retry",
             "Retry Download".to_string(),
@@ -583,6 +776,112 @@ pub fn build_download_context_menu(download: &Download) -> Vec<ResolvedMenuItem>
         file_available,
         true,
     ));
+    if file_available && archives::is_archive(&download.filename) {
+        use archives::ArchivePhase;
+        let phase = download.archive.as_ref().map(|a| &a.phase);
+        let busy = download.archive.as_ref().is_some_and(|a| a.busy());
+        if busy {
+            items.push(action_item(
+                "download.ctx.archive_cancel",
+                "Stop Working on the Archive".to_string(),
+                "download.archive.cancel",
+                "close",
+                true,
+                true,
+            ));
+        } else {
+            items.push(action_item(
+                "download.ctx.extract",
+                "Extract".to_string(),
+                "download.archive.extract",
+                "folder",
+                true,
+                true,
+            ));
+            items.push(action_item(
+                "download.ctx.archive_test",
+                "Test Archive".to_string(),
+                "download.archive.test",
+                "check",
+                true,
+                true,
+            ));
+        }
+        if matches!(phase, Some(ArchivePhase::Damaged { entries }) if !entries.is_empty()) {
+            items.push(action_item(
+                "download.ctx.archive_repair",
+                "Fetch Damaged Parts Again".to_string(),
+                "download.archive.repair",
+                "reload",
+                matches!(download.kind, crate::model::DownloadKind::Http),
+                true,
+            ));
+        }
+        if matches!(phase, Some(ArchivePhase::NeedPassword { .. })) {
+            items.push(action_item(
+                "download.ctx.archive_password",
+                "Enter Archive Password…".to_string(),
+                "download.archive.ask_password",
+                "passwords",
+                true,
+                true,
+            ));
+        }
+    }
+    items.push(action_item(
+        "download.ctx.details",
+        "Download Details…".to_string(),
+        "download.open_details",
+        "info",
+        true,
+        true,
+    ));
+    items.push(action_item(
+        "download.ctx.properties",
+        "Properties…".to_string(),
+        "download.properties.open",
+        "sliders",
+        true,
+        true,
+    ));
+    if !queues.is_empty() && !is_finished(download) {
+        let current = download
+            .queue_id
+            .clone()
+            .unwrap_or_else(|| queues::MAIN_QUEUE.to_string());
+        let mut submenu = ResolvedMenuItem::action("download.ctx.queue", "Move to Queue", "")
+            .with_kind(zendia_module_api::contributions::MenuEntryKind::Submenu);
+        submenu.icon = Some("arrow-right".to_string());
+        submenu.children = queues
+            .iter()
+            .map(|(qid, qname)| {
+                ResolvedMenuItem::action(
+                    format!("download.ctx.queue.{qid}"),
+                    qname.clone(),
+                    "download.queue.assign",
+                )
+                .with_arg("download_ids", format!("[{}]", download.id.0))
+                .with_arg("queue_id", qid.clone())
+                .with_enabled(*qid != current)
+            })
+            .collect();
+        items.push(submenu);
+    }
+    if is_finished(download)
+        || matches!(
+            download.status,
+            DownloadStatus::Failed { .. } | DownloadStatus::Cancelled
+        )
+    {
+        items.push(action_item(
+            "download.ctx.redownload",
+            "Download Again".to_string(),
+            "download.redownload",
+            "reload",
+            true,
+            true,
+        ));
+    }
     items.push(ResolvedMenuItem::separator("download.ctx.sep.1"));
     items.push(action_item(
         "download.ctx.copy_link",
@@ -601,6 +900,17 @@ pub fn build_download_context_menu(download: &Download) -> Vec<ResolvedMenuItem>
         true,
         true,
     ));
+    items.push(
+        action_item(
+            "download.ctx.trash",
+            "Delete File…".to_string(),
+            "download.delete",
+            "edit-delete",
+            file_available,
+            true,
+        )
+        .with_arg("with_file", "true"),
+    );
     items.push(action_item(
         "download.ctx.clear_finished",
         "Clear Finished Downloads".to_string(),
@@ -644,6 +954,7 @@ pub fn sample_mixed_downloads(now_unix: u64, sample_image_path: Option<String>) 
             file_exists: true,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
         Download {
             id: DownloadId(102),
@@ -658,6 +969,7 @@ pub fn sample_mixed_downloads(now_unix: u64, sample_image_path: Option<String>) 
             file_exists: true,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
         Download {
             id: DownloadId(103),
@@ -672,6 +984,7 @@ pub fn sample_mixed_downloads(now_unix: u64, sample_image_path: Option<String>) 
             file_exists: true,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
         Download {
             id: DownloadId(104),
@@ -686,6 +999,7 @@ pub fn sample_mixed_downloads(now_unix: u64, sample_image_path: Option<String>) 
             file_exists: true,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
         Download {
             id: DownloadId(105),
@@ -702,6 +1016,7 @@ pub fn sample_mixed_downloads(now_unix: u64, sample_image_path: Option<String>) 
             file_exists: false,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
         Download {
             id: DownloadId(106),
@@ -716,6 +1031,7 @@ pub fn sample_mixed_downloads(now_unix: u64, sample_image_path: Option<String>) 
             file_exists: false,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
         Download {
             id: DownloadId(107),
@@ -730,8 +1046,517 @@ pub fn sample_mixed_downloads(now_unix: u64, sample_image_path: Option<String>) 
             file_exists: false,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         },
     ]
+}
+
+/// Builds the D1 gallery fixture (`details-active-segments`) showcasing an 8-connection segmented transfer
+/// with dynamic tail splitting, 60-second throughput sparkline, and server validator metadata.
+pub fn sample_d1_active_segments_downloads(now_unix: u64) -> Vec<Download> {
+    let total = 4_820_000_000u64;
+    let slice = total / 8;
+    let segments = vec![
+        DownloadSegment {
+            index: 0,
+            start: 0,
+            end: Some(slice),
+            received: slice,
+            active: false,
+            worker_id: None,
+        },
+        DownloadSegment {
+            index: 1,
+            start: slice,
+            end: Some(slice * 2),
+            received: (slice as f64 * 0.84) as u64,
+            active: true,
+            worker_id: Some(1),
+        },
+        DownloadSegment {
+            index: 2,
+            start: slice * 2,
+            end: Some(slice * 3),
+            received: slice,
+            active: false,
+            worker_id: None,
+        },
+        DownloadSegment {
+            index: 3,
+            start: slice * 3,
+            end: Some(slice * 4),
+            received: (slice as f64 * 0.62) as u64,
+            active: true,
+            worker_id: Some(3),
+        },
+        DownloadSegment {
+            index: 4,
+            start: slice * 4,
+            end: Some(slice * 4 + slice / 2),
+            received: (slice as f64 * 0.44) as u64,
+            active: true,
+            worker_id: Some(4),
+        },
+        DownloadSegment {
+            index: 5,
+            start: slice * 4 + slice / 2,
+            end: Some(slice * 5),
+            received: (slice as f64 * 0.31) as u64,
+            active: true,
+            worker_id: Some(0),
+        },
+        DownloadSegment {
+            index: 6,
+            start: slice * 5,
+            end: Some(slice * 6),
+            received: (slice as f64 * 0.71) as u64,
+            active: true,
+            worker_id: Some(5),
+        },
+        DownloadSegment {
+            index: 7,
+            start: slice * 6,
+            end: Some(slice * 6 + slice / 2),
+            received: (slice as f64 * 0.46) as u64,
+            active: true,
+            worker_id: Some(6),
+        },
+        DownloadSegment {
+            index: 8,
+            start: slice * 6 + slice / 2,
+            end: Some(slice * 7),
+            received: (slice as f64 * 0.28) as u64,
+            active: true,
+            worker_id: Some(2),
+        },
+        DownloadSegment {
+            index: 9,
+            start: slice * 7,
+            end: Some(total),
+            received: (slice as f64 * 0.58) as u64,
+            active: true,
+            worker_id: Some(7),
+        },
+    ];
+    let bytes_received: u64 = segments.iter().map(|s| s.received).sum();
+    let speed_history: Vec<u64> = (0..60u64)
+        .map(|i| {
+            let ramp = (i as f64 / 12.0).min(1.0);
+            let phase_a = ((i % 16) as i64 - 8).abs() - 4;
+            let phase_b = ((i % 10) as i64 - 5).abs() - 2;
+            let wave = phase_a * 1_450_000 + phase_b * 920_000;
+            let base = (66_000_000.0 * (0.35 + 0.65 * ramp)) as i64;
+            (base + wave).max(8_000_000) as u64
+        })
+        .collect();
+
+    vec![
+        Download {
+            id: DownloadId(201),
+            filename: "ubuntu-26.04-desktop-amd64.iso".to_string(),
+            url: "https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-amd64.iso".to_string(),
+            final_url: Some(
+                "https://mirror.hetzner.com/ubuntu-releases/26.04/ubuntu-26.04-desktop-amd64.iso".to_string(),
+            ),
+            origin_url: Some("https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-amd64.iso".to_string()),
+            bytes_received,
+            total_bytes: Some(total),
+            status: DownloadStatus::InProgress,
+            target_path: Some("/home/user/Downloads/ubuntu-26.04-desktop-amd64.iso".to_string()),
+            target_folder: Some("/home/user/Downloads".to_string()),
+            speed_bytes_per_sec: Some(68_400_000),
+            average_speed_bytes_per_sec: Some(61_200_000),
+            speed_history,
+            speed_limit_bytes_per_sec: None,
+            updated_at_unix: now_unix,
+            added_at_unix: now_unix.saturating_sub(48),
+            file_exists: false,
+            open_when_done: false,
+            simulated: true,
+            accepts_ranges: Some(true),
+            etag: Some("\"6628f400-11f4a5000\"".to_string()),
+            last_modified: Some("Thu, 26 Nov 2026 09:15:00 GMT".to_string()),
+            connections_requested: 8,
+            connections_active: 8,
+            segments,
+            eta_secs: Some((total - bytes_received) / 68_400_000),
+            server_ip: Some("185.125.190.40".to_string()),
+            log_entries: vec![
+                DownloadLogEntry {
+                    timestamp_unix: now_unix.saturating_sub(48),
+                    level: DownloadLogLevel::Info,
+                    message: "Probed 4.8 GB via mirror.hetzner.com (206 Partial Content, ETag present)".to_string(),
+                },
+                DownloadLogEntry {
+                    timestamp_unix: now_unix.saturating_sub(47),
+                    level: DownloadLogLevel::Info,
+                    message: "Opened 8 persistent HTTP/1.1 keep-alive connections".to_string(),
+                },
+                DownloadLogEntry {
+                    timestamp_unix: now_unix.saturating_sub(19),
+                    level: DownloadLogLevel::Info,
+                    message: "Worker #0 finished segment 0; split segment 4 tail at 2.7 GB".to_string(),
+                },
+                DownloadLogEntry {
+                    timestamp_unix: now_unix.saturating_sub(8),
+                    level: DownloadLogLevel::Info,
+                    message: "Worker #2 finished segment 2; split segment 7 tail at 3.9 GB".to_string(),
+                },
+            ],
+            ..Download::default()
+        },
+        Download {
+            id: DownloadId(200),
+            filename: "SHA256SUMS.gpg".to_string(),
+            url: "https://releases.ubuntu.com/26.04/SHA256SUMS.gpg".to_string(),
+            bytes_received: 833,
+            total_bytes: Some(833),
+            status: DownloadStatus::Completed,
+            target_path: Some("/home/user/Downloads/SHA256SUMS.gpg".to_string()),
+            updated_at_unix: now_unix.saturating_sub(120),
+            added_at_unix: now_unix.saturating_sub(121),
+            file_exists: true,
+            simulated: true,
+            ..Download::default()
+        },
+    ]
+}
+
+/// Builds the D1 gallery fixture (`details-waiting-retry`) showcasing `WaitingToRetry` live countdown,
+/// learned per-host connection cap (`2 / 8`), and retry/backoff activity log.
+pub fn sample_d1_waiting_retry_downloads(now_unix: u64) -> Vec<Download> {
+    let total = 4_920_000_000u64;
+    let half = total / 2;
+    let segments = vec![
+        DownloadSegment {
+            index: 0,
+            start: 0,
+            end: Some(half),
+            received: 920_000_000,
+            active: false,
+            worker_id: None,
+        },
+        DownloadSegment {
+            index: 1,
+            start: half,
+            end: Some(total),
+            received: 720_000_000,
+            active: false,
+            worker_id: None,
+        },
+    ];
+    let mut speed_history: Vec<u64> = (0..52).map(|i| 28_000_000 + ((i % 5) * 1_400_000)).collect();
+    speed_history.extend([14_200_000, 4_100_000, 0, 0, 0, 0, 0, 0]);
+
+    vec![Download {
+        id: DownloadId(202),
+        filename: "weights-llama4-8b-q4_k_m.gguf".to_string(),
+        url: "https://models.zendia.org/llm/weights-llama4-8b-q4_k_m.gguf".to_string(),
+        final_url: Some("https://lfs-cdn.zendia.org/objects/9f/weights-llama4-8b-q4_k_m.gguf".to_string()),
+        bytes_received: 1_640_000_000,
+        total_bytes: Some(total),
+        status: DownloadStatus::WaitingToRetry {
+            retry_at_unix: now_unix + 7,
+            attempt: 3,
+        },
+        target_path: Some("/home/user/Downloads/weights-llama4-8b-q4_k_m.gguf".to_string()),
+        target_folder: Some("/home/user/Downloads".to_string()),
+        speed_bytes_per_sec: None,
+        average_speed_bytes_per_sec: Some(26_400_000),
+        speed_history,
+        updated_at_unix: now_unix,
+        added_at_unix: now_unix.saturating_sub(74),
+        file_exists: false,
+        simulated: true,
+        accepts_ranges: Some(true),
+        etag: Some("\"sha256-9fa17b2c44d0\"".to_string()),
+        last_modified: Some("Wed, 25 Nov 2026 18:40:00 GMT".to_string()),
+        connections_requested: 8,
+        connections_active: 0,
+        host_connection_limit: Some(2),
+        segments,
+        server_ip: Some("104.18.32.114".to_string()),
+        log_entries: vec![
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(70),
+                level: DownloadLogLevel::Warning,
+                message: "HTTP 429 on extra worker — lowered learned host limit for lfs-cdn.zendia.org to 2"
+                    .to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(24),
+                level: DownloadLogLevel::Warning,
+                message: "Worker #1 stalled after 10s — reconnecting with 64 B overlap check".to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(3),
+                level: DownloadLogLevel::Warning,
+                message: "HTTP 503 Service Unavailable (Retry-After: 10s) — retrying attempt 3".to_string(),
+            },
+        ],
+        ..Download::default()
+    }]
+}
+
+/// Builds the D1 gallery fixture (`details-damaged`) showcasing `DownloadStatus::Damaged` after a SHA-256 mismatch
+/// where the completed file is preserved for inspection and `"Start over"` is offered.
+pub fn sample_d1_damaged_downloads(now_unix: u64) -> Vec<Download> {
+    let total = 2_180_000_000u64;
+    let segments = vec![DownloadSegment {
+        index: 0,
+        start: 0,
+        end: Some(total),
+        received: total,
+        active: false,
+        worker_id: None,
+    }];
+    let speed_history: Vec<u64> = (0..60).map(|i| 44_000_000 + ((i % 7) * 1_800_000)).collect();
+
+    vec![Download {
+        id: DownloadId(203),
+        filename: "fedora-workstation-44-x86_64.iso".to_string(),
+        url: "https://mirror.zendia.org/fedora/44/fedora-workstation-44-x86_64.iso".to_string(),
+        bytes_received: total,
+        total_bytes: Some(total),
+        status: DownloadStatus::Damaged {
+            reason: "SHA-256 checksum mismatch".to_string(),
+        },
+        target_path: Some("/home/user/Downloads/fedora-workstation-44-x86_64.iso".to_string()),
+        target_folder: Some("/home/user/Downloads".to_string()),
+        average_speed_bytes_per_sec: Some(46_500_000),
+        speed_history,
+        updated_at_unix: now_unix,
+        added_at_unix: now_unix.saturating_sub(52),
+        finished_at_unix: Some(now_unix.saturating_sub(4)),
+        file_exists: true,
+        simulated: true,
+        accepts_ranges: Some(true),
+        etag: Some("\"81f09900-81ef5900\"".to_string()),
+        connections_requested: 8,
+        connections_active: 0,
+        segments,
+        server_ip: Some("152.19.134.142".to_string()),
+        error_info: Some(DownloadError {
+            kind: DownloadErrorKind::Damaged,
+            message: "SHA-256 mismatch — file kept on disk for inspection".to_string(),
+            retryable: true,
+        }),
+        checksum: Some(DownloadChecksum {
+            algorithm: ChecksumAlgorithm::Sha256,
+            expected_hex: Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string()),
+            computed_hex: Some("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".to_string()),
+            verified: Some(false),
+        }),
+        log_entries: vec![
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(50),
+                level: DownloadLogLevel::Info,
+                message: "Transferred 2.2 GB across 8 connections".to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(6),
+                level: DownloadLogLevel::Info,
+                message: "Verifying SHA-256 digest against expected checksum…".to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(4),
+                level: DownloadLogLevel::Error,
+                message: "Damaged: computed 9f86d081… != expected e3b0c442… (file kept on disk)".to_string(),
+            },
+        ],
+        ..Download::default()
+    }]
+}
+
+/// Builds the D1 gallery fixture (`details-endless`) showcasing an unknown-length live audio stream
+/// with `"Stop and keep"` in place of `"Pause"`.
+pub fn sample_d1_endless_downloads(now_unix: u64) -> Vec<Download> {
+    let speed_history: Vec<u64> = (0..60).map(|i| 31_600 + ((i % 4) * 420)).collect();
+
+    vec![Download {
+        id: DownloadId(204),
+        filename: "somafm-groovesalad-256k.mp3".to_string(),
+        url: "https://ice4.somafm.com/groovesalad-256-mp3".to_string(),
+        bytes_received: 18_420_000,
+        total_bytes: None,
+        status: DownloadStatus::InProgress,
+        target_path: Some("/home/user/Downloads/somafm-groovesalad-256k.mp3".to_string()),
+        target_folder: Some("/home/user/Downloads".to_string()),
+        speed_bytes_per_sec: Some(32_000),
+        average_speed_bytes_per_sec: Some(32_000),
+        speed_history,
+        updated_at_unix: now_unix,
+        added_at_unix: now_unix.saturating_sub(575),
+        file_exists: false,
+        simulated: true,
+        is_endless: true,
+        accepts_ranges: Some(false),
+        connections_requested: 1,
+        connections_active: 1,
+        server_ip: Some("173.239.76.148".to_string()),
+        log_entries: vec![
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(575),
+                level: DownloadLogLevel::Info,
+                message: "Live audio/mpeg stream detected (no Content-Length; single stream)".to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(12),
+                level: DownloadLogLevel::Info,
+                message: "Streaming continuously — choose \"Stop and keep\" to save captured audio".to_string(),
+            },
+        ],
+        ..Download::default()
+    }]
+}
+
+/// Builds the D1 gallery fixture (`details-paused`) showcasing a paused multi-segment download with preserved
+/// segment progress, `ETag`/`If-Range` validators, and `Resume` / `Start Over` controls.
+pub fn sample_d1_paused_downloads(now_unix: u64) -> Vec<Download> {
+    let total = 3_200_000_000u64;
+    let quarter = total / 4;
+    let segments = vec![
+        DownloadSegment {
+            index: 0,
+            start: 0,
+            end: Some(quarter),
+            received: quarter,
+            active: false,
+            worker_id: None,
+        },
+        DownloadSegment {
+            index: 1,
+            start: quarter,
+            end: Some(quarter * 2),
+            received: 510_000_000,
+            active: false,
+            worker_id: None,
+        },
+        DownloadSegment {
+            index: 2,
+            start: quarter * 2,
+            end: Some(quarter * 3),
+            received: 640_000_000,
+            active: false,
+            worker_id: None,
+        },
+        DownloadSegment {
+            index: 3,
+            start: quarter * 3,
+            end: Some(total),
+            received: 290_000_000,
+            active: false,
+            worker_id: None,
+        },
+    ];
+    let bytes_received: u64 = segments.iter().map(|s| s.received).sum();
+    let mut speed_history: Vec<u64> = (0..48).map(|i| 38_000_000 + ((i % 6) * 1_900_000)).collect();
+    speed_history.extend(std::iter::repeat_n(0, 12));
+
+    vec![Download {
+        id: DownloadId(205),
+        filename: "blender-4.5.0-linux-x64.tar.xz".to_string(),
+        url: "https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz".to_string(),
+        final_url: Some(
+            "https://mirror.clarkson.edu/blender/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz".to_string(),
+        ),
+        bytes_received,
+        total_bytes: Some(total),
+        status: DownloadStatus::Paused,
+        target_path: Some("/home/user/Downloads/blender-4.5.0-linux-x64.tar.xz".to_string()),
+        target_folder: Some("/home/user/Downloads".to_string()),
+        average_speed_bytes_per_sec: Some(41_200_000),
+        speed_history,
+        speed_limit_bytes_per_sec: Some(10_000_000),
+        updated_at_unix: now_unix.saturating_sub(15),
+        added_at_unix: now_unix.saturating_sub(80),
+        file_exists: false,
+        simulated: true,
+        accepts_ranges: Some(true),
+        etag: Some("\"67a12bc0-bebc2000\"".to_string()),
+        last_modified: Some("Tue, 24 Nov 2026 14:20:00 GMT".to_string()),
+        connections_requested: 4,
+        connections_active: 0,
+        segments,
+        server_ip: Some("128.153.145.19".to_string()),
+        log_entries: vec![
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(78),
+                level: DownloadLogLevel::Info,
+                message: "Started 4-connection ranged transfer (ETag & Last-Modified recorded)".to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(15),
+                level: DownloadLogLevel::Info,
+                message: "Paused at 2.2 GB — saved atomic .zdl.json sidecar for 64 B overlap resume".to_string(),
+            },
+        ],
+        ..Download::default()
+    }]
+}
+
+/// Builds the D1 gallery fixture (`details-verified`) showcasing a completed download with a verified SHA-256 digest.
+pub fn sample_d1_verified_downloads(now_unix: u64) -> Vec<Download> {
+    let total = 1_420_000_000u64;
+    let segments = vec![DownloadSegment {
+        index: 0,
+        start: 0,
+        end: Some(total),
+        received: total,
+        active: false,
+        worker_id: None,
+    }];
+    let speed_history: Vec<u64> = (0..60).map(|i| 52_000_000 + ((i % 5) * 2_200_000)).collect();
+    let digest = "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b".to_string();
+
+    vec![Download {
+        id: DownloadId(206),
+        filename: "rust-1.91.0-x86_64-unknown-linux-gnu.tar.xz".to_string(),
+        url: "https://static.rust-lang.org/dist/rust-1.91.0-x86_64-unknown-linux-gnu.tar.xz".to_string(),
+        bytes_received: total,
+        total_bytes: Some(total),
+        status: DownloadStatus::Completed,
+        target_path: Some("/home/user/Downloads/rust-1.91.0-x86_64-unknown-linux-gnu.tar.xz".to_string()),
+        target_folder: Some("/home/user/Downloads".to_string()),
+        average_speed_bytes_per_sec: Some(56_400_000),
+        speed_history,
+        updated_at_unix: now_unix.saturating_sub(5),
+        added_at_unix: now_unix.saturating_sub(31),
+        finished_at_unix: Some(now_unix.saturating_sub(5)),
+        file_exists: true,
+        simulated: true,
+        accepts_ranges: Some(true),
+        etag: Some("\"54a36e00-191\"".to_string()),
+        last_modified: Some("Thu, 26 Nov 2026 08:00:00 GMT".to_string()),
+        connections_requested: 8,
+        connections_active: 0,
+        segments,
+        server_ip: Some("18.239.94.82".to_string()),
+        checksum: Some(DownloadChecksum {
+            algorithm: ChecksumAlgorithm::Sha256,
+            expected_hex: Some(digest.clone()),
+            computed_hex: Some(digest),
+            verified: Some(true),
+        }),
+        log_entries: vec![
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(30),
+                level: DownloadLogLevel::Info,
+                message: "Transferred 1.4 GB across 8 HTTP/1.1 keep-alive workers".to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(6),
+                level: DownloadLogLevel::Info,
+                message: "Applied server Last-Modified timestamp and renamed .zdl.part atomically".to_string(),
+            },
+            DownloadLogEntry {
+                timestamp_unix: now_unix.saturating_sub(5),
+                level: DownloadLogLevel::Info,
+                message: "SHA-256 verified against expected digest (3a7bd3e2…dd4f1b)".to_string(),
+            },
+        ],
+        ..Download::default()
+    }]
 }
 
 #[cfg(test)]

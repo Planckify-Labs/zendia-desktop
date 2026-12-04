@@ -415,6 +415,10 @@ impl BrowserHost for IpcBrowserHost {
         Ok(())
     }
 
+    fn downloads(&self, op: &str, args: &Value) -> Result<Value, String> {
+        self.call("downloads", json!({ "op": op, "args": args }))
+    }
+
     fn browser_action(&self, tab_id: u64, command: &str, args: &Value) -> Result<Value, String> {
         self.call(
             "browser_action",

@@ -1,0 +1,669 @@
+/*
+ * Copyright (c) 2026-present, the Zendia developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! The bookmark panel the site panel's Bookmark button and Ctrl+D open under the site button: the old fork's
+//! `#editBookmarkPanel` ("Add bookmark" / "Edit bookmark"), with a name, a location (dropdown and folder tree with
+//! "New Folder") and the spaces the bookmark belongs to. Measured from `12-bookmark-click-dark.png` and the fork's
+//! DOM: 469 px wide, a 100 px preview, a 301 px column of fields.
+
+use crate::ui::chrome::address_bar::site_panel::compute_site_panel_origin;
+use crate::ui::chrome::address_bar::state::use_address_bar_state;
+use crate::ui::core_view::use_core;
+use crate::ui::kit::{Icon, PopupContent, PopupPresence};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
+use freya::prelude::*;
+use zendia_browser_core::commands::Command;
+use zendia_browser_core::model::{
+    BOOKMARKS_MENU, BOOKMARKS_TOOLBAR, BookmarkFolder, BookmarkId, OTHER_BOOKMARKS, SpaceId,
+};
+
+const PANEL_WIDTH: f32 = 469.0;
+const COLUMN_LEFT: f32 = 151.0;
+const COLUMN_WIDTH: f32 = 301.0;
+const FIELD_HEIGHT: f32 = 33.0;
+const TREE_HEIGHT: f32 = 167.0;
+const TREE_ROW_HEIGHT: f32 = 24.0;
+
+/// The icon Firefox shows for a folder in the location menu and the tree.
+fn folder_icon(id: u64) -> &'static str {
+    match id {
+        BOOKMARKS_TOOLBAR => "bookmark-star-on-tray",
+        BOOKMARKS_MENU => "bookmarks-menu",
+        _ => "folder",
+    }
+}
+
+/// Window-root overlay for the bookmark panel.
+#[derive(Clone, PartialEq)]
+pub struct BookmarkPanelOverlay;
+
+impl Component for BookmarkPanelOverlay {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let state = use_address_bar_state();
+        let current = *state.bookmark_panel.read();
+        let anchor = *state.site_panel_anchor.read();
+        let mut open_seq = use_state(|| 0u64);
+        let mut last = use_state(|| None::<(BookmarkId, bool)>);
+
+        // The fields, loaded from the bookmark each time the panel opens on one.
+        let mut name = use_state(String::new);
+        let mut folder_id = use_state(|| BOOKMARKS_TOOLBAR);
+        let mut spaces = use_state(Vec::<SpaceId>::new);
+        let mut tree_open = use_state(|| false);
+        let mut spaces_open = use_state(|| false);
+        let mut location_menu_open = use_state(|| false);
+        if *last.peek() != current {
+            last.set(current);
+            if let Some((id, _)) = current {
+                let model = core.model().peek();
+                if let Some(bookmark) = model.bookmarks.iter().find(|b| b.id == id) {
+                    name.set(bookmark.title.clone());
+                    folder_id.set(bookmark.folder_id);
+                    spaces.set(bookmark.spaces.clone());
+                }
+                tree_open.set(false);
+                spaces_open.set(false);
+                location_menu_open.set(false);
+                let next = open_seq.peek().wrapping_add(1);
+                open_seq.set(next);
+            }
+        }
+
+        let height = 279.0
+            + if *tree_open.read() {
+                TREE_HEIGHT + 4.0 + 35.0 + 12.0
+            } else {
+                0.0
+            }
+            + if *spaces_open.read() { 14.0 } else { 0.0 };
+        let root_size = *Platform::get().current_window().root_size.read();
+        let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
+        let origin = compute_site_panel_origin(anchor, (PANEL_WIDTH, height), window_size);
+        let seq = *open_seq.read();
+
+        // Closing without Cancel keeps the edits, as Firefox's `StarUI` does.
+        let commit_core = core.clone();
+        let commit = move |save: bool| {
+            // Copy the value out: the `peek` borrow must end before the close below writes the same state.
+            let open = *state.bookmark_panel.peek();
+            if let Some((id, is_new)) = open {
+                if save {
+                    commit_core.invoke_or_log(Command::BookmarkUpdate {
+                        bookmark_id: id,
+                        title: name.peek().clone(),
+                        folder_id: *folder_id.peek(),
+                        spaces: spaces.peek().clone(),
+                    });
+                    if is_new {
+                        commit_core.invoke_or_log(Command::ToastShow {
+                            message: "Saved to bookmarks".to_string(),
+                            timeout_ms: None,
+                            action_label: None,
+                            action_command: None,
+                        });
+                    }
+                }
+                state.close_bookmark_panel();
+            }
+        };
+        let commit_escape = commit.clone();
+        let commit_backdrop = commit.clone();
+
+        let card = current.map(|(id, is_new)| BookmarkPanelCard {
+            bookmark_id: id,
+            is_new,
+            name,
+            folder_id,
+            spaces,
+            tree_open,
+            spaces_open,
+            location_menu_open,
+            on_save: EventHandler::new({
+                let commit = commit.clone();
+                move |_| commit(true)
+            }),
+            on_remove: EventHandler::new({
+                let core = core.clone();
+                move |_| {
+                    core.invoke_or_log(Command::BookmarkRemove { bookmark_id: id });
+                    state.close_bookmark_panel();
+                }
+            }),
+        });
+
+        PopupPresence::anchored(current.is_some(), origin)
+            .open_seq(seq)
+            .on_escape(move |_| {
+                if *location_menu_open.peek() {
+                    location_menu_open.set(false);
+                } else {
+                    commit_escape(true);
+                }
+            })
+            .on_backdrop_mouse_down(move |_| commit_backdrop(true))
+            .child(PopupContent::new(seq).maybe_child(card))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct BookmarkPanelCard {
+    bookmark_id: BookmarkId,
+    is_new: bool,
+    name: State<String>,
+    folder_id: State<u64>,
+    spaces: State<Vec<SpaceId>>,
+    tree_open: State<bool>,
+    spaces_open: State<bool>,
+    location_menu_open: State<bool>,
+    on_save: EventHandler<()>,
+    on_remove: EventHandler<()>,
+}
+
+impl Component for BookmarkPanelCard {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let dark = theme.scheme == ResolvedScheme::Dark;
+        let name = self.name;
+        let mut folder_id = self.folder_id;
+        let mut spaces = self.spaces;
+        let mut tree_open = self.tree_open;
+        let spaces_open = self.spaces_open;
+        let mut location_menu_open = self.location_menu_open;
+        let mut expanded_folders = use_state(|| vec![BOOKMARKS_TOOLBAR, BOOKMARKS_MENU, OTHER_BOOKMARKS]);
+
+        let (panel_bg, text, field_bg, button_bg, primary_bg, primary_text, border, tree_bg, selected_bg) = if dark {
+            (
+                Color::from_rgb(31, 31, 31),
+                Color::WHITE,
+                Rgba::from_rgb_alpha(0, 0, 0, 0.2).to_color(),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.1).to_color(),
+                Color::from_rgb(143, 142, 148),
+                Color::from_rgb(16, 16, 16),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.11).to_color(),
+                Color::from_rgb(44, 44, 44),
+                Color::from_rgb(21, 83, 158),
+            )
+        } else {
+            (
+                Color::from_rgb(244, 244, 244),
+                Color::from_rgb(21, 20, 26),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.8).to_color(),
+                Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
+                Color::from_rgb(21, 20, 26),
+                Color::WHITE,
+                Rgba::from_rgb_alpha(0, 0, 0, 0.1).to_color(),
+                Color::WHITE,
+                Color::from_rgb(0, 97, 224),
+            )
+        };
+
+        let (folders, all_spaces, favicon) = {
+            let model = core.model().read();
+            let favicon = model
+                .bookmarks
+                .iter()
+                .find(|b| b.id == self.bookmark_id)
+                .and_then(|b| b.favicon.clone());
+            (model.bookmark_folders.clone(), model.spaces.clone(), favicon)
+        };
+        let folder_title = |id: u64| {
+            folders
+                .iter()
+                .find(|f| f.id == id)
+                .map(|f| f.title.clone())
+                .unwrap_or_else(|| "Bookmarks Toolbar".to_string())
+        };
+        let current_folder = *folder_id.read();
+
+        let field_label = |text_label: &str, color: Color| {
+            label()
+                .text(text_label.to_string())
+                .font_size(13.333)
+                .color(color)
+                .max_lines(1)
+        };
+        let chevron_button = |open: bool, height: f32, mut toggle: State<bool>| {
+            rect()
+                .width(Size::px(32.0))
+                .height(Size::px(height))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(button_bg)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    let next = !*toggle.peek();
+                    toggle.set(next);
+                })
+                .child(
+                    rect()
+                        .rotate(if open { 180.0 } else { 0.0 })
+                        .child(Icon::new("arrow-down").size(16.0).role(ThemeRole::Text)),
+                )
+        };
+
+        // Name.
+        let name_field = Input::new(name)
+            .auto_focus(true)
+            .flat()
+            .compact()
+            .width(Size::px(COLUMN_WIDTH))
+            .background(field_bg)
+            .focus_background(field_bg)
+            .border_fill(border)
+            .focus_border_fill(theme.color(ThemeRole::Accent))
+            .color(text)
+            .padding(Gaps::new(8.0, 8.0, 8.0, 8.0))
+            .corner_radius(CornerRadius::new_all(10.4))
+            .on_submit({
+                let save = self.on_save.clone();
+                move |_| save.call(())
+            });
+
+        // Location: the dropdown and the tree's expander.
+        let location_row = rect()
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .child(rect().width(Size::px(60.0)).child(field_label("Location", text)))
+            .child(
+                rect()
+                    .width(Size::px(205.0))
+                    .height(Size::px(FIELD_HEIGHT))
+                    .padding(Gaps::new(0.0, 10.0, 0.0, 12.0))
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .background(button_bg)
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(8.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        let next = !*location_menu_open.peek();
+                        location_menu_open.set(next);
+                    })
+                    .child(Icon::new(folder_icon(current_folder)).size(16.0).role(ThemeRole::Text))
+                    .child(
+                        rect().width(Size::flex(1.0)).child(
+                            label()
+                                .text(folder_title(current_folder))
+                                .font_size(13.333)
+                                .font_weight(FontWeight::BOLD)
+                                .color(text)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                    )
+                    .child(Icon::new("arrow-down").size(12.0).role(ThemeRole::Text)),
+            )
+            .child(rect().width(Size::px(4.0)))
+            .child(chevron_button(*tree_open.read(), FIELD_HEIGHT, tree_open));
+
+        // Spaces: a summary of the chosen spaces, and the list's expander.
+        let chosen = spaces.read().clone();
+        let summary = if chosen.is_empty() {
+            "-".to_string()
+        } else {
+            all_spaces
+                .iter()
+                .filter(|space| chosen.contains(&space.id))
+                .map(|space| space.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let spaces_row = rect()
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .child(rect().width(Size::px(67.0)).child(field_label("Spaces (W)", text)))
+            .child(
+                rect()
+                    .width(Size::px(198.0))
+                    .height(Size::px(36.0))
+                    .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .background(field_bg)
+                    .main_align(Alignment::center())
+                    .child(
+                        label()
+                            .text(summary)
+                            .font_size(13.333)
+                            .color(text)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    ),
+            )
+            .child(rect().width(Size::px(4.0)))
+            .child(chevron_button(*spaces_open.read(), 36.0, spaces_open));
+
+        let spaces_list = (*spaces_open.read()).then(|| {
+            rect()
+                .width(Size::px(COLUMN_WIDTH))
+                .min_height(Size::px(10.0))
+                .padding(Gaps::new_all(2.0))
+                .corner_radius(CornerRadius::new_all(4.0))
+                .background(field_bg)
+                .children(all_spaces.iter().map(|space| {
+                    let id = space.id;
+                    let checked = chosen.contains(&id);
+                    rect()
+                        .key(id.0)
+                        .width(Size::fill())
+                        .height(Size::px(TREE_ROW_HEIGHT))
+                        .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .cursor(CursorIcon::Pointer)
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            let mut next = spaces.peek().clone();
+                            if let Some(pos) = next.iter().position(|s| *s == id) {
+                                next.remove(pos);
+                            } else {
+                                next.push(id);
+                            }
+                            spaces.set(next);
+                        })
+                        .child(
+                            rect()
+                                .width(Size::px(13.0))
+                                .height(Size::px(13.0))
+                                .corner_radius(CornerRadius::new_all(2.0))
+                                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                                .background(if checked {
+                                    theme.color(ThemeRole::Accent)
+                                } else {
+                                    Color::TRANSPARENT
+                                }),
+                        )
+                        .child(
+                            label()
+                                .text(space.name.clone())
+                                .font_size(13.333)
+                                .color(text)
+                                .max_lines(1),
+                        )
+                        .into_element()
+                }))
+        });
+
+        // The folder tree and "New Folder".
+        let tree = (*tree_open.read()).then(|| {
+            let expanded = expanded_folders.read().clone();
+            let mut rows: Vec<Element> = Vec::new();
+            fn walk(
+                folders: &[BookmarkFolder],
+                parent: Option<u64>,
+                depth: usize,
+                expanded: &[u64],
+                out: &mut Vec<(BookmarkFolder, usize, bool)>,
+            ) {
+                for folder in folders.iter().filter(|f| f.parent == parent) {
+                    let has_children = folders.iter().any(|f| f.parent == Some(folder.id));
+                    out.push((folder.clone(), depth, has_children));
+                    if expanded.contains(&folder.id) {
+                        walk(folders, Some(folder.id), depth + 1, expanded, out);
+                    }
+                }
+            }
+            let mut listed = Vec::new();
+            walk(&folders, None, 0, &expanded, &mut listed);
+            for (folder, depth, has_children) in listed {
+                let id = folder.id;
+                let selected = id == current_folder;
+                let is_open = expanded.contains(&id);
+                rows.push(
+                    rect()
+                        .key(id)
+                        .width(Size::fill())
+                        .height(Size::px(TREE_ROW_HEIGHT))
+                        .padding(Gaps::new(0.0, 4.0, 0.0, 4.0 + depth as f32 * 16.0))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(4.0)
+                        .background(if selected { selected_bg } else { Color::TRANSPARENT })
+                        .cursor(CursorIcon::Pointer)
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            folder_id.set(id);
+                        })
+                        .child(
+                            rect()
+                                .width(Size::px(16.0))
+                                .height(Size::px(16.0))
+                                .center()
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    let mut next = expanded_folders.peek().clone();
+                                    if let Some(pos) = next.iter().position(|f| *f == id) {
+                                        next.remove(pos);
+                                    } else {
+                                        next.push(id);
+                                    }
+                                    expanded_folders.set(next);
+                                })
+                                .maybe_child(has_children.then(|| {
+                                    rect()
+                                        .rotate(if is_open { 90.0 } else { 0.0 })
+                                        .child(Icon::new("chevron").size(12.0).role(ThemeRole::Text))
+                                })),
+                        )
+                        .child(Icon::new(folder_icon(id)).size(16.0).role(ThemeRole::Text))
+                        .child(
+                            label()
+                                .text(folder.title.clone())
+                                .font_size(13.333)
+                                .color(if selected { Color::WHITE } else { text })
+                                .max_lines(1),
+                        )
+                        .into_element(),
+                );
+            }
+            let new_folder_core = core.clone();
+            rect()
+                .spacing(4.0)
+                .child(
+                    rect()
+                        .width(Size::px(COLUMN_WIDTH))
+                        .height(Size::px(TREE_HEIGHT))
+                        .background(tree_bg)
+                        .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                        .child(
+                            ScrollView::new()
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .children(rows),
+                        ),
+                )
+                .child(
+                    rect()
+                        .width(Size::px(102.0))
+                        .height(Size::px(35.0))
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .background(button_bg)
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            let parent = *folder_id.peek();
+                            // The core numbers a new folder one past the highest id, so the view can select it before
+                            // the folder list's event arrives.
+                            let created = new_folder_core
+                                .model()
+                                .peek()
+                                .bookmark_folders
+                                .iter()
+                                .map(|f| f.id)
+                                .max()
+                                .unwrap_or(OTHER_BOOKMARKS)
+                                .max(OTHER_BOOKMARKS)
+                                + 1;
+                            if new_folder_core.invoke_or_log(Command::BookmarkFolderCreate {
+                                parent,
+                                title: "New Folder".to_string(),
+                            }) {
+                                let mut open = expanded_folders.peek().clone();
+                                if !open.contains(&parent) {
+                                    open.push(parent);
+                                    expanded_folders.set(open);
+                                }
+                                folder_id.set(created);
+                            }
+                        })
+                        .child(
+                            label()
+                                .text("New Folder")
+                                .font_size(13.333)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(text),
+                        ),
+                )
+        });
+
+        // Location dropdown: the three roots, then "Choose…", which opens the tree.
+        let location_menu = (*location_menu_open.read()).then(|| {
+            let item = |id: Option<u64>, title: String| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(25.0))
+                    .padding(Gaps::new(0.0, 12.0, 0.0, 8.0))
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(10.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        location_menu_open.set(false);
+                        match id {
+                            Some(id) => folder_id.set(id),
+                            None => tree_open.set(true),
+                        }
+                    })
+                    .child(match id {
+                        Some(id) => Icon::new(folder_icon(id))
+                            .size(16.0)
+                            .role(ThemeRole::Text)
+                            .into_element(),
+                        None => rect().width(Size::px(16.0)).into_element(),
+                    })
+                    .child(label().text(title).font_size(13.333).color(text).max_lines(1))
+            };
+            rect()
+                .position(
+                    Position::new_absolute()
+                        .left(COLUMN_LEFT + 60.0)
+                        .top(122.0 + FIELD_HEIGHT),
+                )
+                .width(Size::px(205.0))
+                .padding(Gaps::new_all(5.0))
+                .background(panel_bg)
+                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                .shadow(theme.shadows.float_drop.to_shadow())
+                .child(item(Some(BOOKMARKS_TOOLBAR), "Bookmarks Toolbar".to_string()))
+                .child(item(Some(BOOKMARKS_MENU), "Bookmarks Menu".to_string()))
+                .child(item(Some(OTHER_BOOKMARKS), "Other Bookmarks".to_string()))
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(8.0))
+                        .main_align(Alignment::center())
+                        .child(rect().width(Size::fill()).height(Size::px(1.0)).background(border)),
+                )
+                .child(item(None, "Choose\u{2026}".to_string()))
+        });
+
+        let on_save = self.on_save.clone();
+        let on_remove = self.on_remove.clone();
+        let footer_button = |text_label: &'static str, fill: Color, ink: Color, handler: EventHandler<()>| {
+            rect()
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(text_label)
+                .height(Size::px(FIELD_HEIGHT))
+                .padding(Gaps::new(0.0, 14.0, 0.0, 14.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(fill)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    handler.call(());
+                })
+                .child(
+                    label()
+                        .text(text_label)
+                        .font_size(13.333)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(ink),
+                )
+        };
+
+        // The preview: the page's favicon on a tile, as the fork shows without a thumbnail.
+        let preview = rect()
+            // Absolute children start from the content box (after the 151 px left and 17 px top padding); the tile sits
+            // 22 px from the panel's edges.
+            .position(Position::new_absolute().left(22.0 - COLUMN_LEFT).top(22.0 - 17.0))
+            .width(Size::px(100.0))
+            .height(Size::px(100.0))
+            .corner_radius(CornerRadius::new_all(8.0))
+            .background(button_bg)
+            .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+            .center()
+            .child(match favicon {
+                Some(icon) => Icon::new(icon).size(16.0).role(ThemeRole::Text).into_element(),
+                None => rect()
+                    .width(Size::px(16.0))
+                    .height(Size::px(16.0))
+                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(text))
+                    .into_element(),
+            });
+
+        rect()
+            .a11y_role(AccessibilityRole::Dialog)
+            .a11y_alt(if self.is_new { "Add bookmark" } else { "Edit bookmark" })
+            .width(Size::px(PANEL_WIDTH))
+            .padding(Gaps::new(17.0, 17.0, 23.0, COLUMN_LEFT))
+            .spacing(0.0)
+            .background(panel_bg)
+            .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+            .shadow(theme.shadows.float_drop.to_shadow())
+            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .child(preview)
+            .child(
+                label()
+                    .text(if self.is_new { "Add bookmark" } else { "Edit bookmark" })
+                    .font_size(13.333)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .color(text),
+            )
+            .child(rect().height(Size::px(11.0)))
+            .child(field_label("Name", text))
+            .child(rect().height(Size::px(4.0)))
+            .child(name_field)
+            .child(rect().height(Size::px(20.0)))
+            .child(location_row)
+            .child(rect().height(Size::px(10.0)))
+            .child(spaces_row)
+            .maybe_child(spaces_list.map(|list| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(list)))
+            .maybe_child(tree.map(|tree| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(tree)))
+            .child(rect().height(Size::px(23.0)))
+            .child(
+                rect()
+                    .width(Size::px(COLUMN_WIDTH))
+                    .direction(Direction::Horizontal)
+                    .main_align(Alignment::End)
+                    .spacing(7.0)
+                    .child(if self.is_new {
+                        footer_button("Cancel", button_bg, text, on_remove)
+                    } else {
+                        footer_button("Remove bookmark", button_bg, text, on_remove)
+                    })
+                    .child(footer_button("Save", primary_bg, primary_text, on_save)),
+            )
+            .maybe_child(location_menu)
+    }
+}

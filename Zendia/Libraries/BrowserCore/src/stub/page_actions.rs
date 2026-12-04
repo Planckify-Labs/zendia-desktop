@@ -150,6 +150,9 @@ impl StubBackend {
             AutomationResponse::PageMoved { .. }
                 | AutomationResponse::PageYank { .. }
                 | AutomationResponse::GlanceLinkBox { .. }
+                | AutomationResponse::MediaHover { .. }
+                | AutomationResponse::MediaHoverEnd
+                | AutomationResponse::DownloadLinkClick { .. }
                 | AutomationResponse::GlanceOpen { .. }
                 | AutomationResponse::GlanceEscape { .. }
                 | AutomationResponse::CaptchaWatchReport { .. }
@@ -347,10 +350,16 @@ impl StubBackend {
                     source.on_captcha_state_changed(tab_id, handoff.0, handoff.1, handoff.2);
                 }
             }
-            AutomationResponse::ReaderMode { active: _, message } => {
+            AutomationResponse::ReaderMode { active, message } => {
                 if let Some(msg) = message {
                     self.show_toast(msg, None, None);
                 }
+                self.feed_tab_reader_state(tab_id, None, Some(active));
+            }
+            // Answered to the screenshot tool directly, never through the core.
+            AutomationResponse::ElementBox { .. } => {}
+            AutomationResponse::Readerable { readerable, active } => {
+                self.feed_tab_reader_state(tab_id, Some(readerable), Some(active));
             }
             AutomationResponse::Put { ok, text, flash } => {
                 if ok {
@@ -456,6 +465,44 @@ impl StubBackend {
                 }
                 _ => {}
             },
+            AutomationResponse::DownloadLinkClick { url, force } => {
+                self.download_link_clicked(tab_id, url, force);
+            }
+            AutomationResponse::MediaHover {
+                x,
+                y,
+                width,
+                height,
+                src,
+                is_video,
+                video_height,
+                protected,
+                page_dark,
+                corner,
+            } => self.feed_media_hover(Some(crate::downloads::video::MediaHover {
+                tab_id,
+                x,
+                y,
+                width,
+                height,
+                src: Some(src).filter(|s| !s.is_empty()),
+                is_video,
+                video_height,
+                protected,
+                page_dark,
+                corner,
+            })),
+            AutomationResponse::MediaHoverEnd => {
+                if self
+                    .lock_state()
+                    .model
+                    .media_hover
+                    .as_ref()
+                    .is_some_and(|h| h.tab_id == tab_id)
+                {
+                    self.feed_media_hover(None);
+                }
+            }
             AutomationResponse::GlanceLinkBox { x, y, width, height } => {
                 self.record_glance_link_box(tab_id, crate::split::GlanceOrigin { x, y, width, height });
             }
@@ -492,6 +539,7 @@ impl StubBackend {
             AutomationResponse::NeedRuntime
             | AutomationResponse::Ok
             | AutomationResponse::DictationResult { .. }
+            | AutomationResponse::Links { .. }
             | AutomationResponse::DictationText { .. } => {}
             AutomationResponse::Message { text } => eprintln!("zendia: automation: {text}"),
         }

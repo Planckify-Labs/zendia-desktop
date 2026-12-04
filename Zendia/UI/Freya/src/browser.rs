@@ -8,6 +8,7 @@
 
 use crate::agents::{AgentAdapter, AgentUiEvent, encode_screenshot_jpeg};
 use crate::dictation::DictationController;
+use crate::downloads::{DownloadAdapter, DownloadUiEvent};
 use crate::extensions::{ExtensionAdapter, ExtensionUiEvent};
 use crate::hub::{self, startup};
 use crate::hub_adapter::HubTabAdapter;
@@ -59,6 +60,7 @@ fn cached_rich_clipboard() -> &'static Mutex<Option<Web_Clipboard_SystemClipboar
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::agent_source::AgentSource;
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::download_source::DownloadSource;
 use zendia_browser_core::events::{Event as CoreEvent, ViewRequest};
 use zendia_browser_core::extension_source::ExtensionSource;
 use zendia_browser_core::model::{FaviconImage, TabId};
@@ -100,6 +102,7 @@ fn cursor_icon(cursor: &Gfx_Cursor) -> CursorIcon {
 fn handle_message(
     core: &StubBackend,
     adapter: &HubTabAdapter,
+    download_adapter: &Arc<DownloadAdapter>,
     page_ctx: &PageSurfaceContext,
     menu_state: &MenuViewState,
     message: HubMessage,
@@ -166,6 +169,15 @@ fn handle_message(
             }
         }
         HubMessage::ViewAcceptPresentedBackingStore(_) => {}
+        HubMessage::ZendiaScreenshotTaken(client::ZendiaScreenshotTaken { request_id, bitmap, .. }) => {
+            let rgba = bitmap
+                .and_then(|bitmap| bitmap.0)
+                .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap));
+            adapter.on_screenshot_taken(request_id, rgba);
+        }
+        HubMessage::SettingsChanged(client::SettingsChanged { settings_json, .. }) => {
+            adapter.on_settings_json(&settings_json.0);
+        }
         HubMessage::ViewStateChanged(client::ViewStateChanged { view_id, state }) => {
             surfaces
                 .write()
@@ -448,11 +460,27 @@ fn handle_message(
                 adapter.on_embedder_reply(view_id, request_id, json);
             }
         }
+        HubMessage::ZendiaDownloadOffered(offer) => {
+            download_adapter.on_hub_download_offered(offer);
+        }
+        HubMessage::DownloadAdded(client::DownloadAdded { download }) => {
+            download_adapter.mirror_hub_download(&download, true);
+        }
+        HubMessage::DownloadUpdated(client::DownloadUpdated { download }) => {
+            download_adapter.mirror_hub_download(&download, false);
+        }
+        HubMessage::DownloadRemoved(client::DownloadRemoved { id, .. }) => {
+            download_adapter.on_hub_download_removed(id);
+        }
+        HubMessage::AppAskUserForDownloadPath(ask) => {
+            download_adapter.on_hub_ask_download_path(ask);
+        }
+        HubMessage::AppDisplayDownloadConfirmationDialog(_) => {}
     }
 }
 
 pub fn app() -> impl IntoElement {
-    let (stub_core, hub_adapter, ext_adapter, agent_adapter, dictation_controller) = use_hook(|| {
+    let (stub_core, hub_adapter, ext_adapter, agent_adapter, download_adapter, dictation_controller) = use_hook(|| {
         let device_pixel_ratio = *Platform::get().current_window().scale_factor.peek();
         let stub = Arc::new(StubBackend::new_for_external_tabs());
         let adapter = Arc::new(HubTabAdapter::new(Arc::clone(&stub), device_pixel_ratio));
@@ -485,6 +513,97 @@ pub fn app() -> impl IntoElement {
         let vim_cfg = zendia_browser_core::settings::vim_config_profile_path()
             .and_then(|path| zendia_browser_core::settings::load_vim_config_from(&path));
         stub.apply_vim_config_profile(vim_cfg);
+        let downloads_record = zendia_browser_core::downloads_store::downloads_store_profile_path().and_then(|path| {
+            match zendia_browser_core::downloads_store::load_downloads_store_from(&path) {
+                Ok(rec) => rec,
+                Err(err) => {
+                    eprintln!("zendia: failed to load downloads.json: {err}");
+                    None
+                }
+            }
+        });
+        stub.apply_downloads_store_profile(downloads_record);
+        let site_store_path = zendia_browser_core::site_store::site_store_profile_path();
+        let site_store = site_store_path
+            .as_deref()
+            .map(|path| {
+                zendia_browser_core::site_store::load_site_store_from(path).unwrap_or_else(|err| {
+                    eprintln!("zendia: failed to load site-settings.json: {err}");
+                    Default::default()
+                })
+            })
+            .unwrap_or_default();
+        stub.apply_site_store(site_store_path, site_store);
+        let bookmark_store_path = zendia_browser_core::bookmark_store::bookmark_store_profile_path();
+        let bookmark_store = bookmark_store_path.as_deref().and_then(|path| {
+            zendia_browser_core::bookmark_store::load_bookmark_store_from(path).unwrap_or_else(|err| {
+                eprintln!("zendia: failed to load bookmarks.json: {err}");
+                None
+            })
+        });
+        stub.apply_bookmark_store(bookmark_store_path, bookmark_store);
+        let download_prefs_path = zendia_browser_core::download_prefs::download_prefs_profile_path();
+        match download_prefs_path
+            .as_deref()
+            .map(zendia_browser_core::download_prefs::load_download_prefs)
+        {
+            Some(Ok(prefs)) => stub.apply_download_prefs(download_prefs_path.clone(), prefs),
+            Some(Err(err)) => {
+                // Keep the damaged file for the user to inspect: run on defaults without saving over it.
+                eprintln!("zendia: failed to load download-prefs.json: {err}");
+                stub.apply_download_prefs(None, Default::default());
+            }
+            None => stub.apply_download_prefs(None, Default::default()),
+        }
+        if let Some(secrets_path) = download_prefs_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("secrets.json"))
+        {
+            stub.set_secret_store(std::sync::Arc::from(zendia_browser_core::secrets::open_secret_store(
+                secrets_path,
+            )));
+            stub.refresh_archive_password_count();
+        }
+        stub.feed_engine_site_settings(
+            startup().settings.content_blocker_disabled_sites.clone(),
+            startup().settings.autoplay_site_filters.clone(),
+        );
+        let downloads = DownloadAdapter::new(Arc::clone(&stub));
+        if let Err(err) = downloads.start() {
+            eprintln!("zendia: DownloadServer failed to start: {err}");
+        } else {
+            downloads.enable_hub_offers();
+        }
+        stub.attach_download_source(Arc::clone(&downloads) as Arc<dyn DownloadSource>);
+        stub.on_download_server_started();
+        crate::aria2::apply(&stub);
+        if let Some(rss_path) = download_prefs_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(zendia_browser_core::downloads::rss::rss_path)
+        {
+            match zendia_browser_core::downloads::rss::load_rss(&rss_path) {
+                Ok(rss) => stub.apply_rss(Some(rss_path), rss),
+                Err(err) => eprintln!("zendia: failed to load rss.json: {err}"),
+            }
+        }
+        if let Some(queues_path) = download_prefs_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(zendia_browser_core::downloads::queues::queues_path)
+        {
+            match zendia_browser_core::downloads::queues::load_queues(&queues_path) {
+                Ok(queues) => stub.apply_queues(Some(queues_path), queues),
+                Err(err) => eprintln!("zendia: failed to load queues.json: {err}"),
+            }
+        }
+        let torrents = crate::torrents::TorrentAdapter::new(Arc::clone(&stub));
+        downloads.set_torrents(Arc::clone(&torrents));
+        if let Err(err) = torrents.start() {
+            eprintln!("zendia: TorrentServer failed to start: {err}");
+        }
+        downloads.seed_initial_hub_downloads(&startup().initial_downloads);
         if let Some(meta) = user_json_meta
             && let Some(err) = meta.error
         {
@@ -497,15 +616,24 @@ pub fn app() -> impl IntoElement {
         }
         let prev_session = zendia_browser_core::session::rotate_session_on_startup();
         stub.set_last_session(prev_session);
-        (stub, adapter, ext, agent, dictation)
+        (stub, adapter, ext, agent, downloads, dictation)
     });
 
     use_drop({
         let ext_adapter = Arc::clone(&ext_adapter);
         let agent_adapter = Arc::clone(&agent_adapter);
+        let download_adapter = Arc::clone(&download_adapter);
         let dictation_controller = Arc::clone(&dictation_controller);
+        let stub_core = Arc::clone(&stub_core);
         move || {
+            if let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path() {
+                let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
+                    &path,
+                    &stub_core.downloads_store_record(),
+                );
+            }
             dictation_controller.shutdown();
+            download_adapter.shutdown();
             agent_adapter.shutdown();
             ext_adapter.shutdown();
         }
@@ -540,6 +668,10 @@ pub fn app() -> impl IntoElement {
     let library_spaces_state = use_provide_spaces_view_state();
     let library_routing_state = use_provide_space_routing_view_state();
     let media_preview_state = use_provide_media_preview_state();
+    let download_details_state = crate::ui::downloads::use_provide_download_details_state();
+    let properties_state = crate::ui::downloads::properties::use_provide_download_properties_state();
+    let archive_password_state = crate::ui::downloads::archive_password::use_provide_archive_password_state();
+    let grabber_open = crate::ui::library::sections::downloads::use_provide_grabber_open();
     let space_editing_state = use_provide_space_editing_state();
     let share_state = use_provide_share_state();
     let extension_popup_state = use_provide_extension_popup_state();
@@ -606,6 +738,7 @@ pub fn app() -> impl IntoElement {
     });
     let find_bar = crate::ui::page::find_bar::use_provide_find_bar();
     let webchat_views = use_provide_webchat_views(Some(Arc::clone(&hub_adapter)));
+    let screenshot_tool = crate::ui::page::screenshot::use_provide_screenshot_tool(Some(Arc::clone(&hub_adapter)));
     let mut agent_ui_views = use_provide_agent_ui_views(Some(Arc::clone(&hub_adapter)));
     let onboarding_state = use_provide_onboarding_state(false);
     use_hook({
@@ -617,10 +750,12 @@ pub fn app() -> impl IntoElement {
         }
     });
     let settings_host = use_provide_settings_host();
+    let page_info_host = crate::ui::page_info::use_provide_page_info_host();
     let core_slot: std::rc::Rc<std::cell::RefCell<Option<crate::ui::core_view::CoreView>>> =
         use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None)));
 
     let yank_save_seq = use_hook(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
+    let dl_save_seq = use_hook(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
     let core = use_provide_core_with_observer(Arc::clone(&stub_core) as Arc<dyn BrowserCore>, {
         let stub_core = Arc::clone(&stub_core);
         let hub_adapter = Arc::clone(&hub_adapter);
@@ -629,6 +764,32 @@ pub fn app() -> impl IntoElement {
         let keymap = keymap.clone();
         let core_slot = std::rc::Rc::clone(&core_slot);
         let yank_save_seq = Arc::clone(&yank_save_seq);
+        let dl_save_seq = Arc::clone(&dl_save_seq);
+        let last_arc: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
+        // Saves the downloads a moment after the last change: a burst (a playlist's rows) is written once.
+        let save_downloads_soon = |stub: &Arc<StubBackend>, seq: &Arc<std::sync::atomic::AtomicU64>, ms: u64| {
+            let mine = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let (seq, stub) = (Arc::clone(seq), Arc::clone(stub));
+            spawn(async move {
+                timer(std::time::Duration::from_millis(ms)).await;
+                if seq.load(std::sync::atomic::Ordering::Relaxed) == mine
+                    && let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path()
+                {
+                    let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
+                        &path,
+                        &stub.downloads_store_record(),
+                    );
+                }
+            });
+        };
+        let save_downloads_now = |stub: &StubBackend| {
+            if let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path() {
+                let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
+                    &path,
+                    &stub.downloads_store_record(),
+                );
+            }
+        };
         let save_live_session = |stub: &StubBackend| {
             if let Some((session_path, _)) = zendia_browser_core::session::session_profile_paths() {
                 let snap = zendia_browser_core::session::snapshot_from_model(&stub.model());
@@ -681,10 +842,41 @@ pub fn app() -> impl IntoElement {
                 let _ = freya::clipboard::Clipboard::set(text.clone());
             }
             CoreEvent::DownloadStarted { .. } => {
-                // Launch the icon from the user's last click position (falling back to window center if unknown).
-                let size = *Platform::get().current_window().root_size.peek();
-                let start = (*last_click_pos.peek()).unwrap_or((size.width / 2.0, size.height / 2.0));
-                download_arc.launch(start, (24.0, size.height - 24.0));
+                // Launch the icon from the user's last click position (falling back to window center if unknown);
+                // once for a batch (a playlist adds hundreds of rows at once).
+                let mut last = last_arc.lock().unwrap_or_else(|e| e.into_inner());
+                if last.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(400)) {
+                    *last = Some(std::time::Instant::now());
+                    let size = *Platform::get().current_window().root_size.peek();
+                    let start = (*last_click_pos.peek()).unwrap_or((size.width / 2.0, size.height / 2.0));
+                    download_arc.launch(start, (24.0, size.height - 24.0));
+                }
+                drop(last);
+                save_downloads_soon(&stub_core, &dl_save_seq, 150);
+            }
+            CoreEvent::DownloadUpdated { download } => {
+                if !zendia_browser_core::downloads::is_active_transfer(download) {
+                    // Soon rather than now: a batch of rows is saved once, not once a row.
+                    save_downloads_soon(&stub_core, &dl_save_seq, 150);
+                } else {
+                    let seq = dl_save_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let seq_ref = Arc::clone(&dl_save_seq);
+                    let stub_save = Arc::clone(&stub_core);
+                    spawn(async move {
+                        timer(std::time::Duration::from_millis(1200)).await;
+                        if seq_ref.load(std::sync::atomic::Ordering::Relaxed) == seq
+                            && let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path()
+                        {
+                            let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
+                                &path,
+                                &stub_save.downloads_store_record(),
+                            );
+                        }
+                    });
+                }
+            }
+            CoreEvent::DownloadRemoved { .. } | CoreEvent::DownloadsClearedFinished => {
+                save_downloads_now(&stub_core);
             }
             CoreEvent::TabActivated { .. } => {
                 // NB: The vim mode follows whether a field of the newly active tab has the focus, and keyboard focus
@@ -753,6 +945,10 @@ pub fn app() -> impl IntoElement {
             }
             CoreEvent::StatuslineSettingsChanged { .. } | CoreEvent::ShieldChanged { .. } => {
                 save_vim_cfg(&stub_core);
+            }
+            CoreEvent::DownloadPrefsChanged { .. } => {
+                hub_adapter.push_download_keys_config();
+                crate::aria2::apply(&stub_core);
             }
             CoreEvent::BrowserSettingsChanged { settings } => {
                 keymap.reload_vim_profile(settings.vim_timeoutlen);
@@ -842,8 +1038,17 @@ pub fn app() -> impl IntoElement {
                     let _ =
                         stub_core.invoke(zendia_browser_core::commands::Command::LibraryFocusSet { focused: is_open });
                     if !is_open {
+                        download_details_state.close();
                         page_ctx.focus_effective_model_surface(&stub_core.model());
                     }
+                }
+                ViewRequest::OpenDownloadDetails { .. } | ViewRequest::CloseDownloadDetails => {
+                    if matches!(request, ViewRequest::OpenDownloadDetails { .. }) {
+                        menu_state.close_all();
+                        address_bar_state.close();
+                        address_bar_state.close_site_panel();
+                    }
+                    download_details_state.handle_view_request(request);
                 }
                 ViewRequest::SpaceRename { space_id } => {
                     if let Some(space) = stub_core.model().space(*space_id) {
@@ -911,10 +1116,97 @@ pub fn app() -> impl IntoElement {
                     share_state.close();
                     address_bar_state.open_actions(initial_query.clone());
                 }
+                ViewRequest::OpenDownloadProperties { download_id } => {
+                    menu_state.close_all();
+                    let mut open = properties_state.0;
+                    open.set(Some(*download_id));
+                }
+                ViewRequest::OpenArchivePassword { download_id } => {
+                    menu_state.close_all();
+                    let mut open = archive_password_state.0;
+                    open.set(Some(*download_id));
+                }
+                ViewRequest::OpenGrabber => {
+                    menu_state.close_all();
+                    let mut open = grabber_open.0;
+                    open.set(true);
+                    library_state.open(Some(zendia_browser_core::library::LibrarySection::Downloads));
+                }
+                ViewRequest::GrabberCollect { scope } => {
+                    menu_state.close_all();
+                    let (hub, core) = (Arc::clone(&hub_adapter), Arc::clone(&stub_core));
+                    let scope = scope.clone();
+                    std::thread::spawn(move || {
+                        let Some(tab) = core.model().active_tab else {
+                            return;
+                        };
+                        match hub.eval_automation_sync(
+                            tab,
+                            zendia_automation::AutomationRequest::CollectLinks { scope },
+                            std::time::Duration::from_secs(5),
+                        ) {
+                            Ok(zendia_automation::AutomationResponse::Links { title, url, links }) => {
+                                let source = if title.trim().is_empty() { url } else { title };
+                                let text = links.into_iter().map(|l| l.href).collect::<Vec<_>>().join("\n");
+                                if let Err(e) =
+                                    core.invoke(zendia_browser_core::commands::Command::DownloadGrabberAdd {
+                                        text,
+                                        source: Some(source),
+                                        expand: false,
+                                    })
+                                {
+                                    eprintln!("zendia: grabbing links failed: {e}");
+                                }
+                            }
+                            other => eprintln!("zendia: the page gave no links: {other:?}"),
+                        }
+                    });
+                }
+                ViewRequest::DownloadUrlPromptOpen => {
+                    menu_state.close_all();
+                    share_state.close();
+                    address_bar_state.open_download_url(None);
+                }
                 ViewRequest::SitePanelToggle => {
                     menu_state.close_all();
                     share_state.close();
                     address_bar_state.toggle_site_panel(None);
+                }
+                ViewRequest::ScreenshotOpen { tab_id } => {
+                    menu_state.close_all();
+                    address_bar_state.close_site_panel();
+                    let model = stub_core.model();
+                    if let Some(tab) = model.tab(*tab_id)
+                        && let Some(view_id) = tab.view_id
+                    {
+                        screenshot_tool.open(*tab_id, view_id, tab.display_title(), tab.url.clone());
+                    }
+                }
+                ViewRequest::IdentityPopupOpen => {
+                    menu_state.close_all();
+                    address_bar_state.open_identity_popup();
+                }
+                ViewRequest::PageInfoOpen { tab_id, section } => {
+                    let model = stub_core.model();
+                    if let Some(tab) = model.tab(*tab_id) {
+                        page_info_host.open(
+                            Arc::clone(&stub_core) as Arc<dyn BrowserCore>,
+                            Some(Arc::clone(&hub_adapter)),
+                            *tab_id,
+                            tab.url.clone(),
+                            tab.display_title(),
+                            *section,
+                        );
+                    }
+                }
+                ViewRequest::ClearSiteDataConfirm { base_domain } => {
+                    let mut confirm = address_bar_state.clear_data_confirm;
+                    confirm.set(Some(base_domain.clone()));
+                }
+                ViewRequest::BookmarkEditorOpen { bookmark_id, is_new } => {
+                    menu_state.close_all();
+                    share_state.close();
+                    address_bar_state.open_bookmark_panel(*bookmark_id, *is_new);
                 }
                 ViewRequest::AppMenuToggle => {
                     address_bar_state.close();
@@ -1196,6 +1488,16 @@ pub fn app() -> impl IntoElement {
                 ViewRequest::WindowMinimize => {
                     Platform::get().with_window(Platform::window_id(), |window| {
                         window.set_minimized(true);
+                    });
+                }
+                ViewRequest::WindowToggleFullscreen => {
+                    Platform::get().with_window(Platform::window_id(), |window| {
+                        let next = if window.fullscreen().is_some() {
+                            None
+                        } else {
+                            Some(freya::winit::window::Fullscreen::Borderless(None))
+                        };
+                        window.set_fullscreen(next);
                     });
                 }
                 ViewRequest::WindowToggleMaximize => {
@@ -1555,19 +1857,101 @@ pub fn app() -> impl IntoElement {
     use_hook({
         let stub_core = Arc::clone(&stub_core);
         let adapter = Arc::clone(&hub_adapter);
+        let download_adapter = Arc::clone(&download_adapter);
         let page_ctx = page_ctx.clone();
         move || {
             spawn_in_window(async move {
                 let incoming = startup().incoming.clone();
                 while let Ok(incoming) = incoming.recv().await {
                     match incoming {
-                        Incoming::Message(message) => {
-                            handle_message(stub_core.as_ref(), &adapter, &page_ctx, &menu_state, *message)
-                        }
+                        Incoming::Message(message) => handle_message(
+                            stub_core.as_ref(),
+                            &adapter,
+                            &download_adapter,
+                            &page_ctx,
+                            &menu_state,
+                            *message,
+                        ),
                         Incoming::Disconnected => {
                             eprintln!("zendia: The Hub went away");
                             Platform::get().exit();
                             break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    // The download scheduler (queue schedules, quotas, the power countdown) and the clipboard watcher.
+    use_hook({
+        let core = Arc::clone(&stub_core);
+        move || {
+            spawn_in_window(async move {
+                let mut last_clip = freya::clipboard::Clipboard::get().unwrap_or_default();
+                let mut ticks = 0u32;
+                loop {
+                    timer(std::time::Duration::from_secs(2)).await;
+                    ticks += 1;
+                    if ticks.is_multiple_of(10) {
+                        core.tick_downloads(zendia_browser_core::downloads::current_unix_seconds());
+                    }
+                    let watching = core.model().download_prefs.general.clipboard.enabled;
+                    if watching
+                        && let Ok(text) = freya::clipboard::Clipboard::get()
+                        && text != last_clip
+                    {
+                        core.clipboard_changed(&text);
+                        last_clip = text;
+                    }
+                }
+            });
+        }
+    });
+
+    // NB: DownloadServer crash/restart supervision runs on the UI thread with exponential backoff and resumes any
+    //     in-flight transfers from their atomic `.zdl.json` sidecar files.
+    use_hook({
+        let download_adapter = Arc::clone(&download_adapter);
+        let stub_core_for_cnl = Arc::clone(&stub_core);
+        move || {
+            spawn_in_window(async move {
+                let rx = download_adapter.receiver();
+                let mut consecutive_restarts = 0u32;
+                while let Ok(event) = rx.recv().await {
+                    match event {
+                        DownloadUiEvent::ServiceDisconnected { reason, uptime } => {
+                            let is_manual = reason == "Restarting DownloadServer";
+                            if is_manual || uptime >= std::time::Duration::from_secs(10) {
+                                consecutive_restarts = if is_manual { 0 } else { 1 };
+                            } else {
+                                consecutive_restarts = consecutive_restarts.saturating_add(1);
+                            }
+                            if consecutive_restarts <= 5 {
+                                if !is_manual {
+                                    let backoff_ms =
+                                        200u64.saturating_mul(1u64 << consecutive_restarts.saturating_sub(1).min(4));
+                                    eprintln!(
+                                        "zendia: {reason}; restarting DownloadServer in {backoff_ms}ms (attempt {consecutive_restarts})"
+                                    );
+                                    timer(std::time::Duration::from_millis(backoff_ms)).await;
+                                }
+                                match download_adapter.start() {
+                                    Ok(()) => {
+                                        download_adapter.enable_hub_offers();
+                                        download_adapter.resume_active_after_restart();
+                                        stub_core_for_cnl.on_download_server_started();
+                                    }
+                                    Err(err) => {
+                                        eprintln!("zendia: DownloadServer restart failed: {err}");
+                                    }
+                                }
+                            } else {
+                                eprintln!(
+                                    "zendia: DownloadServer crashed too many times; falling back to page downloads"
+                                );
+                                hub::connection().post_or_log(server::ZendiaSetDownloadOffers { enabled: false });
+                            }
                         }
                     }
                 }
@@ -1967,6 +2351,7 @@ pub fn app() -> impl IntoElement {
 
     let on_stage_sized = {
         let adapter = Arc::clone(&hub_adapter);
+        let stub_core_for_stage = Arc::clone(&stub_core);
         move |e: Event<SizedEventData>| {
             let dpr = *Platform::get().current_window().scale_factor.peek();
             let width = (e.area.width() as f64 * dpr).round() as i32;
@@ -1974,11 +2359,17 @@ pub fn app() -> impl IntoElement {
             if adapter.set_default_viewport((width, height), dpr) && width > 0 && height > 0 {
                 viewport_known.set_if_modified(true);
             }
+            let fullscreen_core = Arc::clone(&stub_core_for_stage);
             Platform::get().with_window(Platform::window_id(), move |window| {
-                vim_statusline_state.set_fullscreen(window.fullscreen().is_some());
+                let fullscreen = window.fullscreen().is_some();
+                vim_statusline_state.set_fullscreen(fullscreen);
+                fullscreen_core.set_window_fullscreen(fullscreen);
             });
         }
     };
+
+    // Toasts about downloads stay quiet while the library shows them.
+    stub_core.set_library_open(library_state.is_open());
 
     let page_content: Element = if active_tab_id.is_some() {
         PageArea::new(PaneMode::Live).into_element()
@@ -2016,8 +2407,16 @@ pub fn app() -> impl IntoElement {
         .child(WindowShell::new(location, location_a11y_id, page_stage))
         .child(MenuLayer)
         .child(AddressBarLayer)
+        .child(crate::ui::page::screenshot::ScreenshotOverlay)
         .child(VimPickerOverlay)
         .child(MediaPreviewOverlay)
+        .child(crate::ui::downloads::DownloadDetailsLayer)
+        .child(crate::ui::downloads::torrent_add::TorrentAddLayer)
+        .child(crate::ui::downloads::add_dialog::AddDownloadLayer)
+        .child(crate::ui::downloads::properties::DownloadPropertiesLayer)
+        .child(crate::ui::downloads::archive_password::ArchivePasswordLayer)
+        .child(crate::ui::downloads::click_n_load::ClickNLoadLayer)
+        .child(crate::ui::downloads::video_panel::VideoPanelLayer)
         .child(GradientGeneratorOverlay)
         .child(SpaceIconPickerOverlay)
         .child(SpaceDeleteConfirmOverlay)

@@ -58,6 +58,8 @@ public:
     Optional<HTTP::Cookie::Cookie> get_named_cookie(URL::URL const& url, StringView name);
     void expire_cookies_with_time_offset(AK::Duration);
     void delete_all_cookies(URL::URL const&);
+    // Zendia: expires every cookie of `base_domain` and its subdomains; returns whether there were any.
+    bool expire_cookies_for_domain(StringView base_domain, bool dry_run = false);
     void expire_cookies_accessed_since(UnixDateTime since);
     Requests::CacheSizes estimate_storage_size_accessed_since(UnixDateTime since) const;
 

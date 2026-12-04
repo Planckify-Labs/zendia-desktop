@@ -7,7 +7,10 @@
 //! Phase 3 address bar and command palette surfaces: floating address bar, Actions mode palette,
 //! Site Data Panel, and the window-root [`AddressBarLayer`].
 
+pub mod bookmark_panel;
+pub mod clear_data_dialog;
 pub mod floating_bar;
+pub mod identity_popup;
 pub mod site_panel;
 pub mod state;
 
@@ -30,6 +33,11 @@ pub struct AddressBarLayer;
 
 impl Component for AddressBarLayer {
     fn render(&self) -> impl IntoElement {
-        rect().child(FloatingAddressBarOverlay).child(SiteDataPanelOverlay)
+        rect()
+            .child(FloatingAddressBarOverlay)
+            .child(SiteDataPanelOverlay)
+            .child(bookmark_panel::BookmarkPanelOverlay)
+            .child(identity_popup::IdentityPopupOverlay)
+            .child(clear_data_dialog::ClearSiteDataDialog)
     }
 }

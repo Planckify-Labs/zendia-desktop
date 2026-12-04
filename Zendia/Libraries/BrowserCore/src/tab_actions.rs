@@ -89,6 +89,8 @@ pub enum TabAction {
     WindowMinimize,
     /// Toggle maximize/restore on the current browser window (`<leader>qM`).
     WindowToggleMaximize,
+    /// Make the browser window full screen, or leave full screen (`F11`).
+    WindowToggleFullscreen,
     /// Close the current browser window (`<leader>qw`).
     WindowClose,
     /// Open a new browser window (`<C-n>`).
@@ -144,6 +146,7 @@ impl TabAction {
             Self::SessionRestore => "session.restore",
             Self::WindowMinimize => "window.minimize",
             Self::WindowToggleMaximize => "window.toggle_maximize",
+            Self::WindowToggleFullscreen => "window.toggle_fullscreen",
             Self::WindowClose => "window.close",
             Self::WindowNew => "window.new",
             Self::WindowNewBlank => "window.new_blank",
@@ -252,6 +255,7 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
         "session.restore" => TabAction::SessionRestore,
         "window.minimize" => TabAction::WindowMinimize,
         "window.toggle_maximize" => TabAction::WindowToggleMaximize,
+        "window.toggle_fullscreen" => TabAction::WindowToggleFullscreen,
         "window.close" => TabAction::WindowClose,
         "window.new" => TabAction::WindowNew,
         "window.new_blank" => TabAction::WindowNewBlank,
@@ -402,6 +406,11 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
             "window.toggle_maximize",
             "Maximize/Restore Window",
             "Toggle maximize or restore on the current window",
+        ),
+        (
+            "window.toggle_fullscreen",
+            "Full Screen",
+            "Make the browser window full screen, or leave full screen",
         ),
         ("window.close", "Close Window", "Close the current browser window"),
         ("window.new", "New Window", "Open a new browser window"),

@@ -1,0 +1,57 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+# The programs Zendia's downloads use and installs for the person when the system has none, pinned to versions and
+# digests. yt-dlp is verified against its own SHA2-256SUMS, whose signature is checked with yt-dlp's published key
+# (Base/res/keys/yt-dlp.asc); the others are verified against the digests here. Updates install side by side and are
+# switched to only after a self-test.
+
+[yt-dlp]
+version = "2026.11.23"
+url = "https://github.com/yt-dlp/yt-dlp/releases/download/{version}/{asset}"
+sums = "SHA2-256SUMS"
+signature = "SHA2-256SUMS.sig"
+key = "yt-dlp.asc"
+key_fingerprint = "AC0CBBE6848D6A873464AF4E57CF65933B5A7581"
+executable = "yt-dlp"
+version_args = ["--version"]
+
+[yt-dlp.assets]
+linux-x86_64 = { file = "yt-dlp_linux", sha256 = "249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d" }
+linux-aarch64 = { file = "yt-dlp_linux_aarch64", sha256 = "fb847a2e4a9ddc8cf5fcfb4bb7f42ba8969ecf72068def0278074f9d300bd13c" }
+windows-x86_64 = { file = "yt-dlp.exe", sha256 = "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c" }
+macos = { file = "yt-dlp_macos", sha256 = "57654854886d0398a798895aadf5173e2749fbb5e249b9f3728022ab376e11fb" }
+
+[ffmpeg]
+version = "n8.1.4"
+url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-03-12-48/{asset}"
+executable = "ffmpeg"
+companions = ["ffprobe"]
+version_args = ["-version"]
+
+[ffmpeg.assets]
+linux-x86_64 = { file = "ffmpeg-n8.1.4-linux64-gpl-8.1.tar.xz", sha256 = "e832b4561680cc0980dbeac8f02c6dcdb5a1a5f97ae8f9ea689df280603bc826", inner = "ffmpeg-n8.1.4-linux64-gpl-8.1/bin" }
+windows-x86_64 = { file = "ffmpeg-n8.1.4-win64-gpl-8.1.zip", sha256 = "c20a76695d3f14e1a2fb5923782522d58ebda1937ec97c077ae39a5b388aa517", inner = "ffmpeg-n8.1.4-win64-gpl-8.1/bin" }
+
+[deno]
+version = "2.9.8"
+url = "https://github.com/denoland/deno/releases/download/v{version}/{asset}"
+executable = "deno"
+version_args = ["--version"]
+
+[deno.assets]
+linux-x86_64 = { file = "deno-x86_64-unknown-linux-gnu.zip", sha256 = "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609" }
+windows-x86_64 = { file = "deno-x86_64-pc-windows-msvc.zip", sha256 = "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf" }
+macos = { file = "deno-aarch64-apple-darwin.zip", sha256 = "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e" }
+
+[gallery-dl]
+version = "2026.12.03"
+url = "https://github.com/gdl-org/builds/releases/download/{version}/{asset}"
+executable = "gallery-dl"
+version_args = ["--version"]
+
+[gallery-dl.assets]
+linux-x86_64 = { file = "gallery-dl_linux", sha256 = "c221dd13b35c5e32c11694e01c3e680a350da3391b98d4769da507e035dd4297" }
+windows-x86_64 = { file = "gallery-dl_windows.exe", sha256 = "a0376565edab91057511138424aa6e41e2cb42e9a0a5a1bd4e57fcbc33514fb2" }
+macos = { file = "gallery-dl_macos", sha256 = "7465f14aef6a0fc2768e5d5a979523e8469eebfdd734651a4334d607c7433300" }

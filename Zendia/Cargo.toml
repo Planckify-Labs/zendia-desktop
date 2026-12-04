@@ -6,17 +6,27 @@
 # the engine's Cargo.toml needs no change, and our dependencies stay out of the engine's Cargo.lock.
 [workspace]
 members = [
+    "Libraries/Aria2Rpc",
     "Libraries/Automation",
     "Libraries/BrowserCore",
+    "Libraries/DownloadEngine",
+    "Libraries/DownloadExtract",
+    "Libraries/DownloadHelpers",
+    "Libraries/DownloadLab",
+    "Libraries/DownloadProtocol",
     "Libraries/HubProtocol",
     "Libraries/Keymap",
     "Libraries/ModuleApi",
     "Libraries/Sandbox",
     "Libraries/Service",
+    "Libraries/SiteSecurity",
     "Services/AgentServer",
+    "Services/DownloadCli",
+    "Services/DownloadServer",
     "Services/ExtensionServer",
     "Services/InputServer",
     "Services/PluginHost",
+    "Services/TorrentServer",
     "UI/Freya",
     "UI/Headless",
 ]
@@ -32,12 +42,19 @@ license = "BSD-2-Clause"
 libipc_rust = { path = "../Libraries/LibIPC/Rust" }
 
 hub-protocol = { path = "Libraries/HubProtocol" }
+zendia-aria2-rpc = { path = "Libraries/Aria2Rpc" }
 zendia-automation = { path = "Libraries/Automation" }
 zendia-browser-core = { path = "Libraries/BrowserCore" }
+zendia-download-engine = { path = "Libraries/DownloadEngine" }
+zendia-download-extract = { path = "Libraries/DownloadExtract" }
+zendia-download-helpers = { path = "Libraries/DownloadHelpers" }
+zendia-download-lab = { path = "Libraries/DownloadLab" }
+zendia-download-protocol = { path = "Libraries/DownloadProtocol" }
 zendia-keymap = { path = "Libraries/Keymap" }
 zendia-module-api = { path = "Libraries/ModuleApi" }
 zendia-sandbox = { path = "Libraries/Sandbox" }
 zendia-service = { path = "Libraries/Service" }
+zendia-site-security = { path = "Libraries/SiteSecurity" }
 
 # cgx-webext core, linked directly as Rust inside ExtensionServer.
 webext = { path = "../../cgx-webext/crates/webext" }

@@ -40,8 +40,12 @@ pub struct WindowId(pub u64);
 pub struct SpaceId(pub u64);
 
 /// Stable identifier for a tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct TabId(pub u64);
+
+/// Most folder levels the sidebar allows, the outermost folder included (Zen's `zen.folders.max-subfolders`).
+pub const MAX_FOLDER_DEPTH: usize = 5;
 
 /// Stable identifier for a tab folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -52,7 +56,8 @@ pub struct FolderId(pub u64);
 pub struct SplitGroupId(pub u64);
 
 /// Stable identifier for a download item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct DownloadId(pub u64);
 
 /// Stable identifier for an item in the library's Media section.
@@ -310,32 +315,251 @@ pub struct SplitGroup {
     pub zoomed_tab: Option<TabId>,
 }
 
+pub use zendia_download_protocol::{
+    ChecksumAlgorithm, DownloadErrorKind, DownloadKind, DownloadLogEntry, DownloadLogLevel,
+    SegmentSnapshot as DownloadSegment,
+};
+
+/// Which subsystem owns and drives a download's network/disk lifecycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadOwner {
+    /// Driven out-of-process by `zendia-download-server` (or `zendia-torrent-server` in D6).
+    #[default]
+    Engine,
+    /// Kept inside Ladybird's `FileDownloader` (`blob:`, `data:`, `POST`, or declined offers) and mirrored into the list.
+    Page,
+}
+
+/// Structured error metadata stored on a failed download row.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DownloadError {
+    pub kind: DownloadErrorKind,
+    pub message: String,
+    pub retryable: bool,
+}
+
+/// Expected and/or verified digest metadata stored on a download row.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DownloadChecksum {
+    pub algorithm: ChecksumAlgorithm,
+    #[serde(default)]
+    pub expected_hex: Option<String>,
+    #[serde(default)]
+    pub computed_hex: Option<String>,
+    #[serde(default)]
+    pub verified: Option<bool>,
+}
+
 /// Lifecycle state of a download.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DownloadStatus {
+    #[default]
+    Queued,
+    Probing,
     InProgress,
     Completed,
     Paused,
-    Failed { reason: String },
+    Verifying,
+    WaitingToRetry {
+        retry_at_unix: u64,
+        attempt: u32,
+    },
+    Failed {
+        reason: String,
+    },
+    Damaged {
+        reason: String,
+    },
     Cancelled,
 }
 
+fn default_eight_connections() -> u32 {
+    8
+}
+
 /// A file download shown in the library and download indicators.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Download {
     pub id: DownloadId,
     pub filename: String,
     pub url: String,
+    #[serde(default)]
+    pub final_url: Option<String>,
     pub bytes_received: u64,
+    #[serde(default)]
     pub total_bytes: Option<u64>,
     pub status: DownloadStatus,
+    #[serde(default)]
     pub target_path: Option<String>,
+    #[serde(default)]
     pub speed_bytes_per_sec: Option<u64>,
+    #[serde(default)]
+    pub average_speed_bytes_per_sec: Option<u64>,
+    #[serde(default)]
+    pub speed_history: Vec<u64>,
+    #[serde(default)]
+    pub speed_limit_bytes_per_sec: Option<u64>,
+    #[serde(default)]
     pub updated_at_unix: u64,
+    #[serde(default)]
     pub file_exists: bool,
+    #[serde(default)]
     pub open_when_done: bool,
     /// Whether the stub backend should advance this download on `download.tick`.
+    #[serde(default)]
     pub simulated: bool,
+    #[serde(default)]
+    pub is_endless: bool,
+    #[serde(default)]
+    pub accepts_ranges: Option<bool>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
+    #[serde(default)]
+    pub kind: DownloadKind,
+    #[serde(default)]
+    pub owner: DownloadOwner,
+    /// Upstream `FileDownloader` id when `owner == DownloadOwner::Page`.
+    #[serde(default)]
+    pub hub_download_id: Option<u64>,
+    #[serde(default)]
+    pub origin_url: Option<String>,
+    #[serde(default)]
+    pub origin_tab: Option<TabId>,
+    #[serde(default)]
+    pub referrer: Option<String>,
+    /// Transient session cookies used while transferring; never persisted to `downloads.json`.
+    #[serde(skip_serializing, default)]
+    pub cookie_header: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub target_folder: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub queue_id: Option<String>,
+    #[serde(default = "default_eight_connections")]
+    pub connections_requested: u32,
+    #[serde(default)]
+    pub connections_active: u32,
+    #[serde(default)]
+    pub host_connection_limit: Option<u32>,
+    #[serde(default)]
+    pub segments: Vec<DownloadSegment>,
+    #[serde(default)]
+    pub eta_secs: Option<u64>,
+    #[serde(default)]
+    pub error_info: Option<DownloadError>,
+    #[serde(default)]
+    pub checksum: Option<DownloadChecksum>,
+    #[serde(default)]
+    pub log_entries: Vec<DownloadLogEntry>,
+    #[serde(default)]
+    pub added_at_unix: u64,
+    #[serde(default)]
+    pub finished_at_unix: Option<u64>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub server_ip: Option<String>,
+    #[serde(default)]
+    pub server_country: Option<String>,
+    #[serde(default)]
+    pub debrid_service: Option<String>,
+    /// Set once the engine handed this download to Ladybird after a bot check refused it, so it happens only once.
+    #[serde(default)]
+    pub browser_retry_tried: bool,
+    /// What a torrent row knows beyond a plain download (`kind: Torrent`).
+    #[serde(default)]
+    pub torrent: Option<crate::downloads::torrents::TorrentInfo>,
+    /// This download's own finish actions, over the defaults.
+    #[serde(default)]
+    pub finish: Option<crate::downloads::finish::FinishActions>,
+    /// Where the file goes once finished (a move or rename asked for while it ran).
+    #[serde(default)]
+    pub pending_move: Option<String>,
+    /// Entries of a ZIP on a server this row fetches and extracts (instead of the whole file).
+    #[serde(default)]
+    pub remote_zip_entries: Option<Vec<usize>>,
+    /// A video download's job (yt-dlp's selector and options) as JSON, run again on retry.
+    #[serde(default)]
+    pub video_job: Option<String>,
+    /// Downloaded from the host directly, not through a debrid account that supports it.
+    #[serde(default)]
+    pub debrid_direct: bool,
+    /// A torrent sent to a debrid account (its job as JSON, without the secret).
+    #[serde(default)]
+    pub debrid_torrent: Option<String>,
+    /// Testing, repairing or extracting the finished archive.
+    #[serde(default)]
+    pub archive: Option<crate::downloads::archives::ArchiveStatus>,
+}
+
+impl Default for Download {
+    fn default() -> Self {
+        Self {
+            id: DownloadId(0),
+            filename: String::new(),
+            url: String::new(),
+            final_url: None,
+            bytes_received: 0,
+            total_bytes: None,
+            status: DownloadStatus::Queued,
+            target_path: None,
+            speed_bytes_per_sec: None,
+            average_speed_bytes_per_sec: None,
+            speed_history: Vec::new(),
+            speed_limit_bytes_per_sec: None,
+            updated_at_unix: 0,
+            file_exists: false,
+            open_when_done: false,
+            simulated: false,
+            is_endless: false,
+            accepts_ranges: None,
+            etag: None,
+            last_modified: None,
+            kind: DownloadKind::Http,
+            owner: DownloadOwner::Engine,
+            hub_download_id: None,
+            origin_url: None,
+            origin_tab: None,
+            referrer: None,
+            cookie_header: None,
+            user_agent: None,
+            target_folder: None,
+            category: None,
+            queue_id: None,
+            connections_requested: 8,
+            connections_active: 0,
+            host_connection_limit: None,
+            segments: Vec::new(),
+            eta_secs: None,
+            error_info: None,
+            checksum: None,
+            log_entries: Vec::new(),
+            added_at_unix: 0,
+            finished_at_unix: None,
+            description: String::new(),
+            is_private: false,
+            server_ip: None,
+            server_country: None,
+            debrid_service: None,
+            browser_retry_tried: false,
+            torrent: None,
+            finish: None,
+            pending_move: None,
+            remote_zip_entries: None,
+            video_job: None,
+            debrid_direct: false,
+            debrid_torrent: None,
+            archive: None,
+        }
+    }
 }
 
 /// A visited page recorded in browsing history.
@@ -355,8 +579,42 @@ pub struct Bookmark {
     pub url: String,
     pub title: String,
     pub favicon: Option<String>,
+    /// The folder's title, for views that only show it.
     pub folder: Option<String>,
     pub created_at_unix: u64,
+    /// The [`BookmarkFolder`] it is in.
+    pub folder_id: u64,
+    /// The spaces it belongs to (the bookmark panel's "Spaces" row); empty means every space.
+    pub spaces: Vec<SpaceId>,
+}
+
+/// The root folders every profile has, as Firefox names them.
+pub const BOOKMARKS_TOOLBAR: u64 = 1;
+pub const BOOKMARKS_MENU: u64 = 2;
+pub const OTHER_BOOKMARKS: u64 = 3;
+
+/// A bookmark folder; the three roots have no parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkFolder {
+    pub id: u64,
+    pub title: String,
+    pub parent: Option<u64>,
+}
+
+/// The three root folders.
+pub fn root_bookmark_folders() -> Vec<BookmarkFolder> {
+    [
+        (BOOKMARKS_TOOLBAR, "Bookmarks Toolbar"),
+        (BOOKMARKS_MENU, "Bookmarks Menu"),
+        (OTHER_BOOKMARKS, "Other Bookmarks"),
+    ]
+    .into_iter()
+    .map(|(id, title)| BookmarkFolder {
+        id,
+        title: title.to_string(),
+        parent: None,
+    })
+    .collect()
 }
 
 /// Media currently playing in a tab, surfaced in the sidebar media controls.
@@ -871,6 +1129,45 @@ pub struct BrowserModel {
     pub folders: Vec<Folder>,
     pub split_groups: Vec<SplitGroup>,
     pub downloads: Vec<Download>,
+    /// Settings -> Downloads: network, capture, site rules and logins (no secrets).
+    pub download_prefs: crate::download_prefs::DownloadPrefs,
+    /// Live network facts from DownloadServer for Settings.
+    pub download_network: crate::download_prefs::DownloadNetworkStatus,
+    /// The torrent add dialog, when open.
+    pub torrent_add: Option<crate::downloads::torrents::TorrentAddState>,
+    /// Peers, trackers and pieces of the torrent whose details are open.
+    pub torrent_details: Option<crate::downloads::torrents::TorrentDetailsView>,
+    pub torrent_session: crate::downloads::torrents::TorrentSessionView,
+    /// RSS feeds, rules and what they took.
+    pub rss: crate::downloads::rss::RssState,
+    /// The add download dialog, when open.
+    pub download_add: Option<crate::downloads::add::AddDialogState>,
+    /// The link grabber: packages of links waiting to be downloaded, ZIP previews and Click'n'Load offers.
+    pub grabber: crate::downloads::grabber::GrabberState,
+    /// The aria2 RPC while it runs: its port and secret token (for Settings to show and copy).
+    pub aria2: Option<(u16, String)>,
+    /// The add-account sheet of Settings -> Downloads -> Accounts.
+    pub debrid_sign_in: Option<crate::downloads::debrid::SignInState>,
+    /// The video panel, when open.
+    pub video_panel: Option<crate::downloads::video::VideoPanel>,
+    /// The video under the pointer, for the download button over it.
+    pub media_hover: Option<crate::downloads::video::MediaHover>,
+    /// What the button knows about the page's video (looked up as it appears).
+    pub media_lookup: Option<crate::downloads::video::ButtonLookup>,
+    /// What the button's last press did ("Added · 1080p"), until the pointer leaves.
+    pub media_feedback: Option<String>,
+    /// The helper programs, for Settings.
+    pub helpers: crate::downloads::video::HelpersView,
+    /// Queues, their schedules, quota usage and retries.
+    pub download_queues: crate::downloads::queues::QueueState,
+    /// Notifications kept while a window is full screen.
+    pub held_notifications: Vec<crate::downloads::add::HeldNotification>,
+    /// Sleep, hibernate, shut down or quit counting down after a queue finished.
+    pub pending_power: Option<crate::downloads::add::PendingPowerAction>,
+    /// A window or page is full screen (notifications wait).
+    pub window_fullscreen: bool,
+    /// A copied link the clipboard watcher offers to download.
+    pub clipboard_offer: Option<String>,
     pub library_media_enabled: bool,
     pub library_media: Vec<crate::library_media::LibraryMediaItem>,
     pub library_media_folders: Vec<String>,
@@ -879,6 +1176,16 @@ pub struct BrowserModel {
     pub bookmarks: Vec<Bookmark>,
     pub search_engine: SearchEngine,
     pub site_info: BTreeMap<String, SiteInfo>,
+    /// Bookmark folders: the three roots, then the user's.
+    pub bookmark_folders: Vec<BookmarkFolder>,
+    /// The site panel's extension tiles, in the user's order.
+    pub extension_order: Vec<crate::modules::ExtensionId>,
+    /// Hosts the content blocker skips (Tracking Protection off), as the engine's settings hold them.
+    pub content_blocker_disabled_hosts: std::collections::BTreeSet<String>,
+    /// Reader view per tab: `(available, active)`.
+    pub tab_reader: BTreeMap<TabId, (bool, bool)>,
+    /// Tabs capturing from the microphone right now.
+    pub tab_microphone_in_use: std::collections::BTreeSet<TabId>,
     pub site_extensions: Vec<SiteExtension>,
     pub media_sessions: Vec<MediaSession>,
     pub sidebar_notifications: Vec<SidebarNotification>,
@@ -1111,15 +1418,9 @@ impl BrowserModel {
         for tab in self.pinned_tabs_in_space(space_id) {
             out.push(tab.id);
         }
-        for folder in self.folders_in_space(space_id) {
-            if !folder.collapsed {
-                for tab in self.folder_tabs(folder.id) {
-                    out.push(tab.id);
-                }
-            } else if let Some(active) = self.active_tab
-                && folder.tab_ids.contains(&active)
-            {
-                out.push(active);
+        for folder in self.folders_in_drawn_order(space_id) {
+            for tab in self.visible_folder_tabs(folder.id) {
+                out.push(tab.id);
             }
         }
         for tab in self.normal_tabs_in_space(space_id) {
@@ -1186,21 +1487,144 @@ impl BrowserModel {
             .collect()
     }
 
-    /// Nesting depth of `folder_id` (0 for top-level folders, capped at 4 against cycles).
+    /// Nesting depth of `folder_id` (0 for top-level folders, capped at [`MAX_FOLDER_DEPTH`] against cycles).
     pub fn folder_depth(&self, folder_id: FolderId) -> usize {
-        let mut depth = 0usize;
+        self.folder_ancestors(folder_id).len()
+    }
+
+    /// The folder `folder_id` sits in, if it is nested.
+    pub fn folder_parent(&self, folder_id: FolderId) -> Option<FolderId> {
+        self.folder_parents
+            .get(&folder_id)
+            .copied()
+            .filter(|parent| *parent != folder_id && self.folder(*parent).is_some())
+    }
+
+    /// Ancestors of `folder_id`, nearest first. Stops at [`MAX_FOLDER_DEPTH`] levels and on any cycle.
+    pub fn folder_ancestors(&self, folder_id: FolderId) -> Vec<FolderId> {
+        let mut out = Vec::new();
         let mut cur = folder_id;
-        while depth < 4 {
-            if let Some(&parent) = self.folder_parents.get(&cur)
-                && parent != cur
-            {
-                depth += 1;
-                cur = parent;
-            } else {
+        while out.len() < MAX_FOLDER_DEPTH {
+            let Some(parent) = self.folder_parent(cur) else {
+                break;
+            };
+            if parent == folder_id || out.contains(&parent) {
                 break;
             }
+            out.push(parent);
+            cur = parent;
         }
-        depth
+        out
+    }
+
+    /// Whether `folder_id` is `ancestor` itself or sits somewhere inside it.
+    pub fn folder_is_within(&self, folder_id: FolderId, ancestor: FolderId) -> bool {
+        folder_id == ancestor || self.folder_ancestors(folder_id).contains(&ancestor)
+    }
+
+    /// Folders directly inside `parent` (or the space's top-level folders for `None`), in sidebar order.
+    pub fn child_folders(&self, space_id: SpaceId, parent: Option<FolderId>) -> Vec<&Folder> {
+        self.folders
+            .iter()
+            .filter(|folder| folder.space_id == space_id && self.folder_parent(folder.id) == parent)
+            .collect()
+    }
+
+    /// How many levels `folder_id`'s subtree spans, counting the folder itself (1 for a folder with no subfolders).
+    pub fn folder_subtree_levels(&self, folder_id: FolderId) -> usize {
+        fn walk(model: &BrowserModel, id: FolderId, level: usize) -> usize {
+            let Some(folder) = model.folder(id) else {
+                return level;
+            };
+            if level > MAX_FOLDER_DEPTH + 1 {
+                return level;
+            }
+            model
+                .child_folders(folder.space_id, Some(id))
+                .into_iter()
+                .map(|child| walk(model, child.id, level + 1))
+                .max()
+                .unwrap_or(level)
+        }
+        walk(self, folder_id, 1)
+    }
+
+    /// Whether `folder_id` (with everything inside it) may move into `parent` without a cycle or passing
+    /// [`MAX_FOLDER_DEPTH`].
+    pub fn can_nest_folder(&self, folder_id: FolderId, parent: Option<FolderId>) -> bool {
+        let Some(parent) = parent else {
+            return true;
+        };
+        if self.folder(parent).is_none() || self.folder_is_within(parent, folder_id) {
+            return false;
+        }
+        let parent_depth = self.folder_depth(parent);
+        parent_depth + 1 + self.folder_subtree_levels(folder_id) <= MAX_FOLDER_DEPTH
+    }
+
+    /// `folder_id` and every folder inside it, parents before children, in drawn order.
+    pub fn folder_subtree(&self, folder_id: FolderId) -> Vec<FolderId> {
+        let mut out = Vec::new();
+        if let Some(folder) = self.folder(folder_id) {
+            self.push_folder_subtree(folder.space_id, folder_id, &mut out);
+        }
+        out
+    }
+
+    fn push_folder_subtree(&self, space_id: SpaceId, folder_id: FolderId, out: &mut Vec<FolderId>) {
+        if out.contains(&folder_id) || out.len() > self.folders.len() {
+            return;
+        }
+        out.push(folder_id);
+        for child in self.child_folders(space_id, Some(folder_id)) {
+            self.push_folder_subtree(space_id, child.id, out);
+        }
+    }
+
+    /// Every folder of `space_id` in the order the sidebar draws them: each folder, then its subfolders.
+    pub fn folders_in_drawn_order(&self, space_id: SpaceId) -> Vec<&Folder> {
+        let mut ids = Vec::new();
+        for top in self.child_folders(space_id, None) {
+            self.push_folder_subtree(space_id, top.id, &mut ids);
+        }
+        ids.into_iter().filter_map(|id| self.folder(id)).collect()
+    }
+
+    /// Every tab inside `folder_id` and its subfolders, in drawn order (a folder's tabs, then its subfolders').
+    pub fn folder_tabs_deep(&self, folder_id: FolderId) -> Vec<&Tab> {
+        self.folder_subtree(folder_id)
+            .into_iter()
+            .flat_map(|id| self.folder_tabs(id))
+            .collect()
+    }
+
+    /// Whether some folder around `folder_id` is collapsed, hiding it.
+    pub fn folder_hidden_by_ancestor(&self, folder_id: FolderId) -> bool {
+        self.folder_ancestors(folder_id)
+            .into_iter()
+            .any(|id| self.folder(id).is_some_and(|folder| folder.collapsed))
+    }
+
+    /// The outermost collapsed folder around or at `folder_id`, which is where a hidden active tab is drawn.
+    pub fn outermost_collapsed_folder(&self, folder_id: FolderId) -> Option<FolderId> {
+        let mut chain = self.folder_ancestors(folder_id);
+        chain.reverse();
+        chain.push(folder_id);
+        chain
+            .into_iter()
+            .find(|id| self.folder(*id).is_some_and(|folder| folder.collapsed))
+    }
+
+    /// The folder's name with its ancestors', outermost first: `Project / Design`.
+    pub fn folder_path(&self, folder_id: FolderId) -> String {
+        let mut chain = self.folder_ancestors(folder_id);
+        chain.reverse();
+        chain.push(folder_id);
+        chain
+            .into_iter()
+            .filter_map(|id| self.folder(id).map(|folder| folder.name.clone()))
+            .collect::<Vec<_>>()
+            .join(" / ")
     }
 
     /// All tabs contained in `folder_id`, in folder order.
@@ -1229,11 +1653,17 @@ impl BrowserModel {
         let Some(folder) = self.folder(folder_id) else {
             return Vec::new();
         };
-        let all = self.folder_tabs(folder_id);
-        if !folder.collapsed {
-            return all;
+        if self.folder_hidden_by_ancestor(folder_id) {
+            return Vec::new();
         }
-        all.into_iter().filter(|tab| self.active_tab == Some(tab.id)).collect()
+        if !folder.collapsed {
+            return self.folder_tabs(folder_id);
+        }
+        // A collapsed folder still shows the active tab from anywhere inside it, under its own header.
+        self.folder_tabs_deep(folder_id)
+            .into_iter()
+            .filter(|tab| self.active_tab == Some(tab.id))
+            .collect()
     }
 
     /// Normal (unpinned, non-essential, non-folder) tabs belonging to `space_id`, in sidebar order.
@@ -1464,13 +1894,29 @@ impl BrowserModel {
             .cloned()
             .unwrap_or_else(|| SiteInfo::for_url(url));
         info.bookmarked = self.is_url_bookmarked(url);
+        // Tracking Protection is on unless the engine's content blocker skips this host.
+        info.tracking_protection_enabled = match crate::site_info::content_blocking_host(url) {
+            Some(host) => !self.content_blocker_disabled_hosts.contains(&host),
+            None => false,
+        };
         info
     }
 
-    /// Returns the effective [`SiteInfo`] for the active tab (or an internal `about:blank` fallback).
+    /// Returns the effective [`SiteInfo`] for the active tab (or an internal `about:blank` fallback), with the tab's
+    /// own state: reader view and the permissions it is using.
     pub fn active_site_info(&self) -> SiteInfo {
         match self.active_tab() {
-            Some(tab) => self.site_info_for_url(&tab.url),
+            Some(tab) => {
+                let mut info = self.site_info_for_url(&tab.url);
+                if let Some(&(available, active)) = self.tab_reader.get(&tab.id) {
+                    info.reader_mode_available = available || active;
+                    info.reader_mode_active = active;
+                }
+                if self.tab_microphone_in_use.contains(&tab.id) {
+                    info.in_use.push(crate::site_info::SitePermissionKind::Microphone);
+                }
+                info
+            }
             None => SiteInfo::for_url("about:blank"),
         }
     }
@@ -1509,6 +1955,8 @@ impl BrowserModel {
                 self.unloaded_tabs.remove(tab_id);
                 self.tab_zoom.remove(tab_id);
                 self.tab_captcha_findings.remove(tab_id);
+                self.tab_reader.remove(tab_id);
+                self.tab_microphone_in_use.remove(tab_id);
                 self.driving_tabs.remove(tab_id);
                 self.active_conversations.remove(tab_id);
                 for tabs in self.conversation_tabs.values_mut() {
@@ -1621,6 +2069,7 @@ impl BrowserModel {
             Event::FolderDeleted { folder_id } => {
                 let before = self.folders.len();
                 self.folders.retain(|folder| folder.id != *folder_id);
+                self.folder_parents.remove(folder_id);
                 self.folders.len() != before
             }
             Event::SidebarNotificationAdded { notification } => {
@@ -1717,6 +2166,99 @@ impl BrowserModel {
                 let before = self.downloads.len();
                 self.downloads.retain(|item| item.id != *download_id);
                 self.downloads.len() != before
+            }
+            Event::DownloadPrefsChanged { prefs } => {
+                let changed = self.download_prefs != *prefs;
+                self.download_prefs = prefs.clone();
+                changed
+            }
+            Event::DownloadNetworkStatusChanged { status } => {
+                let changed = self.download_network != *status;
+                self.download_network = status.clone();
+                changed
+            }
+            Event::TorrentAddChanged { state } => {
+                let changed = self.torrent_add != *state;
+                self.torrent_add = state.clone();
+                changed
+            }
+            Event::TorrentDetailsChanged { details } => {
+                let changed = self.torrent_details != *details;
+                self.torrent_details = details.clone();
+                changed
+            }
+            Event::TorrentSessionChanged { session } => {
+                let changed = self.torrent_session != *session;
+                self.torrent_session = session.clone();
+                changed
+            }
+            Event::Aria2Changed { state } => {
+                let changed = self.aria2 != *state;
+                self.aria2 = state.clone();
+                changed
+            }
+            Event::DebridSignInChanged { state } => {
+                let changed = self.debrid_sign_in != *state;
+                self.debrid_sign_in = state.clone();
+                changed
+            }
+            Event::MediaLookupChanged { lookup, feedback } => {
+                let changed = self.media_lookup != *lookup || self.media_feedback != *feedback;
+                self.media_lookup = lookup.clone();
+                self.media_feedback = feedback.clone();
+                changed
+            }
+            Event::MediaHoverChanged { hover } => {
+                let changed = self.media_hover != *hover;
+                self.media_hover = hover.clone();
+                changed
+            }
+            Event::VideoPanelChanged { panel } => {
+                let panel = panel.as_deref().cloned();
+                let changed = self.video_panel != panel;
+                self.video_panel = panel;
+                changed
+            }
+            Event::HelpersChanged { helpers } => {
+                let changed = self.helpers != *helpers;
+                self.helpers = helpers.clone();
+                changed
+            }
+            Event::GrabberChanged { grabber } => {
+                let changed = self.grabber != *grabber;
+                self.grabber = grabber.clone();
+                changed
+            }
+            Event::DownloadAddChanged { state } => {
+                let changed = self.download_add != *state;
+                self.download_add = state.clone();
+                changed
+            }
+            Event::DownloadQueuesChanged { queues } => {
+                let changed = self.download_queues != *queues;
+                self.download_queues = queues.clone();
+                changed
+            }
+            Event::DownloadAttentionChanged {
+                held,
+                pending_power,
+                fullscreen,
+                clipboard_offer,
+            } => {
+                let changed = self.held_notifications != *held
+                    || self.pending_power != *pending_power
+                    || self.window_fullscreen != *fullscreen
+                    || self.clipboard_offer != *clipboard_offer;
+                self.held_notifications = held.clone();
+                self.pending_power = pending_power.clone();
+                self.window_fullscreen = *fullscreen;
+                self.clipboard_offer = clipboard_offer.clone();
+                changed
+            }
+            Event::RssChanged { rss } => {
+                let changed = self.rss != *rss;
+                self.rss = rss.clone();
+                changed
             }
             Event::DownloadsClearedFinished => {
                 let before = self.downloads.len();
@@ -1895,6 +2437,7 @@ impl BrowserModel {
             Event::ExtensionsChanged { extensions } => {
                 self.extensions = extensions.clone();
                 self.site_extensions = crate::modules::unpinned_site_extensions(extensions);
+                crate::modules::apply_extension_order(&mut self.site_extensions, &self.extension_order);
                 true
             }
             Event::ExtensionCommandsChanged { commands } => {
@@ -1981,6 +2524,10 @@ impl BrowserModel {
                 self.bookmarks = bookmarks.clone();
                 true
             }
+            Event::BookmarkFoldersChanged { folders } => {
+                self.bookmark_folders = folders.clone();
+                true
+            }
             Event::HistoryChanged { history } => {
                 self.history = history.clone();
                 true
@@ -1988,6 +2535,31 @@ impl BrowserModel {
             Event::SiteInfoUpdated { info } => {
                 self.site_info.insert(info.origin.clone(), info.clone());
                 true
+            }
+            Event::ExtensionOrderChanged { order } => {
+                self.extension_order = order.clone();
+                crate::modules::apply_extension_order(&mut self.site_extensions, &self.extension_order);
+                true
+            }
+            Event::ContentBlockerExceptionsChanged { hosts } => {
+                let next: std::collections::BTreeSet<String> = hosts.iter().cloned().collect();
+                if self.content_blocker_disabled_hosts == next {
+                    return false;
+                }
+                self.content_blocker_disabled_hosts = next;
+                true
+            }
+            Event::TabReaderStateChanged {
+                tab_id,
+                available,
+                active,
+            } => self.tab_reader.insert(*tab_id, (*available, *active)) != Some((*available, *active)),
+            Event::TabMicrophoneInUseChanged { tab_id, in_use } => {
+                if *in_use {
+                    self.tab_microphone_in_use.insert(*tab_id)
+                } else {
+                    self.tab_microphone_in_use.remove(tab_id)
+                }
             }
             Event::SiteDataCleared { origin } => {
                 if let Some(info) = self.site_info.get_mut(origin) {

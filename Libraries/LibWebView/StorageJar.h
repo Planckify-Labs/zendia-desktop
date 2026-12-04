@@ -85,6 +85,8 @@ public:
     void remove_item(StorageEndpointType storage_endpoint, String const& storage_key, Utf16String const& key);
     void remove_items_accessed_since(UnixDateTime);
     void clear_storage_key(StorageEndpointType storage_endpoint, String const& storage_key);
+    // Zendia: every bottle that holds items, for removing one site's data.
+    Vector<StorageBottleLocation> all_bottles();
     Vector<Utf16String> get_all_keys(StorageEndpointType storage_endpoint, String const& storage_key);
     // Reads don't reach the jar once a process mirrors a bottle, so a mirror marks the bottle accessed when it loads it.
     void mark_accessed(StorageEndpointType storage_endpoint, String const& storage_key);
@@ -125,6 +127,7 @@ private:
         u64 usage(String const& storage_key);
         u64 bottle_usage(StorageEndpointType storage_endpoint, String const& storage_key);
         Requests::CacheSizes estimate_storage_size_accessed_since(UnixDateTime since) const;
+        Vector<StorageBottleLocation> bottles() const;
 
     private:
         struct Entry {

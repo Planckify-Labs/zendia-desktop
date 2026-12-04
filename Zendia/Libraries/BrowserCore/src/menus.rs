@@ -1471,6 +1471,24 @@ pub fn builtin_folder_context_entries() -> Vec<MenuEntry> {
         ),
         menu_entry("zendia.folder.new_tab", loc, "New Tab", None, "tab.new", "organize", 10),
         menu_entry(
+            "zendia.folder.new_subfolder",
+            loc,
+            "New Subfolder",
+            None,
+            "folder.create",
+            "organize",
+            15,
+        ),
+        menu_entry(
+            "zendia.folder.move_out",
+            loc,
+            "Move Out of Folder",
+            None,
+            "folder.reorder",
+            "organize",
+            18,
+        ),
+        menu_entry(
             "zendia.folder.share",
             loc,
             "Share Folder…",
@@ -1741,15 +1759,16 @@ pub fn build_tab_context_menu_for_tabs(
                         .with_arg("tab_id", tab_id.0.to_string()),
                 ];
                 if let Some(space_id) = tab_space {
-                    let folders = model.folders_in_space(space_id);
+                    let folders = model.folders_in_drawn_order(space_id);
                     if !folders.is_empty() {
                         children.push(ResolvedMenuItem::separator("zendia.tab.move_to_folder.sep"));
                         for folder in folders {
                             let already_in = tab.and_then(|t| t.folder_id) == Some(folder.id);
+                            // Subfolders read as a path, so two "Design" folders stay apart.
                             children.push(
                                 ResolvedMenuItem::action(
                                     format!("zendia.tab.move_to_folder.{}", folder.id.0),
-                                    folder.name.clone(),
+                                    model.folder_path(folder.id),
                                     "tab.move_to_folder",
                                 )
                                 .with_arg("tab_id", tab_id.0.to_string())
@@ -1811,13 +1830,45 @@ pub fn build_folder_context_menu(
         FOLDER_CONTEXT_GROUPS,
     );
     let collapsed = model.folder(folder_id).is_some_and(|folder| folder.collapsed);
+    let parent = model.folder_parent(folder_id);
+    let room_for_subfolder = model.folder_depth(folder_id) + 1 < crate::model::MAX_FOLDER_DEPTH;
+    items.retain(|item| match item.id.as_str() {
+        "zendia.folder.move_out" => parent.is_some(),
+        "zendia.folder.new_subfolder" => room_for_subfolder,
+        _ => true,
+    });
     for item in &mut items {
-        if item.id.as_str() == "zendia.folder.toggle_collapsed" {
-            item.label = if collapsed {
-                "Expand Folder".to_string()
-            } else {
-                "Collapse Folder".to_string()
-            };
+        match item.id.as_str() {
+            "zendia.folder.toggle_collapsed" => {
+                item.label = if collapsed {
+                    "Expand Folder".to_string()
+                } else {
+                    "Collapse Folder".to_string()
+                };
+            }
+            "zendia.folder.new_subfolder" => {
+                item.command_args
+                    .push(("parent_folder_id".to_string(), folder_id.0.to_string()));
+            }
+            "zendia.folder.move_out" => {
+                // Out of the parent, right after it among the grandparent's folders.
+                if let (Some(parent_id), Some(folder)) = (parent, model.folder(folder_id)) {
+                    let grandparent = model.folder_parent(parent_id);
+                    let siblings = model.child_folders(folder.space_id, grandparent);
+                    let after_parent = siblings
+                        .iter()
+                        .position(|f| f.id == parent_id)
+                        .map(|pos| pos + 1)
+                        .unwrap_or(siblings.len());
+                    item.command_args
+                        .push(("target_index".to_string(), after_parent.to_string()));
+                    if let Some(grandparent) = grandparent {
+                        item.command_args
+                            .push(("parent_folder_id".to_string(), grandparent.0.to_string()));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     inject_arg_recursive(&mut items, "folder_id", &folder_id.0.to_string());
@@ -1909,6 +1960,8 @@ pub struct MediaMenuContext {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageContextMenuRequest {
     pub tab_id: Option<TabId>,
+    /// The address of the page the menu opened on.
+    pub page_url: Option<String>,
     pub kind: PageContextMenuKind,
     pub position: (i32, i32),
     pub is_editable: bool,
@@ -2025,6 +2078,26 @@ fn add_open_url_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContext
     }
 }
 
+/// Whether an address names a file (its last path part has an extension), not a page.
+fn looks_like_file(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    path.matches('/').count() > 2
+        && !path.ends_with('/')
+        && last.rsplit_once('.').is_some_and(|(_, ext)| {
+            !ext.is_empty() && ext.len() <= 5 && !matches!(ext, "html" | "htm" | "php" | "asp" | "aspx" | "jsp")
+        })
+}
+
+fn is_engine_downloadable_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("ftps://")
+        || lower.starts_with("magnet:")
+}
+
 fn add_link_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenuRequest, url: &str) {
     add_open_url_actions(items, request, url, "ctx.link");
     items.push(ResolvedMenuItem::separator("ctx.link.sep"));
@@ -2032,6 +2105,13 @@ fn add_link_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenu
         ResolvedMenuItem::action("ctx.link.copy", copy_link_label_for_url(url), "page.copy_link")
             .with_arg("url", url_text_to_copy(url)),
     );
+    if is_engine_downloadable_url(url) {
+        items.push(with_optional_tab(
+            ResolvedMenuItem::action("ctx.link.download_engine", "Download Link", "download.add_from_page")
+                .with_arg("url", url),
+            request.tab_id,
+        ));
+    }
     items.push(with_optional_tab(
         ResolvedMenuItem::action("ctx.link.download", "Download Linked File", "page.download_link")
             .with_arg("url", url),
@@ -2704,6 +2784,13 @@ pub fn build_page_context_menu(
                     )
                     .with_arg("url", url_text_to_copy(image_url)),
                 );
+                if is_engine_downloadable_url(image_url) {
+                    items.push(with_optional_tab(
+                        ResolvedMenuItem::action("ctx.image.download", "Download Image", "page.download_image")
+                            .with_arg("url", image_url),
+                        request.tab_id,
+                    ));
+                }
                 let mut save = with_optional_tab(
                     ResolvedMenuItem::action("ctx.image.save", "Save Image As…", "page.save_image")
                         .with_arg("url", image_url),
@@ -2828,7 +2915,99 @@ pub fn build_page_context_menu(
         }
     }
 
+    add_zendia_download_group(&mut items, request);
     collapse_separators(items)
+}
+
+/// Zendia's download entries, as one group after Ladybird's own: the link to a chosen folder, the image, the
+/// page's links and images, the links in the selection, all to the grabber.
+fn add_zendia_download_group(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenuRequest) {
+    if request.is_private || request.is_editable {
+        return;
+    }
+    let mut group = Vec::new();
+    let grab = |id: &str, label: &str, scope: &str| {
+        with_optional_tab(
+            ResolvedMenuItem::action(id, label, "download.grabber.collect").with_arg("scope", scope),
+            request.tab_id,
+        )
+    };
+    if let Some(url) = request.link_url.as_deref().filter(|u| is_engine_downloadable_url(u)) {
+        group.push(
+            ResolvedMenuItem::action("ctx.zdl.link_to", "Download Link To…", "download.add_dialog.open")
+                .with_arg("input", url),
+        );
+        group.push(grab("ctx.zdl.all_links", "Add All Links to Grabber", "page"));
+    }
+    if request.kind == PageContextMenuKind::Image
+        && let Some(src) = request
+            .navigation_url
+            .as_deref()
+            .filter(|u| is_engine_downloadable_url(u))
+    {
+        group.push(with_optional_tab(
+            ResolvedMenuItem::action("ctx.zdl.image", "Download Image", "download.add_from_page").with_arg("url", src),
+            request.tab_id,
+        ));
+    }
+    let has_selection = request.selected_text.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if has_selection {
+        group.push(grab("ctx.zdl.selection", "Download Links in Selection", "selection"));
+    }
+    // A media element with a real address is a plain file for the add dialog. Otherwise the page's address goes to
+    // yt-dlp, which knows thousands of sites and finds media embedded in others; it says so when there is none.
+    let video_page = request
+        .page_url
+        .as_deref()
+        .filter(|u| {
+            request.link_url.is_none()
+                && (u.starts_with("https://") || u.starts_with("http://"))
+                && (request.kind == PageContextMenuKind::Page || request.kind == PageContextMenuKind::Media)
+        })
+        .filter(|_| {
+            // A media element with its own address is offered as a file first.
+            request.kind != PageContextMenuKind::Media
+                || !request
+                    .media
+                    .as_ref()
+                    .and_then(|m| m.media_url.as_deref())
+                    .is_some_and(is_engine_downloadable_url)
+        });
+    let media_src = (request.kind == PageContextMenuKind::Media)
+        .then(|| request.media.as_ref().and_then(|m| m.media_url.as_deref()))
+        .flatten()
+        .filter(|u| is_engine_downloadable_url(u));
+    if let Some(url) = video_page {
+        group.push(
+            ResolvedMenuItem::action("ctx.zdl.video", "Download Video…", "download.video.open").with_arg("url", url),
+        );
+    } else if let Some(src) = media_src {
+        group.push(with_optional_tab(
+            ResolvedMenuItem::action("ctx.zdl.media_file", "Download Media File…", "download.add_dialog.open")
+                .with_arg("input", src),
+            request.tab_id,
+        ));
+    }
+    // A link to a page (not to a file) may be a video page: yt-dlp decides.
+    if let Some(url) = request
+        .link_url
+        .as_deref()
+        .filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && !looks_like_file(u))
+    {
+        group.push(
+            ResolvedMenuItem::action("ctx.zdl.link_video", "Download Linked Video…", "download.video.open")
+                .with_arg("url", url),
+        );
+    }
+    if request.kind == PageContextMenuKind::Page && request.link_url.is_none() && !has_selection {
+        group.push(grab("ctx.zdl.page_links", "Download All Links…", "page"));
+        group.push(grab("ctx.zdl.page_images", "Download All Images…", "images"));
+        group.push(grab("ctx.zdl.page_media", "Media on This Page…", "media"));
+    }
+    if !group.is_empty() {
+        items.push(ResolvedMenuItem::separator("ctx.zdl.sep"));
+        items.extend(group);
+    }
 }
 
 fn build_plain_page_items(
@@ -3205,11 +3384,21 @@ mod tests {
                 "Open in Split View",
                 "---",
                 "Inspect Element",
+                "---",
+                "Download All Links…",
+                "Download All Images…",
+                "Media on This Page…",
             ]
         );
         assert!(items[0].enabled);
         assert!(!items[1].enabled);
-        assert_eq!(items.last().unwrap().command, "page.inspect_element");
+        // Ladybird's own entries end with Inspect Element; Zendia's download group follows them.
+        let inspect = items.iter().position(|i| i.command == "page.inspect_element").unwrap();
+        assert!(
+            items[inspect + 1..]
+                .iter()
+                .all(|i| i.command.is_empty() || i.command == "download.grabber.collect")
+        );
     }
 
     #[test]
@@ -3296,6 +3485,8 @@ mod tests {
                 "Report Website Issue…",
                 "---",
                 "Inspect Element",
+                "---",
+                "Download Links in Selection"
             ]
         );
 
@@ -3403,6 +3594,8 @@ mod tests {
                 "Copy Video Address",
                 "---",
                 "Inspect Element",
+                "---",
+                "Download Media File…",
             ]
         );
         let loop_item = media_items.iter().find(|i| i.label == "Loop").unwrap();
@@ -3495,5 +3688,38 @@ mod tests {
                 .unwrap()
                 .enabled
         );
+    }
+
+    #[test]
+    fn a_video_site_page_offers_download_video() {
+        let req = PageContextMenuRequest {
+            kind: PageContextMenuKind::Page,
+            page_url: Some("https://www.youtube.com/watch?v=jNQXAC9IVRw".into()),
+            ..PageContextMenuRequest::default()
+        };
+        let mut items = Vec::new();
+        add_zendia_download_group(&mut items, &req);
+        assert!(items.iter().any(|i| i.id.as_str() == "ctx.zdl.video"));
+        // No list of sites: any page is offered, yt-dlp decides.
+        let other = PageContextMenuRequest {
+            kind: PageContextMenuKind::Page,
+            page_url: Some("https://news.example.org/2026/12/a-story".into()),
+            ..PageContextMenuRequest::default()
+        };
+        let mut items = Vec::new();
+        add_zendia_download_group(&mut items, &other);
+        assert!(items.iter().any(|i| i.id.as_str() == "ctx.zdl.video"));
+        let local = PageContextMenuRequest {
+            kind: PageContextMenuKind::Page,
+            page_url: Some("about:newtab".into()),
+            ..PageContextMenuRequest::default()
+        };
+        let mut items = Vec::new();
+        add_zendia_download_group(&mut items, &local);
+        assert!(!items.iter().any(|i| i.id.as_str() == "ctx.zdl.video"));
+        assert!(
+            looks_like_file("https://example.org/files/a.zip") && !looks_like_file("https://example.org/watch?v=1")
+        );
+        assert!(!looks_like_file("https://example.org/a/story.html") && !looks_like_file("https://example.org/"));
     }
 }

@@ -149,6 +149,32 @@ void StorageJar::clear_storage_key(StorageEndpointType storage_endpoint, String 
     notify({ StorageChange::Type::Cleared, storage_endpoint, storage_key, {}, {}, {} });
 }
 
+Vector<StorageBottleLocation> StorageJar::all_bottles()
+{
+    if (!m_persisted_storage.has_value())
+        return m_transient_storage.bottles();
+
+    Vector<StorageBottleLocation> bottles;
+    m_persisted_storage->database->execute_statement(
+        m_persisted_storage->statements.bottles_accessed_since,
+        [&](auto statement_id) -> ErrorOr<void> {
+            bottles.append({ static_cast<StorageEndpointType>(m_persisted_storage->database->result_column<i64>(statement_id, 0)), m_persisted_storage->database->result_column<String>(statement_id, 1) });
+            return {};
+        },
+        UnixDateTime::earliest());
+    return bottles;
+}
+
+Vector<StorageBottleLocation> StorageJar::TransientStorage::bottles() const
+{
+    Vector<StorageBottleLocation> bottles;
+    for (auto const& [location, bottle] : m_bottles) {
+        if (!bottle.items.is_empty())
+            bottles.append(location);
+    }
+    return bottles;
+}
+
 void StorageJar::mark_accessed(StorageEndpointType storage_endpoint, String const& storage_key)
 {
     if (m_persisted_storage.has_value())

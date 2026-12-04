@@ -62,8 +62,32 @@ fn parse_cli_args() -> ExtensionCliArgs {
     let mut auto_accept_extension_prompts = false;
     let mut hub_arguments = Vec::new();
 
+    // `--download <url>` (any number) with `--folder D`, `--queue Q` or `--later`: handed to the running Zendia (or
+    // this one) as download addresses it takes instead of opening tabs.
+    let mut downloads: Vec<String> = Vec::new();
+    let (mut folder, mut queue, mut later) = (None::<String>, None::<String>, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--download" {
+            if let Some(url) = args.next() {
+                downloads.push(url);
+            }
+            continue;
+        } else if let Some(url) = arg.strip_prefix("--download=") {
+            downloads.push(url.to_string());
+            continue;
+        } else if arg == "--folder" {
+            folder = args.next();
+            continue;
+        } else if arg == "--queue" {
+            queue = args.next();
+            continue;
+        } else if arg == "--later" {
+            later = true;
+            continue;
+        } else if arg == "--start" {
+            continue;
+        }
         if arg == "--load-extension" {
             if let Some(path) = args.next()
                 && !path.is_empty()
@@ -79,6 +103,26 @@ fn parse_cli_args() -> ExtensionCliArgs {
         } else {
             hub_arguments.push(arg);
         }
+    }
+
+    let folder = folder.map(|f| {
+        // A relative folder is the shell's, not the running browser's.
+        let p = std::path::PathBuf::from(&f);
+        if p.is_absolute() {
+            f
+        } else {
+            std::env::current_dir()
+                .map(|d| d.join(p).to_string_lossy().into_owned())
+                .unwrap_or(f)
+        }
+    });
+    for url in downloads {
+        hub_arguments.push(zendia_browser_core::stub::handover_address(
+            &url,
+            folder.as_deref(),
+            queue.as_deref(),
+            later,
+        ));
     }
 
     ExtensionCliArgs {
@@ -114,11 +158,14 @@ fn connect_to_hub() -> Result<Option<std::process::Child>, Box<dyn std::error::E
     };
 
     let data_directory = std::path::PathBuf::from(String::from_utf8_lossy(&state.data_directory.0).into_owned());
+    let user_agent = state.user_agent.as_str().unwrap_or_default().to_string();
     hub::set_startup(hub::Startup {
         connection,
         incoming: receiver,
         settings: settings::Settings::from_json(&state.settings_json.0),
         initial_urls: state.urls,
+        initial_downloads: state.downloads,
+        user_agent,
         data_directory,
         locale,
         load_extensions: cli.load_extensions,

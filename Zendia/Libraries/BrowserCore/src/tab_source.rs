@@ -133,6 +133,23 @@ pub trait TabSource: Send + Sync {
     ) -> CommandResult {
         Ok(())
     }
+    /// Replaces the engine's list of hosts the content blocker skips (Tracking Protection exceptions).
+    fn set_content_blocker_disabled_sites(&self, _hosts: &[String]) -> CommandResult {
+        Ok(())
+    }
+    /// Replaces the engine's per-site autoplay rules: `(origin, policy)` with the engine's policy names
+    /// (`allow-audio-and-video`, `block-audio`, `block-audio-and-video`).
+    fn set_autoplay_site_filters(&self, _filters: &[(String, String)]) -> CommandResult {
+        Ok(())
+    }
+    /// The base domain (eTLD+1) of `url`'s site and what it stores.
+    fn site_data_info(&self, _url: &str) -> Option<crate::site_info::SiteDataUsage> {
+        None
+    }
+    /// Removes the cookies and web storage of `base_domain` and its subdomains.
+    fn clear_site_data(&self, _base_domain: &str) -> CommandResult {
+        Ok(())
+    }
     /// Starts or updates find-in-page on `tab_id`.
     fn find_in_page(&self, _tab_id: TabId, _query: &str) -> CommandResult {
         Ok(())

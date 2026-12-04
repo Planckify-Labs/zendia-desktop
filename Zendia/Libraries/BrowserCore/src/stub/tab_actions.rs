@@ -174,6 +174,10 @@ impl StubBackend {
                 self.request_view(ViewRequest::WindowMinimize);
                 Ok(())
             }
+            TabAction::WindowToggleFullscreen => {
+                self.request_view(ViewRequest::WindowToggleFullscreen);
+                Ok(())
+            }
             TabAction::WindowToggleMaximize => {
                 self.request_view(ViewRequest::WindowToggleMaximize);
                 Ok(())

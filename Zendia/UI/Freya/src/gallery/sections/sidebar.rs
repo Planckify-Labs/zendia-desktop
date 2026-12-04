@@ -156,6 +156,28 @@ fn configure_sidebar_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar
                 }));
             }
         }
+        "nested-folders" => {
+            // Four levels: UI Spec / Design / Research / Notes, two normal tabs filed into the deeper ones.
+            let template = model.folders.iter().find(|f| f.id.0 == 3).cloned();
+            if let Some(template) = template {
+                for (id, name, parent, tab) in [(4u64, "Research", 3u64, 10u64), (5, "Notes", 4, 11)] {
+                    let folder_id = zendia_browser_core::model::FolderId(id);
+                    model.folders.push(zendia_browser_core::model::Folder {
+                        id: folder_id,
+                        name: name.to_string(),
+                        tab_ids: vec![TabId(tab)],
+                        ..template.clone()
+                    });
+                    model
+                        .folder_parents
+                        .insert(folder_id, zendia_browser_core::model::FolderId(parent));
+                    if let Some(t) = model.tabs.iter_mut().find(|t| t.id == TabId(tab)) {
+                        t.folder_id = Some(folder_id);
+                    }
+                }
+            }
+            stub.replace_model(model);
+        }
         "collapsed-sidebar" => {
             model.layout.toolbar_layout = ToolbarLayout::Collapsed;
             model.layout.sidebar_expanded = false;
@@ -313,6 +335,7 @@ impl Component for SidebarSection {
                             name: Some("New Folder".to_string()),
                             space_id: None,
                             tab_id: None,
+                            parent_folder_id: None,
                         });
                     }))
                     .child(KitChip::new("Clear Tabs").on_press(move |_| {

@@ -21,6 +21,72 @@
   const RUNTIME_SOURCE = "(" + zendiaAutomationInstall.toString() + ")();";
 
   // ---------------------------------------------------------------------------------------------------------------
+  // Link grabber: the page's links, images and media, or those in the selection.
+
+  const MEDIA_EXT = /\.(mp4|mkv|webm|mov|avi|m4v|mp3|m4a|flac|ogg|opus|wav|aac|m3u8|mpd)(\?|#|$)/i;
+  const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|bmp|tiff?|svg|heic)(\?|#|$)/i;
+
+  function collectLinks(scope) {
+    const out = [];
+    const seen = new Set();
+    const add = (href, text, kind) => {
+      if (!href || out.length >= 5000) return;
+      let abs;
+      try { abs = new URL(href, document.baseURI).href; } catch (_) { return; }
+      if (!/^(https?|ftps?):|^magnet:/i.test(abs)) return;
+      abs = abs.split("#")[0];
+      if (seen.has(abs)) return;
+      seen.add(abs);
+      out.push({ href: abs, text: String(text || "").trim().slice(0, 200), kind: kind });
+    };
+    const kindOf = (href) => (MEDIA_EXT.test(href) ? "media" : IMAGE_EXT.test(href) ? "image" : "link");
+    const selection = scope === "selection" ? window.getSelection() : null;
+    const inSelection = (node) => {
+      if (!selection || selection.rangeCount === 0) return true;
+      for (let i = 0; i < selection.rangeCount; i++) {
+        try { if (selection.getRangeAt(i).intersectsNode(node)) return true; } catch (_) {}
+      }
+      return false;
+    };
+    if (scope === "page" || scope === "selection") {
+      for (const a of document.querySelectorAll("a[href], area[href]")) {
+        if (inSelection(a)) add(a.getAttribute("href"), a.textContent || a.getAttribute("title"), kindOf(a.href || ""));
+      }
+      if (selection) {
+        const text = String(selection);
+        for (const m of text.matchAll(/(https?|ftps?):\/\/[^\s<>"']+|magnet:\?[^\s<>"']+/gi)) add(m[0], "", kindOf(m[0]));
+      }
+    }
+    if (scope === "images") {
+      for (const img of document.querySelectorAll("img")) {
+        add(img.currentSrc || img.getAttribute("src"), img.getAttribute("alt"), "image");
+      }
+      for (const a of document.querySelectorAll("a[href]")) {
+        if (IMAGE_EXT.test(a.href || "")) add(a.getAttribute("href"), a.textContent, "image");
+      }
+    }
+    if (scope === "media") {
+      for (const m of document.querySelectorAll("video, audio, video source, audio source")) {
+        add(m.currentSrc || m.getAttribute("src"), m.getAttribute("title"), "media");
+      }
+      // What the page's players fetched: HLS and DASH playlists and media files with no link or element of their
+      // own (Resource Timing lists every address the page loaded; only those are read, nothing is fetched).
+      try {
+        const title = String(document.title || "");
+        for (const e of performance.getEntriesByType("resource")) {
+          const name = String(e.name || "");
+          if (/\.(m3u8|mpd)(\?|#|$)/i.test(name)) add(name, title, "media");
+          else if (MEDIA_EXT.test(name) && (e.initiatorType === "video" || e.initiatorType === "audio" || e.initiatorType === "xmlhttprequest" || e.initiatorType === "fetch" || e.initiatorType === "other")) add(name, title, "media");
+        }
+      } catch (_) {}
+      for (const a of document.querySelectorAll("a[href]")) {
+        if (MEDIA_EXT.test(a.href || "")) add(a.getAttribute("href"), a.textContent, "media");
+      }
+    }
+    return { kind: "links", title: String(document.title || ""), url: String(location.href), links: out };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
   // The DOM, across open shadow roots
   // ---------------------------------------------------------------------------------------------------------------
 
@@ -4447,6 +4513,34 @@
     }
   }
 
+  // Download capture keys: a link clicked with exactly these keys is downloaded by Zendia's engine (force) or by the
+  // browser (skip) instead of being followed.
+  let downloadForceKeys = null;
+  let downloadSkipKeys = null;
+  function downloadKeysName(event) {
+    if (event.metaKey) return null;
+    if (event.ctrlKey && event.altKey && !event.shiftKey) return "ctrl_alt";
+    if (event.altKey && event.shiftKey && !event.ctrlKey) return "alt_shift";
+    if (event.altKey && !event.shiftKey && !event.ctrlKey) return "alt";
+    return null;
+  }
+  if (window.top === window) {
+    window.addEventListener(
+      "click",
+      event => {
+        if (event.button !== 0 || event.defaultPrevented) return;
+        const keys = downloadKeysName(event);
+        if (!keys || (keys !== downloadForceKeys && keys !== downloadSkipKeys)) return;
+        const { node, href } = glanceLinkForEvent(event);
+        if (!node || !href || /^\s*javascript:/i.test(href)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        postEvent({ kind: "download_link_click", url: href, force: keys === downloadForceKeys });
+      },
+      true
+    );
+  }
+
   if (window.top === window) {
     window.addEventListener(
       "mousedown",
@@ -5115,6 +5209,11 @@
           glanceTrigger = typeof request.trigger === "string" && request.trigger ? request.trigger : null;
           response = { kind: "ok" };
           break;
+        case "download_keys_config":
+          downloadForceKeys = typeof request.force === "string" ? request.force : null;
+          downloadSkipKeys = typeof request.skip === "string" ? request.skip : null;
+          response = { kind: "ok" };
+          break;
         case "captcha_watch_scan":
           watchStart(true);
           await Promise.all(allFrames().map(frame => evalInFrame(frame, { op: "captcha_watch_scan" })));
@@ -5271,6 +5370,15 @@
         case "toggle_reader_mode":
           response = toggleReaderMode();
           break;
+        case "readerable_check":
+          response = readerableCheck();
+          break;
+        case "element_box_at":
+          response = elementBoxAt(request.x, request.y);
+          break;
+        case "page_info":
+          response = { kind: "agent_result", data: pageInfo() };
+          break;
         case "agent_observe":
           response = { kind: "agent_result", data: await agentObserve(request) };
           break;
@@ -5320,6 +5428,9 @@
           break;
         case "dictation_revoke":
           response = { kind: "dictation_result", data: dictationRevoke() };
+          break;
+        case "collect_links":
+          response = collectLinks(String(request.scope || "page"));
           break;
         default:
           response = { kind: "message", text: "Unknown automation request: " + request.op };
@@ -7505,6 +7616,192 @@
     } catch (_) {}
   }
 
+  // Whether the page looks like an article worth showing in reader view, the rule the old fork's reader button
+  // followed: visible paragraph-like blocks of at least 140 characters, outside comment, sidebar or footer-like
+  // regions, each adding sqrt(length - 140) to a score; more than 20 means yes.
+  function readerableCheck() {
+    const active = !!document.getElementById("__zendia-reader-overlay");
+    const proto = String((window.location && window.location.protocol) || "");
+    if (!document.body || (proto !== "http:" && proto !== "https:" && proto !== "file:")) {
+      return { kind: "readerable", readerable: false, active };
+    }
+    if (proto === "http:" || proto === "https:") {
+      // Sites that give false positives, and every site's front page, are never offered reader view.
+      const host = String(window.location.hostname || "");
+      const path = String(window.location.pathname || "/");
+      const blocked = ["amazon.com", "github.com", "mail.google.com", "pinterest.com", "reddit.com", "twitter.com",
+        "youtube.com", "app.slack.com"];
+      if (blocked.some((b) => host.endsWith(b))) {
+        const githubPage = host === "github.com" && !path.includes("/projects") && !path.includes("/issues");
+        if (!githubPage) return { kind: "readerable", readerable: false, active };
+      } else if (path === "/") {
+        return { kind: "readerable", readerable: false, active };
+      }
+    }
+    const unlikely = /-ad-|ai2html|banner|breadcrumbs|combx|comment|community|cover-wrap|disqus|extra|footer|gdpr|header|legends|menu|related|remark|replies|rss|shoutbox|sidebar|skyscraper|social|sponsor|supplemental|ad-break|agegate|pagination|pager|popup|yom-remote/i;
+    const likely = /and|article|body|column|content|main|shadow/i;
+    const blocks = new Set(document.querySelectorAll("p, pre, article"));
+    for (const br of document.querySelectorAll("div > br")) {
+      if (br.parentNode) blocks.add(br.parentNode);
+    }
+    let score = 0;
+    for (const node of blocks) {
+      if (!(node.clientHeight > 0 && node.clientWidth > 0)) continue;
+      const marks = (node.className && typeof node.className === "string" ? node.className : "") + " " + (node.id || "");
+      if (unlikely.test(marks) && !likely.test(marks)) continue;
+      if (node.matches("li p")) continue;
+      const length = (node.textContent || "").trim().length;
+      if (length < 140) continue;
+      score += Math.sqrt(length - 140);
+      if (score > 20) return { kind: "readerable", readerable: true, active };
+    }
+    return { kind: "readerable", readerable: false, active };
+  }
+
+  // The document's facts for Page Info, collected as Firefox's PageInfoChild does: the General tab's fields and every
+  // meta element, and the Media tab's items (images, CSS images, video, audio, icons, image inputs, objects, embeds).
+  function pageInfo() {
+    const resourceSize = (url) => {
+      try {
+        const entry = performance.getEntriesByName(url)[0];
+        return entry ? entry.encodedBodySize || entry.decodedBodySize || 0 : 0;
+      } catch (_) {
+        return 0;
+      }
+    };
+    let pageSize = 0;
+    try {
+      const nav = performance.getEntriesByType("navigation")[0];
+      pageSize = nav ? nav.encodedBodySize || nav.decodedBodySize || 0 : 0;
+    } catch (_) {}
+    let modified = "";
+    const date = new Date(document.lastModified);
+    if (date.valueOf()) {
+      try {
+        modified = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeStyle: "long" }).format(date);
+      } catch (_) {
+        modified = date.toString();
+      }
+    }
+    const meta = [];
+    for (const node of document.getElementsByTagName("meta")) {
+      meta.push([node.name || node.httpEquiv || node.getAttribute("property") || "", node.content || ""]);
+    }
+
+    const media = [];
+    const index = new Map();
+    const valueText = (el) => (el.title || el.textContent || "").trim().replace(/\s+/g, " ");
+    const add = (url, type, alt, el, isBg, altNotProvided) => {
+      if (!url) return;
+      const key = url + "\n" + type + "\n" + (altNotProvided ? "\u0000" : alt);
+      const existing = index.get(key);
+      if (existing !== undefined) {
+        media[existing].count += 1;
+        return;
+      }
+      let mime = "";
+      const data = /^data:(image\/[^;,]+)/i.exec(url);
+      if (data) mime = data[1].toLowerCase();
+      else if (el && el.type && /^(image|video|audio)\//i.test(el.type)) mime = el.type.toLowerCase();
+      let imageText = "";
+      if (!isBg && el) {
+        imageText = el.title || el.alt || "";
+        if (!imageText && !(el instanceof HTMLImageElement)) imageText = valueText(el);
+      }
+      const item = {
+        url, type, alt: altNotProvided ? null : (alt || ""), isBg: !!isBg, count: 1, mime,
+        size: resourceSize(url), imageText,
+        naturalWidth: 0, naturalHeight: 0, width: 0, height: 0,
+      };
+      if (!isBg && el instanceof HTMLImageElement) {
+        item.naturalWidth = el.naturalWidth; item.naturalHeight = el.naturalHeight;
+        item.width = el.width; item.height = el.height;
+      } else if (!isBg && el instanceof HTMLVideoElement) {
+        item.naturalWidth = el.videoWidth; item.naturalHeight = el.videoHeight;
+      } else if (!isBg && el instanceof HTMLInputElement) {
+        item.width = el.width; item.height = el.height;
+      }
+      index.set(key, media.length);
+      media.push(item);
+    };
+    const cssUrls = (value) => {
+      const urls = [];
+      if (!value || value === "none") return urls;
+      const re = /url\(\s*(["']?)(.*?)\1\s*\)/g;
+      let m;
+      while ((m = re.exec(value))) {
+        try { urls.push(new URL(m[2], document.baseURI).href); } catch (_) {}
+      }
+      return urls;
+    };
+    const walk = (root) => {
+      for (const el of root.querySelectorAll("*")) {
+        const style = getComputedStyle(el);
+        if (style) {
+          for (const u of cssUrls(style.backgroundImage)) add(u, "bg-img", "", el, true, true);
+          for (const u of cssUrls(style.borderImageSource)) add(u, "border-img", "", el, true, true);
+          for (const u of cssUrls(style.listStyleImage)) add(u, "list-img", "", el, true, true);
+          for (const u of cssUrls(style.cursor)) add(u, "cursor", "", el, true, true);
+        }
+        if (el instanceof HTMLImageElement) {
+          add(el.currentSrc || el.src, "img", el.getAttribute("alt"), el, false, !el.hasAttribute("alt"));
+        } else if (typeof SVGImageElement !== "undefined" && el instanceof SVGImageElement) {
+          const base = el.href && el.href.baseVal;
+          if (base) { try { add(new URL(base, el.baseURI).href, "img", "", el, false, false); } catch (_) {} }
+        } else if (el instanceof HTMLVideoElement) {
+          add(el.currentSrc || el.src, "video", "", el, false, false);
+        } else if (el instanceof HTMLAudioElement) {
+          add(el.currentSrc || el.src, "audio", "", el, false, false);
+        } else if (el instanceof HTMLLinkElement) {
+          if (el.rel && /\bicon\b/i.test(el.rel)) add(el.href, "link", "", el, false, false);
+        } else if (el instanceof HTMLInputElement || el instanceof HTMLButtonElement) {
+          if ((el.type || "").toLowerCase() === "image") {
+            add(el.src, "input", el.getAttribute("alt"), el, false, !el.hasAttribute("alt"));
+          }
+        } else if (el instanceof HTMLObjectElement) {
+          add(el.data, "object", valueText(el), el, false, false);
+        } else if (el instanceof HTMLEmbedElement) {
+          add(el.src, "embed", "", el, false, false);
+        }
+      }
+    };
+    walk(document);
+
+    return {
+      title: document.title || "",
+      url: location.href,
+      referrer: document.referrer || "",
+      contentType: document.contentType || "",
+      quirks: document.compatMode === "BackCompat",
+      encoding: document.characterSet || "",
+      size: pageSize,
+      modified,
+      meta,
+      media,
+      todayStart: Math.floor(new Date().setHours(0, 0, 0, 0) / 1000),
+    };
+  }
+
+  // The element the screenshot tool highlights under the pointer: the one there, or its first ancestor big enough
+  // to be worth a shot (at least 40 x 40 CSS pixels), clipped to the viewport.
+  function elementBoxAt(x, y) {
+    let el = document.elementFromPoint(x, y);
+    while (el && el !== document.body && el !== document.documentElement) {
+      const r = el.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 40) break;
+      el = el.parentElement;
+    }
+    if (!el || el === document.body || el === document.documentElement) {
+      return { kind: "element_box", x: 0, y: 0, width: 0, height: 0 };
+    }
+    const r = el.getBoundingClientRect();
+    const left = Math.max(0, r.left);
+    const top = Math.max(0, r.top);
+    const right = Math.min(window.innerWidth, r.right);
+    const bottom = Math.min(window.innerHeight, r.bottom);
+    return { kind: "element_box", x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  }
+
   function toggleReaderMode() {
     const existing = document.getElementById("__zendia-reader-overlay");
     if (existing) {
@@ -8396,5 +8693,239 @@
       } catch (_) {}
     }
     return { stopped };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The download button over videos: which media element the pointer is over, as fractions of the viewport. The
+  // browser draws the button; this only reports. Any site: the browser asks yt-dlp about the page, or takes the file
+  // the element plays.
+
+  const MEDIA_MIN_WIDTH = 200;
+  const MEDIA_MIN_HEIGHT = 110;
+  let mediaHovered = null;
+  let mediaLastRect = "";
+  let mediaLeaveTimer = 0;
+  let mediaFrame = 0;
+  let mediaPointer = null;
+
+  function mediaEligible(found) {
+    const el = found.el;
+    if (!el || (el.localName !== "video" && el.localName !== "audio")) return false;
+    const r = found.rect;
+    // A hidden player is judged by the box it plays in (checked when it was found).
+    if (found.hidden) return true;
+    if (el.localName === "audio") return el.controls && r.width >= 120 && r.height > 0;
+    if (r.width < MEDIA_MIN_WIDTH || r.height < MEDIA_MIN_HEIGHT) return false;
+    // Backgrounds and animated pictures: muted loops without controls.
+    if (el.muted && el.loop && !el.controls) return false;
+    return true;
+  }
+
+  function mediaIsHidden(el, own) {
+    if (own.width < 4 || own.height < 4) return true;
+    const style = getComputedStyle(el);
+    return style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0;
+  }
+
+  // The box a media element is seen in: its own; or (when its own does not hold the pointer: a cued player, a
+  // picture drawn by an overlay, a layout that moves the element) the nearest ancestor of about its size that does;
+  // or, for a player that hides its picture while it plays sound (a music player showing album art instead), the
+  // visible player box around it.
+  function mediaBox(el, x, y) {
+    const own = el.getBoundingClientRect();
+    const holds = r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    if (mediaIsHidden(el, own)) {
+      // Only what the page plays (or has played): a hidden element that never played is not the page's sound.
+      const playing = !el.paused || el.currentTime > 0;
+      if (!playing || !(el.currentSrc || el.getAttribute("src"))) return null;
+      const viewport = (window.innerWidth || 1) * (window.innerHeight || 1);
+      let node = el.parentElement;
+      for (let depth = 0; node && depth < 12; depth++, node = node.parentElement) {
+        const r = node.getBoundingClientRect();
+        if (r.width < MEDIA_MIN_WIDTH || r.height < MEDIA_MIN_HEIGHT) continue;
+        if (r.width * r.height > viewport * 0.8) break;
+        return holds(r) ? { rect: r, hidden: true } : null;
+      }
+      return null;
+    }
+    // An element box mostly outside its own parent is displaced (a cued player's <video>): not where it is seen.
+    const parent = el.parentElement ? el.parentElement.getBoundingClientRect() : null;
+    const overlap = parent ? Math.max(0, Math.min(own.bottom, parent.bottom) - Math.max(own.top, parent.top)) : own.height;
+    const displaced = parent && parent.height > 0 && own.height > 0 && overlap < own.height * 0.5;
+    if (!displaced && holds(own)) return { rect: own, hidden: false };
+    let node = el.parentElement;
+    for (let depth = 0; node && depth < 6; depth++, node = node.parentElement) {
+      const r = node.getBoundingClientRect();
+      if (!holds(r)) continue;
+      const wide = own.width > 0 ? r.width / own.width : 0;
+      const tall = own.height > 0 ? r.height / own.height : 0;
+      if (wide > 0.7 && wide < 1.6 && tall > 0.7 && tall < 1.6) return { rect: r, hidden: false };
+      break;
+    }
+    return null;
+  }
+
+  function mediaUnder(x, y) {
+    // By geometry, not hit testing: players lay their controls over the picture, and many make the <video> itself
+    // ignore the pointer (pointer-events: none), which hides it from elementsFromPoint.
+    let best = null;
+    let bestArea = Infinity;
+    for (const el of document.querySelectorAll("video, audio")) {
+      const box = mediaBox(el, x, y);
+      if (!box) continue;
+      const found = { el, rect: box.rect, hidden: box.hidden };
+      if (!mediaEligible(found)) continue;
+      // A visible picture wins over a hidden player's box; then the smallest box.
+      const area = box.rect.width * box.rect.height * (box.hidden ? 4 : 1);
+      if (area > 0 && area < bestArea) {
+        best = found;
+        bestArea = area;
+      }
+    }
+    return best;
+  }
+
+  // Whether the page looks dark: what it declares, else the colour behind its content.
+  function pageIsDark() {
+    try {
+      const declared = (document.querySelector('meta[name="color-scheme"]') || {}).content || getComputedStyle(document.documentElement).colorScheme || "";
+      if (/^\s*dark\b/.test(declared)) return true;
+      for (const el of [document.body, document.documentElement]) {
+        if (!el) continue;
+        const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(getComputedStyle(el).backgroundColor);
+        if (m && (m[4] === undefined || Number(m[4]) > 0.5)) {
+          return 0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3] < 128;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function mediaSource(el) {
+    const src = String(el.currentSrc || el.getAttribute("src") || "");
+    // A stream played through Media Source Extensions shows only a blob: address; the page's address is the way in.
+    return /^https?:/i.test(src) ? src.split("#")[0] : "";
+  }
+
+  // The corner of the video the button takes: the top right unless the page has its own buttons there (a player's
+  // full screen or settings button), then the next free one. Kept per video, so the button stays put while the
+  // player shows and hides its controls.
+  const mediaCorners = new WeakMap();
+  const BUTTON_W = 230;
+  const BUTTON_H = 32;
+  const CORNER_INSET = 10;
+
+  function cornerIsFree(rect, corner, el) {
+    const w = Math.min(BUTTON_W, rect.width - 2 * CORNER_INSET);
+    const left = corner.endsWith("right") ? rect.right - CORNER_INSET - w : rect.left + CORNER_INSET;
+    const top = corner.startsWith("top") ? rect.top + CORNER_INSET : rect.bottom - CORNER_INSET - BUTTON_H;
+    for (let i = 0; i <= 4; i++) {
+      for (let j = 0; j <= 1; j++) {
+        const x = left + (w * i) / 4;
+        const y = top + 4 + ((BUTTON_H - 8) * j);
+        let hit = null;
+        try {
+          hit = document.elementFromPoint(x, y);
+        } catch (_) {}
+        if (!hit || hit === el) continue;
+        const control = hit.closest('button, a[href], input, select, textarea, [role="button"], [role="slider"], [role="menuitem"]');
+        if (control && !control.contains(el)) return false;
+      }
+    }
+    return true;
+  }
+
+  function mediaCorner(found) {
+    const known = mediaCorners.get(found.el);
+    if (known) return known;
+    const order = ["top-right", "top-left", "bottom-right", "bottom-left"];
+    const corner = order.find(c => cornerIsFree(found.rect, c, found.el)) || "top-right";
+    mediaCorners.set(found.el, corner);
+    return corner;
+  }
+
+  function mediaReport(found) {
+    const el = found.el;
+    const r = found.rect;
+    const width = window.innerWidth || document.documentElement.clientWidth || 1;
+    const height = window.innerHeight || document.documentElement.clientHeight || 1;
+    const box = [r.left / width, r.top / height, r.width / width, r.height / height].map(v => Math.round(v * 10000) / 10000);
+    const key = box.join(",") + "|" + mediaSource(el);
+    if (mediaHovered && el === mediaHovered.el && key === mediaLastRect) return;
+    mediaHovered = found;
+    mediaLastRect = key;
+    postEvent({
+      kind: "media_hover",
+      x: box[0],
+      y: box[1],
+      width: box[2],
+      height: box[3],
+      src: mediaSource(el),
+      // A player whose picture is hidden plays sound (album art shows instead): the button offers sound.
+      is_video: el.localName === "video" && !found.hidden,
+      video_height: el.localName === "video" && !found.hidden && el.videoHeight ? el.videoHeight : null,
+      protected: !!el.mediaKeys,
+      page_dark: pageIsDark(),
+      corner: mediaCorner(found),
+    });
+  }
+
+  function mediaLeave() {
+    if (!mediaHovered) return;
+    mediaHovered = null;
+    mediaLastRect = "";
+    postEvent({ kind: "media_hover_end" });
+  }
+
+  function mediaCheck() {
+    mediaFrame = 0;
+    if (!mediaPointer || document.fullscreenElement) {
+      if (document.fullscreenElement) mediaLeave();
+      return;
+    }
+    const found = mediaUnder(mediaPointer.x, mediaPointer.y);
+    if (found) {
+      clearTimeout(mediaLeaveTimer);
+      mediaLeaveTimer = 0;
+      mediaReport(found);
+    } else if (mediaHovered && !mediaLeaveTimer) {
+      // A moment's grace: the button sits just outside the video, and the pointer crosses the gap to reach it.
+      mediaLeaveTimer = setTimeout(() => {
+        mediaLeaveTimer = 0;
+        mediaLeave();
+      }, 700);
+    }
+  }
+
+  // The top page only (an isolated world's window wrappers do not compare equal, so ask the browser).
+  if (docInfo().top !== false) {
+    const onMove = event => {
+      mediaPointer = { x: event.clientX, y: event.clientY };
+      if (!mediaFrame) mediaFrame = setTimeout(mediaCheck, 50);
+    };
+    document.addEventListener("pointermove", onMove, { capture: true, passive: true });
+    document.addEventListener("mousemove", onMove, { capture: true, passive: true });
+    document.addEventListener(
+      "scroll",
+      () => {
+        if (mediaHovered && !mediaFrame) mediaFrame = setTimeout(() => {
+          mediaFrame = 0;
+          const again = mediaPointer && mediaUnder(mediaPointer.x, mediaPointer.y);
+          if (again) mediaReport(again);
+          else mediaLeave();
+        }, 50);
+      },
+      { capture: true, passive: true }
+    );
+    document.addEventListener("pointerleave", () => {
+      mediaPointer = null;
+      clearTimeout(mediaLeaveTimer);
+      mediaLeaveTimer = setTimeout(() => {
+        mediaLeaveTimer = 0;
+        mediaLeave();
+      }, 700);
+    });
+    document.addEventListener("fullscreenchange", () => document.fullscreenElement && mediaLeave());
+    window.addEventListener("pagehide", mediaLeave);
   }
 })();

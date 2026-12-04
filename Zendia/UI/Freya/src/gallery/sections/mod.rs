@@ -18,6 +18,7 @@ pub mod layouts;
 pub mod library_media;
 pub mod library_shell;
 pub mod library_spaces;
+pub mod manage_fixtures;
 pub mod menus;
 pub mod onboarding;
 pub mod page;
@@ -27,6 +28,8 @@ pub mod sidebar;
 pub mod spaces_editing;
 pub mod split_glance;
 pub mod theme;
+pub mod torrent_fixtures;
+pub mod video_fixtures;
 pub mod vim_focus;
 pub mod vim_pickers;
 pub mod vim_statusline;
@@ -131,9 +134,11 @@ pub fn render_section(section_id: &str, state_id: &str, gallery_core: &Arc<Galle
         "library-spaces" => library_spaces::LibrarySpacesSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),
-        "library-media" => library_media::LibraryMediaSection::new(state_id, Arc::clone(gallery_core))
-            .key(state_id)
-            .into_element(),
+        "library-media" | "torrents" | "managing" => {
+            library_media::LibraryMediaSection::new(state_id, Arc::clone(gallery_core))
+                .key(state_id)
+                .into_element()
+        }
         "onboarding" => onboarding::OnboardingSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),

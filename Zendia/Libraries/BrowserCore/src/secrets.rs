@@ -1,0 +1,228 @@
+// Copyright (c) 2026-present, the Zendia developers.
+//
+// SPDX-License-Identifier: BSD-2-Clause
+
+//! Secret storage for download logins: the freedesktop Secret Service (GNOME Keyring, KWallet) when the session has
+//! one, otherwise a private file in the profile readable only by the user.
+
+use crate::download_prefs::SecretStore;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// The best store available: the Secret Service, or `fallback_file` when there is none.
+pub fn open_secret_store(fallback_file: PathBuf) -> Box<dyn SecretStore> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("ZENDIA_SECRETS_FILE_ONLY").is_none()
+        && let Some(store) = secret_service::SecretServiceStore::connect()
+    {
+        return Box::new(store);
+    }
+    Box::new(FileSecretStore::new(fallback_file))
+}
+
+/// Secrets in a JSON file created with mode 0600. Used when no keychain is running (headless sessions, minimal
+/// desktops); Settings says so.
+pub struct FileSecretStore {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl FileSecretStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn read_all(&self) -> BTreeMap<String, String> {
+        fs::read(&self.path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_all(&self, map: &BTreeMap<String, String>) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec(map).map_err(|e| e.to_string())?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+    }
+}
+
+impl SecretStore for FileSecretStore {
+    fn get(&self, key: &str) -> Option<String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.read_all().get(key).cloned()
+    }
+
+    fn set(&self, key: &str, _label: &str, value: &str) -> Result<(), String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.read_all();
+        map.insert(key.to_string(), value.to_string());
+        self.write_all(&map)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.read_all();
+        if map.remove(key).is_some() {
+            self.write_all(&map)?;
+        }
+        Ok(())
+    }
+
+    fn location(&self) -> String {
+        "a private file in your profile (no system keychain found)".to_string()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod secret_service {
+    //! A minimal Secret Service client: a `plain` session on the session bus, items in the default collection
+    //! tagged `application=zendia` and `key=<key>`.
+
+    use crate::download_prefs::SecretStore;
+    use std::collections::HashMap;
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+    const BUS: &str = "org.freedesktop.secrets";
+    const SERVICE_PATH: &str = "/org/freedesktop/secrets";
+    const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
+
+    type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
+
+    pub struct SecretServiceStore {
+        conn: Connection,
+        session: OwnedObjectPath,
+    }
+
+    impl SecretServiceStore {
+        /// Connects when the session bus has a running, unlocked Secret Service. A locked keychain would need an
+        /// unlock prompt; Zendia uses its private file then rather than prompting from a background thread.
+        pub fn connect() -> Option<Self> {
+            let conn = Connection::session().ok()?;
+            let dbus = Proxy::new(
+                &conn,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+            )
+            .ok()?;
+            let has_owner: bool = dbus.call("NameHasOwner", &(BUS,)).ok()?;
+            if !has_owner {
+                return None;
+            }
+            let service = Proxy::new(&conn, BUS, SERVICE_PATH, "org.freedesktop.Secret.Service").ok()?;
+            let (_, session): (OwnedValue, OwnedObjectPath) =
+                service.call("OpenSession", &("plain", Value::from(""))).ok()?;
+            let collection = Proxy::new(&conn, BUS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection").ok()?;
+            let locked: bool = collection.get_property("Locked").ok()?;
+            if locked {
+                return None;
+            }
+            Some(Self { conn, session })
+        }
+
+        fn attributes(key: &str) -> HashMap<&str, &str> {
+            HashMap::from([("application", "zendia"), ("key", key)])
+        }
+
+        fn find(&self, key: &str) -> Option<OwnedObjectPath> {
+            let service = Proxy::new(&self.conn, BUS, SERVICE_PATH, "org.freedesktop.Secret.Service").ok()?;
+            let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+                service.call("SearchItems", &(Self::attributes(key),)).ok()?;
+            unlocked.into_iter().next()
+        }
+    }
+
+    impl SecretStore for SecretServiceStore {
+        fn get(&self, key: &str) -> Option<String> {
+            let item = self.find(key)?;
+            let proxy = Proxy::new(&self.conn, BUS, item.as_str(), "org.freedesktop.Secret.Item").ok()?;
+            let (_, _, value, _): Secret = proxy.call("GetSecret", &(&self.session,)).ok()?;
+            String::from_utf8(value).ok()
+        }
+
+        fn set(&self, key: &str, label: &str, value: &str) -> Result<(), String> {
+            let collection = Proxy::new(&self.conn, BUS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection")
+                .map_err(|e| e.to_string())?;
+            let attrs: HashMap<String, String> = Self::attributes(key)
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let mut props: HashMap<&str, Value> = HashMap::new();
+            props.insert("org.freedesktop.Secret.Item.Label", Value::from(label));
+            props.insert("org.freedesktop.Secret.Item.Attributes", Value::from(attrs));
+            let secret: (&OwnedObjectPath, Vec<u8>, Vec<u8>, &str) = (
+                &self.session,
+                Vec::new(),
+                value.as_bytes().to_vec(),
+                "text/plain; charset=utf8",
+            );
+            let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) = collection
+                .call("CreateItem", &(props, secret, true))
+                .map_err(|e| e.to_string())?;
+            if prompt.as_str() != "/" {
+                return Err("The keychain asked for confirmation; unlock it and try again".to_string());
+            }
+            Ok(())
+        }
+
+        fn delete(&self, key: &str) -> Result<(), String> {
+            let Some(item) = self.find(key) else {
+                return Ok(());
+            };
+            let proxy =
+                Proxy::new(&self.conn, BUS, item.as_str(), "org.freedesktop.Secret.Item").map_err(|e| e.to_string())?;
+            let _prompt: OwnedObjectPath = proxy.call("Delete", &()).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+
+        fn location(&self) -> String {
+            "the system keychain".to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_store_keeps_secrets_private() {
+        let dir = std::env::temp_dir().join(format!("zendia-secrets-{}", std::process::id()));
+        let path = dir.join("secrets.json");
+        let store = FileSecretStore::new(path.clone());
+        assert_eq!(store.get("a"), None);
+        store.set("a", "label", "one").unwrap();
+        store.set("b", "label", "two").unwrap();
+        assert_eq!(store.get("a").as_deref(), Some("one"));
+        store.delete("a").unwrap();
+        assert_eq!(store.get("a"), None);
+        assert_eq!(store.get("b").as_deref(), Some("two"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

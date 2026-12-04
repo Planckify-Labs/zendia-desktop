@@ -67,6 +67,8 @@ pub struct Spring {
 
 impl Spring {
     /// The spring that visibly arrives after `duration_ms` (Motion's `visualDuration`) with `bounce` from 0 to 1.
+    /// Only animation timing depends on these float methods, so a last-digit difference between C libraries is fine.
+    #[allow(clippy::disallowed_methods)]
     pub fn new(duration_ms: f32, bounce: f32) -> Self {
         let duration = f64::from(duration_ms);
         let damping_ratio = (1.0 - f64::from(bounce)).clamp(0.05, 1.0);

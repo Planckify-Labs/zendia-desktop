@@ -306,6 +306,7 @@ pub struct TextField {
     on_submit: Option<EventHandler<String>>,
     on_blur: Option<EventHandler<String>>,
     on_pre_key_down: Option<Callback<Event<KeyboardEventData>, bool>>,
+    masked: bool,
     key: DiffKey,
 }
 
@@ -346,8 +347,15 @@ impl TextField {
             on_submit: None,
             on_blur: None,
             on_pre_key_down: None,
+            masked: false,
             key: DiffKey::None,
         }
+    }
+
+    /// Draws every character as a dot (passwords). The value itself is unchanged.
+    pub fn masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<Cow<'static, str>>) -> Self {
@@ -1018,7 +1026,11 @@ impl Component for TextField {
                             })
                             .maybe(!display_placeholder, |el| {
                                 let editor = editable.editor().read();
-                                if editor.has_preedit() {
+                                if self.masked {
+                                    // One dot per UTF-16 unit keeps the cursor index aligned with the drawn text.
+                                    let units = editor.rope().to_string().encode_utf16().count();
+                                    el.span("•".repeat(units))
+                                } else if editor.has_preedit() {
                                     let (b, p, a) = editor.preedit_text_segments();
                                     el.span(b)
                                         .span(Span::new(p).text_decoration(TextDecoration::Underline))

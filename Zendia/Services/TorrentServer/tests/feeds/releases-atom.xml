@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An Atom feed of release torrents, written for Zendia's tests. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Distro releases</title>
+  <id>urn:distro:releases</id>
+  <updated>2024-04-25T00:00:00Z</updated>
+  <entry>
+    <title>Distro 24.04 amd64</title>
+    <id>urn:release:24.04:amd64</id>
+    <link href="https://releases.example.org/24.04"/>
+    <link rel="enclosure" type="application/x-bittorrent" href="https://releases.example.org/distro-24.04-amd64.iso.torrent"/>
+    <published>2024-04-24T12:00:00Z</published>
+  </entry>
+  <entry>
+    <title>Distro 24.04 arm64</title>
+    <id>urn:release:24.04:arm64</id>
+    <link href="https://releases.example.org/24.04"/>
+    <link rel="enclosure" type="application/x-bittorrent" href="https://releases.example.org/distro-24.04-arm64.iso.torrent"/>
+    <published>2024-04-24T12:05:00Z</published>
+  </entry>
+</feed>

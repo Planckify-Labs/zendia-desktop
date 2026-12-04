@@ -325,4 +325,14 @@ endpoint HubServer
     view_embedder_message(u64 view_id, u64 request_id, String world, String script) =|
     // Connects a named Zendia service process (such as "extensions") directly to the Hub over a Unix socket.
     connect_embedder_channel(String name, IPC::File socket) =|
+
+    // Zendia download hand-over seam: offers HTTP(S)/FTP/magnet GET downloads to the UI's DownloadServer while keeping
+    // FileDownloader for blob:/data:/POST and declined offers.
+    zendia_set_download_offers(bool enabled) =|
+    zendia_answer_download_offer(u64 offer_id, bool taken) =|
+    zendia_start_page_download(Optional<u64> view_id, URL::URL url, Optional<ByteString> destination) =|
+    zendia_cookies_for_url(Optional<u64> view_id, URL::URL url) => (String cookie_header, String netscape_cookies)
+    zendia_take_screenshot(u64 view_id, u64 request_id, WebView::ViewImplementation::ScreenshotType screenshot_type) =|
+    zendia_site_data_info(URL::URL url) => (String base_domain, bool has_cookies, bool has_storage, u64 storage_bytes)
+    zendia_clear_site_data(String base_domain) =|
 }

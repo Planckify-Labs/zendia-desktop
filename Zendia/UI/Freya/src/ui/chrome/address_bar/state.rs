@@ -24,6 +24,8 @@ pub enum AddressBarMode {
     Normal { new_tab: bool },
     /// Command palette / Zen Actions mode (`Actions` chip active).
     Actions,
+    /// Direct URL prompt opened from the palette's `"Download URL..."` (`download.prompt_url`).
+    DownloadUrl,
 }
 
 impl Default for AddressBarMode {
@@ -48,6 +50,19 @@ pub struct AddressBarViewState {
     pub last_new_tab_query: State<Option<(String, Instant)>>,
     pub site_panel_open: State<bool>,
     pub site_panel_anchor: State<AnchorRect>,
+    /// The bookmark panel under the site button: the bookmark and whether it was just added.
+    pub bookmark_panel: State<Option<(zendia_browser_core::model::BookmarkId, bool)>>,
+    /// The base domain the "Removing Cookies and Site Data" confirmation is asking about.
+    pub clear_data_confirm: State<Option<String>>,
+    /// The identity popup's view while it is open.
+    pub identity_popup: State<Option<IdentityView>>,
+}
+
+/// The identity popup's two views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityView {
+    Main,
+    Security,
 }
 
 impl AddressBarViewState {
@@ -136,6 +151,28 @@ impl AddressBarViewState {
         self.input_a11y_id.request_focus();
     }
 
+    /// Opens the floating bar in `"Download URL..."` prompt mode.
+    pub fn open_download_url(&self, initial_url: Option<String>) {
+        let mut open = self.open;
+        let mut mode = self.mode;
+        let mut new_tab_session = self.new_tab_session;
+        let mut query = self.query;
+        let mut highlighted = self.highlighted;
+        let mut seq = self.open_seq;
+
+        self.close_site_panel();
+        new_tab_session.set(false);
+        let mut filter_state = self.filter;
+        filter_state.set(AddressBarFilter::All);
+        mode.set(AddressBarMode::DownloadUrl);
+        query.set(initial_url.unwrap_or_default());
+        highlighted.set(None);
+        let next_seq = seq.peek().wrapping_add(1);
+        seq.set(next_seq);
+        open.set(true);
+        self.input_a11y_id.request_focus();
+    }
+
     /// Switches an already-open floating address bar into Actions mode (triggered by Tab on an empty query).
     pub fn enter_actions_mode(&self) {
         let mut mode = self.mode;
@@ -216,6 +253,37 @@ impl AddressBarViewState {
         open.set_if_modified(false);
     }
 
+    /// Opens the identity popup on its main view, closing the site panel (the fork's security pill).
+    pub fn open_identity_popup(&self) {
+        self.close_site_panel();
+        let mut popup = self.identity_popup;
+        popup.set(Some(IdentityView::Main));
+    }
+
+    pub fn show_identity_view(&self, view: IdentityView) {
+        let mut popup = self.identity_popup;
+        if popup.peek().is_some() {
+            popup.set(Some(view));
+        }
+    }
+
+    pub fn close_identity_popup(&self) {
+        let mut popup = self.identity_popup;
+        popup.set_if_modified(None);
+    }
+
+    /// Opens the bookmark panel on `bookmark_id` (closing the site panel, as the fork's star does).
+    pub fn open_bookmark_panel(&self, bookmark_id: zendia_browser_core::model::BookmarkId, is_new: bool) {
+        self.close_site_panel();
+        let mut panel = self.bookmark_panel;
+        panel.set(Some((bookmark_id, is_new)));
+    }
+
+    pub fn close_bookmark_panel(&self) {
+        let mut panel = self.bookmark_panel;
+        panel.set_if_modified(None);
+    }
+
     /// Returns whether either the floating address bar or the site panel is open.
     #[allow(dead_code)]
     pub fn has_open_overlay(&self) -> bool {
@@ -235,6 +303,9 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
     let input_a11y_id = use_hook(AccessibilityId::new_unique);
     let last_new_tab_query = use_state(|| None::<(String, Instant)>);
     let site_panel_open = use_state(|| false);
+    let bookmark_panel = use_state(|| None);
+    let clear_data_confirm = use_state(|| None);
+    let identity_popup = use_state(|| None);
     let site_panel_anchor = use_state(|| AnchorRect {
         x: 152.0,
         y: 44.0,
@@ -254,6 +325,9 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
         last_new_tab_query,
         site_panel_open,
         site_panel_anchor,
+        bookmark_panel,
+        clear_data_confirm,
+        identity_popup,
     })
 }
 

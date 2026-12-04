@@ -39,8 +39,35 @@ pub struct SidebarDragState {
     pub is_preview: bool,
 }
 
-/// Active folder drag-to-reorder payload `(folder_id, name, pointer_x, pointer_y, target_index)`.
-pub type FolderDragTuple = (FolderId, String, f32, f32, Option<usize>);
+/// Where a dragged folder lands, relative to the folder header under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderDrop {
+    /// Just above the folder, in the same parent.
+    Before(FolderId),
+    /// Just below the folder, in the same parent.
+    After(FolderId),
+    /// Inside the folder, after its own subfolders.
+    Into(FolderId),
+}
+
+impl FolderDrop {
+    pub fn folder(self) -> FolderId {
+        match self {
+            Self::Before(id) | Self::After(id) | Self::Into(id) => id,
+        }
+    }
+}
+
+/// A folder being dragged by its header (`FLD-05`/`DND-01`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderDrag {
+    pub folder_id: FolderId,
+    pub name: String,
+    pub pointer_x: f32,
+    pub pointer_y: f32,
+    /// Where releasing now would put it; `None` where it cannot go (into itself, too deep).
+    pub drop: Option<FolderDrop>,
+}
 
 /// View-local state shared across sidebar components for inline renaming, selection, hover, and drag reordering.
 #[derive(Clone, Copy, PartialEq)]
@@ -64,8 +91,8 @@ pub struct SidebarViewState {
     /// Live keyboard modifier tracking for pointer clicks (`Ctrl+Click`, `Shift+Click`).
     pub ctrl_held: State<bool>,
     pub shift_held: State<bool>,
-    /// Active folder drag-to-reorder state `(folder_id, name, pointer_x, pointer_y, target_index)` (`FLD-05`/`DND-01`).
-    pub dragging_folder: State<Option<FolderDragTuple>>,
+    /// The folder being dragged, if any (`FLD-05`/`DND-01`).
+    pub dragging_folder: State<Option<FolderDrag>>,
     /// Target tab highlighted for 300ms center-50% split-view merge during tab drag (`DND-03`).
     pub split_merge_target: State<Option<TabId>>,
     /// Sequence counter cancelling stale 300ms split-merge dwell timers (`DND-03`).
@@ -346,7 +373,7 @@ pub fn use_provide_sidebar_state() -> SidebarViewState {
     let rename_pulse_seq = use_state(|| 0u64);
     let ctrl_held = use_state(|| false);
     let shift_held = use_state(|| false);
-    let dragging_folder = use_state(|| None::<FolderDragTuple>);
+    let dragging_folder = use_state(|| None::<FolderDrag>);
     let split_merge_target = use_state(|| None::<TabId>);
     let split_dwell_seq = use_state(|| 0u64);
     let detached_out_of_bounds = use_state(|| false);

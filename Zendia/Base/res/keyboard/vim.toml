@@ -937,6 +937,12 @@ args = { section = "downloads" }
 
 [[bindings]]
 mode = "n"
+keys = "<leader>oa"
+command = "download.add_dialog.open"
+description = "Add download"
+
+[[bindings]]
+mode = "n"
 keys = "<leader>os"
 command = "library.toggle"
 description = "Spaces"

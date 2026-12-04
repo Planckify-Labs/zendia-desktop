@@ -29,6 +29,7 @@ pub enum SettingsGroupId {
     Vim,
     Agents,
     WebChat,
+    Downloads,
     Plugins,
     Extensions,
 }
@@ -43,6 +44,7 @@ impl SettingsGroupId {
         Self::Vim,
         Self::Agents,
         Self::WebChat,
+        Self::Downloads,
         Self::Plugins,
         Self::Extensions,
     ];
@@ -51,7 +53,7 @@ impl SettingsGroupId {
     pub const ZEN_GROUPS: &'static [Self] = &[Self::LookAndFeel, Self::TabManagement, Self::Spaces, Self::Glance];
 
     /// Zendia-specific settings groups.
-    pub const ZENDIA_GROUPS: &'static [Self] = &[Self::Vim, Self::Agents, Self::WebChat];
+    pub const ZENDIA_GROUPS: &'static [Self] = &[Self::Vim, Self::Agents, Self::WebChat, Self::Downloads];
 
     /// Module and service groups (plugins, extensions, background services).
     pub const MODULE_GROUPS: &'static [Self] = &[Self::Plugins, Self::Extensions];
@@ -65,6 +67,7 @@ impl SettingsGroupId {
             Self::Vim => "vim",
             Self::Agents => "agents",
             Self::WebChat => "webchat",
+            Self::Downloads => "downloads",
             Self::Plugins => "plugins",
             Self::Extensions => "extensions",
         }
@@ -79,6 +82,7 @@ impl SettingsGroupId {
             "vim" | "vim-mode" | "keys" | "shortcuts" => Some(Self::Vim),
             "agents" | "agent" | "ai" => Some(Self::Agents),
             "webchat" | "web-chat" | "chat" => Some(Self::WebChat),
+            "downloads" | "download" | "download-manager" => Some(Self::Downloads),
             "plugins" | "mods" => Some(Self::Plugins),
             "extensions" | "services" | "extensions-services" => Some(Self::Extensions),
             _ => None,
@@ -94,6 +98,7 @@ impl SettingsGroupId {
             Self::Vim => "Vim Mode",
             Self::Agents => "Agents",
             Self::WebChat => "Web Chat",
+            Self::Downloads => "Downloads",
             Self::Plugins => "Plugins",
             Self::Extensions => "Extensions & Services",
         }
@@ -108,6 +113,7 @@ impl SettingsGroupId {
             Self::Vim => "vim",
             Self::Agents => "chat",
             Self::WebChat => "webchat",
+            Self::Downloads => "downloads",
             Self::Plugins => "sparkles",
             Self::Extensions => "extension",
         }
@@ -122,6 +128,9 @@ impl SettingsGroupId {
             Self::Vim => "Optional keyboard-driven browsing and statusline behavior",
             Self::Agents => "Default AI agent, dock layout, instructions, and automation rules",
             Self::WebChat => "Side-panel chat sites and dock layout",
+            Self::Downloads => {
+                "Connections, proxy and DNS, network adapter, site rules, logins, and which downloads Zendia takes"
+            }
             Self::Plugins => "Sandboxed plugins, declared UI panels, and capabilities",
             Self::Extensions => "WebExtensions toolbar items and background service health",
         }
@@ -270,6 +279,12 @@ pub struct BrowserSettings {
 
     // Plugins
     pub plugins_auto_update: bool,
+
+    // Downloads
+    pub downloads_resume_on_start: bool,
+    pub downloads_default_connections: u32,
+    pub downloads_preserve_server_mtime: bool,
+    pub global_download_speed_limit: Option<u64>,
 }
 
 impl Default for BrowserSettings {
@@ -309,6 +324,10 @@ impl Default for BrowserSettings {
             dictation_preload: true,
 
             plugins_auto_update: true,
+            downloads_resume_on_start: true,
+            downloads_default_connections: 8,
+            downloads_preserve_server_mtime: true,
+            global_download_speed_limit: None,
         }
     }
 }
@@ -809,6 +828,90 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingControl::Toggle,
         )
         .keywords(&["plugins", "mods", "update", "startup"]),
+        SettingEntry::new(
+            "downloads.resume_on_start",
+            SettingsGroupId::Downloads,
+            "Connection",
+            "Resume unfinished downloads on startup",
+            "Automatically continue active downloads from their saved .zdl.json state when Zendia restarts.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["downloads", "resume", "startup", "continue"]),
+        SettingEntry::new(
+            "downloads.preserve_server_mtime",
+            SettingsGroupId::Downloads,
+            "Connection",
+            "Keep the server's file date",
+            "Give finished files the date the server reports instead of the time they finished.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["downloads", "date", "mtime", "modified", "time"]),
+        SettingEntry::new(
+            "downloads.proxy",
+            SettingsGroupId::Downloads,
+            "Proxy and DNS",
+            "Download proxy",
+            "Send downloads through HTTP, HTTPS, SOCKS4 or SOCKS5 proxies, the system proxy, or a PAC script.",
+            SettingControl::Action {
+                button_label: "Open".to_string(),
+            },
+        )
+        .keywords(&["downloads", "proxy", "socks", "pac", "vpn", "tor"]),
+        SettingEntry::new(
+            "downloads.dns",
+            SettingsGroupId::Downloads,
+            "Proxy and DNS",
+            "Download DNS",
+            "Look names up with DNS over HTTPS or TLS (Cloudflare, Google, Quad9, AdGuard, NextDNS) or your own server.",
+            SettingControl::Action {
+                button_label: "Open".to_string(),
+            },
+        )
+        .keywords(&["downloads", "dns", "doh", "dot", "resolver", "cloudflare", "quad9"]),
+        SettingEntry::new(
+            "downloads.adapter",
+            SettingsGroupId::Downloads,
+            "Network adapter",
+            "Download only through one network adapter",
+            "Bind downloads to a VPN or another adapter, and stop them if it goes away (kill switch).",
+            SettingControl::Action {
+                button_label: "Open".to_string(),
+            },
+        )
+        .keywords(&["downloads", "vpn", "adapter", "interface", "kill switch", "bind"]),
+        SettingEntry::new(
+            "downloads.site_rules",
+            SettingsGroupId::Downloads,
+            "Site rules",
+            "Download site rules",
+            "Per-site User-Agent, headers, connection count, proxy and adapter.",
+            SettingControl::Action {
+                button_label: "Open".to_string(),
+            },
+        )
+        .keywords(&["downloads", "site", "rules", "user agent", "headers", "connections"]),
+        SettingEntry::new(
+            "downloads.site_logins",
+            SettingsGroupId::Downloads,
+            "Site logins",
+            "Download site logins",
+            "User names and passwords for sites and FTP servers, kept in the system keychain.",
+            SettingControl::Action {
+                button_label: "Open".to_string(),
+            },
+        )
+        .keywords(&["downloads", "login", "password", "ftp", "basic", "digest", "keychain"]),
+        SettingEntry::new(
+            "downloads.capture",
+            SettingsGroupId::Downloads,
+            "Capture",
+            "Which page downloads Zendia takes",
+            "Choose file types, sites and sizes the download manager takes from pages, and the keys that force or skip it.",
+            SettingControl::Action {
+                button_label: "Open".to_string(),
+            },
+        )
+        .keywords(&["downloads", "capture", "intercept", "file types", "alt click"]),
     ]
 }
 
@@ -893,6 +996,8 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "agent.loop_enabled" => Some(s.agent_loop_enabled),
         "plugins.enabled" => Some(model.plugins_enabled),
         "plugins.auto_update" => Some(s.plugins_auto_update),
+        "downloads.resume_on_start" => Some(s.downloads_resume_on_start),
+        "downloads.preserve_server_mtime" => Some(s.downloads_preserve_server_mtime),
         _ => None,
     }
 }
@@ -997,6 +1102,14 @@ fn parse_bool(raw: &str) -> Option<bool> {
 /// exists.
 pub fn command_for_setting_change(key: &str, value: &str) -> Option<Command> {
     match key {
+        "downloads.proxy"
+        | "downloads.dns"
+        | "downloads.adapter"
+        | "downloads.site_rules"
+        | "downloads.site_logins"
+        | "downloads.capture" => Some(Command::SettingsOpen {
+            group: Some(SettingsGroupId::Downloads),
+        }),
         "layout.toolbar_layout" => {
             let layout = match value.trim().to_ascii_lowercase().as_str() {
                 "single" => ToolbarLayout::Single,
@@ -1144,6 +1257,26 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         "agent.dictation_debug" | "zendia.dictation.debug" => settings.dictation_debug = bool_val(value)?,
         "agent.dictation_preload" | "zendia.dictation.preload" => settings.dictation_preload = bool_val(value)?,
         "plugins.auto_update" => settings.plugins_auto_update = bool_val(value)?,
+        "downloads.resume_on_start" => settings.downloads_resume_on_start = bool_val(value)?,
+        "downloads.preserve_server_mtime" => settings.downloads_preserve_server_mtime = bool_val(value)?,
+        "downloads.default_connections" => {
+            let n: u32 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected connection count for `{key}`, got `{value}`"))?;
+            settings.downloads_default_connections = n.clamp(1, 128);
+        }
+        "downloads.global_speed_limit" => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || trimmed == "0" || trimmed.eq_ignore_ascii_case("unlimited") {
+                settings.global_download_speed_limit = None;
+            } else {
+                let bps: u64 = trimmed
+                    .parse()
+                    .map_err(|_| format!("expected bytes/sec for `{key}`, got `{value}`"))?;
+                settings.global_download_speed_limit = (bps > 0).then_some(bps);
+            }
+        }
         _ => return Err(format!("unknown setting key `{key}`")),
     }
     Ok(())
@@ -1195,6 +1328,11 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
         SettingsGroupId::Plugins => {
             settings.plugins_auto_update = defaults.plugins_auto_update;
         }
+        SettingsGroupId::Downloads => {
+            settings.downloads_resume_on_start = defaults.downloads_resume_on_start;
+            settings.downloads_preserve_server_mtime = defaults.downloads_preserve_server_mtime;
+            settings.downloads_default_connections = defaults.downloads_default_connections;
+        }
         SettingsGroupId::WebChat | SettingsGroupId::Extensions => {}
     }
 }
@@ -1209,6 +1347,10 @@ pub struct VimConfigRecord {
     pub vim_timeoutlen: u64,
     pub dictation_hold_key: String,
     pub shield_enabled: Option<bool>,
+    pub downloads_resume_on_start: bool,
+    pub downloads_default_connections: u32,
+    pub downloads_preserve_server_mtime: bool,
+    pub global_download_speed_limit: Option<u64>,
 }
 
 impl Default for VimConfigRecord {
@@ -1222,6 +1364,10 @@ impl Default for VimConfigRecord {
             vim_timeoutlen: s.vim_timeoutlen,
             dictation_hold_key: s.dictation_hold_key,
             shield_enabled: None,
+            downloads_resume_on_start: s.downloads_resume_on_start,
+            downloads_default_connections: s.downloads_default_connections,
+            downloads_preserve_server_mtime: s.downloads_preserve_server_mtime,
+            global_download_speed_limit: s.global_download_speed_limit,
         }
     }
 }
@@ -1308,6 +1454,26 @@ pub fn load_vim_config_from(path: &std::path::Path) -> Option<VimConfigRecord> {
                 }
             }
             "shield_enabled" => rec.shield_enabled = parse_bool(val),
+            "downloads_resume_on_start" => {
+                if let Some(b) = parse_bool(val) {
+                    rec.downloads_resume_on_start = b;
+                }
+            }
+            "downloads_default_connections" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    rec.downloads_default_connections = n.clamp(1, 128);
+                }
+            }
+            "downloads_preserve_server_mtime" => {
+                if let Some(b) = parse_bool(val) {
+                    rec.downloads_preserve_server_mtime = b;
+                }
+            }
+            "global_download_speed_limit" => {
+                if let Ok(bps) = val.parse::<u64>() {
+                    rec.global_download_speed_limit = (bps > 0).then_some(bps);
+                }
+            }
             _ => {}
         }
     }
@@ -1330,6 +1496,21 @@ pub fn save_vim_config_to(path: &std::path::Path, rec: &VimConfigRecord) -> std:
     out.push_str(&format!("dictation_hold_key={}\n", rec.dictation_hold_key));
     if let Some(shield) = rec.shield_enabled {
         out.push_str(&format!("shield_enabled={shield}\n"));
+    }
+    out.push_str(&format!(
+        "downloads_resume_on_start={}\n",
+        rec.downloads_resume_on_start
+    ));
+    out.push_str(&format!(
+        "downloads_default_connections={}\n",
+        rec.downloads_default_connections
+    ));
+    out.push_str(&format!(
+        "downloads_preserve_server_mtime={}\n",
+        rec.downloads_preserve_server_mtime
+    ));
+    if let Some(limit) = rec.global_download_speed_limit {
+        out.push_str(&format!("global_download_speed_limit={limit}\n"));
     }
     std::fs::write(path, out)
 }

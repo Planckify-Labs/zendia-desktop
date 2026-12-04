@@ -237,6 +237,9 @@ private:
     virtual void view_crash_report_saved(u64 view_id) override;
     virtual void view_performance_stats(u64 view_id, WebView::TabPerformanceStats stats) override;
     virtual void view_compositor_layers_change(u64 view_id, Compositing::CompositorLayersDescription layers) override;
+    virtual void view_embedder_reply(u64, u64, bool, String) override { }
+    virtual void zendia_screenshot_taken(u64, u64, Optional<Gfx::ShareableBitmap>) override { }
+    virtual void zendia_download_offered(u64, u64, URL::URL, String, Optional<String>, ByteString, Optional<u64>, Optional<String>, WebView::IsPrivate, String, String) override { }
 };
 
 }

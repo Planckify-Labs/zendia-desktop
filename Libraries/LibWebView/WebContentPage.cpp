@@ -3102,6 +3102,7 @@ Messages::WebContentClient::DidStartDownloadResponse WebContentPage::did_start_d
     // received that response may claim it, and only while its population is in flight.
     FileDownloader::ResponseFinished on_response_finished;
     Optional<int> owner_client_id;
+    bool is_post_navigation = false;
     if (auto navigable = traversable().top_level_traversable().find(navigable_id); navigable.has_value()) {
         auto ongoing_navigation = navigation_id.has_value() ? navigable->navigation_with_id(*navigation_id) : nullptr;
         bool names_in_flight_response_body = ongoing_navigation
@@ -3133,6 +3134,7 @@ Messages::WebContentClient::DidStartDownloadResponse WebContentPage::did_start_d
             };
         }
         if (owns_navigation && names_in_flight_response_body) {
+            is_post_navigation = ongoing_navigation->loader()->request().history_entry.document_state.resource.has<Web::HTML::POSTResource>();
             owner_client_id = ongoing_navigation->loader()->response_body_adopter_client_id();
             navigable->did_cancel_navigation(*navigation_id);
         }
@@ -3142,6 +3144,51 @@ Messages::WebContentClient::DidStartDownloadResponse WebContentPage::did_start_d
             on_response_finished(
                 0, nullptr,
                 "Navigation response is no longer available for download"sv);
+        return { Optional<u64> {} };
+    }
+
+    auto const scheme = url.scheme();
+    bool const scheme_eligible_for_zendia = scheme == "http"sv || scheme == "https"sv || scheme == "ftp"sv || scheme == "ftps"sv || scheme == "ftpes"sv;
+    if (!is_post_navigation && scheme_eligible_for_zendia && Application::the().zendia_download_offers_enabled()) {
+        if (auto request_server = RequestServerManager::the().instance_for_client(*owner_client_id)) {
+            if (auto request = request_server->ui_client().adopt_request(request_server_client_id, request_server_request_id, Requests::RequestClient::TransferLease::No, *owner_client_id))
+                (void)request->stop();
+        }
+        if (on_response_finished)
+            on_response_finished(0, nullptr, {});
+
+        Optional<String> referrer;
+        if (view().url().scheme() == "http"sv || view().url().scheme() == "https"sv)
+            referrer = view().url().serialize();
+
+        Optional<String> mime_type;
+        if (network_response.is_object()) {
+            if (auto value = network_response.as_object().get_string("mimeType"sv); value.has_value() && !value->is_empty())
+                mime_type = *value;
+        }
+
+        String cookie_header;
+        if (auto* cookie_jar = client().session().cookie_jar.ptr())
+            cookie_header = cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, same_site_context);
+
+        auto is_private = client().is_private();
+        Application::the().offer_zendia_download(
+            Application::ZendiaDownloadOffer {
+                .view_id = view().view_id(),
+                .url = url,
+                .method = "GET"_string,
+                .referrer = move(referrer),
+                .suggested_filename = suggested_filename,
+                .total_size = total_size,
+                .mime_type = move(mime_type),
+                .is_private = is_private,
+                .cookie_header = move(cookie_header),
+                .user_agent = Application::the().user_agent_string(),
+            },
+            [is_private, url, suggested_filename]() {
+                if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
+                    Application::the().file_downloader().download_file(is_private, url, download_path.release_value(), FileDownloader::MayReplaceDestination::No);
+            });
         return { Optional<u64> {} };
     }
 

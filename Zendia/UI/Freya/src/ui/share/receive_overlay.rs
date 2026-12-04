@@ -167,6 +167,7 @@ impl Component for ShareReceiveCard {
                             name: Some(preview_clone.name.clone()),
                             space_id: None,
                             tab_id: None,
+                            parent_folder_id: None,
                         });
                     }
                 }

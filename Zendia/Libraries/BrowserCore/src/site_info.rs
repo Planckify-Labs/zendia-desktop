@@ -22,26 +22,22 @@ pub enum SiteSecurityState {
 }
 
 impl SiteSecurityState {
-    /// Human-readable security badge label shown in the site panel footer.
+    /// The site panel's security pill text, as the old fork words it. Internal pages have no pill.
     pub fn label(self) -> &'static str {
         match self {
             Self::Secure => "Secure",
-            Self::NotSecure => "Not Secure",
+            Self::NotSecure | Self::File | Self::Local => "Not Secure",
             Self::Internal => "Internal Page",
-            Self::File => "Local File",
-            Self::Local => "Local Page",
-            Self::Extension => "Extension Page",
+            Self::Extension => "Extension",
         }
     }
 
-    /// Icon name in Zendia's icon table representing this security state.
+    /// The site panel's security pill icon.
     pub fn icon(self) -> &'static str {
         match self {
             Self::Secure => "security-fill",
-            Self::NotSecure => "security-broken-fill",
+            Self::NotSecure | Self::File | Self::Local => "security-broken-fill",
             Self::Internal => "sparkles",
-            Self::File => "page-portrait",
-            Self::Local => "globe",
             Self::Extension => "extension",
         }
     }
@@ -69,7 +65,10 @@ impl SiteSecurityState {
     }
 }
 
-/// Site permission categories manageable from the site data panel.
+/// Site permissions the old fork lists in its site panel and Page Info, each stored per site.
+///
+/// The engine enforces only some of them (location, microphone, notifications, autoplay); the others are stored so the
+/// panel and Page Info match the fork, and take effect as the engine gains the feature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SitePermissionKind {
     Camera,
@@ -79,19 +78,47 @@ pub enum SitePermissionKind {
     Autoplay,
     Popups,
     ScreenShare,
-    Clipboard,
+    Xr,
+    Cookies,
+    PersistentStorage,
+    Install,
+    Shortcuts,
+    FocusTabByPrompt,
+    OpenProtocolHandler,
+    RegisterProtocolHandler,
+    Midi,
+    MidiSysex,
+    Serial,
+    LocalNetwork,
+    LoopbackNetwork,
+    Speaker,
 }
 
 impl SitePermissionKind {
+    /// Every kind, in the order Page Info lists them (sorted by label), then "Open applications", which only the
+    /// site panel shows.
     pub const ALL: &'static [Self] = &[
+        Self::LocalNetwork,
+        Self::Midi,
+        Self::MidiSysex,
+        Self::Serial,
+        Self::LoopbackNetwork,
+        Self::Xr,
+        Self::Location,
+        Self::RegisterProtocolHandler,
+        Self::Autoplay,
+        Self::Install,
+        Self::Shortcuts,
+        Self::Speaker,
+        Self::Notifications,
+        Self::Cookies,
+        Self::ScreenShare,
+        Self::PersistentStorage,
+        Self::FocusTabByPrompt,
+        Self::Popups,
         Self::Camera,
         Self::Microphone,
-        Self::Location,
-        Self::Notifications,
-        Self::Autoplay,
-        Self::Popups,
-        Self::ScreenShare,
-        Self::Clipboard,
+        Self::OpenProtocolHandler,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -103,47 +130,131 @@ impl SitePermissionKind {
             Self::Autoplay => "autoplay",
             Self::Popups => "popups",
             Self::ScreenShare => "screen_share",
-            Self::Clipboard => "clipboard",
+            Self::Xr => "xr",
+            Self::Cookies => "cookies",
+            Self::PersistentStorage => "persistent_storage",
+            Self::Install => "install",
+            Self::Shortcuts => "shortcuts",
+            Self::FocusTabByPrompt => "focus_tab_by_prompt",
+            Self::OpenProtocolHandler => "open_protocol_handler",
+            Self::RegisterProtocolHandler => "register_protocol_handler",
+            Self::Midi => "midi",
+            Self::MidiSysex => "midi_sysex",
+            Self::Serial => "serial",
+            Self::LocalNetwork => "local_network",
+            Self::LoopbackNetwork => "loopback_network",
+            Self::Speaker => "speaker",
         }
     }
 
+    /// Accepts the names from [`Self::as_str`] and the old fork's permission ids (`geo`, `desktop-notification`, ...).
     pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
+        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
             "camera" => Some(Self::Camera),
             "microphone" | "mic" => Some(Self::Microphone),
             "location" | "geo" | "geolocation" => Some(Self::Location),
-            "notifications" | "notification" => Some(Self::Notifications),
-            "autoplay" | "autoplay-media" => Some(Self::Autoplay),
+            "notifications" | "notification" | "desktop_notification" => Some(Self::Notifications),
+            "autoplay" | "autoplay_media" => Some(Self::Autoplay),
             "popups" | "popup" => Some(Self::Popups),
             "screen_share" | "screen" => Some(Self::ScreenShare),
-            "clipboard" => Some(Self::Clipboard),
+            "xr" => Some(Self::Xr),
+            "cookies" | "cookie" => Some(Self::Cookies),
+            "persistent_storage" => Some(Self::PersistentStorage),
+            "install" => Some(Self::Install),
+            "shortcuts" => Some(Self::Shortcuts),
+            "focus_tab_by_prompt" => Some(Self::FocusTabByPrompt),
+            "open_protocol_handler" => Some(Self::OpenProtocolHandler),
+            "register_protocol_handler" => Some(Self::RegisterProtocolHandler),
+            "midi" => Some(Self::Midi),
+            "midi_sysex" => Some(Self::MidiSysex),
+            "serial" => Some(Self::Serial),
+            "local_network" => Some(Self::LocalNetwork),
+            "loopback_network" => Some(Self::LoopbackNetwork),
+            "speaker" => Some(Self::Speaker),
             _ => None,
         }
     }
 
+    /// The old fork's name for the permission, as its site panel and Page Info show it.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Camera => "Camera",
-            Self::Microphone => "Microphone",
-            Self::Location => "Location",
-            Self::Notifications => "Notifications",
+            Self::Camera => "Use the camera",
+            Self::Microphone => "Use the microphone",
+            Self::Location => "Access your location",
+            Self::Notifications => "Send notifications",
             Self::Autoplay => "Autoplay",
-            Self::Popups => "Pop-up Windows",
-            Self::ScreenShare => "Screen Sharing",
-            Self::Clipboard => "Clipboard",
+            Self::Popups => "Third-party redirects",
+            Self::ScreenShare => "Share the screen",
+            Self::Xr => "Access virtual reality devices",
+            Self::Cookies => "Set cookies",
+            Self::PersistentStorage => "Store data in persistent storage",
+            Self::Install => "Install add-ons",
+            Self::Shortcuts => "Override keyboard shortcuts",
+            Self::FocusTabByPrompt => "Switch to this tab",
+            Self::OpenProtocolHandler => "Open applications",
+            Self::RegisterProtocolHandler => "Ask to open app links",
+            Self::Midi => "Access MIDI devices",
+            Self::MidiSysex => "Access MIDI devices with SysEx support",
+            Self::Serial => "Access serial ports",
+            Self::LocalNetwork => "Access local network devices",
+            Self::LoopbackNetwork => "Access this device",
+            Self::Speaker => "Select speakers",
         }
     }
 
+    /// The icon of the permission's row in the site panel.
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Camera => "camera",
-            Self::Microphone => "microphone",
-            Self::Location => "globe",
-            Self::Notifications => "bell",
-            Self::Autoplay => "media-play",
-            Self::Popups => "popup",
+            Self::Camera => "camera-fill",
+            Self::Microphone => "microphone-fill",
+            Self::Location => "geo-fill",
+            Self::Notifications => "desktop-notification-fill",
+            Self::Autoplay => "autoplay-media-fill",
+            Self::Popups => "popup-fill",
             Self::ScreenShare => "screen",
-            Self::Clipboard => "edit-paste",
+            Self::Xr => "xr-fill",
+            Self::PersistentStorage => "persistent-storage-fill",
+            Self::Install => "extension-fill",
+            Self::Cookies
+            | Self::Shortcuts
+            | Self::FocusTabByPrompt
+            | Self::OpenProtocolHandler
+            | Self::RegisterProtocolHandler
+            | Self::Midi
+            | Self::MidiSysex
+            | Self::Serial
+            | Self::LocalNetwork
+            | Self::LoopbackNetwork
+            | Self::Speaker => "settings-fill",
+        }
+    }
+
+    /// Whether the engine's permission manager stores and enforces this kind itself (it persists those decisions;
+    /// the core mirrors them from each view's state).
+    pub fn is_engine_permission(self) -> bool {
+        matches!(self, Self::Location | Self::Microphone | Self::Notifications)
+    }
+
+    /// The states Page Info offers for this kind, in its order, besides "Use Default".
+    pub fn page_info_states(self) -> &'static [PermissionState] {
+        use PermissionState::*;
+        match self {
+            Self::Autoplay => &[Allow, Block, BlockAll],
+            Self::Cookies => &[Allow, AllowSession, Block],
+            Self::Shortcuts | Self::Popups => &[Allow, Block],
+            Self::RegisterProtocolHandler | Self::Speaker | Self::ScreenShare => &[Prompt, Block],
+            Self::FocusTabByPrompt => &[Prompt, Allow],
+            _ => &[Prompt, Allow, Block],
+        }
+    }
+
+    /// The kind's state when the site has no decision of its own ("Use Default" in Page Info).
+    pub fn default_state(self) -> PermissionState {
+        match self {
+            // The engine's default autoplay policy is "block-audio", which Page Info calls "Block Audio".
+            Self::Autoplay | Self::Popups => PermissionState::Block,
+            Self::Cookies | Self::Shortcuts => PermissionState::Allow,
+            _ => PermissionState::Prompt,
         }
     }
 }
@@ -155,6 +266,10 @@ pub enum PermissionState {
     Block,
     #[default]
     Prompt,
+    /// Cookies only: "Allow for Session".
+    AllowSession,
+    /// Autoplay only: "Block Audio and Video" (`Block` is "Block Audio").
+    BlockAll,
 }
 
 impl PermissionState {
@@ -163,6 +278,8 @@ impl PermissionState {
             Self::Allow => "allow",
             Self::Block => "block",
             Self::Prompt => "prompt",
+            Self::AllowSession => "allow_session",
+            Self::BlockAll => "block_all",
         }
     }
 
@@ -171,23 +288,47 @@ impl PermissionState {
             "allow" | "allowed" => Some(Self::Allow),
             "block" | "blocked" => Some(Self::Block),
             "prompt" | "ask" | "default" => Some(Self::Prompt),
+            "allow_session" | "allow-session" => Some(Self::AllowSession),
+            "block_all" | "block-all" => Some(Self::BlockAll),
             _ => None,
         }
     }
 
+    /// The state line under a row in the site panel. The fork shows none for "Allow for Session".
     pub fn label(self) -> &'static str {
         match self {
             Self::Allow => "Allowed",
-            Self::Block => "Blocked",
+            Self::Block | Self::BlockAll => "Blocked",
             Self::Prompt => "Ask",
+            Self::AllowSession => "",
         }
     }
 
-    /// Toggles between `Allow` and `Block` (matching Zen's single-click permission toggle).
+    /// The radio's label in Page Info for `kind`.
+    pub fn page_info_label(self, kind: SitePermissionKind) -> &'static str {
+        match (self, kind) {
+            (Self::Allow, SitePermissionKind::Autoplay) => "Allow Audio and Video",
+            (Self::Block, SitePermissionKind::Autoplay) => "Block Audio",
+            (Self::BlockAll, _) => "Block Audio and Video",
+            (Self::AllowSession, _) => "Allow for Session",
+            (Self::Allow, _) => "Allow",
+            (Self::Block, _) => "Block",
+            (Self::Prompt, _) => "Always Ask",
+        }
+    }
+
+    /// Whether the row's circle is at full opacity (`[state="allow"]` in the fork).
+    pub fn is_allowing(self) -> bool {
+        self == Self::Allow
+    }
+
+    /// The site panel's single-click toggle, as the fork's: Allow becomes Block, Block (either kind) becomes Allow,
+    /// and other states do not change.
     pub fn toggled(self) -> Self {
         match self {
             Self::Allow => Self::Block,
-            Self::Block | Self::Prompt => Self::Allow,
+            Self::Block | Self::BlockAll => Self::Allow,
+            other => other,
         }
     }
 }
@@ -271,6 +412,11 @@ pub struct SiteInfo {
     pub data: SiteDataSummary,
     pub bookmarked: bool,
     pub reader_mode_available: bool,
+    /// The active tab shows the page in reader view (per tab; set by [`crate::model::BrowserModel::active_site_info`]).
+    pub reader_mode_active: bool,
+    /// Kinds the active tab is using right now without a stored decision (a microphone capture, for instance); the
+    /// fork lists them as allowed rows.
+    pub in_use: Vec<SitePermissionKind>,
 }
 
 impl SiteInfo {
@@ -288,15 +434,29 @@ impl SiteInfo {
             data: SiteDataSummary::default(),
             bookmarked: false,
             reader_mode_available: false,
+            reader_mode_active: false,
+            in_use: Vec::new(),
         }
     }
 
-    /// Permissions with explicit Allow or Block overrides (Prompt permissions stay hidden in the panel).
-    pub fn visible_permissions(&self) -> Vec<&SitePermission> {
-        self.permissions
+    /// The site panel's permission rows: every stored decision that is not "ask", in the order they were made, then
+    /// the kinds in use without a decision, as allowed (the fork's `_sharingState` rows).
+    pub fn visible_permissions(&self) -> Vec<SitePermission> {
+        let mut rows: Vec<SitePermission> = self
+            .permissions
             .iter()
             .filter(|perm| perm.state != PermissionState::Prompt)
-            .collect()
+            .copied()
+            .collect();
+        for kind in &self.in_use {
+            if !rows.iter().any(|row| row.kind == *kind) {
+                rows.push(SitePermission {
+                    kind: *kind,
+                    state: PermissionState::Allow,
+                });
+            }
+        }
+        rows
     }
 
     /// Returns the effective state for `kind` (`Prompt` when unset).
@@ -327,6 +487,46 @@ impl SiteInfo {
     }
 }
 
+/// What a site (a base domain and its subdomains) stores, as the engine reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SiteDataUsage {
+    pub base_domain: String,
+    pub has_cookies: bool,
+    pub has_storage: bool,
+    pub storage_bytes: u64,
+}
+
+impl SiteDataUsage {
+    pub fn has_data(&self) -> bool {
+        self.has_cookies || self.has_storage
+    }
+}
+
+/// Page Info's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PageInfoSection {
+    #[default]
+    General,
+    Media,
+    Permissions,
+    Security,
+}
+
+impl PageInfoSection {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "general" => Some(Self::General),
+            "media" => Some(Self::Media),
+            "permissions" | "perm" => Some(Self::Permissions),
+            "security" => Some(Self::Security),
+            _ => None,
+        }
+    }
+}
+
+/// The add-ons store the site panel's `+` and "Add Extensions" open, as in the old fork.
+pub const GET_EXTENSIONS_URL: &str = "https://addons.mozilla.org/en-US/firefox/";
+
 /// Classifies the [`SiteSecurityState`] of a URL string.
 pub fn security_state_for_url(url: &str) -> SiteSecurityState {
     let trimmed = url.trim();
@@ -338,6 +538,9 @@ pub fn security_state_for_url(url: &str) -> SiteSecurityState {
         SiteSecurityState::Secure
     } else if lower.starts_with("http://") {
         SiteSecurityState::NotSecure
+    } else if lower == "about:blank" || lower.starts_with("about:blank#") || lower.starts_with("about:blank?") {
+        // The old fork treats a blank page like any page without a secure connection, not as a browser page.
+        SiteSecurityState::Local
     } else if lower.starts_with("about:") || lower.starts_with("ladybird:") {
         SiteSecurityState::Internal
     } else if lower.starts_with("file://") {
@@ -349,6 +552,24 @@ pub fn security_state_for_url(url: &str) -> SiteSecurityState {
     } else {
         SiteSecurityState::NotSecure
     }
+}
+
+/// The host the engine's content blocker matches a page by: lowercase, no port, no trailing dot, `http(s)` only
+/// (`Web::content_blocking_site`).
+pub fn content_blocking_host(url: &str) -> Option<String> {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port.split_inclusive(']').next().unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let host = host.trim_end_matches('.');
+    (!host.is_empty()).then(|| host.to_string())
 }
 
 /// Extracts a normalized origin key (such as `https://zendia.local` or `http://127.0.0.1:8080`) for `url`.
@@ -402,7 +623,7 @@ mod tests {
             SiteSecurityState::NotSecure
         );
         assert_eq!(security_state_for_url("about:newtab"), SiteSecurityState::Internal);
-        assert_eq!(security_state_for_url("about:blank"), SiteSecurityState::Internal);
+        assert_eq!(security_state_for_url("about:blank"), SiteSecurityState::Local);
         assert_eq!(security_state_for_url("file:///etc/hosts"), SiteSecurityState::File);
         assert_eq!(
             security_state_for_url("chrome-extension://abc/popup.html"),
@@ -411,6 +632,24 @@ mod tests {
         assert_eq!(security_state_for_url("plugin://demo/panel"), SiteSecurityState::Local);
         assert!(SiteSecurityState::NotSecure.is_warning());
         assert!(!SiteSecurityState::Secure.is_warning());
+    }
+
+    #[test]
+    fn permission_kinds_round_trip_and_accept_the_forks_ids() {
+        for kind in SitePermissionKind::ALL {
+            assert_eq!(SitePermissionKind::parse(kind.as_str()), Some(*kind));
+        }
+        assert_eq!(SitePermissionKind::ALL.len(), 21);
+        assert_eq!(SitePermissionKind::parse("geo"), Some(SitePermissionKind::Location));
+        assert_eq!(
+            SitePermissionKind::parse("desktop-notification"),
+            Some(SitePermissionKind::Notifications)
+        );
+        assert_eq!(
+            SitePermissionKind::parse("persistent-storage"),
+            Some(SitePermissionKind::PersistentStorage)
+        );
+        assert_eq!(SitePermissionKind::Popups.label(), "Third-party redirects");
     }
 
     #[test]
@@ -436,6 +675,14 @@ mod tests {
 
         info.set_permission(SitePermissionKind::Camera, PermissionState::Allow);
         info.set_permission(SitePermissionKind::Location, PermissionState::Block);
+        assert_eq!(
+            info.visible_permissions()
+                .iter()
+                .map(|perm| perm.kind)
+                .collect::<Vec<_>>(),
+            vec![SitePermissionKind::Camera, SitePermissionKind::Location],
+            "rows keep the order the permissions were set in, as the fork's do"
+        );
         assert_eq!(
             info.permission_state(SitePermissionKind::Camera),
             PermissionState::Allow

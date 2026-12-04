@@ -19,7 +19,10 @@ pub mod split_group;
 pub mod state;
 pub mod tab_row;
 
-pub use state::{PageDrop, SidebarDragState, SidebarViewState, try_use_sidebar_state, use_provide_sidebar_state};
+pub use state::{
+    FolderDrag, FolderDrop, PageDrop, SidebarDragState, SidebarViewState, try_use_sidebar_state,
+    use_provide_sidebar_state,
+};
 
 use crate::ui::chrome::layout::{
     ChromePalette, RESIZE_HANDLE_WIDTH, SIDEBAR_EXPAND_DURATION, SIDEBAR_PADDING_COLLAPSED, SIDEBAR_PADDING_EXPANDED,
@@ -28,7 +31,7 @@ use crate::ui::chrome::layout::{
 };
 use crate::ui::chrome::menus::{open_sidebar_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::essentials::EssentialsGrid;
-use crate::ui::chrome::sidebar::folder::FolderGroup;
+use crate::ui::chrome::sidebar::folder::{FolderGroup, build_folder_tree, folder_tree_row_offsets};
 use crate::ui::chrome::sidebar::media_controls::SidebarMediaControls;
 use crate::ui::chrome::sidebar::notification::SidebarNotificationCard;
 use crate::ui::chrome::sidebar::pinned_separator::PinnedSeparator;
@@ -212,7 +215,7 @@ impl Component for SidebarFrame {
             spaces,
             essentials,
             pinned_tabs,
-            folders_with_tabs,
+            folder_tree,
             normal_tabs,
             active_tab_id,
             notifications,
@@ -229,18 +232,8 @@ impl Component for SidebarFrame {
             let pinned_tabs: Vec<_> = active_space_id
                 .map(|id| model.pinned_tabs_in_space(id).into_iter().cloned().collect())
                 .unwrap_or_default();
-            let folders_with_tabs = active_space_id
-                .map(|id| {
-                    model
-                        .folders_in_space(id)
-                        .into_iter()
-                        .map(|folder| {
-                            let tabs = model.folder_tabs(folder.id).into_iter().cloned().collect::<Vec<_>>();
-                            let depth = model.folder_depth(folder.id);
-                            (folder.clone(), tabs, depth)
-                        })
-                        .collect::<Vec<_>>()
-                })
+            let folder_tree = active_space_id
+                .map(|id| build_folder_tree(&model, id))
                 .unwrap_or_default();
             let normal_tabs: Vec<_> = active_space_id
                 .map(|id| model.normal_tabs_in_space(id).into_iter().cloned().collect())
@@ -257,7 +250,7 @@ impl Component for SidebarFrame {
                 model.spaces.clone(),
                 essentials,
                 pinned_tabs,
-                folders_with_tabs,
+                folder_tree,
                 normal_tabs,
                 model.active_tab,
                 model.sidebar_notifications.clone(),
@@ -573,7 +566,7 @@ impl Component for SidebarFrame {
         let space_header = SpaceHeader {
             space: active_space,
             collapsed: is_collapsed_visual,
-            has_pinned_tabs: !pinned_tabs.is_empty() || !folders_with_tabs.is_empty(),
+            has_pinned_tabs: !pinned_tabs.is_empty() || !folder_tree.is_empty(),
         };
 
         // XSB-02 & VIM-EX-05: Compute row Y-spans inside the vertical ScrollView so switching tabs and moving the
@@ -598,32 +591,18 @@ impl Component for SidebarFrame {
                 }
                 cursor_y += row_step;
             }
-            for (folder, tabs, _) in &folders_with_tabs {
-                let f_target = FocusTarget::Folder(folder.id);
-                scroll_target_ys.push((f_target.clone(), cursor_y));
-                if explorer_cursor.as_ref() == Some(&f_target) {
-                    explorer_focus_y = Some(cursor_y);
+            let mut folder_rows_y = Vec::new();
+            folder_tree_row_offsets(&folder_tree, active_tab_id, &mut cursor_y, &mut folder_rows_y);
+            for (target, y) in folder_rows_y {
+                if let FocusTarget::Tab(tab_id) = target
+                    && active_tab_id == Some(tab_id)
+                {
+                    active_tab_y = Some(y);
                 }
-                cursor_y += row_step; // Folder header row
-                if !folder.collapsed {
-                    for tab in tabs {
-                        let t_target = FocusTarget::Tab(tab.id);
-                        scroll_target_ys.push((t_target.clone(), cursor_y));
-                        if active_tab_id == Some(tab.id) {
-                            active_tab_y = Some(cursor_y);
-                        }
-                        if explorer_cursor.as_ref() == Some(&t_target) {
-                            explorer_focus_y = Some(cursor_y);
-                        }
-                        cursor_y += row_step;
-                    }
-                } else if let Some(active_in_folder) = tabs.iter().find(|t| active_tab_id == Some(t.id)) {
-                    active_tab_y = Some(cursor_y);
-                    if explorer_cursor.as_ref() == Some(&FocusTarget::Tab(active_in_folder.id)) {
-                        explorer_focus_y = Some(cursor_y);
-                    }
-                    cursor_y += row_step;
+                if explorer_cursor.as_ref() == Some(&target) {
+                    explorer_focus_y = Some(y);
                 }
+                scroll_target_ys.push((target, y));
             }
         }
         cursor_y += 24.0; // PinnedSeparator
@@ -666,14 +645,9 @@ impl Component for SidebarFrame {
         let folder_rows: Vec<Element> = if pinned_collapsed_for_space {
             Vec::new()
         } else {
-            folders_with_tabs
+            folder_tree
                 .into_iter()
-                .enumerate()
-                .map(|(f_idx, (folder, tabs, depth))| {
-                    FolderGroup::new(folder, tabs, active_tab_id, is_collapsed_visual)
-                        .with_nesting(depth as f32 * 12.0, f_idx)
-                        .into_element()
-                })
+                .map(|node| FolderGroup::new(node, active_tab_id, is_collapsed_visual).into_element())
                 .collect()
         };
 

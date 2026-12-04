@@ -4,14 +4,19 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Collapsible tab folders with Zen's 180 ms expand/collapse motion, 300 ms flap `skewX(±16deg)` icon animation
-//! (`FLD-03`), custom icons & active dots (`FLD-02`), hover unload button (`FLD-04`), nested/draggable folders
-//! (`FLD-05`), and the 250 px searchable collapsed-folder hover popup (`FLD-01`).
+//! Tab folders, nested up to [`MAX_FOLDER_DEPTH`] levels. A top-level folder is a frosted rounded card holding its
+//! header, tabs and subfolders. Subfolders sit flat inside it, indented, so deep nesting stays
+//! light instead of stacking tinted boxes. The header carries the folder
+//! icon (Zen's 300 ms flap motion, custom icons and active dots, `FLD-02`/`FLD-03`), the name with a turning chevron,
+//! and, while collapsed, a stack of the first favicons with the tab count. Cards open and close in 180 ms with their
+//! measured height. Hovering a collapsed header opens the 250 px searchable tab popup (`FLD-01`); hovering an open
+//! one offers to unload its tabs (`FLD-04`). Dragging a header moves the folder before, after or into another
+//! folder (`FLD-05`); dragging a tab onto a header puts the tab in that folder.
 
 use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_GAP, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
 use crate::ui::chrome::menus::{AnchorRect, open_folder_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
-use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
+use crate::ui::chrome::sidebar::state::{FolderDrag, FolderDrop, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::{InlineRenameField, VerticalTabRow};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, KitTooltip, TextField};
@@ -24,13 +29,19 @@ use freya::prelude::*;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::focus::FocusTarget;
-use zendia_browser_core::model::{Folder, Tab, TabId, TabMoveTarget};
+use zendia_browser_core::model::{
+    BrowserModel, Folder, FolderId, MAX_FOLDER_DEPTH, SpaceId, Tab, TabId, TabMoveTarget,
+};
 
 /// Folder expand/collapse duration matching Zen's `ZenFolders.mjs` (`0.18s`).
 pub const FOLDER_TOGGLE_DURATION: Duration = Duration::from_millis(180);
-/// Horizontal indentation of tabs nested inside a folder (matching `--zen-folder-indent: 14px`).
-pub const FOLDER_INDENT_PX: f32 = 14.0;
-const FOLDER_CHILD_SPACING: f32 = TAB_ROW_GAP;
+/// How far a folder's tabs and subfolders sit in from the folder's own header.
+pub const FOLDER_INDENT_PX: f32 = 12.0;
+/// Space between a top-level folder card's edge and its contents.
+pub const FOLDER_CARD_PADDING: f32 = 4.0;
+const FOLDER_CARD_RADIUS: f32 = TAB_ROW_RADIUS + FOLDER_CARD_PADDING;
+const FOLDER_EMPTY_ROW_HEIGHT: f32 = 28.0;
+const FOLDER_STACK_MAX: usize = 3;
 const FOLDER_POPUP_WIDTH: f32 = 250.0;
 const FOLDER_POPUP_HOVER_DELAY: Duration = Duration::from_millis(240);
 const FOLDER_POPUP_LEAVE_GRACE: Duration = Duration::from_millis(140);
@@ -45,15 +56,158 @@ fn is_emoji_icon(icon: &str) -> bool {
     !icon.is_ascii()
 }
 
-/// One collapsible folder row and its animated nested tab list.
-#[derive(Clone, PartialEq)]
-pub struct FolderGroup {
+/// One folder as the sidebar draws it: its own tabs, then its subfolders.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderNode {
     pub folder: Folder,
     pub tabs: Vec<Tab>,
+    pub children: Vec<FolderNode>,
+}
+
+impl FolderNode {
+    /// Every tab in this folder and its subfolders, in drawn order.
+    pub fn deep_tabs(&self) -> Vec<&Tab> {
+        let mut out: Vec<&Tab> = self.tabs.iter().collect();
+        for child in &self.children {
+            out.extend(child.deep_tabs());
+        }
+        out
+    }
+
+    /// The folder directly holding `tab_id`, searching this subtree.
+    pub fn owner_of(&self, tab_id: TabId) -> Option<(FolderId, usize)> {
+        if let Some(idx) = self.tabs.iter().position(|tab| tab.id == tab_id) {
+            return Some((self.folder.id, idx));
+        }
+        self.children.iter().find_map(|child| child.owner_of(tab_id))
+    }
+}
+
+/// The space's folders as a tree, top-level folders first in sidebar order.
+pub fn build_folder_tree(model: &BrowserModel, space_id: SpaceId) -> Vec<FolderNode> {
+    fn node(model: &BrowserModel, folder: &Folder, depth: usize) -> FolderNode {
+        let children = if depth + 1 < MAX_FOLDER_DEPTH {
+            model
+                .child_folders(folder.space_id, Some(folder.id))
+                .into_iter()
+                .map(|child| node(model, child, depth + 1))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        FolderNode {
+            folder: folder.clone(),
+            tabs: model.folder_tabs(folder.id).into_iter().cloned().collect(),
+            children,
+        }
+    }
+    model
+        .child_folders(space_id, None)
+        .into_iter()
+        .map(|folder| node(model, folder, 0))
+        .collect()
+}
+
+/// Where each visible folder header and tab row starts, from `*y` down, for scrolling rows into view. Mirrors
+/// [`FolderGroup`]'s layout: card padding, header, tabs, subfolder cards, or the empty hint.
+pub fn folder_tree_row_offsets(
+    nodes: &[FolderNode],
+    active_tab: Option<TabId>,
+    y: &mut f32,
+    out: &mut Vec<(FocusTarget, f32)>,
+) {
+    walk_row_offsets(nodes, active_tab, y, out, 0);
+}
+
+fn walk_row_offsets(
+    nodes: &[FolderNode],
+    active_tab: Option<TabId>,
+    y: &mut f32,
+    out: &mut Vec<(FocusTarget, f32)>,
+    depth: usize,
+) {
+    let row_step = TAB_ROW_HEIGHT + TAB_ROW_GAP;
+    let padding = if depth == 0 { FOLDER_CARD_PADDING } else { 0.0 };
+    for node in nodes {
+        *y += padding;
+        out.push((FocusTarget::Folder(node.folder.id), *y));
+        *y += TAB_ROW_HEIGHT;
+        if !node.folder.collapsed {
+            *y += 2.0;
+            for tab in &node.tabs {
+                out.push((FocusTarget::Tab(tab.id), *y));
+                *y += row_step;
+            }
+            walk_row_offsets(&node.children, active_tab, y, out, depth + 1);
+            if node.tabs.is_empty() && node.children.is_empty() {
+                *y += FOLDER_EMPTY_ROW_HEIGHT;
+            }
+        } else if let Some(tab) = node.deep_tabs().into_iter().find(|tab| active_tab == Some(tab.id)) {
+            *y += 2.0;
+            out.push((FocusTarget::Tab(tab.id), *y));
+            *y += row_step;
+        }
+        *y += padding + TAB_ROW_GAP;
+    }
+}
+
+/// Whether `dragged` may land at `drop`, and the `folder.reorder` that puts it there.
+pub fn folder_drop_command(model: &BrowserModel, dragged: FolderId, drop: FolderDrop) -> Option<Command> {
+    let target = drop.folder();
+    if model.folder_is_within(target, dragged) {
+        return None;
+    }
+    let (parent, index) = match drop {
+        FolderDrop::Into(id) => (Some(id), usize::MAX),
+        FolderDrop::Before(id) | FolderDrop::After(id) => {
+            let space_id = model.folder(id)?.space_id;
+            let parent = model.folder_parent(id);
+            let siblings: Vec<FolderId> = model
+                .child_folders(space_id, parent)
+                .into_iter()
+                .map(|folder| folder.id)
+                .filter(|folder_id| *folder_id != dragged)
+                .collect();
+            let pos = siblings.iter().position(|folder_id| *folder_id == id)?;
+            let index = if matches!(drop, FolderDrop::After(_)) {
+                pos + 1
+            } else {
+                pos
+            };
+            (parent, index)
+        }
+    };
+    if model.folder(dragged)?.space_id != model.folder(target)?.space_id || !model.can_nest_folder(dragged, parent) {
+        return None;
+    }
+    Some(Command::FolderReorder {
+        folder_id: dragged,
+        target_index: index,
+        parent_folder_id: parent,
+    })
+}
+
+/// The top-level card: frosted white over the space's colour in light mode, a faint lift in dark mode.
+fn card_fill(scheme: ResolvedScheme) -> (Color, Color) {
+    match scheme {
+        ResolvedScheme::Dark => (
+            Rgba::from_rgb_alpha(255, 255, 255, 0.045).to_color(),
+            Rgba::from_rgb_alpha(255, 255, 255, 0.05).to_color(),
+        ),
+        ResolvedScheme::Light => (
+            Rgba::from_rgb_alpha(255, 255, 255, 0.28).to_color(),
+            Rgba::from_rgb_alpha(255, 255, 255, 0.42).to_color(),
+        ),
+    }
+}
+
+/// One folder card: its header, then (animated open) its tabs and subfolder cards.
+#[derive(Clone, PartialEq)]
+pub struct FolderGroup {
+    pub node: FolderNode,
     pub active_tab: Option<TabId>,
     pub collapsed_sidebar: bool,
-    pub indent: f32,
-    pub folder_index: usize,
+    pub depth: usize,
     key: DiffKey,
 }
 
@@ -64,37 +218,32 @@ impl KeyExt for FolderGroup {
 }
 
 impl FolderGroup {
-    pub fn new(folder: Folder, tabs: Vec<Tab>, active_tab: Option<TabId>, collapsed_sidebar: bool) -> Self {
-        let key = DiffKey::from(&folder.id.0);
+    pub fn new(node: FolderNode, active_tab: Option<TabId>, collapsed_sidebar: bool) -> Self {
+        // Folder cards share a list with tab rows, which are keyed by bare tab id, so tag the folder's key.
+        let key = DiffKey::from(&("folder", node.folder.id.0));
         Self {
-            folder,
-            tabs,
+            node,
             active_tab,
             collapsed_sidebar,
-            indent: 0.0,
-            folder_index: 0,
+            depth: 0,
             key,
         }
     }
 
-    pub fn with_nesting(mut self, indent: f32, folder_index: usize) -> Self {
-        self.indent = indent;
-        self.folder_index = folder_index;
+    fn nested(mut self, depth: usize) -> Self {
+        self.depth = depth;
         self
     }
 }
 
 impl Component for FolderGroup {
     fn render(&self) -> impl IntoElement {
-        let is_expanded = !self.folder.collapsed;
-        let active_child = self.active_tab.and_then(|active_id| {
-            self.tabs
-                .iter()
-                .enumerate()
-                .find(|(_, tab)| tab.id == active_id)
-                .map(|(idx, tab)| (idx, tab.clone()))
-        });
+        let theme = use_theme();
+        let sidebar_state = try_use_sidebar_state();
+        let mut content_height = use_state(|| 0.0_f32);
 
+        let folder_id = self.node.folder.id;
+        let is_expanded = !self.node.folder.collapsed;
         let expand_anim = use_animation_with_dependencies(&is_expanded, move |conf, expanded| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
@@ -104,78 +253,173 @@ impl Component for FolderGroup {
                 .ease(Ease::InOut)
                 .function(motion::ease_out_fn())
         });
-
         let factor = expand_anim.get().value().clamp(0.0, 1.0);
-        let folder_id = self.folder.id;
-        let active_tab = self.active_tab;
-        let collapsed_sidebar = self.collapsed_sidebar;
-        let child_indent = if collapsed_sidebar {
-            0.0
-        } else {
-            self.indent + FOLDER_INDENT_PX
-        };
 
-        let full_height = if self.tabs.is_empty() {
-            0.0
-        } else {
-            self.tabs.len() as f32 * TAB_ROW_HEIGHT
-                + (self.tabs.len().saturating_sub(1)) as f32 * FOLDER_CHILD_SPACING
-                + 2.0
+        let active_tab = self.active_tab;
+        let compact = self.collapsed_sidebar;
+        // Only top-level folders get a card; subfolders are only indented.
+        let draws_card = self.depth == 0;
+        let child_inset = if compact { 0.0 } else { FOLDER_INDENT_PX };
+        let deep_tabs = self.node.deep_tabs();
+        let active_inside = deep_tabs.iter().any(|tab| active_tab == Some(tab.id));
+
+        // Drop feedback: a tab arriving from outside, or a folder dropped into, before or after this one.
+        let (tab_arriving, folder_drop) = match sidebar_state {
+            Some(state) => {
+                let tab_arriving = state.drag_state.read().as_ref().is_some_and(|drag| {
+                    !drag.is_preview
+                        && matches!(drag.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if id == folder_id)
+                        && !self.node.tabs.iter().any(|tab| tab.id == drag.tab_id)
+                });
+                let folder_drop = state
+                    .dragging_folder
+                    .read()
+                    .as_ref()
+                    .and_then(|drag| drag.drop)
+                    .filter(|drop| drop.folder() == folder_id);
+                (tab_arriving, folder_drop)
+            }
+            None => (false, None),
         };
+        let accent = theme.rgba(ThemeRole::Accent);
+        let highlighted = tab_arriving || matches!(folder_drop, Some(FolderDrop::Into(_)));
 
         let header = FolderHeaderRow {
-            folder: self.folder.clone(),
-            tabs: self.tabs.clone(),
+            folder: self.node.folder.clone(),
+            deep_tabs: deep_tabs.iter().map(|tab| (*tab).clone()).collect(),
             active_tab,
-            has_active_child: active_child.is_some(),
-            collapsed_sidebar,
-            indent: if collapsed_sidebar { 0.0 } else { self.indent },
-            folder_index: self.folder_index,
+            has_active_child: active_inside,
+            collapsed_sidebar: compact,
+            key: DiffKey::from(&("folder-header", folder_id.0)),
         };
 
-        let children_section: Option<Element> = if factor > 0.01 {
-            let current_height = (full_height * factor).max(0.0);
-            let rows = self.tabs.iter().enumerate().map(|(idx, tab)| {
+        let mut items: Vec<Element> = self
+            .node
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(idx, tab)| {
                 VerticalTabRow::new(
                     tab.clone(),
                     active_tab == Some(tab.id),
-                    collapsed_sidebar,
-                    child_indent,
+                    compact,
+                    0.0,
                     TabMoveTarget::Folder { folder_id, index: idx },
                 )
                 .into_element()
-            });
+            })
+            .collect();
+        items.extend(self.node.children.iter().map(|child| {
+            FolderGroup::new(child.clone(), active_tab, compact)
+                .nested(self.depth + 1)
+                .into_element()
+        }));
+        if items.is_empty() && !compact {
+            items.push(EmptyFolderHint { folder_id }.into_element());
+        }
+
+        let body: Option<Element> = if factor > 0.001 {
+            let settled = factor >= 0.999;
+            let measured = *content_height.read();
             Some(
                 rect()
                     .width(Size::fill())
-                    .height(Size::px(current_height))
+                    .height(if settled {
+                        Size::auto()
+                    } else {
+                        Size::px((measured * factor).max(0.0))
+                    })
                     .overflow(Overflow::Clip)
-                    .padding(Gaps::new(2.0, 0.0, 0.0, 0.0))
-                    .spacing(FOLDER_CHILD_SPACING)
                     .opacity(factor)
-                    .children(rows)
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .padding(Gaps::new(2.0, 0.0, 0.0, child_inset))
+                            .spacing(TAB_ROW_GAP)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                content_height.set_if_modified(e.area.height());
+                            })
+                            .children(items),
+                    )
                     .into_element(),
             )
-        } else if let Some((idx, active_tab_item)) = active_child {
-            // Zen behavior: a collapsed folder that contains the active tab keeps that active tab visible below it.
+        } else if let Some(active) = deep_tabs.iter().find(|tab| active_tab == Some(tab.id)) {
+            // Zen: a collapsed folder keeps its active tab, from any depth, visible under its header.
+            let target = match self.node.owner_of(active.id) {
+                Some((owner, index)) => TabMoveTarget::Folder {
+                    folder_id: owner,
+                    index,
+                },
+                None => TabMoveTarget::Folder { folder_id, index: 0 },
+            };
             Some(
                 rect()
                     .width(Size::fill())
-                    .padding(Gaps::new(2.0, 0.0, 0.0, 0.0))
-                    .child(VerticalTabRow::new(
-                        active_tab_item,
-                        true,
-                        collapsed_sidebar,
-                        child_indent,
-                        TabMoveTarget::Folder { folder_id, index: idx },
-                    ))
+                    .padding(Gaps::new(2.0, 0.0, 0.0, child_inset))
+                    .child(VerticalTabRow::new((*active).clone(), true, compact, 0.0, target))
                     .into_element(),
             )
         } else {
             None
         };
 
-        rect().width(Size::fill()).child(header).maybe_child(children_section)
+        let drop_line = |top: bool| {
+            let line = rect()
+                .width(Size::percent(100.0))
+                .height(Size::px(2.0))
+                .corner_radius(CornerRadius::new_all(1.0))
+                .background(accent.to_color());
+            let position = if top {
+                Position::new_absolute().top(-3.0).left(0.0)
+            } else {
+                Position::new_absolute().bottom(-3.0).left(0.0)
+            };
+            line.position(position).layer(Layer::Relative(8)).into_element()
+        };
+
+        let (fill, edge) = card_fill(theme.scheme);
+        let card_bg = if highlighted {
+            accent.with_alpha(0.12).to_color()
+        } else if draws_card {
+            fill
+        } else {
+            Color::TRANSPARENT
+        };
+        let card_border = if highlighted {
+            Border::new()
+                .width(1.25)
+                .alignment(BorderAlignment::Inner)
+                .fill(accent.with_alpha(0.85).to_color())
+        } else if draws_card {
+            Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(edge)
+        } else {
+            Border::new().width(0.0).fill(Color::TRANSPARENT)
+        };
+
+        rect()
+            .width(if compact && draws_card {
+                Size::px(38.0 + 2.0 * FOLDER_CARD_PADDING)
+            } else {
+                Size::fill()
+            })
+            .padding(if draws_card {
+                Gaps::new_all(FOLDER_CARD_PADDING)
+            } else {
+                Gaps::new_all(0.0)
+            })
+            .corner_radius(CornerRadius::new_all(if draws_card {
+                FOLDER_CARD_RADIUS
+            } else {
+                TAB_ROW_RADIUS
+            }))
+            .background(card_bg)
+            .border(card_border)
+            .child(header)
+            .maybe_child(body)
+            // The lines are absolute, so they go last: inserting one ahead of the header would shift the header and
+            // body to new indices and remount them, dropping the dragged folder's press mid-drag.
+            .maybe_child(matches!(folder_drop, Some(FolderDrop::Before(_))).then(|| drop_line(true)))
+            .maybe_child(matches!(folder_drop, Some(FolderDrop::After(_))).then(|| drop_line(false)))
     }
 
     fn render_key(&self) -> DiffKey {
@@ -183,15 +427,186 @@ impl Component for FolderGroup {
     }
 }
 
+/// The hint inside an open, empty folder; dropping a tab on it files the tab there.
+#[derive(Clone, PartialEq)]
+struct EmptyFolderHint {
+    folder_id: FolderId,
+}
+
+impl Component for EmptyFolderHint {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let palette = ChromePalette::for_scheme(theme.scheme);
+        let sidebar_state = try_use_sidebar_state();
+        let folder_id = self.folder_id;
+        rect()
+            .width(Size::fill())
+            .height(Size::px(FOLDER_EMPTY_ROW_HEIGHT))
+            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+            .cross_align(Alignment::center())
+            .main_align(Alignment::center())
+            .on_pointer_over(move |_| {
+                if let Some(state) = sidebar_state {
+                    state.set_drag_target(TabMoveTarget::Folder { folder_id, index: 0 });
+                }
+            })
+            .child(
+                label()
+                    .text("Empty folder · drag tabs here")
+                    .font_size(11.5)
+                    .color(palette.text_muted)
+                    .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis),
+            )
+    }
+}
+
+/// The chevron after a folder's name: down while collapsed, turning up as the folder opens.
+#[derive(Clone, PartialEq)]
+struct FolderChevron {
+    open: bool,
+    color: Color,
+}
+
+impl Component for FolderChevron {
+    fn render(&self) -> impl IntoElement {
+        let turn = use_animation_with_dependencies(&self.open, move |conf, open| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let (from, to) = if *open { (0.0, 1.0) } else { (1.0, 0.0) };
+            AnimNum::new(from, to)
+                .duration(FOLDER_TOGGLE_DURATION)
+                .ease(Ease::InOut)
+                .function(motion::ease_out_fn())
+        });
+        let t = turn.get().value().clamp(0.0, 1.0);
+        let color = self.color;
+        let sk_color = sk::Color::from_argb(color.a(), color.r(), color.g(), color.b());
+        rect()
+            .width(Size::px(12.0))
+            .height(Size::px(12.0))
+            .interactive(Interactive::No)
+            .background(Fill::Callback(RenderCallback::new(move |ctx| {
+                let RenderTarget::Background { canvas, .. } = &mut ctx.target else {
+                    return;
+                };
+                let w = ctx.size.width;
+                let h = ctx.size.height;
+                let mut paint = sk::Paint::default();
+                paint.set_anti_alias(true);
+                paint.set_style(sk::PaintStyle::Stroke);
+                paint.set_stroke_width(1.4);
+                paint.set_stroke_cap(sk::PaintCap::Round);
+                paint.set_stroke_join(sk::PaintJoin::Round);
+                paint.set_color(sk_color);
+                canvas.save();
+                canvas.translate((w / 2.0, h / 2.0));
+                canvas.rotate(180.0 * t, None);
+                let mut pb = sk::PathBuilder::new();
+                pb.move_to(sk::Point::new(-3.2, -1.4));
+                pb.line_to(sk::Point::new(0.0, 1.8));
+                pb.line_to(sk::Point::new(3.2, -1.4));
+                canvas.draw_path(&pb.detach(), &paint);
+                canvas.restore();
+            })))
+    }
+}
+
+/// A collapsed folder's preview: its first favicons, overlapping, and how many tabs it holds.
+#[derive(Clone, PartialEq)]
+struct FolderFaviconStack {
+    tabs: Vec<Tab>,
+    count: usize,
+}
+
+impl Component for FolderFaviconStack {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let palette = ChromePalette::for_scheme(theme.scheme);
+        let tiles = self.tabs.iter().take(FOLDER_STACK_MAX).map(|tab| {
+            TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone())
+                .tile(16.0, 10.0, 4.0)
+                .into_element()
+        });
+        rect()
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .spacing(6.0)
+            .interactive(Interactive::No)
+            .child(
+                rect()
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(3.0)
+                    .children(tiles),
+            )
+            .child(
+                label()
+                    .text(self.count.to_string())
+                    .font_size(11.5)
+                    .font_weight(FontWeight::MEDIUM)
+                    .color(palette.text_muted),
+            )
+    }
+}
+
+/// The ghost following the pointer while a folder is dragged.
+#[derive(Clone, PartialEq)]
+struct FolderDragGhost {
+    name: String,
+    x: f32,
+    y: f32,
+    can_drop: bool,
+}
+
+impl Component for FolderDragGhost {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let palette = ChromePalette::for_scheme(theme.scheme);
+        let bg = match theme.scheme {
+            ResolvedScheme::Dark => Rgba::from_rgb_alpha(38, 40, 52, 0.96).to_color(),
+            ResolvedScheme::Light => Rgba::from_rgb_alpha(252, 252, 255, 0.97).to_color(),
+        };
+        rect()
+            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+            .position(Position::new_global().left(self.x + 10.0).top(self.y - 14.0))
+            .height(Size::px(28.0))
+            .padding(Gaps::new(0.0, 10.0, 0.0, 8.0))
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .spacing(6.0)
+            .corner_radius(CornerRadius::new_all(8.0))
+            .background(bg)
+            .opacity(if self.can_drop { 1.0 } else { 0.7 })
+            .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(80, 0, 0, 0)))
+            .interactive(Interactive::No)
+            .child(Icon::new("folder").size(13.0).role(ThemeRole::Text))
+            .child(
+                label()
+                    .text(self.name.clone())
+                    .font_size(12.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .color(palette.text)
+                    .max_lines(1),
+            )
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct FolderHeaderRow {
     folder: Folder,
-    tabs: Vec<Tab>,
+    /// Every tab inside the folder, subfolders included, for the popup, the favicon stack and the count.
+    deep_tabs: Vec<Tab>,
     active_tab: Option<TabId>,
     has_active_child: bool,
     collapsed_sidebar: bool,
-    indent: f32,
-    folder_index: usize,
+    key: DiffKey,
+}
+
+impl KeyExt for FolderHeaderRow {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
 }
 
 impl Component for FolderHeaderRow {
@@ -218,31 +633,22 @@ impl Component for FolderHeaderRow {
         let focus = use_focus(a11y_id);
 
         let folder_id = self.folder.id;
-        let folder_index = self.folder_index;
         let folder_collapsed = self.folder.collapsed;
-        let tab_count = self.tabs.len();
+        let tab_count = self.deep_tabs.len();
         let is_renaming = sidebar_state.is_some_and(|s| *s.renaming_folder.read() == Some(folder_id));
 
         if (!folder_collapsed || is_renaming || tab_count == 0) && *popup_open.peek() {
             popup_open.set(false);
         }
 
-        let is_drag_target = sidebar_state.is_some_and(|s| {
+        let dragging = sidebar_state.and_then(|s| s.dragging_folder.read().clone());
+        let is_being_dragged = dragging.as_ref().is_some_and(|drag| drag.folder_id == folder_id);
+        let other_folder_dragging = dragging.as_ref().is_some_and(|drag| drag.folder_id != folder_id);
+        let is_tab_drag_target = sidebar_state.is_some_and(|s| {
             matches!(
                 s.drag_state.read().as_ref().and_then(|d| d.target),
-                Some(TabMoveTarget::Folder { folder_id: target_id, .. }) if target_id == folder_id
-            ) || s
-                .dragging_folder
-                .read()
-                .as_ref()
-                .is_some_and(|(fid, _, _, _, tgt)| *fid != folder_id && *tgt == Some(folder_index))
-        });
-
-        let is_being_dragged = sidebar_state.is_some_and(|s| {
-            s.dragging_folder
-                .read()
-                .as_ref()
-                .is_some_and(|(fid, _, _, _, _)| *fid == folder_id)
+                Some(TabMoveTarget::Folder { folder_id: target_id, index: 0 }) if target_id == folder_id
+            )
         });
 
         let toggle_core = core.clone();
@@ -267,62 +673,113 @@ impl Component for FolderHeaderRow {
             }
         };
 
-        // FLD-05 / DND-01: Drag initiation on FolderHeaderRow to reorder folders.
+        // FLD-05 / DND-01: dragging the header moves the folder.
         let drag_name = self.folder.name.clone();
         let on_pointer_down = move |e: Event<PointerEventData>| {
             if !is_renaming && e.button() == Some(MouseButton::Left) {
                 press_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
             }
         };
+        // The drag lives in the shared sidebar state, so a header remounted mid-drag (moved in the tree) carries on.
         let on_global_pointer_move = move |e: Event<PointerEventData>| {
-            let Some((ox, oy)) = *press_origin.peek() else {
+            let Some(state) = sidebar_state else {
                 return;
             };
-            let px = e.global_location().x as f32;
-            let py = e.global_location().y as f32;
-            let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
-            if let Some(state) = sidebar_state {
-                let mut df = state.dragging_folder;
-                let dragging_this = df.peek().as_ref().is_some_and(|(fid, _, _, _, _)| *fid == folder_id);
-                if dragging_this {
-                    if let Some(entry) = df.write().as_mut() {
-                        entry.2 = px;
-                        entry.3 = py;
-                    }
-                } else if dist >= DRAG_THRESHOLD_PX {
-                    popup_open.set_if_modified(false);
-                    df.set(Some((folder_id, drag_name.clone(), px, py, Some(folder_index))));
-                }
-            }
-        };
-        let reorder_core = core.clone();
-        let on_global_pointer_up = move |_: Event<PointerEventData>| {
-            if press_origin.peek().is_none() {
+            let mut df = state.dragging_folder;
+            let dragging_this = df.peek().as_ref().is_some_and(|drag| drag.folder_id == folder_id);
+            let press = *press_origin.peek();
+            if press.is_none() && !dragging_this {
                 return;
             }
-            press_origin.set(None);
-            if let Some(state) = sidebar_state {
-                let finished = {
-                    let mut df = state.dragging_folder;
-                    if df.peek().as_ref().is_some_and(|(fid, _, _, _, _)| *fid == folder_id) {
-                        df.write().take()
-                    } else {
-                        None
-                    }
-                };
-                if let Some((fid, _, _, _, Some(target_idx))) = finished
-                    && target_idx != folder_index
-                {
-                    reorder_core.invoke_or_log(Command::FolderReorder {
-                        folder_id: fid,
-                        target_index: target_idx,
-                        parent_folder_id: None,
-                    });
+            let px = e.global_location().x as f32;
+            let py = e.global_location().y as f32;
+            if dragging_this {
+                if let Some(drag) = df.write().as_mut() {
+                    drag.pointer_x = px;
+                    drag.pointer_y = py;
+                }
+            } else if let Some((ox, oy)) = press
+                && ((px - ox).powi(2) + (py - oy).powi(2)).sqrt() >= DRAG_THRESHOLD_PX
+            {
+                popup_open.set_if_modified(false);
+                df.set(Some(FolderDrag {
+                    folder_id,
+                    name: drag_name.clone(),
+                    pointer_x: px,
+                    pointer_y: py,
+                    drop: None,
+                }));
+            }
+        };
+        let drop_core = core.clone();
+        let on_global_pointer_up = move |_: Event<PointerEventData>| {
+            let Some(state) = sidebar_state else {
+                return;
+            };
+            let dragging_this = state
+                .dragging_folder
+                .peek()
+                .as_ref()
+                .is_some_and(|drag| drag.folder_id == folder_id);
+            if press_origin.peek().is_none() && !dragging_this {
+                return;
+            }
+            press_origin.set_if_modified(None);
+            let finished = {
+                let mut df = state.dragging_folder;
+                if df.peek().as_ref().is_some_and(|drag| drag.folder_id == folder_id) {
+                    df.write().take()
+                } else {
+                    None
+                }
+            };
+            if let Some(FolderDrag { drop: Some(drop), .. }) = finished {
+                let command = folder_drop_command(&drop_core.model().peek(), folder_id, drop);
+                if let Some(command) = command {
+                    drop_core.invoke_or_log(command);
                 }
             }
         };
 
-        let icon_color = if self.has_active_child || !self.folder.collapsed || hovered() {
+        // While another folder is dragged over this header: top quarter drops before it, the bottom quarter of a
+        // collapsed folder drops after it, the rest drops inside.
+        let hover_core = core.clone();
+        let on_pointer_move = move |e: Event<PointerEventData>| {
+            let Some(state) = sidebar_state else {
+                return;
+            };
+            let mut df = state.dragging_folder;
+            let Some(dragged) = df.peek().as_ref().map(|drag| drag.folder_id) else {
+                return;
+            };
+            if dragged == folder_id {
+                return;
+            }
+            let anchor = *header_anchor.peek();
+            let rel = ((e.global_location().y as f32 - anchor.y) / anchor.height.max(1.0)).clamp(0.0, 1.0);
+            let wanted = if rel < 0.25 {
+                FolderDrop::Before(folder_id)
+            } else if rel > 0.75 && folder_collapsed {
+                FolderDrop::After(folder_id)
+            } else {
+                FolderDrop::Into(folder_id)
+            };
+            // Inside is refused when too deep; fall back to beside the folder.
+            let landing = {
+                let model = hover_core.model().peek();
+                [wanted, FolderDrop::Before(folder_id)]
+                    .into_iter()
+                    .find(|candidate| folder_drop_command(&model, dragged, *candidate).is_some())
+            };
+            if df.peek().as_ref().is_some_and(|drag| drag.drop != landing)
+                && let Some(drag) = df.write().as_mut()
+            {
+                drag.drop = landing;
+            }
+        };
+
+        // The icon stays quiet beside the name; it brightens on hover or when the active tab is inside.
+        let icon_color = if hovered() || (self.has_active_child && folder_collapsed) {
             palette.text
         } else {
             palette.text_muted
@@ -332,12 +789,12 @@ impl Component for FolderHeaderRow {
             let model = core.model().read();
             let base_bg = if is_renaming {
                 palette.tab_selected_bg
-            } else if hovered() || popup_open() {
+            } else if (hovered() && !other_folder_dragging) || popup_open() {
                 palette.tab_hover_bg
             } else {
                 Color::TRANSPARENT
             };
-            let base_border = if is_drag_target {
+            let base_border = if is_tab_drag_target {
                 Border::new()
                     .width(1.25)
                     .alignment(BorderAlignment::Inner)
@@ -351,7 +808,7 @@ impl Component for FolderHeaderRow {
                 Border::new().width(0.0).fill(Color::TRANSPARENT)
             };
             let focus_target = FocusTarget::Folder(folder_id);
-            let any_loaded = self.tabs.iter().any(|t| !model.is_tab_unloaded(t.id));
+            let any_loaded = self.deep_tabs.iter().any(|t| !model.is_tab_unloaded(t.id));
             (
                 apply_explorer_background(base_bg, &model, &focus_target, &theme),
                 apply_explorer_border(base_border, &model, &focus_target, &theme),
@@ -364,8 +821,7 @@ impl Component for FolderHeaderRow {
         let folder_icon = AnimatedFolderIcon {
             custom_icon: self.folder.icon.clone(),
             is_open: !self.folder.collapsed,
-            show_active_dots: self.folder.collapsed
-                && (self.has_active_child || has_loaded_child && !self.tabs.is_empty()),
+            show_active_dots: self.folder.collapsed && (self.has_active_child || has_loaded_child && tab_count > 0),
             color: icon_color,
             key: DiffKey::from(&("folder-icon", folder_id.0)),
         };
@@ -380,14 +836,11 @@ impl Component for FolderHeaderRow {
             hovered.set_if_modified(true);
             if let Some(state) = sidebar_state {
                 state.set_drag_target(TabMoveTarget::Folder { folder_id, index: 0 });
-                let mut df = state.dragging_folder;
-                if df.peek().as_ref().is_some_and(|(fid, _, _, _, _)| *fid != folder_id)
-                    && let Some(entry) = df.write().as_mut()
-                {
-                    entry.4 = Some(folder_index);
-                }
             }
-            if folder_collapsed && tab_count > 0 && !is_renaming {
+            let dragging_anything = sidebar_state.is_some_and(|s| {
+                s.dragging_folder.peek().is_some() || s.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
+            });
+            if folder_collapsed && tab_count > 0 && !is_renaming && !dragging_anything {
                 let seq = popup_seq.peek().wrapping_add(1);
                 popup_seq.set(seq);
                 spawn(async move {
@@ -402,6 +855,19 @@ impl Component for FolderHeaderRow {
 
         let on_leave_row = move |_| {
             hovered.set_if_modified(false);
+            unload_hovered.set_if_modified(false);
+            if let Some(state) = sidebar_state {
+                let mut df = state.dragging_folder;
+                if df
+                    .peek()
+                    .as_ref()
+                    .and_then(|drag| drag.drop)
+                    .is_some_and(|drop| drop.folder() == folder_id)
+                    && let Some(drag) = df.write().as_mut()
+                {
+                    drag.drop = None;
+                }
+            }
             let seq = popup_seq.peek().wrapping_add(1);
             popup_seq.set(seq);
             spawn(async move {
@@ -414,7 +880,7 @@ impl Component for FolderHeaderRow {
 
         // FLD-01: 250px searchable collapsed-folder hover tabs popup (`#zen-folder-tabs-popup`).
         let tabs_popup = (popup_open() && folder_collapsed && tab_count > 0).then(|| FolderTabsPopup {
-            tabs: self.tabs.clone(),
+            tabs: self.deep_tabs.clone(),
             active_tab: self.active_tab,
             anchor: *header_anchor.read(),
             query: search_query,
@@ -423,6 +889,24 @@ impl Component for FolderHeaderRow {
             popup_seq,
             header_hovered: hovered,
         });
+
+        let ghost = dragging
+            .as_ref()
+            .filter(|_| is_being_dragged)
+            .map(|drag| FolderDragGhost {
+                name: drag.name.clone(),
+                x: drag.pointer_x,
+                y: drag.pointer_y,
+                can_drop: drag.drop.is_some(),
+            });
+
+        let on_sized = move |e: Event<SizedEventData>| {
+            let rect = AnchorRect::from_area(e.area);
+            header_anchor.set_if_modified(rect);
+            if let Some(state) = sidebar_state {
+                state.set_folder_anchor(folder_id, rect);
+            }
+        };
 
         if self.collapsed_sidebar {
             return rect()
@@ -442,15 +926,10 @@ impl Component for FolderHeaderRow {
                         .opacity(if is_being_dragged { 0.42 } else { 1.0 })
                         .center()
                         .cursor(CursorIcon::Pointer)
-                        .on_sized(move |e: Event<SizedEventData>| {
-                            let rect = AnchorRect::from_area(e.area);
-                            header_anchor.set_if_modified(rect);
-                            if let Some(state) = sidebar_state {
-                                state.set_folder_anchor(folder_id, rect);
-                            }
-                        })
+                        .on_sized(on_sized)
                         .on_pointer_over(on_enter_row)
                         .on_pointer_out(on_leave_row)
+                        .on_pointer_move(on_pointer_move)
                         .on_pointer_down(on_pointer_down)
                         .on_global_pointer_move(on_global_pointer_move)
                         .on_global_pointer_up(on_global_pointer_up)
@@ -460,12 +939,13 @@ impl Component for FolderHeaderRow {
                         .maybe_child(hint_badge),
                 )
                 .maybe_child(tabs_popup)
+                .maybe_child(ghost)
                 .into_element();
         }
 
         // FLD-04: Hover Reset/Unload active tabs button when any child tab is loaded.
         let unload_core = core.clone();
-        let unload_button = (hovered() && !is_renaming && has_loaded_child).then(|| {
+        let unload_button = (hovered() && !is_renaming && has_loaded_child && !other_folder_dragging).then(|| {
             KitTooltip::new("Unload folder tabs").child(
                 rect()
                     .a11y_role(AccessibilityRole::Button)
@@ -501,6 +981,25 @@ impl Component for FolderHeaderRow {
             )
         });
 
+        // On hover the row's actions take the stack's place, so the name keeps its room.
+        let stack = (folder_collapsed && tab_count > 0 && !is_renaming && unload_button.is_none()).then(|| {
+            FolderFaviconStack {
+                tabs: self.deep_tabs.iter().take(FOLDER_STACK_MAX).cloned().collect(),
+                count: tab_count,
+            }
+        });
+
+        // The name shrinks to fit so the chevron can sit right after it, as in the mockup, until the row runs out.
+        let shown_icons = stack.as_ref().map_or(0, |s| s.tabs.len()) as f32;
+        let stack_width = if stack.is_some() {
+            shown_icons * 16.0 + (shown_icons - 1.0).max(0.0) * 3.0 + 6.0 + 7.0 * tab_count.to_string().len() as f32
+        } else {
+            0.0
+        };
+        let unload_width = if unload_button.is_some() { 20.0 } else { 0.0 };
+        let gaps = 8.0 * (2.0 + f32::from(u8::from(stack.is_some())) + f32::from(u8::from(unload_button.is_some())));
+        let name_max = (header_anchor.read().width - 14.0 - 18.0 - 12.0 - stack_width - unload_width - gaps).max(24.0);
+
         let center_el: Element = if is_renaming && let Some(state) = sidebar_state {
             InlineRenameField {
                 draft: state.rename_draft,
@@ -525,20 +1024,30 @@ impl Component for FolderHeaderRow {
             }
             .into_element()
         } else {
-            label()
-                .text(self.folder.name.clone())
+            rect()
                 .width(Size::flex(1.0))
-                .font_size(12.5)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .color(palette.text)
-                .max_lines(1)
-                .text_overflow(TextOverflow::Ellipsis)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(5.0)
+                .child(
+                    label()
+                        .text(self.folder.name.clone())
+                        .max_width(Size::px(name_max))
+                        .font_size(12.5)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(palette.text)
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
+                )
+                .child(FolderChevron {
+                    open: !folder_collapsed,
+                    color: if hovered() { palette.text } else { palette.text_muted },
+                })
                 .into_element()
         };
 
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(0.0, 0.0, 0.0, self.indent))
             .child(
                 rect()
                     .a11y_id(a11y_id)
@@ -547,7 +1056,7 @@ impl Component for FolderHeaderRow {
                     .a11y_alt(state_label)
                     .width(Size::fill())
                     .height(Size::px(TAB_ROW_HEIGHT))
-                    .padding(Gaps::new(0.0, 6.0, 0.0, 8.0))
+                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
                     .spacing(8.0)
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
@@ -557,15 +1066,10 @@ impl Component for FolderHeaderRow {
                     .border(border)
                     .opacity(if is_being_dragged { 0.42 } else { 1.0 })
                     .cursor(CursorIcon::Pointer)
-                    .on_sized(move |e: Event<SizedEventData>| {
-                        let rect = AnchorRect::from_area(e.area);
-                        header_anchor.set_if_modified(rect);
-                        if let Some(state) = sidebar_state {
-                            state.set_folder_anchor(folder_id, rect);
-                        }
-                    })
+                    .on_sized(on_sized)
                     .on_pointer_over(on_enter_row)
                     .on_pointer_out(on_leave_row)
+                    .on_pointer_move(on_pointer_move)
                     .on_pointer_down(on_pointer_down)
                     .on_global_pointer_move(on_global_pointer_move)
                     .on_global_pointer_up(on_global_pointer_up)
@@ -574,10 +1078,16 @@ impl Component for FolderHeaderRow {
                     .child(folder_icon)
                     .child(center_el)
                     .maybe_child(unload_button)
+                    .maybe_child(stack)
                     .maybe_child(hint_badge),
             )
             .maybe_child(tabs_popup)
+            .maybe_child(ghost)
             .into_element()
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
     }
 }
 
@@ -637,7 +1147,7 @@ impl Component for AnimatedFolderIcon {
 
         let sk_stroke = sk::Color::from_argb(color.a(), color.r(), color.g(), color.b());
         let sk_fill = sk::Color::from_argb(
-            ((color.a() as f32) * (0.08 + 0.14 * open_t)).round() as u8,
+            ((color.a() as f32) * (0.06 + 0.08 * open_t)).round() as u8,
             color.r(),
             color.g(),
             color.b(),
@@ -664,7 +1174,7 @@ impl Component for AnimatedFolderIcon {
                 let mut stroke = sk::Paint::default();
                 stroke.set_anti_alias(true);
                 stroke.set_style(sk::PaintStyle::Stroke);
-                stroke.set_stroke_width(1.45);
+                stroke.set_stroke_width(1.3);
                 stroke.set_stroke_cap(sk::PaintCap::Round);
                 stroke.set_stroke_join(sk::PaintJoin::Round);
                 stroke.set_color(sk_stroke);

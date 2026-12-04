@@ -202,6 +202,14 @@ pub enum AutomationRequest {
         #[serde(default)]
         trigger: Option<String>,
     },
+    /// The download capture keys (`alt`, `alt_shift`, `ctrl_alt`, or none): a link clicked with `force` is
+    /// downloaded by Zendia's engine, with `skip` by the browser, instead of its usual action.
+    DownloadKeysConfig {
+        #[serde(default)]
+        force: Option<String>,
+        #[serde(default)]
+        skip: Option<String>,
+    },
     /// The targets of a jump; for [`JumpKind::Controls`] and [`JumpKind::Text`], those that match `pattern`.
     JumpScan {
         jump: JumpKind,
@@ -309,6 +317,15 @@ pub enum AutomationRequest {
     RefocusTop,
     /// Toggles clean reader view on the current document (`<leader>uz`).
     ToggleReaderMode,
+    /// Asks whether the page can be shown in reader view (the site panel's reader button), and whether it is.
+    ReaderableCheck,
+    /// What Page Info shows about the document; answered as `AgentResult` with the facts as JSON.
+    PageInfo,
+    /// The box of the element under `(x, y)` (viewport CSS pixels) that the screenshot tool highlights on hover.
+    ElementBoxAt {
+        x: f32,
+        y: f32,
+    },
     /// Reads the page's visible controls, text, outline, pagers, data regions, and visible frames for an AI agent.
     AgentObserve {
         #[serde(default)]
@@ -391,6 +408,11 @@ pub enum AutomationRequest {
     },
     /// Stops all live MediaCapture microphone tracks on the page (exact equivalent of `webrtc:StopSharing`).
     DictationRevoke,
+    /// The page's links for the link grabber: `page` (every link), `selection` (links in the selected text),
+    /// `images` or `media` (their sources and links to such files). Answered with [`AutomationResponse::Links`].
+    CollectLinks {
+        scope: String,
+    },
 }
 
 fn default_media_sample_ms() -> u32 {
@@ -487,6 +509,31 @@ pub enum AutomationResponse {
         #[serde(default)]
         scrolled: bool,
     },
+    /// Unsolicited: the pointer is over a video or a sound player (in the top page), as fractions of the viewport;
+    /// the browser draws its download button there. `src` is the file it plays, when it plays one (not a stream).
+    MediaHover {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        src: String,
+        #[serde(default)]
+        is_video: bool,
+        #[serde(default)]
+        video_height: Option<u32>,
+        /// Played with Encrypted Media Extensions (DRM): it cannot be saved.
+        #[serde(default)]
+        protected: bool,
+        /// The page looks dark (its declared colour scheme, else its background); the button matches it.
+        #[serde(default)]
+        page_dark: Option<bool>,
+        /// The corner free of the page's own buttons: `top-right` (usual), `top-left`, `bottom-right`, `bottom-left`.
+        #[serde(default)]
+        corner: Option<String>,
+    },
+    /// Unsolicited: the pointer left the video (after a moment's grace).
+    MediaHoverEnd,
     /// Unsolicited report of the element a mouse button went down on (the link, or the element itself when larger),
     /// as fractions of the viewport: a Glance opened from this page grows out of it (`ZenGlance:RecordLinkClickData`).
     GlanceLinkBox {
@@ -499,6 +546,13 @@ pub enum AutomationResponse {
     /// (`ZenGlance:OpenGlance`).
     GlanceOpen {
         url: String,
+    },
+    /// Unsolicited: a link was clicked with a download capture key and its default action prevented; `force` asks
+    /// for Zendia's engine, otherwise the browser downloads it.
+    DownloadLinkClick {
+        url: String,
+        #[serde(default)]
+        force: bool,
     },
     /// Unsolicited: an `<Esc>` nothing before had prevented; `has_focused` when an element other than the body had
     /// the focus (`ZenGlance:CloseGlance`).
@@ -536,6 +590,19 @@ pub enum AutomationResponse {
         #[serde(default)]
         message: Option<String>,
     },
+    /// The box the screenshot tool highlights, in viewport CSS pixels (`ElementBoxAt`); `width` 0 for none.
+    ElementBox {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
+    /// Whether the page can be shown in reader view, and whether it is (`ReaderableCheck`).
+    Readerable {
+        readerable: bool,
+        #[serde(default)]
+        active: bool,
+    },
     /// Arbitrary structured JSON payload returned by an `Agent*` automation request.
     AgentResult {
         data: serde_json::Value,
@@ -561,6 +628,12 @@ pub enum AutomationResponse {
     DictationResult {
         data: serde_json::Value,
     },
+    /// The links [`AutomationRequest::CollectLinks`] found.
+    Links {
+        title: String,
+        url: String,
+        links: Vec<CollectedLink>,
+    },
     /// Unsolicited incremental transcription pushed from a hidden dictation page (`ZendiaDictation:Text`).
     DictationText {
         text: String,
@@ -571,6 +644,17 @@ pub enum AutomationResponse {
         text: String,
     },
     Ok,
+}
+
+/// A link the page holds, for the link grabber.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectedLink {
+    pub href: String,
+    #[serde(default)]
+    pub text: String,
+    /// `link`, `image` or `media`.
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// The script that runs `request` in the Automation World, installing the runtime first when `with_runtime` is

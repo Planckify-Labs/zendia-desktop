@@ -360,6 +360,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Active drag reorder preview with translucent tab ghost and accent drop insertion bar.",
             },
             GalleryStateSpec {
+                id: "nested-folders",
+                label: "Nested Folders",
+                description: "Four folder levels (UI Spec / Design / Research / Notes): one frosted card, subfolders indented inside it.",
+            },
+            GalleryStateSpec {
                 id: "collapsed-sidebar",
                 label: "Collapsed Sidebar",
                 description: "Collapsed icon-only sidebar showing essentials, pinned tabs, folders, normal tabs, and space switcher.",
@@ -978,6 +983,36 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Downloads filtered by the search query \"nightly\" matching both URL and filename.",
             },
             GalleryStateSpec {
+                id: "details-active-segments",
+                label: "Details · 8 Segments",
+                description: "Download Details popover open on an 8-connection segmented transfer with dynamic tail splits and 60s throughput sparkline.",
+            },
+            GalleryStateSpec {
+                id: "details-paused",
+                label: "Details · Paused",
+                description: "Download Details popover on a paused 4-segment download showing saved .zdl.part progress, ETag/If-Range validators, and Resume / Start over.",
+            },
+            GalleryStateSpec {
+                id: "details-waiting-retry",
+                label: "Details · Waiting Retry",
+                description: "Download Details popover during Retry-After backoff showing live countdown, learned per-host cap (2 / 8), and retry log.",
+            },
+            GalleryStateSpec {
+                id: "details-verified",
+                label: "Details · Verified",
+                description: "Download Details popover on a completed multi-connection download with verified SHA-256 checksum badge and Open Folder.",
+            },
+            GalleryStateSpec {
+                id: "details-damaged",
+                label: "Details · Damaged",
+                description: "Download Details popover on a Damaged download after SHA-256 mismatch, preserving the file on disk and offering Start over.",
+            },
+            GalleryStateSpec {
+                id: "details-endless",
+                label: "Details · Live Stream",
+                description: "Download Details popover on an endless live audio stream with animated stream bar and 'Stop and keep' replacing Pause.",
+            },
+            GalleryStateSpec {
                 id: "media-empty",
                 label: "Media · Empty",
                 description: "Media section opt-in card ('Your Media in the Library') floating over the tiled skeleton backdrop.",
@@ -996,6 +1031,189 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "media-preview-next",
                 label: "Media · Preview (Next)",
                 description: "Media preview stepped forward with the right arrow onto the video item.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "managing",
+        title: "Managing downloads",
+        phase: 15,
+        icon: "downloads",
+        summary: "Adding (address, batch, links, duplicates), properties, queues with schedules and quotas, multi-select, filters and server flags.",
+        states: &[
+            GalleryStateSpec {
+                id: "manage-rows",
+                label: "Rows",
+                description: "Rows with server flags in several queues and categories.",
+            },
+            GalleryStateSpec {
+                id: "manage-selected",
+                label: "Selected",
+                description: "Three rows selected; the bulk bar slid up with pause, resume, remove, delete files and queues.",
+            },
+            GalleryStateSpec {
+                id: "manage-filters",
+                label: "Filters",
+                description: "The filter popover with status, category and queue groups.",
+            },
+            GalleryStateSpec {
+                id: "manage-queues",
+                label: "Queues",
+                description: "The Queues view: a scheduled night queue that wakes the computer, a queue over its data quota.",
+            },
+            GalleryStateSpec {
+                id: "manage-properties",
+                label: "Properties",
+                description: "The properties sheet of a running download with its finish actions.",
+            },
+            GalleryStateSpec {
+                id: "manage-add-info",
+                label: "Add · Info",
+                description: "The add dialog after the server answered: name, size, type, server and its flag, category, folder.",
+            },
+            GalleryStateSpec {
+                id: "manage-add-probing",
+                label: "Add · Checking",
+                description: "The add dialog while the server is asked.",
+            },
+            GalleryStateSpec {
+                id: "manage-add-batch",
+                label: "Add · Batch",
+                description: "A batch pattern expanding to 120 addresses.",
+            },
+            GalleryStateSpec {
+                id: "manage-add-list",
+                label: "Add · Links",
+                description: "Links found in pasted text.",
+            },
+            GalleryStateSpec {
+                id: "manage-add-duplicate",
+                label: "Add · Duplicate",
+                description: "The address is already in the list: download again, open it, or cancel.",
+            },
+            GalleryStateSpec {
+                id: "manage-archives",
+                label: "Archives",
+                description: "Finished archives: extracting, testing, damaged, locked, waiting for a part, extracted.",
+            },
+            GalleryStateSpec {
+                id: "manage-archive-password",
+                label: "Password",
+                description: "The sheet that asks for a locked archive's password.",
+            },
+            GalleryStateSpec {
+                id: "manage-grabber",
+                label: "Grabber",
+                description: "The link grabber: a split set being looked up (one offline), a GitHub release, a folder being listed.",
+            },
+            GalleryStateSpec {
+                id: "manage-grabber-zip",
+                label: "Grabber · ZIP",
+                description: "Choosing files inside a ZIP on a server; one needs 7-Zip.",
+            },
+            GalleryStateSpec {
+                id: "manage-grabber-cnl",
+                label: "Click'n'Load",
+                description: "A page sent links with Click'n'Load; nothing is added before the answer.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-resolving",
+                label: "Video · Asking",
+                description: "The video panel while yt-dlp looks at the address.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-ready",
+                label: "Video",
+                description: "Quality picks with sizes, every format, subtitles, a part, post-processing and the file name.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-playlist",
+                label: "Video · Playlist",
+                description: "A playlist's entries with ticks; each ticked one becomes a download.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-in-mix",
+                label: "Video · In a Mix",
+                description: "A video opened from a playlist (a YouTube Mix): the video first, the playlist offered beside it.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-in-mix-list",
+                label: "Video · In a Mix, whole list",
+                description: "The same panel switched to the whole playlist, with Tick all / Tick none.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-failed",
+                label: "Video · Failed",
+                description: "yt-dlp could not read the address and says why.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-button",
+                label: "Video button",
+                description: "The download button over a video in the page (any site), outside its top right corner.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-button-drm",
+                label: "Video button · DRM",
+                description: "Over a copy-protected video the button says it can't be saved.",
+            },
+            GalleryStateSpec {
+                id: "downloads-videos",
+                label: "Video rows",
+                description: "Video downloads: fetched by the engine, a live recording by yt-dlp, finished.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "torrents",
+        title: "Torrents",
+        phase: 14,
+        icon: "downloads",
+        summary: "Torrent rows in the library, torrent details (overview, files, peers, trackers, pieces), and the torrent add dialog.",
+        states: &[
+            GalleryStateSpec {
+                id: "downloads-torrents",
+                label: "Torrents",
+                description: "Torrent rows: downloading with peers, seeding with its ratio, getting the file list, stopped at a ratio limit, paused.",
+            },
+            GalleryStateSpec {
+                id: "details-torrent",
+                label: "Torrent · Overview",
+                description: "Torrent details on a seeding torrent: progress, ratio, peers, speeds, seeding time and actions.",
+            },
+            GalleryStateSpec {
+                id: "details-torrent-files",
+                label: "Torrent · Files",
+                description: "Torrent files with their progress and ticks, one file skipped.",
+            },
+            GalleryStateSpec {
+                id: "details-torrent-peers",
+                label: "Torrent · Peers",
+                description: "Connected and known peers with their clients, connection flags and amounts.",
+            },
+            GalleryStateSpec {
+                id: "details-torrent-trackers",
+                label: "Torrent · Trackers",
+                description: "Trackers with their status under the HTTPS-only tracker policy.",
+            },
+            GalleryStateSpec {
+                id: "details-torrent-pieces",
+                label: "Torrent · Pieces",
+                description: "The pieces map, with the gap of the skipped file.",
+            },
+            GalleryStateSpec {
+                id: "torrent-add-loading",
+                label: "Add Torrent · Loading",
+                description: "The add dialog while a magnet's file list comes in from peers.",
+            },
+            GalleryStateSpec {
+                id: "torrent-add-ready",
+                label: "Add Torrent · Files",
+                description: "The add dialog with the file tree, sizes, ticks, folder and options.",
+            },
+            GalleryStateSpec {
+                id: "torrent-add-failed",
+                label: "Add Torrent · Failed",
+                description: "The add dialog when the torrent cannot be read.",
             },
         ],
     },
@@ -1276,6 +1494,96 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "extensions-services",
                 label: "Ext & Services",
                 description: "WebExtension cards with toolbar pin toggles and live Background Services state controls.",
+            },
+            GalleryStateSpec {
+                id: "downloads-connection",
+                label: "DL Connection",
+                description: "Downloads settings: connections, retries, stall timeout, resuming, FTP mode, learned host limits.",
+            },
+            GalleryStateSpec {
+                id: "downloads-proxy-dns",
+                label: "DL Proxy & DNS",
+                description: "Manual SOCKS5 proxy with login and test result; Quad9 over TLS with a DNS test result.",
+            },
+            GalleryStateSpec {
+                id: "downloads-adapter",
+                label: "DL Adapter",
+                description: "Network adapters with their addresses, the WireGuard adapter chosen, and the kill switch on.",
+            },
+            GalleryStateSpec {
+                id: "downloads-adapter-down",
+                label: "DL Adapter Down",
+                description: "The bound VPN adapter went away: the kill switch paused downloads and says why.",
+            },
+            GalleryStateSpec {
+                id: "downloads-site-rules",
+                label: "DL Site Rules",
+                description: "Site rules with their badges, one switched off.",
+            },
+            GalleryStateSpec {
+                id: "downloads-site-logins",
+                label: "DL Site Logins",
+                description: "Site logins for a web site and an FTP server, and where the passwords are kept.",
+            },
+            GalleryStateSpec {
+                id: "downloads-capture",
+                label: "DL Capture",
+                description: "Which page downloads Zendia takes: types, sites, minimum size, and the click keys.",
+            },
+            GalleryStateSpec {
+                id: "downloads-general",
+                label: "DL General",
+                description: "Duplicates, the clipboard, origin marks, notifications, the taskbar and the speed limit.",
+            },
+            GalleryStateSpec {
+                id: "downloads-categories",
+                label: "DL Categories",
+                description: "Categories by file type with their folders.",
+            },
+            GalleryStateSpec {
+                id: "downloads-finished",
+                label: "DL Finished",
+                description: "What happens when a download finishes, and a program to run.",
+            },
+            GalleryStateSpec {
+                id: "downloads-archives",
+                label: "DL Archives",
+                description: "Testing, repairing and extracting archives, 7-Zip, limits and saved passwords.",
+            },
+            GalleryStateSpec {
+                id: "downloads-video",
+                label: "DL Video",
+                description: "The defaults of every video download, by yt-dlp's option groups.",
+            },
+            GalleryStateSpec {
+                id: "downloads-accounts",
+                label: "DL Accounts",
+                description: "Debrid accounts in order: premium, hosts, a refused sign-in; torrents through the account.",
+            },
+            GalleryStateSpec {
+                id: "downloads-accounts-code",
+                label: "DL Sign-in code",
+                description: "Adding a Real-Debrid account: the code to type on its page, waiting for it.",
+            },
+            GalleryStateSpec {
+                id: "downloads-automation",
+                label: "DL Automation",
+                description: "Agents managing downloads, the aria2 RPC running with its address and secret, the command line.",
+            },
+            GalleryStateSpec {
+                id: "downloads-helpers",
+                label: "DL Helpers",
+                description: "yt-dlp with an update, ffmpeg installing, a system runtime, gallery-dl missing, own copies.",
+            },
+            GalleryStateSpec {
+                id: "downloads-torrents",
+                label: "DL Torrents",
+                description: "Torrent session settings: port, discovery, speed, seeding limits, tracker policy and blocklist.",
+            },
+            GalleryStateSpec {
+                id: "downloads-feeds",
+                label: "DL Feeds",
+                description: "RSS feeds (one failing), the items of one, rules, and what the rules took.",
             },
             GalleryStateSpec {
                 id: "search-results",
@@ -1655,6 +1963,9 @@ fn format_command_detail(command: &Command) -> String {
             dont_ask_again,
             ..
         } => format!("name=\"{display_name}\" dont_ask={dont_ask_again}"),
+        Command::DownloadAdd { url, start, .. } => format!("{url} start={start}"),
+        Command::DownloadAddFromPage { url, save_as, .. } => format!("{url} save_as={save_as}"),
+        Command::DownloadPromptUrl => "prompt".to_string(),
         Command::Custom { args, .. } => {
             if args.is_empty() {
                 "no args".to_string()

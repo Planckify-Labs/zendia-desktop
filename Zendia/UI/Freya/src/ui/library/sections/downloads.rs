@@ -8,26 +8,69 @@
 //! day-grouped rows (newest first) with circular progress ring, inline progress bar, image thumbnails, hover URL
 //! reveal, action buttons, and row context menu.
 
-use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
+use crate::ui::chrome::menus::{AnchorRect, OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
+use crate::ui::downloads::try_use_download_details_state;
 use crate::ui::kit::list_nav::scroll_item_into_view;
-use crate::ui::kit::{Icon, IconButton, KitChip};
+use crate::ui::kit::{Flag, Icon, IconButton, KitChip};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
-use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
+use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
+use freya::animation::*;
 use freya::engine::prelude::{Canvas, Color as SkColor, Paint, PaintCap, PaintStyle, PathBuilder, Point as SkPoint};
 use freya::prelude::*;
+use std::collections::HashSet;
 use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::downloads::categories::{ListFilter, StatusFilter};
 use zendia_browser_core::downloads::{
-    self, DownloadFileGroup, DownloadFilter, DownloadWhenFilter, build_download_context_menu, can_cancel, can_pause,
-    can_resume, can_retry, current_unix_seconds, file_group_of, format_display_url, format_status_line,
-    group_downloads_by_day, has_file, is_finished, is_pending, progress_fraction,
+    self, DownloadFileGroup, DownloadFilter, DownloadWhenFilter, build_download_context_menu_with_queues, can_cancel,
+    can_pause, can_resume, can_retry, can_start_over, can_stop_keep, current_unix_seconds, file_group_of,
+    format_display_url, format_status_line, group_downloads_by_day, has_file, is_finished, is_pending,
+    needs_start_over, progress_fraction,
 };
 use zendia_browser_core::library::LibrarySection;
 use zendia_browser_core::model::{Download, DownloadId, DownloadStatus};
+
+/// Rows chosen for a bulk action, the row a Shift-click extends from, and the visible order; window view state.
+#[derive(Clone, Copy, PartialEq)]
+pub struct DownloadSelection {
+    pub selected: State<HashSet<DownloadId>>,
+    pub anchor: State<Option<DownloadId>>,
+    pub order: State<Vec<DownloadId>>,
+    pub ctrl: State<bool>,
+    pub shift: State<bool>,
+}
+
+/// Lets a host (the gallery) open the Queues view of the section.
+#[derive(Clone, Copy, PartialEq)]
+pub struct DownloadsQueuesHint(pub State<bool>);
+
+/// Whether the section shows the link grabber; window view state, so that "open the grabber" can set it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct GrabberOpen(pub State<bool>);
+
+pub fn use_provide_grabber_open() -> GrabberOpen {
+    let open = use_state(|| false);
+    use_provide_context(|| GrabberOpen(open))
+}
+
+/// Lets a host (the gallery) preselect rows.
+#[derive(Clone, Copy, PartialEq)]
+pub struct DownloadsSelectionHint(pub State<Vec<DownloadId>>);
+
+/// The queues of the model as (id, name), for menus.
+fn queue_names(core: &crate::ui::core_view::CoreView) -> Vec<(String, String)> {
+    core.model()
+        .peek()
+        .download_queues
+        .queues
+        .iter()
+        .map(|q| (q.id.clone(), q.name.clone()))
+        .collect()
+}
 
 /// Width of this section's body next to the rail (Zen's `418px - 110px`).
 pub const WIDTH: f32 = 308.0;
@@ -84,22 +127,71 @@ impl Component for DownloadsSection {
         let mut scroll_controller = use_scroll_controller(ScrollConfig::default);
         let mut viewport_height = use_state(|| 480.0f32);
         let mut last_scrolled_cursor = use_state(|| None::<String>);
+        let mut prev_snapshot = use_state(|| None::<Vec<Download>>);
+        let mut entering_ids = use_state(HashSet::<DownloadId>::new);
+        let mut exiting_rows = use_state(Vec::<Download>::new);
+        let mut retry_clock = use_state(current_unix_seconds);
+        let mut statuses = use_state(Vec::<StatusFilter>::new);
+        let mut categories = use_state(Vec::<String>::new);
+        let mut queue_filter = use_state(Vec::<String>::new);
+        let queues_hint = try_consume_context::<DownloadsQueuesHint>();
+        let local_queues_open = use_state(|| false);
+        let mut queues_open = queues_hint.map(|h| h.0).unwrap_or(local_queues_open);
+        let local_grabber_open = use_state(|| false);
+        let mut grabber_open = try_consume_context::<GrabberOpen>()
+            .map(|g| g.0)
+            .unwrap_or(local_grabber_open);
+        let grabbed = core.model().read().grabber.packages.len();
+        let selected = use_state(HashSet::<DownloadId>::new);
+        let anchor = use_state(|| None::<DownloadId>);
+        let mut order = use_state(Vec::<DownloadId>::new);
+        let mut ctrl = use_state(|| false);
+        let mut shift = use_state(|| false);
+        let selection_hint = try_consume_context::<DownloadsSelectionHint>();
+        let mut applied_hint = use_state(HashSet::<DownloadId>::new);
+        if let Some(hint) = selection_hint {
+            let wanted: HashSet<DownloadId> = hint.0.read().iter().copied().collect();
+            if *applied_hint.peek() != wanted {
+                applied_hint.set(wanted.clone());
+                let mut sel = selected;
+                sel.set(wanted);
+            }
+        }
+        let selection = use_provide_context(|| DownloadSelection {
+            selected,
+            anchor,
+            order,
+            ctrl,
+            shift,
+        });
 
-        // Advance any simulated sample downloads while this section is mounted.
+        // Advance any simulated sample downloads while this section is mounted, and refresh `retry_clock` once per
+        // second whenever a row is in `WaitingToRetry` so countdowns tick smoothly in real time.
         use_hook({
             let core = core.clone();
             move || {
                 spawn_in_window(async move {
+                    let mut ticks = 0u64;
                     loop {
                         timer(Duration::from_millis(DOWNLOAD_TICK_MS)).await;
-                        let has_simulated_active = core
-                            .model()
-                            .peek()
-                            .downloads
-                            .iter()
-                            .any(|d| d.simulated && d.status == DownloadStatus::InProgress);
+                        ticks = ticks.wrapping_add(1);
+                        let (has_simulated_active, has_waiting_retry) = {
+                            let model = core.model().peek();
+                            let sim = model
+                                .downloads
+                                .iter()
+                                .any(|d| d.simulated && d.status == DownloadStatus::InProgress);
+                            let waiting = model
+                                .downloads
+                                .iter()
+                                .any(|d| matches!(d.status, DownloadStatus::WaitingToRetry { .. }));
+                            (sim, waiting)
+                        };
                         if has_simulated_active {
                             core.invoke_or_log(Command::DownloadTick);
+                        }
+                        if has_waiting_retry && ticks.is_multiple_of(4) {
+                            retry_clock.set(current_unix_seconds());
                         }
                     }
                 });
@@ -107,17 +199,101 @@ impl Component for DownloadsSection {
         });
 
         let downloads = core.model().read().downloads.clone();
+        {
+            let prev_opt = prev_snapshot.peek().clone();
+            match prev_opt {
+                None => {
+                    prev_snapshot.set(Some(downloads.clone()));
+                }
+                Some(prev) => {
+                    let prev_ids: HashSet<DownloadId> = prev.iter().map(|d| d.id).collect();
+                    let cur_ids: HashSet<DownloadId> = downloads.iter().map(|d| d.id).collect();
+                    if prev_ids != cur_ids {
+                        for dl in &downloads {
+                            if !prev_ids.contains(&dl.id) {
+                                entering_ids.write().insert(dl.id);
+                                exiting_rows.write().retain(|e| e.id != dl.id);
+                            }
+                        }
+                        for old in prev {
+                            if !cur_ids.contains(&old.id) {
+                                let removed_id = old.id;
+                                entering_ids.write().remove(&removed_id);
+                                if !exiting_rows.peek().iter().any(|e| e.id == removed_id) {
+                                    exiting_rows.write().push(old);
+                                    spawn_in_window(async move {
+                                        timer(Duration::from_millis(190)).await;
+                                        exiting_rows.write().retain(|e| e.id != removed_id);
+                                    });
+                                }
+                            }
+                        }
+                        prev_snapshot.set(Some(downloads.clone()));
+                    }
+                }
+            }
+        }
+
+        let exiting_snapshot = exiting_rows.read().clone();
+        let entering_snapshot = entering_ids.read().clone();
+        let exiting_ids: HashSet<DownloadId> = exiting_snapshot.iter().map(|d| d.id).collect();
+        let mut combined_downloads = downloads.clone();
+        for ex in &exiting_snapshot {
+            if !combined_downloads.iter().any(|d| d.id == ex.id) {
+                combined_downloads.push(ex.clone());
+            }
+        }
+
+        let _ = *retry_clock.read();
         let now_unix = current_unix_seconds();
         let filter = DownloadFilter {
             query: query.read().clone(),
             file_groups: selected_groups.read().clone(),
             when: *selected_when.read(),
         };
-        let day_groups = group_downloads_by_day(&downloads, &filter, now_unix);
+        let (cat_defs, queue_defs) = {
+            let model = core.model().read();
+            (
+                model.download_prefs.general.categories.clone(),
+                model
+                    .download_queues
+                    .queues
+                    .iter()
+                    .map(|q| (q.id.clone(), q.name.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let list_filter = ListFilter {
+            statuses: statuses.read().clone(),
+            categories: categories.read().clone(),
+            queues: queue_filter.read().clone(),
+            ..ListFilter::default()
+        };
+        let filtered: Vec<Download> = combined_downloads
+            .iter()
+            .filter(|d| !list_filter.is_active() || list_filter.matches(d, &cat_defs))
+            .cloned()
+            .collect();
+        let day_groups = group_downloads_by_day(&filtered, &filter, now_unix);
+        {
+            let visible: Vec<DownloadId> = day_groups
+                .iter()
+                .flat_map(|g| g.downloads.iter().map(|d| d.id))
+                .collect();
+            if *order.peek() != visible {
+                order.set(visible);
+            }
+        }
 
         let current_groups = selected_groups.read().clone();
         let current_when = *selected_when.read();
-        let active_filter_count = filter.active_filter_count();
+        let active_filter_count = filter.active_filter_count()
+            + list_filter.statuses.len()
+            + list_filter.categories.len()
+            + list_filter.queues.len();
+        let current_statuses = statuses.read().clone();
+        let current_categories = categories.read().clone();
+        let current_queues = queue_filter.read().clone();
         let has_finished = downloads.iter().any(is_finished);
 
         let filter_groups = vec![
@@ -127,6 +303,36 @@ impl Component for DownloadsSection {
                 DownloadFileGroup::ALL
                     .into_iter()
                     .map(|g| LibraryFilterChip::new(g.id(), g.label(), current_groups.contains(&g)))
+                    .collect(),
+            ),
+            LibraryFilterGroup::new(
+                "status",
+                "Status",
+                StatusFilter::ALL
+                    .into_iter()
+                    .map(|st| {
+                        LibraryFilterChip::new(
+                            format!("{st:?}").to_ascii_lowercase(),
+                            st.label(),
+                            current_statuses.contains(&st),
+                        )
+                    })
+                    .collect(),
+            ),
+            LibraryFilterGroup::new(
+                "category",
+                "Category",
+                cat_defs
+                    .iter()
+                    .map(|c| LibraryFilterChip::new(c.id.clone(), c.name.clone(), current_categories.contains(&c.id)))
+                    .collect(),
+            ),
+            LibraryFilterGroup::new(
+                "queue",
+                "Queue",
+                queue_defs
+                    .iter()
+                    .map(|(id, name)| LibraryFilterChip::new(id.clone(), name.clone(), current_queues.contains(id)))
                     .collect(),
             ),
             LibraryFilterGroup::new(
@@ -147,10 +353,13 @@ impl Component for DownloadsSection {
         for group in &day_groups {
             y_cursor += GROUP_HEADER_HEIGHT;
             for download in &group.downloads {
+                if exiting_ids.contains(&download.id) {
+                    continue;
+                }
                 let key = format!("download:{}", download.id.0);
                 row_offsets.push((key.clone(), y_cursor, ROW_HEIGHT));
                 y_cursor += ROW_HEIGHT + 2.0;
-                let activate = if download.status == DownloadStatus::InProgress {
+                let activate = if is_pending(download) && download.status != DownloadStatus::Paused {
                     Some(Command::DownloadToggleOpenWhenDone {
                         download_id: download.id,
                     })
@@ -207,6 +416,35 @@ impl Component for DownloadsSection {
                         }
                     }
                 }
+                "status" => {
+                    if let Some(st) = StatusFilter::ALL
+                        .into_iter()
+                        .find(|st| format!("{st:?}").to_ascii_lowercase() == option_id)
+                    {
+                        let mut list = statuses.write();
+                        if let Some(pos) = list.iter().position(|x| *x == st) {
+                            list.remove(pos);
+                        } else {
+                            list.push(st);
+                        }
+                    }
+                }
+                "category" => {
+                    let mut list = categories.write();
+                    if let Some(pos) = list.iter().position(|x| *x == option_id) {
+                        list.remove(pos);
+                    } else {
+                        list.push(option_id);
+                    }
+                }
+                "queue" => {
+                    let mut list = queue_filter.write();
+                    if let Some(pos) = list.iter().position(|x| *x == option_id) {
+                        list.remove(pos);
+                    } else {
+                        list.push(option_id);
+                    }
+                }
                 "when" => {
                     let chosen = DownloadWhenFilter::ALL.into_iter().find(|w| w.id() == option_id);
                     if let Some(when_opt) = chosen {
@@ -259,7 +497,7 @@ impl Component for DownloadsSection {
                 }))
         });
 
-        let list_body: Element = if downloads.is_empty() {
+        let list_body: Element = if combined_downloads.is_empty() {
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
@@ -294,6 +532,9 @@ impl Component for DownloadsSection {
                     query.set(String::new());
                     selected_groups.set(Vec::new());
                     selected_when.set(None);
+                    statuses.set(Vec::new());
+                    categories.set(Vec::new());
+                    queue_filter.set(Vec::new());
                 }))
                 .into_element()
         } else {
@@ -306,10 +547,14 @@ impl Component for DownloadsSection {
                         .map(|download| {
                             let row_key = format!("download:{}", download.id.0);
                             let focused = focused_key.as_deref() == Some(row_key.as_str());
+                            let animate_enter = entering_snapshot.contains(&download.id);
+                            let exiting = exiting_ids.contains(&download.id);
                             DownloadRow {
                                 download: download.clone(),
                                 now_unix,
                                 focused,
+                                animate_enter,
+                                exiting,
                                 key: DiffKey::from(&download.id.0),
                             }
                             .into_element()
@@ -364,13 +609,256 @@ impl Component for DownloadsSection {
                 .into_element()
         };
 
+        let add_core = core.clone();
+        let view_switch = rect()
+            .width(Size::fill())
+            .padding(Gaps::new(0.0, 12.0, 6.0, 12.0))
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .cross_align(Alignment::center())
+            .spacing(6.0)
+            .child(
+                KitChip::new("Downloads")
+                    .selected(!*queues_open.read() && !*grabber_open.read())
+                    .on_press(move |_| {
+                        queues_open.set(false);
+                        grabber_open.set(false);
+                    }),
+            )
+            .child(
+                KitChip::new("Queues")
+                    .selected(*queues_open.read() && !*grabber_open.read())
+                    .on_press(move |_| {
+                        queues_open.set(true);
+                        grabber_open.set(false);
+                    }),
+            )
+            .child(
+                KitChip::new(if grabbed > 0 {
+                    format!("Grabber · {grabbed}")
+                } else {
+                    "Grabber".to_string()
+                })
+                .selected(*grabber_open.read())
+                .on_press(move |_| grabber_open.set(true)),
+            )
+            .child(rect().width(Size::flex(1.0)))
+            .child(IconButton::new("plus", "Add a download").size(26.0).on_press(move |_| {
+                add_core.invoke_or_log(Command::DownloadAddDialogOpen {
+                    input: None,
+                    mode: None,
+                });
+            }));
+
+        let bulk = BulkBar { selection }.into_element();
+        // Links and `.torrent` files dropped on the panel are added.
+        let drop_core = core.clone();
+        let on_drop = move |e: Event<FileEventData>| {
+            let mut links = Vec::new();
+            for path in &e.file_paths {
+                let text = path.to_string_lossy().into_owned();
+                let lower = text.to_ascii_lowercase();
+                if lower.ends_with(".torrent") || lower.starts_with("magnet:") {
+                    drop_core.invoke_or_log(Command::DownloadTorrentOpen { source: text });
+                } else if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("ftp") {
+                    links.push(text);
+                }
+            }
+            if !links.is_empty() {
+                let mode = (links.len() > 1).then(|| "list".to_string());
+                drop_core.invoke_or_log(Command::DownloadAddDialogOpen {
+                    input: Some(links.join("\n")),
+                    mode,
+                });
+            }
+        };
+        let showing_grabber = *grabber_open.read();
+        let showing_queues = *queues_open.read() && !showing_grabber;
         rect()
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
+            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                // The modifier's own key press does not carry the modifier yet, so the key itself counts too.
+                let is = |k: NamedKey| e.key == Key::Named(k);
+                ctrl.set_if_modified(
+                    e.modifiers.intersects(Modifiers::CONTROL | Modifiers::META)
+                        || is(NamedKey::Control)
+                        || is(NamedKey::Meta),
+                );
+                shift.set_if_modified(e.modifiers.contains(Modifiers::SHIFT) || is(NamedKey::Shift));
+                if e.key == Key::Named(NamedKey::Escape) && !selection.selected.peek().is_empty() {
+                    let mut sel = selection.selected;
+                    sel.set(HashSet::new());
+                }
+            })
+            .on_global_key_up(move |e: Event<KeyboardEventData>| {
+                let is = |k: NamedKey| e.key == Key::Named(k);
+                ctrl.set_if_modified(
+                    !(is(NamedKey::Control) || is(NamedKey::Meta))
+                        && e.modifiers.intersects(Modifiers::CONTROL | Modifiers::META),
+                );
+                shift.set_if_modified(!is(NamedKey::Shift) && e.modifiers.contains(Modifiers::SHIFT));
+            })
+            .on_file_drop(on_drop)
             .child(top_bar)
-            .maybe_child(sub_bar)
-            .child(list_body)
+            .child(view_switch)
+            .maybe_child((!showing_queues && !showing_grabber).then_some(sub_bar).flatten())
+            .child(if showing_grabber {
+                super::grabber::GrabberPanel.into_element()
+            } else if showing_queues {
+                super::queues::QueuesPanel.into_element()
+            } else {
+                list_body
+            })
+            .child(bulk)
+    }
+}
+
+/// The bar that slides up while rows are selected: pause, resume, move to a queue, remove, delete files.
+#[derive(Clone, PartialEq)]
+struct BulkBar {
+    selection: DownloadSelection,
+}
+
+impl Component for BulkBar {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let ids: Vec<DownloadId> = self.selection.selected.read().iter().copied().collect();
+        let count = ids.len();
+        let slide = use_animation_with_dependencies(&(count > 0), |conf, open| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            if *open {
+                AnimNum::new(0.0, 1.0)
+                    .duration(Duration::from_millis(220))
+                    .function(motion::ease_out_fn())
+            } else {
+                AnimNum::new(1.0, 0.0)
+                    .duration(Duration::from_millis(160))
+                    .function(motion::ease_out_fn())
+            }
+        });
+        let t = slide.get().value().clamp(0.0, 1.0);
+        let mut last_count = use_state(|| 0usize);
+        if count > 0 && *last_count.peek() != count {
+            last_count.set(count);
+        }
+        if t <= 0.001 {
+            return rect().into_element();
+        }
+        let shown = (*last_count.read()).max(1);
+        let each = |core: &crate::ui::core_view::CoreView, ids: &[DownloadId], make: fn(DownloadId) -> Command| {
+            for id in ids {
+                core.invoke_or_log(make(*id));
+            }
+        };
+        let (c1, c2, c3, c4) = (core.clone(), core.clone(), core.clone(), core.clone());
+        let (i1, i2, i3, i4) = (ids.clone(), ids.clone(), ids.clone(), ids.clone());
+        let mut sel = self.selection.selected;
+        let mut sel2 = sel;
+        let mut sel3 = sel;
+        let queues = queue_names(&core);
+        // A button that opens a menu of the queues to move the selection to.
+        let menu_state = try_use_menu_state();
+        let assign_ids: Vec<u64> = ids.iter().map(|d| d.0).collect();
+        let queue_picker = rect()
+            .on_mouse_down(move |e: Event<MouseEventData>| {
+                e.stop_propagation();
+                let Some(ms) = menu_state else {
+                    return;
+                };
+                let list = format!(
+                    "[{}]",
+                    assign_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+                );
+                let items = queues
+                    .iter()
+                    .map(|(qid, qname)| {
+                        zendia_browser_core::menus::ResolvedMenuItem::action(
+                            format!("bulk.queue.{qid}"),
+                            qname.clone(),
+                            "download.queue.assign",
+                        )
+                        .with_arg("download_ids", list.clone())
+                        .with_arg("queue_id", qid.clone())
+                    })
+                    .collect();
+                ms.open_context_menu(OpenContextMenu {
+                    position: (e.global_location.x as f32, e.global_location.y as f32),
+                    items,
+                    tab_id: None,
+                    open_submenu: None,
+                });
+            })
+            .child(IconButton::new("arrow-right", "Move to queue").size(26.0));
+        rect()
+            .width(Size::fill())
+            .height(Size::px(58.0 * t))
+            .overflow(Overflow::Clip)
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .offset_y(20.0 * (1.0 - t))
+                    .opacity(t)
+                    .padding(Gaps::new(8.0, 10.0, 10.0, 10.0))
+                    .spacing(6.0)
+                    .background(theme.color(ThemeRole::SurfaceRaised))
+                    .corner_radius(CornerRadius::new_all(14.0))
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .direction(Direction::Horizontal)
+                            .content(Content::Flex)
+                            .cross_align(Alignment::center())
+                            .spacing(4.0)
+                            .child(
+                                label()
+                                    .width(Size::flex(1.0))
+                                    .text(format!("{shown} selected"))
+                                    .font_size(12.0)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(theme.color(ThemeRole::Text)),
+                            )
+                            .child(IconButton::new("media-pause", "Pause").size(26.0).on_press(move |_| {
+                                each(&c1, &i1, |download_id| Command::DownloadPause { download_id })
+                            }))
+                            .child(IconButton::new("media-play", "Resume").size(26.0).on_press(move |_| {
+                                each(&c2, &i2, |download_id| Command::DownloadResume { download_id })
+                            }))
+                            .child(queue_picker)
+                            .child(
+                                IconButton::new("trash", "Remove from list")
+                                    .size(26.0)
+                                    .on_press(move |_| {
+                                        each(&c3, &i3, |download_id| Command::DownloadRemove { download_id });
+                                        sel.set(HashSet::new());
+                                    }),
+                            )
+                            .child(
+                                IconButton::new("edit-delete", "Delete files")
+                                    .size(26.0)
+                                    .on_press(move |_| {
+                                        for download_id in &i4 {
+                                            c4.invoke_or_log(Command::DownloadDelete {
+                                                download_id: *download_id,
+                                                with_file: true,
+                                            });
+                                        }
+                                        sel2.set(HashSet::new());
+                                    }),
+                            )
+                            .child(
+                                IconButton::new("close", "Clear selection")
+                                    .size(26.0)
+                                    .on_press(move |_| {
+                                        sel3.set(HashSet::new());
+                                    }),
+                            ),
+                    ),
+            )
+            .into_element()
     }
 }
 
@@ -379,6 +867,8 @@ struct DownloadRow {
     download: Download,
     now_unix: u64,
     focused: bool,
+    animate_enter: bool,
+    exiting: bool,
     key: DiffKey,
 }
 
@@ -393,10 +883,67 @@ impl Component for DownloadRow {
         let core = use_core();
         let theme = use_theme();
         let menu_state = try_use_menu_state();
+        let details_state = try_use_download_details_state();
         let mut hovered = use_state(|| false);
         let mut row_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
 
-        let is_hovered = *hovered.read();
+        let target_fraction = progress_fraction(&self.download).unwrap_or(0.25);
+        let target_bytes = self.download.bytes_received as f32;
+        let mut prev_fraction = use_state(|| target_fraction);
+        let mut prev_bytes = use_state(|| target_bytes);
+
+        let fraction_anim = use_animation_with_dependencies(&target_fraction, move |conf, target| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let from = *prev_fraction.peek();
+            prev_fraction.set(*target);
+            let start = if *target < from { *target } else { from };
+            AnimNum::new(start, *target)
+                .duration(Duration::from_millis(240))
+                .ease(Ease::Out)
+                .function(motion::ease_out_fn())
+        });
+        let bytes_anim = use_animation_with_dependencies(&target_bytes, move |conf, target| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let from = *prev_bytes.peek();
+            prev_bytes.set(*target);
+            let start = if *target < from { *target } else { from };
+            AnimNum::new(start, *target)
+                .duration(Duration::from_millis(240))
+                .ease(Ease::Out)
+                .function(motion::ease_out_fn())
+        });
+        let presence_anim = use_animation_with_dependencies(&self.exiting, {
+            let animate_enter = self.animate_enter;
+            move |conf, is_exiting| {
+                if *is_exiting {
+                    conf.on_creation(OnCreation::Run);
+                    conf.on_change(OnChange::Rerun);
+                    AnimNum::new(1.0, 0.0)
+                        .duration(Duration::from_millis(180))
+                        .ease(Ease::Out)
+                        .function(motion::ease_out_fn())
+                } else {
+                    conf.on_creation(if animate_enter {
+                        OnCreation::Run
+                    } else {
+                        OnCreation::Finish
+                    });
+                    conf.on_change(OnChange::Finish);
+                    AnimNum::new(0.0, 1.0)
+                        .duration(Duration::from_millis(200))
+                        .ease(Ease::Out)
+                        .function(motion::ease_out_fn())
+                }
+            }
+        });
+
+        let eased_fraction = fraction_anim.get().value().clamp(0.0, 1.0);
+        let eased_bytes = bytes_anim.get().value().max(0.0).round() as u64;
+        let presence_t = presence_anim.get().value().clamp(0.0, 1.0);
+
+        let is_hovered = *hovered.read() && !self.exiting;
         let download = &self.download;
         let download_id = download.id;
         let pending = is_pending(download);
@@ -404,40 +951,103 @@ impl Component for DownloadRow {
 
         let status_line = if is_hovered && !pending {
             format_display_url(&download.url)
+        } else if pending && download.status == DownloadStatus::InProgress {
+            let mut eased_dl = download.clone();
+            eased_dl.bytes_received = eased_bytes.min(download.total_bytes.unwrap_or(u64::MAX));
+            format_status_line(&eased_dl, self.now_unix)
         } else {
             format_status_line(download, self.now_unix)
         };
+        // Through a debrid account: the row says which ("via Real-Debrid").
+        let via = zendia_browser_core::downloads::debrid::via(&core.model().read().download_prefs.accounts, download);
+        let status_line = match via {
+            Some(v) if !is_hovered => format!("{status_line} · via {v}"),
+            _ => status_line,
+        };
 
         let status_color = match &download.status {
-            DownloadStatus::Failed { .. } => theme.color(ThemeRole::Danger),
-            _ if download.open_when_done && download.status == DownloadStatus::InProgress => {
+            DownloadStatus::Failed { .. } | DownloadStatus::Damaged { .. } => theme.color(ThemeRole::Danger),
+            _ if download.open_when_done && pending && download.status != DownloadStatus::Paused => {
                 theme.color(ThemeRole::Accent)
             }
             _ => theme.color(ThemeRole::TextMuted),
         };
 
-        let icon_box = build_download_icon_box(download, &theme);
+        let icon_box = build_download_icon_box(download, eased_fraction, &theme);
 
         let press_core = core.clone();
         let press_status = download.status.clone();
+        let exiting = self.exiting;
+        let selection = try_consume_context::<DownloadSelection>();
+        let is_selected = selection.is_some_and(|s| s.selected.read().contains(&download_id));
         let on_row_press = move |_| {
+            if exiting {
+                return;
+            }
+            // Ctrl-click toggles a row in the selection, Shift-click selects from the last one; a plain click with a
+            // selection only clears it.
+            if let Some(s) = selection {
+                let (ctrl, shift) = (*s.ctrl.peek(), *s.shift.peek());
+                let mut sel = s.selected;
+                let mut anchor = s.anchor;
+                if ctrl {
+                    let mut set = sel.peek().clone();
+                    if !set.remove(&download_id) {
+                        set.insert(download_id);
+                    }
+                    sel.set(set);
+                    anchor.set(Some(download_id));
+                    return;
+                }
+                if shift {
+                    let order = s.order.peek().clone();
+                    let from = anchor
+                        .peek()
+                        .and_then(|a| order.iter().position(|x| *x == a))
+                        .unwrap_or(0);
+                    if let Some(to) = order.iter().position(|x| *x == download_id) {
+                        let (a, b) = (from.min(to), from.max(to));
+                        sel.set(order[a..=b].iter().copied().collect());
+                    }
+                    return;
+                }
+                if !sel.peek().is_empty() {
+                    sel.set(HashSet::new());
+                    return;
+                }
+            }
             let cmd = match press_status {
-                DownloadStatus::InProgress => Command::DownloadToggleOpenWhenDone { download_id },
+                DownloadStatus::Queued
+                | DownloadStatus::Probing
+                | DownloadStatus::InProgress
+                | DownloadStatus::Verifying
+                | DownloadStatus::WaitingToRetry { .. } => Command::DownloadToggleOpenWhenDone { download_id },
                 DownloadStatus::Paused => Command::DownloadResume { download_id },
-                DownloadStatus::Failed { .. } | DownloadStatus::Cancelled => Command::DownloadRetry { download_id },
+                DownloadStatus::Failed { .. } | DownloadStatus::Damaged { .. } | DownloadStatus::Cancelled => {
+                    Command::DownloadRetry { download_id }
+                }
                 DownloadStatus::Completed => Command::DownloadOpen { download_id },
             };
             press_core.invoke_or_log(cmd);
         };
 
         let ctx_download = download.clone();
+        let ctx_core = core.clone();
         let on_mouse_down = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
                 if let Some(ms) = menu_state {
                     ms.open_context_menu(OpenContextMenu {
                         position: (e.global_location.x as f32, e.global_location.y as f32),
-                        items: build_download_context_menu(&ctx_download),
+                        items: {
+                            let mut items =
+                                build_download_context_menu_with_queues(&ctx_download, &queue_names(&ctx_core));
+                            items.extend(zendia_browser_core::downloads::debrid::menu_item(
+                                &ctx_core.model().read().download_prefs.accounts,
+                                &ctx_download,
+                            ));
+                            items
+                        },
                         tab_id: None,
                         open_submenu: None,
                     });
@@ -445,11 +1055,16 @@ impl Component for DownloadRow {
             }
         };
 
-        // Action buttons appear on hover or keyboard focus, matching Zen's `zen-library.css:998-1023`.
-        let show_controls = is_hovered || self.focused;
+        let is_details_open = details_state
+            .and_then(|ds| *ds.open_id.read())
+            .is_some_and(|id| id == download_id);
+        // Action buttons appear on hover, keyboard focus, or when the row's Details popover is open.
+        let show_controls = is_hovered || self.focused || is_details_open;
         let actions = show_controls.then(|| build_row_actions(download, &core, menu_state, row_area));
 
-        let row_bg = if is_hovered {
+        let row_bg = if is_selected {
+            theme.color(ThemeRole::Selection)
+        } else if is_hovered || is_details_open {
             theme.color(ThemeRole::Hover)
         } else {
             Color::TRANSPARENT
@@ -470,6 +1085,17 @@ impl Component for DownloadRow {
                 let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
                 if *row_area.peek() != next {
                     row_area.set(next);
+                }
+                if let Some(ds) = details_state {
+                    ds.record_row_anchor(
+                        download_id,
+                        AnchorRect {
+                            x: next.0,
+                            y: next.1,
+                            width: next.2,
+                            height: next.3,
+                        },
+                    );
                 }
             })
             .on_pointer_over(move |_| hovered.set(true))
@@ -492,19 +1118,45 @@ impl Component for DownloadRow {
                             .color(theme.color(ThemeRole::Text)),
                     )
                     .child(
-                        label()
-                            .text(status_line)
-                            .font_size(11.5)
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(status_color),
+                        rect()
+                            .width(Size::fill())
+                            .direction(Direction::Horizontal)
+                            .content(Content::Flex)
+                            .cross_align(Alignment::center())
+                            .spacing(5.0)
+                            .maybe_child(download.server_country.clone().filter(|_| !is_hovered).map(|c| Flag {
+                                country: c,
+                                height: 9.0,
+                            }))
+                            .child(
+                                label()
+                                    .width(Size::flex(1.0))
+                                    .text(status_line)
+                                    .font_size(11.5)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(status_color),
+                            ),
                     ),
             )
             .maybe_child(actions);
 
-        LibraryCursorRing::new(self.focused, content)
+        let ringed = LibraryCursorRing::new(self.focused && !self.exiting, content)
             .corner_radius(16.0)
-            .row_key(format!("download:{}", download_id.0))
+            .row_key(format!("download:{}", download_id.0));
+
+        if presence_t < 0.999 {
+            rect()
+                .width(Size::fill())
+                .height(Size::px(56.0 * presence_t))
+                .overflow(Overflow::Clip)
+                .opacity(presence_t)
+                .offset_y(-8.0 * (1.0 - presence_t))
+                .child(ringed)
+                .into_element()
+        } else {
+            ringed.into_element()
+        }
     }
 
     fn render_key(&self) -> DiffKey {
@@ -523,6 +1175,20 @@ fn build_row_actions(
         .direction(Direction::Horizontal)
         .cross_align(Alignment::center())
         .spacing(2.0);
+
+    if can_stop_keep(download) {
+        let stop_core = core.clone();
+        actions = actions.child(
+            IconButton::new("check", "Stop and keep")
+                .size(26.0)
+                .icon_size(13.0)
+                .role(ThemeRole::Accent)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    stop_core.invoke_or_log(Command::DownloadStopKeep { download_id });
+                }),
+        );
+    }
 
     if can_pause(download) {
         let pause_core = core.clone();
@@ -564,7 +1230,19 @@ fn build_row_actions(
         );
     }
 
-    if can_retry(download) {
+    if needs_start_over(download) && can_start_over(download) {
+        let start_over_core = core.clone();
+        actions = actions.child(
+            IconButton::new("reload", "Start over")
+                .size(26.0)
+                .icon_size(13.0)
+                .role(ThemeRole::Danger)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    start_over_core.invoke_or_log(Command::DownloadStartOver { download_id });
+                }),
+        );
+    } else if can_retry(download) {
         let retry_core = core.clone();
         actions = actions.child(
             IconButton::new("reload", "Retry download")
@@ -590,7 +1268,21 @@ fn build_row_actions(
         );
     }
 
+    let details_core = core.clone();
+    actions = actions.child(
+        IconButton::new("info", "Download details")
+            .size(26.0)
+            .icon_size(14.0)
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                details_core.invoke_or_log(Command::DownloadOpenDetails { download_id });
+            }),
+    );
+
     let menu_download = download.clone();
+    let menu_queues = queue_names(core);
+    let menu_debrid =
+        zendia_browser_core::downloads::debrid::menu_item(&core.model().read().download_prefs.accounts, download);
     actions = actions.child(
         IconButton::new("menu", "More options")
             .size(26.0)
@@ -601,7 +1293,11 @@ fn build_row_actions(
                     let (x, y, w, h) = *row_area.peek();
                     ms.open_context_menu(OpenContextMenu {
                         position: (x + w - 24.0, y + h),
-                        items: build_download_context_menu(&menu_download),
+                        items: {
+                            let mut items = build_download_context_menu_with_queues(&menu_download, &menu_queues);
+                            items.extend(menu_debrid.clone());
+                            items
+                        },
                         tab_id: None,
                         open_submenu: None,
                     });
@@ -612,9 +1308,13 @@ fn build_row_actions(
     actions.into_element()
 }
 
-fn build_download_icon_box(download: &Download, theme: &crate::ui::theme::ResolvedTheme) -> Element {
+fn build_download_icon_box(
+    download: &Download,
+    eased_fraction: f32,
+    theme: &crate::ui::theme::ResolvedTheme,
+) -> Element {
     if is_pending(download) {
-        let fraction = progress_fraction(download).unwrap_or(0.25);
+        let fraction = eased_fraction;
         let paused = download.status == DownloadStatus::Paused;
         let accent = theme.rgba(ThemeRole::Accent);
         let arc_color = if paused {
@@ -666,7 +1366,7 @@ fn build_download_icon_box(download: &Download, theme: &crate::ui::theme::Resolv
     }
 
     let (icon_name, role) = match &download.status {
-        DownloadStatus::Failed { .. } => ("warning", ThemeRole::Danger),
+        DownloadStatus::Failed { .. } | DownloadStatus::Damaged { .. } => ("warning", ThemeRole::Danger),
         DownloadStatus::Cancelled => ("close", ThemeRole::TextMuted),
         _ => match file_group_of(&download.filename) {
             Some(DownloadFileGroup::Images) => ("camera", ThemeRole::Accent),

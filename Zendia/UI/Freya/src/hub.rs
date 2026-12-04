@@ -7,7 +7,7 @@
 //! The UI's connection to the Hub, and what the Hub said when the UI started, for every part of the UI to reach.
 
 use crate::settings::Settings;
-use hub_protocol::{HubConnection, Incoming, URL_URL};
+use hub_protocol::{Hub_DownloadState, HubConnection, Incoming, URL_URL};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -16,6 +16,8 @@ pub struct Startup {
     pub incoming: async_channel::Receiver<Incoming>,
     pub settings: Settings,
     pub initial_urls: Vec<URL_URL>,
+    pub initial_downloads: Vec<Hub_DownloadState>,
+    pub user_agent: String,
     pub data_directory: PathBuf,
     pub locale: String,
     pub load_extensions: Vec<String>,

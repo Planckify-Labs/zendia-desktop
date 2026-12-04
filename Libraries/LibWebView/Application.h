@@ -202,6 +202,24 @@ public:
     void connect_extension_bridge(int socket_fd);
     CookieJar* default_cookie_jar() const;
 
+    struct ZendiaDownloadOffer {
+        u64 view_id { 0 };
+        URL::URL url;
+        String method;
+        Optional<String> referrer;
+        ByteString suggested_filename;
+        Optional<u64> total_size;
+        Optional<String> mime_type;
+        IsPrivate is_private { IsPrivate::No };
+        String cookie_header;
+        String user_agent;
+    };
+    using ZendiaDownloadOfferCallback = Function<void(u64 offer_id, ZendiaDownloadOffer const&)>;
+    void set_zendia_download_offers_enabled(bool enabled, ZendiaDownloadOfferCallback callback = nullptr);
+    bool zendia_download_offers_enabled() const { return m_zendia_download_offers_enabled && static_cast<bool>(m_on_zendia_download_offered); }
+    void offer_zendia_download(ZendiaDownloadOffer offer, Function<void()> on_declined);
+    void answer_zendia_download_offer(u64 offer_id, bool taken);
+
     void background_networking_settings_changed(Badge<ApplicationSettingsObserver>);
 
     // True unless the user has turned location off, or there's no way to find it.
@@ -399,6 +417,14 @@ public:
         Delete delete_site_data { Delete::No };
     };
     NonnullRefPtr<Core::Promise<Empty>> clear_browsing_data(ClearBrowsingDataOptions const&);
+    // Zendia: cookies and web storage of one site (a base domain and its subdomains), as Firefox's
+    // "Clear cookies and site data" removes them. `dry_run` only reports what there is.
+    struct SiteDataUsage {
+        bool has_cookies { false };
+        bool has_storage { false };
+        u64 storage_bytes { 0 };
+    };
+    SiteDataUsage clear_site_data(StringView base_domain, bool dry_run = false);
 
     // Options every page runs with, which the user can change while browsing.
     void set_preferred_contrast(Web::CSS::PreferredContrast);
@@ -765,6 +791,11 @@ private:
     Web::Clipboard::SystemClipboardItem m_clipboard;
 
     FileDownloader m_file_downloader;
+
+    bool m_zendia_download_offers_enabled { false };
+    ZendiaDownloadOfferCallback m_on_zendia_download_offered;
+    u64 m_next_zendia_download_offer_id { 1 };
+    HashMap<u64, Function<void()>> m_pending_zendia_download_offers;
 
 #if defined(AK_OS_MACOS)
     OwnPtr<IPC::MachBootstrapListener> m_mach_port_server;

@@ -167,7 +167,7 @@ impl Component for VerticalTabRow {
         } else {
             palette.tab_hover_bg
         };
-        let press_bg = palette.surface_pill_hover;
+        let press_bg = palette.tab_press_bg;
         let bg = if force_hovered {
             hover_bg
         } else {
@@ -423,15 +423,29 @@ impl Component for VerticalTabRow {
             TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone()).into_element()
         };
 
-        let selected_shadow = (visually_active && theme.scheme == ResolvedScheme::Light).then(|| {
-            Shadow::new()
+        // A soft, wide shadow lifts the active pill off the sidebar without the hard edge of a tight one.
+        let selected_shadow = visually_active.then(|| match theme.scheme {
+            ResolvedScheme::Light => Shadow::new()
                 .x(0.0)
                 .y(1.0)
-                .blur(3.0)
-                .color(Color::from_argb(24, 0, 0, 0))
+                .blur(8.0)
+                .color(Color::from_argb(22, 40, 20, 60)),
+            ResolvedScheme::Dark => Shadow::new()
+                .x(0.0)
+                .y(1.0)
+                .blur(6.0)
+                .color(Color::from_argb(40, 0, 0, 0)),
         });
 
-        let focus_border = explorer_border_override;
+        // Keyboard focus, explorer and selection rings win; otherwise the active tab gets its hairline edge.
+        let focus_border = if visually_active && !explorer_border_override.is_visible() {
+            Border::new()
+                .width(1.0)
+                .alignment(BorderAlignment::Inner)
+                .fill(palette.tab_selected_border)
+        } else {
+            explorer_border_override
+        };
         let (enter_opacity, enter_scale) = {
             let anim = enter_anim.get();
             (anim.0.value().clamp(0.0, 1.0), anim.1.value())

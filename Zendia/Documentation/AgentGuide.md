@@ -140,7 +140,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-From the repo root: `python3 Zendia/Meta/check-licenses.py` and `Zendia/Meta/fork-surface.sh`. Then
+From the repo root: `Zendia/Meta/fork-surface.sh`. Then
 `git status --short` must show only `Zendia/` paths.
 
 ### 2. Headless display

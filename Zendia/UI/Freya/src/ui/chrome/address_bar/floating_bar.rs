@@ -126,13 +126,18 @@ fn execute_address_bar_result(core: &CoreView, result: &AddressBarResult, new_ta
             folder_id, space_id, ..
         } => {
             core.invoke_or_log(Command::SpaceSwitch { space_id: *space_id });
-            let is_collapsed = core
-                .model()
-                .peek()
-                .folder(*folder_id)
-                .is_some_and(|folder| folder.collapsed);
-            if is_collapsed {
-                core.invoke_or_log(Command::FolderToggleCollapsed { folder_id: *folder_id });
+            // Open the folder and every folder around it, so a subfolder comes into sight.
+            let collapsed_chain: Vec<_> = {
+                let model = core.model().peek();
+                let mut chain = model.folder_ancestors(*folder_id);
+                chain.push(*folder_id);
+                chain
+                    .into_iter()
+                    .filter(|id| model.folder(*id).is_some_and(|folder| folder.collapsed))
+                    .collect()
+            };
+            for id in collapsed_chain {
+                core.invoke_or_log(Command::FolderToggleCollapsed { folder_id: id });
             }
         }
         AddressBarResultKind::Action {
@@ -337,6 +342,7 @@ impl Component for FloatingAddressBarCard {
         let input_a11y_id = self.input_a11y_id.unwrap_or(fallback_a11y_id);
 
         let is_actions = matches!(self.mode, AddressBarMode::Actions);
+        let is_download_url = matches!(self.mode, AddressBarMode::DownloadUrl);
         let new_tab = matches!(self.mode, AddressBarMode::Normal { new_tab: true });
 
         // Search-mode scale bounce [1.0, 0.98, 1.0] over 250ms and 1s expanding accent glow (matching Zen).
@@ -366,10 +372,12 @@ impl Component for FloatingAddressBarCard {
 
         let (address_results, palette_results, filter_chip_label) = {
             let model = core.model().read();
-            let chip_label = (!is_actions)
+            let chip_label = (!is_actions && !is_download_url)
                 .then(|| current_filter.chip_label(&model.search_engine))
                 .flatten();
-            if is_actions {
+            if is_download_url {
+                (Vec::new(), Vec::new(), None)
+            } else if is_actions {
                 let commands = core.commands();
                 (
                     Vec::new(),
@@ -427,14 +435,16 @@ impl Component for FloatingAddressBarCard {
             let palette_results = palette_results.clone();
             let on_close = self.on_submit_close.clone().or_else(|| self.on_close.clone());
             move |idx: usize| {
+                let mut keep_open = false;
                 if is_actions {
                     if let Some(item) = palette_results.get(idx) {
+                        keep_open = item.command == "download.prompt_url";
                         execute_palette_item(&core, item);
                     }
                 } else if let Some(result) = address_results.get(idx) {
                     execute_address_bar_result(&core, result, new_tab);
                 }
-                if let Some(close) = &on_close {
+                if !keep_open && let Some(close) = &on_close {
                     close.call(());
                 }
             }
@@ -446,6 +456,21 @@ impl Component for FloatingAddressBarCard {
             let on_close = self.on_submit_close.clone().or_else(|| self.on_close.clone());
             let query = self.query;
             move || {
+                if is_download_url {
+                    let typed = query.peek().trim().to_string();
+                    if !typed.is_empty() {
+                        core.invoke_or_log(Command::DownloadAdd {
+                            url: typed,
+                            folder: None,
+                            filename: None,
+                            start: true,
+                        });
+                        if let Some(close) = &on_close {
+                            close.call(());
+                        }
+                    }
+                    return;
+                }
                 let chosen = (*highlighted.peek()).filter(|&idx| idx < result_count);
                 if let Some(idx) = chosen {
                     run_index(idx);
@@ -545,7 +570,7 @@ impl Component for FloatingAddressBarCard {
                     }
                 }
                 Key::Named(NamedKey::Backspace) if query_state.peek().is_empty() => {
-                    if is_actions {
+                    if is_actions || is_download_url {
                         e.stop_propagation();
                         e.prevent_default();
                         if let Some(handler) = &on_exit_actions {
@@ -642,7 +667,34 @@ impl Component for FloatingAddressBarCard {
             ResolvedScheme::Light => Rgba::from_rgb_alpha(82, 108, 178, 0.96).to_color(),
         };
 
-        let mode_chip = if is_actions {
+        let mode_chip = if is_download_url {
+            let on_exit = self.on_exit_actions.clone();
+            Some(
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Download URL mode (press Backspace on empty input to exit)")
+                    .height(Size::px(24.0))
+                    .padding(Gaps::new(0.0, 9.0, 0.0, 9.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(actions_chip_bg)
+                    .main_align(Alignment::center())
+                    .cross_align(Alignment::center())
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        if let Some(handler) = &on_exit {
+                            handler.call(());
+                        }
+                    })
+                    .child(
+                        label()
+                            .text("Download URL")
+                            .font_size(12.5)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(Color::WHITE),
+                    ),
+            )
+        } else if is_actions {
             let on_exit = self.on_exit_actions.clone();
             Some(
                 rect()
@@ -701,7 +753,13 @@ impl Component for FloatingAddressBarCard {
             None
         };
 
-        let show_results = !picker_items.is_empty() || is_actions || current_filter != AddressBarFilter::All;
+        let show_results =
+            !is_download_url && (!picker_items.is_empty() || is_actions || current_filter != AddressBarFilter::All);
+        let placeholder_text = if is_download_url {
+            "Paste or type a URL to download…"
+        } else {
+            "Search..."
+        };
         let run_on_select = run_index;
         let run_on_submit = run_submit_or_highlighted;
 
@@ -728,7 +786,7 @@ impl Component for FloatingAddressBarCard {
                         .auto_focus(self.auto_focus)
                         .select_all_on_open(self.select_all_on_open)
                         .select_all_seq(self.select_all_seq)
-                        .placeholder("Search...")
+                        .placeholder(placeholder_text)
                         .width(Size::fill())
                         .color(text_color)
                         .placeholder_color(placeholder_color)
@@ -740,7 +798,9 @@ impl Component for FloatingAddressBarCard {
                 ),
             );
 
-        let a11y_title = if is_actions {
+        let a11y_title = if is_download_url {
+            "Download URL"
+        } else if is_actions {
             "Command Palette (Actions mode)"
         } else if new_tab {
             "New Tab Address Bar"

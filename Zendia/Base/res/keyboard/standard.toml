@@ -17,6 +17,16 @@ description = "New tab (floating address bar)"
 args = { new_tab = true }
 
 [[bindings]]
+keys = ["<C-d>", "<D-d>"]
+command = "site.bookmark.edit"
+description = "Bookmark current tab"
+
+[[bindings]]
+keys = ["<C-S-s>", "<D-S-s>"]
+command = "site.screenshot"
+description = "Take a screenshot"
+
+[[bindings]]
 keys = ["<C-w>", "<D-w>"]
 command = "tab.close"
 description = "Close tab"
@@ -126,6 +136,16 @@ keys = ["<C-S-y>", "<D-S-y>"]
 command = "library.open"
 description = "Open downloads"
 args = { section = "downloads" }
+
+[[bindings]]
+keys = ["<F11>"]
+command = "window.toggle_fullscreen"
+description = "Full screen"
+
+[[bindings]]
+keys = ["<C-S-l>", "<D-S-l>"]
+command = "download.add_dialog.open"
+description = "Add download"
 
 [[bindings]]
 keys = ["<C-S-f>", "<D-S-f>"]

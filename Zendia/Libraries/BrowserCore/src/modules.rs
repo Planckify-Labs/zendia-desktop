@@ -178,7 +178,33 @@ pub struct ExtensionContextMenuItem {
     pub title: String,
     pub enabled: bool,
     pub is_separator: bool,
+    /// `normal`, `checkbox`, `radio` or `separator`, as the `menus` API names it.
+    pub kind: String,
+    pub checked: bool,
     pub children: Vec<ExtensionContextMenuItem>,
+}
+
+/// What an extension's button menu needs from the extension: the items it added for its button (`menus` API,
+/// `action` context) and its per-site access choices on the active page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtensionActionMenu {
+    pub items: Vec<ExtensionContextMenuItem>,
+    pub origin_controls: Option<OriginControls>,
+    /// The target to send back with a click on one of `items` (`extension.context_menu_click`).
+    pub target_json: String,
+}
+
+/// The per-site access block of an extension's menu on the current page (Firefox's origin controls).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OriginControls {
+    /// Header "Extension Can't Read and Change Data" only.
+    pub no_access: bool,
+    /// "On All Sites" only.
+    pub all_domains: bool,
+    pub when_clicked: bool,
+    pub always_on: bool,
+    pub has_access: bool,
+    pub host: String,
 }
 
 /// Metadata and toolbar contribution settings for an installed WebExtension.
@@ -206,6 +232,8 @@ pub struct ExtensionInfo {
     pub is_system: bool,
     pub toolbar_item_id: ContributionId,
     pub command: String,
+    /// The store it was installed from (`chrome`, `firefox`), or `None` for a folder or a file.
+    pub store: Option<String>,
 }
 
 /// Services surfaced in Zendia's Settings -> Extensions & Services view and service-down indicators.
@@ -469,6 +497,7 @@ pub fn sample_extensions() -> Vec<ExtensionInfo> {
         is_system: false,
         toolbar_item_id: ContributionId::new(SAMPLE_EXTENSION_TOOLBAR_ID),
         command: "extension.invoke_action".to_string(),
+        store: None,
     }]
 }
 
@@ -543,6 +572,25 @@ pub fn unpinned_site_extensions(extensions: &[ExtensionInfo]) -> Vec<SiteExtensi
         .filter(|ext| !ext.pinned_to_toolbar)
         .map(extension_to_site_extension)
         .collect()
+}
+
+/// Puts the site panel's tiles in the user's order (Move Up / Move Down). Extensions the order does not name keep
+/// their place after the ordered ones.
+pub fn apply_extension_order(tiles: &mut [SiteExtension], order: &[ExtensionId]) {
+    tiles.sort_by_key(|tile| {
+        tile.extension_id()
+            .and_then(|id| order.iter().position(|ordered| *ordered == id))
+            .unwrap_or(usize::MAX)
+    });
+}
+
+/// The page that reports an extension to its store: addons.mozilla.org's feedback form, as the old fork opened, or
+/// the Chrome Web Store listing for extensions from there.
+pub fn extension_report_url(ext: &ExtensionInfo) -> String {
+    match ext.store.as_deref() {
+        Some("chrome") => format!("https://chromewebstore.google.com/detail/{}", ext.id.0),
+        _ => format!("https://addons.mozilla.org/en-US/firefox/feedback/addon/{}/", ext.id.0),
+    }
 }
 
 /// Builds the Ladybird/Zen right-click context menu for an extension button (in the Site Data Panel or pinned toolbar).

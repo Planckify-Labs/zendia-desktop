@@ -945,7 +945,10 @@ pub fn query_address_bar_filtered(
                 space_name: space_name.clone(),
             },
             title: folder.name.clone(),
-            subtitle: Some(format!("{space_name} / Folder")),
+            subtitle: Some(match model.folder_parent(folder.id) {
+                Some(parent) => format!("{space_name} / {}", model.folder_path(parent)),
+                None => format!("{space_name} / Folder"),
+            }),
             icon: Some(if folder.icon.is_empty() {
                 "folder".to_string()
             } else {
@@ -1449,6 +1452,15 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Tabs",
             "plus",
             "tab.new",
+            Vec::new(),
+        ),
+        palette_entry(
+            "zendia.palette.download_url",
+            "Download URL...",
+            "Download a file directly from any HTTP or HTTPS address",
+            "Downloads",
+            "downloads",
+            "download.prompt_url",
             Vec::new(),
         ),
         palette_entry(

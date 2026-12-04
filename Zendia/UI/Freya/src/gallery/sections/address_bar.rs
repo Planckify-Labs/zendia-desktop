@@ -78,20 +78,26 @@ fn configure_address_bar_fixture(state_id: &str, gallery_core: &GalleryCore) {
                 cookie_count: 4,
                 storage_bytes: 128 * 1024,
             };
-            secure_site.permissions = vec![
-                SitePermission {
-                    kind: SitePermissionKind::Camera,
-                    state: PermissionState::Allow,
-                },
-                SitePermission {
-                    kind: SitePermissionKind::Location,
-                    state: PermissionState::Block,
-                },
-                SitePermission {
-                    kind: SitePermissionKind::Notifications,
-                    state: PermissionState::Allow,
-                },
-            ];
+            // The permissions of the fork's `18-permissions-dark.png`, in the same order, for a side-by-side check.
+            secure_site.permissions = [
+                (SitePermissionKind::Camera, PermissionState::Allow),
+                (SitePermissionKind::Microphone, PermissionState::Block),
+                (SitePermissionKind::Location, PermissionState::Allow),
+                (SitePermissionKind::Notifications, PermissionState::Block),
+                (SitePermissionKind::Autoplay, PermissionState::Block),
+                (SitePermissionKind::Popups, PermissionState::Allow),
+                (SitePermissionKind::Xr, PermissionState::Allow),
+                (SitePermissionKind::Cookies, PermissionState::Block),
+                (SitePermissionKind::PersistentStorage, PermissionState::Allow),
+                (SitePermissionKind::ScreenShare, PermissionState::Block),
+                (SitePermissionKind::Install, PermissionState::Allow),
+                (SitePermissionKind::Shortcuts, PermissionState::Block),
+                (SitePermissionKind::FocusTabByPrompt, PermissionState::Allow),
+                (SitePermissionKind::OpenProtocolHandler, PermissionState::Allow),
+            ]
+            .into_iter()
+            .map(|(kind, state)| SitePermission { kind, state })
+            .collect();
             model.site_info.insert(secure_site.origin.clone(), secure_site);
             stub.replace_model(model);
         }

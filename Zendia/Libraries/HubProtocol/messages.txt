@@ -6,6 +6,10 @@
 # alone. A message added here brings the types it carries with it.
 
 [HubServer]
+zendia_site_data_info
+zendia_clear_site_data
+zendia_take_screenshot
+update_settings
 ui_info_changed
 initialize
 create_view
@@ -14,6 +18,11 @@ ui_did_start
 active_view_changed
 answer_clipboard_text
 answer_clipboard_item
+answer_download_path
+cancel_download
+pause_download
+resume_download
+prune_inactive_downloads
 destroy_view
 view_set_viewport
 view_set_screen_rects
@@ -39,6 +48,7 @@ view_toggle_page_mute_state
 view_request_close
 view_inspect_context_menu_element
 view_do_context_menu_media_action
+view_download_url
 view_select_dropdown_closed
 view_cut_selection
 view_paste
@@ -62,8 +72,14 @@ view_set_site_permission
 view_reset_site_permissions
 view_embedder_message
 connect_embedder_channel
+zendia_set_download_offers
+zendia_answer_download_offer
+zendia_start_page_download
+zendia_cookies_for_url
 
 [HubClient]
+zendia_screenshot_taken
+settings_changed
 app_open_new_tab
 app_open_new_window
 app_open_url_in_new_tab
@@ -73,7 +89,12 @@ app_set_clipboard_text
 app_insert_clipboard_item
 app_read_clipboard_text
 app_read_clipboard_item
+app_ask_user_for_download_path
+app_display_download_confirmation_dialog
 app_quit_for_signal
+download_added
+download_updated
+download_removed
 view_open_new_view
 view_activate_tab
 view_close
@@ -106,6 +127,7 @@ view_cancel_permission_prompt
 view_tab_indicator_change
 view_web_content_crashed
 view_embedder_reply
+zendia_download_offered
 
 # Declared types that only the types in src/ipc_types.rs carry.
 [Types]

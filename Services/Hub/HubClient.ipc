@@ -406,4 +406,8 @@ endpoint HubClient
 
     // Zendia generic embedder channel reply from WebContent's isolated world.
     view_embedder_reply(u64 view_id, u64 request_id, bool ok, String result_json) =|
+
+    // Zendia download hand-over seam offer from the Hub to the UI.
+    zendia_screenshot_taken(u64 view_id, u64 request_id, Optional<Gfx::ShareableBitmap> bitmap) =|
+    zendia_download_offered(u64 offer_id, u64 view_id, URL::URL url, String method, Optional<String> referrer, ByteString suggested_filename, Optional<u64> total_size, Optional<String> mime_type, WebView::IsPrivate is_private, String cookie_header, String user_agent) =|
 }

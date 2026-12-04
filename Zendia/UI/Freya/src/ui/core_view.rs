@@ -55,6 +55,19 @@ impl CoreView {
         }
     }
 
+    /// The extension's button menu items and site access on the active page (asks the extension over IPC).
+    pub fn extension_action_menu(
+        &self,
+        extension_id: &zendia_browser_core::modules::ExtensionId,
+    ) -> zendia_browser_core::modules::ExtensionActionMenu {
+        self.core.extension_action_menu(extension_id)
+    }
+
+    /// The core, for questions asked off the UI thread (see [`BrowserCore::site_data_usage`]).
+    pub fn backend(&self) -> std::sync::Arc<dyn zendia_browser_core::BrowserCore> {
+        std::sync::Arc::clone(&self.core)
+    }
+
     /// Lists descriptors for all commands registered in the core.
     #[allow(dead_code)]
     pub fn commands(&self) -> Vec<CommandDescriptor> {

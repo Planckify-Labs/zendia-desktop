@@ -425,7 +425,9 @@ impl ButtonColors {
             .and_then(|space| model.space_appearances.get(&space))
             .filter(|appearance| !appearance.dots.is_empty())
             .map(|appearance| compute_gradient(appearance, system_dark));
-        let (dominant, toolbar_dark) = match resolved.as_ref().and_then(|r| r.dominant_rgb.map(|d| (d, r.should_be_dark)))
+        let (dominant, toolbar_dark) = match resolved
+            .as_ref()
+            .and_then(|r| r.dominant_rgb.map(|d| (d, r.should_be_dark)))
         {
             Some(found) => found,
             None => ((theme_accent.r, theme_accent.g, theme_accent.b), system_dark),

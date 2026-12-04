@@ -379,23 +379,6 @@ pub fn hint_labels_min_len(count: usize, min_len: usize) -> Vec<String> {
     labels
 }
 
-fn folder_has_collapsed_ancestor(model: &BrowserModel, folder_id: FolderId) -> bool {
-    let mut cur = folder_id;
-    for _ in 0..5 {
-        let Some(&parent_id) = model.folder_parents.get(&cur) else {
-            return false;
-        };
-        if parent_id == cur {
-            return false;
-        }
-        if model.folder(parent_id).is_some_and(|parent| parent.collapsed) {
-            return true;
-        }
-        cur = parent_id;
-    }
-    false
-}
-
 /// Ordered row targets the sidebar explorer walks (`ZendiaExplorer.explorerRows`), matching the exact drawn order in
 /// `SidebarFrame`: essentials, visible pinned tabs and folders (with visible child tabs), then normal tabs with each
 /// split group collapsed into a single row where its first tab sits. Sidebar footer buttons are separate (`EXP-04`).
@@ -411,8 +394,8 @@ pub fn explorer_targets(model: &BrowserModel) -> Vec<FocusTarget> {
             for tab in model.pinned_tabs_in_space(space_id) {
                 out.push(FocusTarget::PinnedTab(tab.id));
             }
-            for folder in model.folders_in_space(space_id) {
-                if folder_has_collapsed_ancestor(model, folder.id) {
+            for folder in model.folders_in_drawn_order(space_id) {
+                if model.folder_hidden_by_ancestor(folder.id) {
                     continue;
                 }
                 out.push(FocusTarget::Folder(folder.id));

@@ -807,6 +807,7 @@ mod tests {
             file_exists: true,
             open_when_done: false,
             simulated: false,
+            ..Download::default()
         };
         let from_dl = media_from_downloads(&[dl]);
         assert_eq!(from_dl.len(), 1);

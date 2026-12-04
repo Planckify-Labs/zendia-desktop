@@ -16,10 +16,15 @@
 pub mod address_bar;
 pub mod agent;
 pub mod agent_source;
+pub mod bookmark_store;
 pub mod captcha;
 pub mod chrome_actions;
 pub mod commands;
+pub mod desktop;
+pub mod download_prefs;
+pub mod download_source;
 pub mod downloads;
+pub mod downloads_store;
 pub mod events;
 pub mod extension_source;
 pub mod focus;
@@ -36,11 +41,13 @@ pub mod onboarding;
 pub mod page_actions;
 pub mod picker;
 pub mod region;
+pub mod secrets;
 pub mod session;
 pub mod settings;
 pub mod share;
 pub mod shell_layout;
 pub mod site_info;
+pub mod site_store;
 pub mod space_appearance;
 pub mod space_routing;
 pub mod split;
@@ -78,4 +85,18 @@ pub trait BrowserCore: Send + Sync {
 
     /// Lists descriptors for all commands registered in the core.
     fn commands(&self) -> Vec<CommandDescriptor>;
+
+    /// Asks the extension for its button menu's items and site access on the active page. The extension answers
+    /// over IPC, so call it when the menu opens, not while drawing.
+    fn extension_action_menu(
+        &self,
+        _extension_id: &crate::modules::ExtensionId,
+    ) -> crate::modules::ExtensionActionMenu {
+        crate::modules::ExtensionActionMenu::default()
+    }
+
+    /// What `url`'s site (its base domain) stores, from the engine. Asks over IPC, so call it off the UI thread.
+    fn site_data_usage(&self, _url: &str) -> Option<crate::site_info::SiteDataUsage> {
+        None
+    }
 }

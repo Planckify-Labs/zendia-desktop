@@ -30,6 +30,10 @@ pub struct Settings {
     pub new_tab_page_url: String,
     /// The search URL, with %s where the query goes.
     pub search_url: String,
+    /// Hosts the content blocker skips (`contentBlockers.disabledSites`): the site panel's Tracking Protection off.
+    pub content_blocker_disabled_sites: Vec<String>,
+    /// Per-site autoplay rules (`autoplay.siteFilters`) as `(filter, policy)`.
+    pub autoplay_site_filters: Vec<(String, String)>,
 }
 
 impl Default for Settings {
@@ -37,6 +41,8 @@ impl Default for Settings {
         Self {
             new_tab_page_url: DEFAULT_NEW_TAB_PAGE_URL.to_string(),
             search_url: hub_protocol::location::DEFAULT_SEARCH_URL.to_string(),
+            content_blocker_disabled_sites: Vec::new(),
+            autoplay_site_filters: Vec::new(),
         }
     }
 }
@@ -70,6 +76,50 @@ impl Settings {
                 }
             }
         }
+        if let Some(sites) = value
+            .get("contentBlockers")
+            .and_then(|blockers| blockers.get("disabledSites"))
+            .and_then(Value::as_array)
+        {
+            settings.content_blocker_disabled_sites =
+                sites.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        }
+
+        if let Some(filters) = value
+            .get("autoplay")
+            .and_then(|autoplay| autoplay.get("siteFilters"))
+            .and_then(Value::as_array)
+        {
+            settings.autoplay_site_filters = filters
+                .iter()
+                .filter_map(|filter| {
+                    Some((
+                        filter.get("filter")?.as_str()?.to_string(),
+                        filter.get("policy")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect();
+        }
         settings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_blocker_exceptions_and_autoplay_rules() {
+        let json = br#"{"contentBlockers":{"enabled":true,"disabledSites":["example.com","news.test"]},
+            "autoplay":{"policy":"block-audio","siteFilters":[{"filter":"https://video.test","policy":"allow-audio-and-video"}]}}"#;
+        let settings = Settings::from_json(json);
+        assert_eq!(
+            settings.content_blocker_disabled_sites,
+            vec!["example.com", "news.test"]
+        );
+        assert_eq!(
+            settings.autoplay_site_filters,
+            vec![("https://video.test".to_string(), "allow-audio-and-video".to_string())]
+        );
     }
 }

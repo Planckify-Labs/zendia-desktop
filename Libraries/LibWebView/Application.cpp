@@ -2900,6 +2900,41 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
     return promise;
 }
 
+Application::SiteDataUsage Application::clear_site_data(StringView base_domain, bool dry_run)
+{
+    SiteDataUsage usage;
+    if (base_domain.is_empty())
+        return usage;
+
+    auto in_domain = [&](StringView storage_key) {
+        auto url = URL::Parser::basic_parse(storage_key);
+        if (!url.has_value() || !url->host().has_value())
+            return false;
+        auto host = url->serialized_host();
+        return host.equals_ignoring_ascii_case(base_domain)
+            || (host.length() > base_domain.length() + 1
+                && host.ends_with(base_domain, CaseSensitivity::CaseInsensitive)
+                && host[host.length() - base_domain.length() - 1] == '.');
+    };
+
+    auto clear_session = [&](auto& session) {
+        usage.has_cookies |= session.cookie_jar->expire_cookies_for_domain(base_domain, dry_run);
+        for (auto const& bottle : session.storage_jar->all_bottles()) {
+            if (!in_domain(bottle.storage_key))
+                continue;
+            usage.has_storage = true;
+            if (dry_run)
+                usage.storage_bytes += session.storage_jar->bottle_usage(bottle.storage_endpoint, bottle.storage_key);
+            else
+                session.storage_jar->clear_storage_key(bottle.storage_endpoint, bottle.storage_key);
+        }
+    };
+    clear_session(*m_default_session);
+    if (auto private_session = m_private_session.strong_ref())
+        clear_session(*private_session);
+    return usage;
+}
+
 NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsingDataOptions const& options)
 {
     RefPtr<Core::Promise<Empty>> promise;
@@ -4425,6 +4460,35 @@ void Application::did_disconnect_devtools_client(DevTools::TabDescription const&
 void Application::did_close_devtools_connection()
 {
     m_devtools_client.clear();
+}
+
+void Application::set_zendia_download_offers_enabled(bool enabled, ZendiaDownloadOfferCallback callback)
+{
+    m_zendia_download_offers_enabled = enabled;
+    m_on_zendia_download_offered = enabled ? move(callback) : nullptr;
+    if (!enabled)
+        m_pending_zendia_download_offers.clear();
+}
+
+void Application::offer_zendia_download(ZendiaDownloadOffer offer, Function<void()> on_declined)
+{
+    if (!zendia_download_offers_enabled()) {
+        if (on_declined)
+            on_declined();
+        return;
+    }
+
+    auto offer_id = m_next_zendia_download_offer_id++;
+    if (on_declined)
+        m_pending_zendia_download_offers.set(offer_id, move(on_declined));
+    m_on_zendia_download_offered(offer_id, offer);
+}
+
+void Application::answer_zendia_download_offer(u64 offer_id, bool taken)
+{
+    auto fallback = m_pending_zendia_download_offers.take(offer_id);
+    if (!taken && fallback.has_value() && *fallback)
+        (*fallback)();
 }
 
 }

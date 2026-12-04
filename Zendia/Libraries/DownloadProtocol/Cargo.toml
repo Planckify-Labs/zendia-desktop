@@ -1,0 +1,14 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-download-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Versioned IPC messages and types exchanged between the UI process and DownloadServer/TorrentServer"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

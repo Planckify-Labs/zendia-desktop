@@ -509,6 +509,8 @@ impl StubBackend {
             self.bus
                 .publish(Event::TabCaptchaFindingChanged { tab_id, finding: None });
         }
+        // A new document is out of reader view, and has not been checked for it yet.
+        self.feed_tab_reader_state(tab_id, Some(false), Some(false));
         if changed {
             self.sync_published_vim_state();
         }

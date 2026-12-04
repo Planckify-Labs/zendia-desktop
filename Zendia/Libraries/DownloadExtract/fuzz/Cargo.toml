@@ -1,0 +1,32 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+# libFuzzer targets for the ZIP parser. Needs nightly and cargo-fuzz:
+#   cargo +nightly fuzz run zip_parse -- -max_total_time=600
+# A stable mutation fuzzer runs from `tests/fuzz_zip.rs` without either.
+
+[package]
+name = "zendia-download-extract-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "BSD-2-Clause"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+zendia-download-extract = { path = ".." }
+
+# Its own workspace, so that the main workspace does not build it.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "zip_parse"
+path = "fuzz_targets/zip_parse.rs"
+test = false
+doc = false
+bench = false

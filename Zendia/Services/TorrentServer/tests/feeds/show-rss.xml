@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A feed shaped like those of TV torrent sites, written for Zendia's tests. -->
+<rss version="2.0" xmlns:torrent="http://xmlns.ezrss.it/0.1/">
+  <channel>
+    <title>Example Shows</title>
+    <link>https://feeds.example.org/</link>
+    <description>Recent episodes</description>
+    <item>
+      <title>Some Show S01E02 1080p &amp; more</title>
+      <guid isPermaLink="false">some-show-s01e02</guid>
+      <link>https://feeds.example.org/show/some-show-s01e02</link>
+      <pubDate>Wed, 03 Dec 2025 10:00:00 +0000</pubDate>
+      <enclosure url="https://feeds.example.org/t/some.show.s01e02.torrent" length="1234567890" type="application/x-bittorrent"/>
+    </item>
+    <item>
+      <title><![CDATA[Some Show S01E01 1080p]]></title>
+      <guid>some-show-s01e01</guid>
+      <link>magnet:?xt=urn:btih:c9e15763f722f23e98a29decdfae341b98d53056&amp;dn=Some.Show.S01E01</link>
+      <pubDate>Tue, 25 Nov 2025 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Site news: maintenance</title>
+      <guid>news-1</guid>
+      <link>https://feeds.example.org/news/1</link>
+    </item>
+    <item>
+      <title>Other Show S02E10 720p</title>
+      <guid>other-show-s02e10</guid>
+      <torrent:infoHash>0123456789abcdef0123456789abcdef01234567</torrent:infoHash>
+      <torrent:contentLength>734003200</torrent:contentLength>
+    </item>
+  </channel>
+</rss>

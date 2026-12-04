@@ -1,0 +1,167 @@
+// Copyright (c) 2026-present, the Zendia developers.
+//
+// SPDX-License-Identifier: BSD-2-Clause
+
+//! Persistence of the per-site permission decisions the core owns, in `<profile>/site-settings.json`.
+//!
+//! The engine stores the kinds it enforces itself (location, microphone, notifications through its permission
+//! manager; autoplay and Tracking Protection exceptions through its settings), so those never go in this file. Every
+//! other kind the old fork lists is stored here, per origin, in the order the decisions were made.
+
+use crate::settings::zendia_profile_dir;
+use crate::site_info::{PermissionState, SiteInfo, SitePermission, SitePermissionKind};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const SITE_STORE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteStoreRecord {
+    #[serde(default)]
+    pub version: u32,
+    /// Origin (as [`crate::site_info::origin_for_url`] gives it) → decisions in the order they were made.
+    #[serde(default)]
+    pub sites: BTreeMap<String, Vec<StoredPermission>>,
+    /// The site panel's extension tiles, in the order the user put them with Move Up / Move Down.
+    #[serde(default)]
+    pub extension_order: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredPermission {
+    pub kind: String,
+    pub state: String,
+}
+
+/// `<profile>/site-settings.json`, or `$ZENDIA_PROFILE_DIR/site-settings.json` when that is set.
+pub fn site_store_profile_path() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("ZENDIA_PROFILE_DIR")
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir).join("site-settings.json"));
+    }
+    zendia_profile_dir().map(|dir| dir.join("site-settings.json"))
+}
+
+/// The decisions in `sites` that belong in the file: every kind the engine does not store itself.
+pub fn record_from_sites<'a>(
+    sites: impl IntoIterator<Item = &'a SiteInfo>,
+    extension_order: &[crate::modules::ExtensionId],
+) -> SiteStoreRecord {
+    let mut record = SiteStoreRecord {
+        version: SITE_STORE_VERSION,
+        sites: BTreeMap::new(),
+        extension_order: extension_order.iter().map(|id| id.0.clone()).collect(),
+    };
+    for info in sites {
+        let stored: Vec<StoredPermission> = info
+            .permissions
+            .iter()
+            .filter(|perm| is_core_stored(perm.kind) && perm.state != PermissionState::Prompt)
+            .map(|perm| StoredPermission {
+                kind: perm.kind.as_str().to_string(),
+                state: perm.state.as_str().to_string(),
+            })
+            .collect();
+        if !stored.is_empty() {
+            record.sites.insert(info.origin.clone(), stored);
+        }
+    }
+    record
+}
+
+/// Whether the core, not the engine, keeps `kind`'s decisions.
+pub fn is_core_stored(kind: SitePermissionKind) -> bool {
+    !kind.is_engine_permission() && kind != SitePermissionKind::Autoplay
+}
+
+/// The decisions of `record` for `origin`, skipping entries this build does not know.
+pub fn permissions_for(record: &SiteStoreRecord, origin: &str) -> Vec<SitePermission> {
+    record
+        .sites
+        .get(origin)
+        .map(|stored| {
+            stored
+                .iter()
+                .filter_map(|entry| {
+                    let kind = SitePermissionKind::parse(&entry.kind)?;
+                    let state = PermissionState::parse(&entry.state)?;
+                    (is_core_stored(kind) && state != PermissionState::Prompt).then_some(SitePermission { kind, state })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Writes `record` atomically (`.tmp`, sync, rename).
+pub fn save_site_store_to(path: &Path, record: &SiteStoreRecord) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create `{}`: {e}", parent.display()))?;
+    }
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    let mut normalized = record.clone();
+    normalized.version = SITE_STORE_VERSION;
+    let bytes = serde_json::to_vec_pretty(&normalized).map_err(|e| format!("serialize site settings: {e}"))?;
+    let mut file = File::create(&tmp).map_err(|e| format!("create `{}`: {e}", tmp.display()))?;
+    file.write_all(&bytes)
+        .map_err(|e| format!("write `{}`: {e}", tmp.display()))?;
+    file.sync_all().map_err(|e| format!("sync `{}`: {e}", tmp.display()))?;
+    drop(file);
+    fs::rename(&tmp, path).map_err(|e| format!("rename `{}`: {e}", tmp.display()))
+}
+
+/// Reads `path`; a missing file is an empty store.
+pub fn load_site_store_from(path: &Path) -> Result<SiteStoreRecord, String> {
+    if !path.is_file() {
+        return Ok(SiteStoreRecord::default());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("read `{}`: {e}", path.display()))?;
+    let record: SiteStoreRecord =
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse `{}`: {e}", path.display()))?;
+    if record.version > SITE_STORE_VERSION {
+        return Err(format!(
+            "unsupported future site-settings.json version {}",
+            record.version
+        ));
+    }
+    Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_only_core_kinds_in_order_and_round_trips() {
+        let mut info = SiteInfo::for_url("https://example.com/page");
+        info.set_permission(SitePermissionKind::Xr, PermissionState::Allow);
+        info.set_permission(SitePermissionKind::Location, PermissionState::Block);
+        info.set_permission(SitePermissionKind::Cookies, PermissionState::AllowSession);
+        info.set_permission(SitePermissionKind::Autoplay, PermissionState::BlockAll);
+        info.set_permission(SitePermissionKind::Camera, PermissionState::Block);
+
+        let record = record_from_sites([&info], &[]);
+        let kinds: Vec<_> = permissions_for(&record, "https://example.com")
+            .into_iter()
+            .map(|perm| (perm.kind, perm.state))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (SitePermissionKind::Xr, PermissionState::Allow),
+                (SitePermissionKind::Cookies, PermissionState::AllowSession),
+                (SitePermissionKind::Camera, PermissionState::Block),
+            ],
+            "engine kinds stay out; the rest keep their order"
+        );
+
+        let dir = std::env::temp_dir().join(format!("zendia-site-store-{}", std::process::id()));
+        let path = dir.join("site-settings.json");
+        save_site_store_to(&path, &record).unwrap();
+        assert_eq!(load_site_store_from(&path).unwrap(), record);
+        let _ = fs::remove_dir_all(dir);
+    }
+}

@@ -643,6 +643,33 @@ void CookieJar::delete_all_cookies(URL::URL const& url)
     }
 }
 
+static bool host_is_in_domain(StringView host, StringView base_domain)
+{
+    if (host.starts_with('.'))
+        host = host.substring_view(1);
+    if (host.equals_ignoring_ascii_case(base_domain))
+        return true;
+    return host.length() > base_domain.length() + 1
+        && host.ends_with(base_domain, CaseSensitivity::CaseInsensitive)
+        && host[host.length() - base_domain.length() - 1] == '.';
+}
+
+bool CookieJar::expire_cookies_for_domain(StringView base_domain, bool dry_run)
+{
+    Vector<HTTP::Cookie::Cookie> matching;
+    m_transient_storage.for_each_cookie([&](HTTP::Cookie::Cookie& cookie) {
+        if (host_is_in_domain(cookie.domain, base_domain))
+            matching.append(cookie);
+    });
+    if (!dry_run) {
+        for (auto& cookie : matching) {
+            cookie.expiry_time = UnixDateTime::earliest();
+            update_cookie(move(cookie));
+        }
+    }
+    return !matching.is_empty();
+}
+
 void CookieJar::expire_cookies_accessed_since(UnixDateTime since)
 {
     m_transient_storage.expire_and_purge_cookies_accessed_since(since);

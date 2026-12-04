@@ -1,0 +1,16 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-site-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A site's TLS connection details (protocol, cipher, certificate) for Page Info and the identity popup"
+
+[dependencies]
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls-native-certs = "0.8"
+x509-parser = "0.18"

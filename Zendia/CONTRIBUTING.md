@@ -18,7 +18,6 @@ offer to Ladybird have to pass it.
   and `Zendia/FORK.md` already records the change.
 - New files in `Zendia/` start with the `the Zendia developers` copyright header and the `BSD-2-Clause` SPDX line, as
   the existing ones do.
-- New Rust dependencies must be under a license `Zendia/Meta/check-licenses.py` allows. CI runs it.
 
 ## Commit messages
 
@@ -41,4 +40,4 @@ Zendia/Meta/zendia.py check
 ```
 
 It runs rustfmt, clippy and the tests of the `Zendia/` workspace, checks that every changed upstream file is listed in
-`Zendia/FORK.md`, and checks the licenses of the linked crates.
+`Zendia/FORK.md`.

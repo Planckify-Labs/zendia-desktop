@@ -648,6 +648,14 @@ impl ServerState {
                     })));
                 }
             }
+            "origin_controls" => {
+                let result = self.dispatcher.host_event("originControls", &frame.json);
+                self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, result));
+            }
+            "set_site_access" => {
+                let _ = self.dispatcher.host_event("setSiteAccess", &frame.json);
+                self.shared.borrow_mut().ui_dirty = true;
+            }
             "set_action_pinned" => {
                 let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
                 let pinned = frame.json.get("pinned").and_then(Value::as_bool).unwrap_or(true);
@@ -2114,6 +2122,13 @@ impl ServerState {
                     obj.insert("enabled".to_string(), json!(enabled));
                     obj.insert("description".to_string(), json!(description));
                     obj.insert("permissions".to_string(), json!(permissions));
+                    // Which store it came from, for the site panel's "Report Extension".
+                    let store = self
+                        .store
+                        .as_ref()
+                        .and_then(|store| store.kept.iter().find(|kept| kept.id == ext_id))
+                        .map(|kept| kept.store.clone());
+                    obj.insert("store".to_string(), json!(store));
                     if let Some(icon) = icon_data {
                         obj.insert("iconData".to_string(), icon);
                     }

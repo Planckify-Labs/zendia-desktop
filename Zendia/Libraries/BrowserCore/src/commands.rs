@@ -14,9 +14,9 @@ use crate::input_state::StatuslineShow;
 use crate::library::LibrarySection;
 use crate::media::MediaControl;
 use crate::model::{
-    AgentId, ChatSiteId, CompactHide, ConversationId, DownloadId, FolderId, HistoryEntryId, LibraryMediaId,
-    MediaSessionId, ModelEffort, ModelId, NotificationId, ServiceId, ServiceStatus, SidebarSide, SpaceId,
-    SplitDirection, SplitGroupId, StepId, TabId, TabMoveTarget, ThemeOverrides, ThemeScheme, ToolbarLayout,
+    AgentId, ChatSiteId, ChecksumAlgorithm, CompactHide, ConversationId, DownloadId, FolderId, HistoryEntryId,
+    LibraryMediaId, MediaSessionId, ModelEffort, ModelId, NotificationId, ServiceId, ServiceStatus, SidebarSide,
+    SpaceId, SplitDirection, SplitGroupId, StepId, TabId, TabMoveTarget, ThemeOverrides, ThemeScheme, ToolbarLayout,
 };
 use crate::modules::{ExtensionId, PluginId};
 use crate::picker::PickerRequestId;
@@ -167,6 +167,10 @@ pub enum Command {
     SiteClearData {
         origin: Option<String>,
     },
+    /// Removes the cookies and site data of `base_domain`, after the user confirmed it.
+    SiteClearDataConfirm {
+        base_domain: String,
+    },
     SiteBookmarkToggle {
         tab_id: Option<TabId>,
     },
@@ -181,6 +185,40 @@ pub enum Command {
     },
     SiteReaderModeToggle {
         tab_id: Option<TabId>,
+    },
+    /// Switches to a tab on the add-ons store, opening one when none is open (the site panel's `+`).
+    SiteGetExtensions,
+    /// Opens the identity popup for the active page (the site panel's security pill).
+    SiteIdentityOpen,
+    /// Opens Page Info on `section` (the site panel's "More" and "All Site Settings" open Permissions).
+    PageInfoOpen {
+        tab_id: Option<TabId>,
+        section: crate::site_info::PageInfoSection,
+    },
+    /// The site panel's Bookmark button and Ctrl+D: bookmarks the page if it is not yet, then opens the bookmark
+    /// panel on it.
+    SiteBookmarkEdit {
+        tab_id: Option<TabId>,
+    },
+    /// Changes a bookmark's name, folder and spaces.
+    BookmarkUpdate {
+        bookmark_id: crate::model::BookmarkId,
+        title: String,
+        folder_id: u64,
+        spaces: Vec<crate::model::SpaceId>,
+    },
+    BookmarkRemove {
+        bookmark_id: crate::model::BookmarkId,
+    },
+    /// Lists a file the browser saved itself (a screenshot) as a finished download.
+    DownloadRecordFile {
+        path: String,
+        url: String,
+    },
+    /// Creates a bookmark folder ("New Folder" in the bookmark panel's folder tree).
+    BookmarkFolderCreate {
+        parent: u64,
+        title: String,
     },
     SettingsSetSearchEngine {
         name: String,
@@ -283,6 +321,8 @@ pub enum Command {
         name: Option<String>,
         space_id: Option<SpaceId>,
         tab_id: Option<TabId>,
+        /// Create the folder inside this one.
+        parent_folder_id: Option<FolderId>,
     },
     FolderRename {
         folder_id: FolderId,
@@ -813,6 +853,26 @@ pub enum Command {
     SpaceRoutingAddDomain {
         tab_id: Option<TabId>,
     },
+    /// Adds a download by URL, optionally specifying target folder, filename, and whether to start immediately.
+    DownloadAdd {
+        url: String,
+        folder: Option<String>,
+        filename: Option<String>,
+        start: bool,
+    },
+    /// Adds a download initiated from a page link, image, or Hub offer.
+    DownloadAddFromPage {
+        tab_id: Option<TabId>,
+        url: String,
+        referrer: Option<String>,
+        suggested_filename: Option<String>,
+        cookie_header: Option<String>,
+        user_agent: Option<String>,
+        is_private: bool,
+        save_as: bool,
+    },
+    /// Opens the floating "Download URL..." prompt in the active window.
+    DownloadPromptUrl,
     /// Opens a completed download (or toggles open-when-done if still in progress).
     DownloadOpen {
         download_id: DownloadId,
@@ -851,8 +911,469 @@ pub enum Command {
     DownloadToggleOpenWhenDone {
         download_id: DownloadId,
     },
+    /// Stops an endless/unknown-length stream and keeps all bytes received so far as a completed file.
+    DownloadStopKeep {
+        download_id: DownloadId,
+    },
+    /// Verifies a download's checksum (`MD5`, `SHA-1`, `SHA-256`, `SHA-512`, `CRC32`).
+    DownloadVerify {
+        download_id: DownloadId,
+        algorithm: ChecksumAlgorithm,
+        expected: Option<String>,
+    },
+    /// Sets the requested connection count (`1..=128`) for a download.
+    DownloadSetConnections {
+        download_id: DownloadId,
+        connections: u32,
+    },
+    /// Sets or clears (`None`) the per-download bandwidth cap in bytes/sec.
+    DownloadSetSpeedLimit {
+        download_id: DownloadId,
+        bytes_per_sec: Option<u64>,
+    },
+    /// Sets or clears (`None`) the global bandwidth cap across all downloads in bytes/sec.
+    DownloadSetGlobalSpeedLimit {
+        bytes_per_sec: Option<u64>,
+    },
+    /// Discards any stale partial `.zdl.part`/`.zdl.json` state and restarts the download cleanly from byte 0.
+    DownloadStartOver {
+        download_id: DownloadId,
+    },
+    /// Opens the Download Details popover anchored to `download_id`.
+    DownloadOpenDetails {
+        download_id: DownloadId,
+    },
+    /// Closes the Download Details popover.
+    DownloadCloseDetails,
     /// Advances simulated stub downloads by one tick.
     DownloadTick,
+    /// Open the add download dialog, optionally with an address, pattern or list.
+    DownloadAddDialogOpen {
+        input: Option<String>,
+        mode: Option<String>,
+    },
+    /// Ask the server about the address in the add dialog, or expand its pattern or list.
+    DownloadAddDialogProbe {
+        input: String,
+    },
+    /// Add the download (or every download) shown in the add dialog.
+    DownloadAddDialogConfirm {
+        filename: Option<String>,
+        folder: Option<String>,
+        category: Option<String>,
+        description: Option<String>,
+        start: crate::downloads::add::StartWhen,
+    },
+    /// Answer the add dialog's duplicate question: number, resume, open or cancel.
+    DownloadAddDialogDuplicate {
+        choice: String,
+    },
+    /// Close the add download dialog.
+    DownloadAddDialogClose,
+    /// Add every address a pattern such as https://x/img[001-120].jpg makes.
+    DownloadAddBatch {
+        pattern: String,
+        folder: Option<String>,
+        start: crate::downloads::add::StartWhen,
+    },
+    /// Add every address found in a piece of text.
+    DownloadAddList {
+        text: String,
+        folder: Option<String>,
+        start: crate::downloads::add::StartWhen,
+    },
+    /// Import addresses from a text file or another download manager's export (.ef2).
+    DownloadImportList {
+        path: String,
+    },
+    /// Export every address in the list to a text file.
+    DownloadExportList {
+        path: String,
+    },
+    /// Opens the properties sheet of a download.
+    DownloadPropertiesOpen {
+        download_id: DownloadId,
+    },
+    /// Rename, move, describe, categorise a download or set its finish actions.
+    DownloadPropertiesSave {
+        download_id: DownloadId,
+        properties: Box<crate::downloads::add::DownloadProperties>,
+    },
+    /// Remove a download from the list, and its file to the Trash if asked.
+    DownloadDelete {
+        download_id: DownloadId,
+        with_file: bool,
+    },
+    /// Remove every finished download, and their files to the Trash if asked.
+    DownloadDeleteCompleted {
+        with_files: bool,
+    },
+    /// Add the same address again as a new download.
+    DownloadRedownload {
+        download_id: DownloadId,
+    },
+    /// Test a finished archive for errors.
+    DownloadArchiveTest {
+        download_id: DownloadId,
+    },
+    /// Extract a finished archive next to it.
+    DownloadArchiveExtract {
+        download_id: DownloadId,
+    },
+    /// Stop testing, repairing or extracting an archive.
+    DownloadArchiveCancel {
+        download_id: DownloadId,
+    },
+    /// Download the damaged parts of an archive again.
+    DownloadArchiveRepair {
+        download_id: DownloadId,
+    },
+    /// Clear an archive's status line.
+    DownloadArchiveDismiss {
+        download_id: DownloadId,
+    },
+    /// Open the sheet that asks for an archive's password.
+    DownloadArchiveAskPassword {
+        download_id: DownloadId,
+    },
+    /// Add the links in a text to the link grabber.
+    DownloadGrabberAdd {
+        text: String,
+        source: Option<String>,
+        /// List folders and site sets (an address the person gave); links gathered from a page are taken as they are.
+        expand: bool,
+    },
+    /// Gather the links of the current page (or its selection, or its images) into the grabber.
+    DownloadGrabberCollect {
+        scope: Option<String>,
+    },
+    /// Tick or untick a link or a whole package.
+    DownloadGrabberToggle {
+        id: u64,
+        checked: bool,
+    },
+    /// Show or hide a package's links.
+    DownloadGrabberExpandPackage {
+        id: u64,
+        expanded: bool,
+    },
+    /// Rename a package (and its folder).
+    DownloadGrabberRename {
+        id: u64,
+        name: String,
+    },
+    /// Remove a link or a package from the grabber.
+    DownloadGrabberRemove {
+        id: u64,
+    },
+    /// Remove everything from the link grabber.
+    DownloadGrabberClear,
+    /// Check the grabber's links again: name, size, online.
+    DownloadGrabberLookUp,
+    /// Download the ticked links, each package into its folder.
+    DownloadGrabberStart {
+        later: bool,
+    },
+    /// List the files inside a ZIP on a server.
+    DownloadGrabberZipOpen {
+        url: String,
+    },
+    /// Choose or unchoose a file inside the ZIP.
+    DownloadGrabberZipToggle {
+        index: u64,
+    },
+    /// Download only the chosen files from inside the ZIP.
+    DownloadGrabberZipFetch,
+    /// Close the list of files inside the ZIP.
+    DownloadGrabberZipClose,
+    /// Take or refuse a package a page sent with Click'n'Load.
+    DownloadClickNLoadAnswer {
+        id: u64,
+        accept: bool,
+    },
+    /// Listen for Click'n'Load packages on 127.0.0.1:9666.
+    DownloadPrefsSetClickNLoad {
+        enabled: bool,
+    },
+    /// Set the link grabber's filters.
+    DownloadGrabberSetFilters {
+        filters: Box<crate::downloads::grabber::GrabFilters>,
+    },
+    /// Settings -> Downloads -> Automation: agents, and the aria2 RPC (its port and the web pages allowed to call it).
+    DownloadPrefsSetOutside {
+        prefs: Box<crate::download_prefs::OutsidePrefs>,
+    },
+    /// Make a new secret token for the aria2 RPC (the old one stops working).
+    DownloadAria2NewSecret,
+    /// Open the add-account sheet for a service.
+    DownloadAccountsChoose {
+        service: String,
+    },
+    /// Sign in by a code typed on the service's page.
+    DownloadAccountsSignIn {
+        service: String,
+    },
+    /// Add an account by its API token or key.
+    DownloadAccountsAddToken {
+        service: String,
+        token: String,
+    },
+    /// Add a Mega-Debrid account by user name and password.
+    DownloadAccountsSignInPassword {
+        service: String,
+        login: String,
+        password: String,
+    },
+    /// Close the add-account sheet.
+    DownloadAccountsCancelSignIn,
+    /// Remove a debrid account (its sign-in leaves the keychain).
+    DownloadAccountsRemove {
+        id: u64,
+    },
+    /// Move an account up or down the order links go through.
+    DownloadAccountsMove {
+        id: u64,
+        up: bool,
+    },
+    /// Check every account and its supported hosts again.
+    DownloadAccountsRefresh,
+    /// Turn debrid accounts and sending torrents to them on or off.
+    DownloadPrefsSetAccounts {
+        enabled: bool,
+        torrents: bool,
+    },
+    /// Download a link from its host directly, not through a debrid account (or through it again).
+    DownloadSetDirect {
+        download_id: u64,
+        direct: bool,
+    },
+    /// A gallery in the video panel: download only the first `limit` files (empty: all).
+    DownloadVideoGalleryLimit {
+        limit: Option<u64>,
+    },
+    /// Download the video under the pointer: the file it plays, else the page through yt-dlp.
+    DownloadVideoButton,
+    /// From the button's menu: download this quality of the video under the pointer (`all`: open the panel).
+    DownloadVideoButtonPick {
+        pick: String,
+    },
+    /// Hide the download button on the video under the pointer.
+    DownloadVideoButtonHide,
+    /// Open the video panel for an address: resolve it and pick a quality.
+    DownloadVideoOpen {
+        url: String,
+    },
+    /// Pick a quality in the video panel.
+    DownloadVideoPick {
+        pick: String,
+    },
+    /// Choose one format from the table (empty: back to the pick).
+    DownloadVideoFormat {
+        format: Option<String>,
+    },
+    /// Tick or untick a playlist entry.
+    DownloadVideoToggleEntry {
+        index: u64,
+    },
+    /// Tick every playlist entry, or none.
+    DownloadVideoTickAll {
+        on: bool,
+    },
+    /// Show the whole playlist an address also names, or only its video.
+    DownloadVideoWholePlaylist {
+        on: bool,
+    },
+    /// Download what the video panel shows.
+    DownloadVideoStart {
+        later: bool,
+    },
+    /// Close the video panel.
+    DownloadVideoClose,
+    /// Look again for yt-dlp, ffmpeg, a JavaScript runtime, gallery-dl and 7-Zip.
+    DownloadHelpersRefresh,
+    /// Install or update a helper program.
+    DownloadHelpersInstall {
+        name: String,
+        version: Option<String>,
+    },
+    /// Go back to the helper's previous version.
+    DownloadHelpersRollBack {
+        name: String,
+    },
+    /// Look for a newer yt-dlp.
+    DownloadHelpersCheckUpdates,
+    /// Use your own copy of a helper program (empty: Zendia's or the system's).
+    DownloadHelpersSetOwn {
+        name: String,
+        path: Option<String>,
+    },
+    /// Change this video download's yt-dlp options.
+    DownloadVideoSetOptions {
+        options: Box<crate::downloads::video::VideoPanelOptions>,
+    },
+    /// Save the video defaults and helper choices.
+    DownloadPrefsSetVideo {
+        prefs: Box<crate::downloads::video::VideoPrefs>,
+    },
+    /// Try a password on an archive, and remember it if asked.
+    DownloadArchivePassword {
+        download_id: DownloadId,
+        password: String,
+        remember: bool,
+    },
+    /// Add a password to try on archives.
+    DownloadArchiveAddPassword {
+        password: String,
+    },
+    /// Remove every saved archive password.
+    DownloadArchiveForgetPasswords,
+    /// Save Settings -> Downloads -> Archives.
+    DownloadPrefsSetArchives {
+        prefs: Box<crate::downloads::archives::ArchivePrefs>,
+    },
+    /// Add (empty id) or update a queue, its schedule, quota and when-done action.
+    DownloadQueueSave {
+        queue: Box<crate::downloads::queues::Queue>,
+    },
+    /// Remove a queue; its downloads go to the main queue.
+    DownloadQueueRemove {
+        id: String,
+    },
+    /// Start a queue now.
+    DownloadQueueStart {
+        id: String,
+    },
+    /// Stop a queue and pause what it is downloading.
+    DownloadQueueStop {
+        id: String,
+    },
+    /// Move a download up (-1) or down (1) in its queue.
+    DownloadQueueMoveItem {
+        download_id: DownloadId,
+        delta: i32,
+    },
+    /// Put downloads in a queue.
+    DownloadQueueAssign {
+        download_ids: Vec<u64>,
+        queue_id: String,
+    },
+    /// Cancel the sleep, hibernate, shut down or quit counting down after a queue finished.
+    DownloadPowerCancel,
+    /// Replace duplicates, finish actions, categories and notification settings.
+    DownloadPrefsSetGeneral {
+        general: Box<crate::downloads::add::GeneralPrefs>,
+    },
+    /// Add (take) or dismiss the link the clipboard watcher offers.
+    DownloadClipboardAnswer {
+        take: bool,
+    },
+    /// Opens the torrent add dialog for a magnet link, a `.torrent` URL or a `.torrent` path, reading its metadata.
+    DownloadTorrentOpen {
+        source: String,
+    },
+    /// Adds the torrent in the add dialog: `files` to download (all when `None`), its `folder`, start `paused`,
+    /// fetch in order (`sequential`), and new file names.
+    DownloadTorrentConfirm {
+        files: Option<Vec<usize>>,
+        folder: Option<String>,
+        paused: bool,
+        sequential: bool,
+        renames: Vec<(usize, String)>,
+    },
+    /// Closes the torrent add dialog without adding.
+    DownloadTorrentDismiss,
+    /// Changes which files of a torrent are downloaded.
+    DownloadTorrentSetFiles {
+        download_id: DownloadId,
+        files: Vec<usize>,
+    },
+    /// Sets a torrent's own download and upload limits (bytes per second) and seeding ratio (thousandths).
+    DownloadTorrentSetLimits {
+        download_id: DownloadId,
+        download_bps: Option<u32>,
+        upload_bps: Option<u32>,
+        ratio_limit_milli: Option<u32>,
+    },
+    /// Checks every piece of a torrent on disk again.
+    DownloadTorrentRecheck {
+        download_id: DownloadId,
+    },
+    /// Asks a torrent's trackers for peers now.
+    DownloadTorrentAnnounce {
+        download_id: DownloadId,
+    },
+    /// Shows live peers, trackers and pieces for a torrent (`None` stops).
+    DownloadTorrentWatch {
+        download_id: Option<DownloadId>,
+    },
+    /// Replaces the torrent session settings.
+    DownloadPrefsSetTorrents {
+        settings: Box<zendia_download_protocol::torrent::TorrentSettings>,
+    },
+    /// Fetches the blocklist and public tracker list again.
+    DownloadTorrentRefreshLists,
+    /// Adds (`id` 0) or updates an RSS feed.
+    DownloadRssFeedSave {
+        feed: Box<crate::downloads::rss::RssFeed>,
+    },
+    DownloadRssFeedRemove {
+        id: u64,
+    },
+    /// Fetches one feed now, or every feed.
+    DownloadRssFeedRefresh {
+        id: Option<u64>,
+    },
+    /// Adds (`id` 0) or updates an RSS rule.
+    DownloadRssRuleSave {
+        rule: Box<crate::downloads::rss::RssRule>,
+    },
+    DownloadRssRuleRemove {
+        id: u64,
+    },
+    /// Downloads one feed item by hand.
+    DownloadRssTake {
+        feed_id: u64,
+        item_id: String,
+    },
+    /// Replaces the network preferences (proxy, DNS, adapter, kill switch, connection defaults).
+    DownloadPrefsSetNetwork {
+        network: Box<zendia_download_protocol::NetworkConfigSpec>,
+    },
+    /// Stores (or with `None` forgets) the manual proxy's password in the keychain.
+    DownloadPrefsSetProxyPassword {
+        password: Option<String>,
+    },
+    /// Replaces the rules for which page downloads the engine takes.
+    DownloadPrefsSetCapture {
+        capture: Box<crate::download_prefs::CaptureRules>,
+    },
+    /// Adds (`id` 0) or updates a site rule.
+    DownloadSiteRuleSave {
+        rule: Box<crate::download_prefs::SiteRule>,
+    },
+    DownloadSiteRuleRemove {
+        id: u64,
+    },
+    /// Adds (`id` 0) or updates a site login; a `password` is stored in the keychain, `None` keeps the stored one.
+    DownloadSiteLoginSave {
+        login: Box<crate::download_prefs::SiteLogin>,
+        password: Option<String>,
+    },
+    DownloadSiteLoginRemove {
+        id: u64,
+    },
+    /// Asks DownloadServer for the network adapters and learned host limits.
+    DownloadNetworkRefresh,
+    /// Tests the saved DNS (`dns`) or proxy settings against `target` (a host name, or an address for the proxy).
+    DownloadNetworkTest {
+        dns: bool,
+        target: Option<String>,
+    },
+    /// Forgets the learned connection limit of `host`, or of every host.
+    DownloadHostLimitClear {
+        host: Option<String>,
+    },
+
     /// Turns the library's Media scan on or off (Zen's media opt-in).
     LibraryMediaSetEnabled {
         enabled: bool,
@@ -1090,6 +1611,27 @@ pub enum Command {
     ExtensionRemove {
         extension_id: ExtensionId,
     },
+    /// Removes an extension the user already confirmed in the site panel's dialog, then opens its report page when
+    /// `report` (the dialog's "Report this extension" box).
+    ExtensionUninstall {
+        extension_id: ExtensionId,
+        report: bool,
+    },
+    /// Moves an extension's tile in the site panel one place up (`-1`) or down (`1`).
+    ExtensionMove {
+        extension_id: ExtensionId,
+        delta: i32,
+    },
+    /// Opens the page that reports an extension to its store.
+    ExtensionReport {
+        extension_id: ExtensionId,
+    },
+    /// Sets an extension's access to the active page's site: `always` ("Always Allow on <host>") or only when its
+    /// button is clicked.
+    ExtensionSetSiteAccess {
+        extension_id: ExtensionId,
+        always: bool,
+    },
     /// Reloads an installed WebExtension.
     ExtensionReload {
         extension_id: ExtensionId,
@@ -1184,6 +1726,32 @@ pub enum Command {
     },
 }
 
+/// Parses a JSON-valued argument (structured settings such as a site rule).
+/// Reads `now`, `later` or `queue:<id>` (anything else is now).
+fn parse_start_when(raw: Option<&str>) -> crate::downloads::add::StartWhen {
+    use crate::downloads::add::StartWhen;
+    match raw.map(str::trim) {
+        Some("later") => StartWhen::Later,
+        Some(q) if q.starts_with("queue:") && q.len() > 6 => StartWhen::Queue { id: q[6..].to_string() },
+        _ => StartWhen::Now,
+    }
+}
+
+fn parse_json_arg<T: serde::de::DeserializeOwned>(
+    command: &str,
+    args: &[(String, String)],
+    key: &str,
+) -> Result<T, CommandError> {
+    let raw = find_arg(args, key).ok_or_else(|| CommandError::InvalidArgument {
+        command: command.to_string(),
+        message: format!("missing required argument `{key}`"),
+    })?;
+    serde_json::from_str(raw).map_err(|e| CommandError::InvalidArgument {
+        command: command.to_string(),
+        message: format!("argument `{key}` is not valid JSON for this command: {e}"),
+    })
+}
+
 fn find_arg<'a>(args: &'a [(String, String)], key: &str) -> Option<&'a str> {
     args.iter()
         .find(|(name, _)| name == key)
@@ -1264,11 +1832,20 @@ impl Command {
             Self::SitePermissionSet { .. } => "site.permission.set",
             Self::SiteTrackingProtectionToggle { .. } => "site.tracking_protection.toggle",
             Self::SiteClearData { .. } => "site.clear_data",
+            Self::SiteClearDataConfirm { .. } => "site.clear_data.confirm",
             Self::SiteBookmarkToggle { .. } => "site.bookmark.toggle",
             Self::SiteScreenshot { .. } => "site.screenshot",
             Self::SiteShare { .. } => "site.share",
             Self::SiteEditStyle { .. } => "site.edit_style",
             Self::SiteReaderModeToggle { .. } => "site.reader_mode.toggle",
+            Self::SiteGetExtensions => "site.get_extensions",
+            Self::PageInfoOpen { .. } => "page_info.open",
+            Self::SiteIdentityOpen => "site.identity.open",
+            Self::SiteBookmarkEdit { .. } => "site.bookmark.edit",
+            Self::BookmarkUpdate { .. } => "bookmark.update",
+            Self::BookmarkRemove { .. } => "bookmark.remove",
+            Self::BookmarkFolderCreate { .. } => "bookmark.folder.create",
+            Self::DownloadRecordFile { .. } => "download.record_file",
             Self::SettingsSetSearchEngine { .. } => "settings.set_search_engine",
             Self::LayoutToggleCompactMode => "layout.toggle_compact_mode",
             Self::SidebarToggleSide => "sidebar.toggle_side",
@@ -1482,6 +2059,9 @@ impl Command {
             Self::SpaceRoutingSetDefaultExternal { .. } => "space_routing.set_default_external",
             Self::SpaceRoutingStartEdit { .. } => "space_routing.start_edit",
             Self::SpaceRoutingAddDomain { .. } => "space_routing.add_domain",
+            Self::DownloadAdd { .. } => "download.add",
+            Self::DownloadAddFromPage { .. } => "download.add_from_page",
+            Self::DownloadPromptUrl => "download.prompt_url",
             Self::DownloadOpen { .. } => "download.open",
             Self::DownloadShowInFolder { .. } => "download.show_in_folder",
             Self::DownloadPause { .. } => "download.pause",
@@ -1492,7 +2072,121 @@ impl Command {
             Self::DownloadClearFinished => "download.clear_finished",
             Self::DownloadCopyLink { .. } => "download.copy_link",
             Self::DownloadToggleOpenWhenDone { .. } => "download.toggle_open_when_done",
+            Self::DownloadStopKeep { .. } => "download.stop_keep",
+            Self::DownloadVerify { .. } => "download.verify",
+            Self::DownloadSetConnections { .. } => "download.set_connections",
+            Self::DownloadSetSpeedLimit { .. } => "download.set_speed_limit",
+            Self::DownloadSetGlobalSpeedLimit { .. } => "download.set_global_speed_limit",
+            Self::DownloadStartOver { .. } => "download.start_over",
+            Self::DownloadOpenDetails { .. } => "download.open_details",
+            Self::DownloadCloseDetails => "download.close_details",
             Self::DownloadTick => "download.tick",
+            Self::DownloadAddDialogOpen { .. } => "download.add_dialog.open",
+            Self::DownloadAddDialogProbe { .. } => "download.add_dialog.probe",
+            Self::DownloadAddDialogConfirm { .. } => "download.add_dialog.confirm",
+            Self::DownloadAddDialogDuplicate { .. } => "download.add_dialog.duplicate",
+            Self::DownloadAddDialogClose => "download.add_dialog.close",
+            Self::DownloadAddBatch { .. } => "download.add_batch",
+            Self::DownloadAddList { .. } => "download.add_list",
+            Self::DownloadImportList { .. } => "download.import_list",
+            Self::DownloadExportList { .. } => "download.export_list",
+            Self::DownloadPropertiesOpen { .. } => "download.properties.open",
+            Self::DownloadPropertiesSave { .. } => "download.properties.save",
+            Self::DownloadDelete { .. } => "download.delete",
+            Self::DownloadDeleteCompleted { .. } => "download.delete_completed",
+            Self::DownloadRedownload { .. } => "download.redownload",
+            Self::DownloadArchiveTest { .. } => "download.archive.test",
+            Self::DownloadArchiveExtract { .. } => "download.archive.extract",
+            Self::DownloadArchiveCancel { .. } => "download.archive.cancel",
+            Self::DownloadArchiveRepair { .. } => "download.archive.repair",
+            Self::DownloadArchiveDismiss { .. } => "download.archive.dismiss",
+            Self::DownloadArchiveAskPassword { .. } => "download.archive.ask_password",
+            Self::DownloadGrabberAdd { .. } => "download.grabber.add",
+            Self::DownloadGrabberCollect { .. } => "download.grabber.collect",
+            Self::DownloadGrabberToggle { .. } => "download.grabber.toggle",
+            Self::DownloadGrabberExpandPackage { .. } => "download.grabber.expand_package",
+            Self::DownloadGrabberRename { .. } => "download.grabber.rename",
+            Self::DownloadGrabberRemove { .. } => "download.grabber.remove",
+            Self::DownloadGrabberClear => "download.grabber.clear",
+            Self::DownloadGrabberLookUp => "download.grabber.look_up",
+            Self::DownloadGrabberStart { .. } => "download.grabber.start",
+            Self::DownloadGrabberZipOpen { .. } => "download.grabber.zip_open",
+            Self::DownloadGrabberZipToggle { .. } => "download.grabber.zip_toggle",
+            Self::DownloadGrabberZipFetch => "download.grabber.zip_fetch",
+            Self::DownloadGrabberZipClose => "download.grabber.zip_close",
+            Self::DownloadClickNLoadAnswer { .. } => "download.cnl.answer",
+            Self::DownloadPrefsSetClickNLoad { .. } => "download.prefs.set_click_n_load",
+            Self::DownloadGrabberSetFilters { .. } => "download.grabber.set_filters",
+            Self::DownloadPrefsSetOutside { .. } => "download.prefs.set_outside",
+            Self::DownloadAria2NewSecret => "download.aria2.new_secret",
+            Self::DownloadAccountsChoose { .. } => "download.accounts.choose",
+            Self::DownloadAccountsSignIn { .. } => "download.accounts.sign_in",
+            Self::DownloadAccountsAddToken { .. } => "download.accounts.add_token",
+            Self::DownloadAccountsSignInPassword { .. } => "download.accounts.sign_in_password",
+            Self::DownloadAccountsCancelSignIn => "download.accounts.cancel_sign_in",
+            Self::DownloadAccountsRemove { .. } => "download.accounts.remove",
+            Self::DownloadAccountsMove { .. } => "download.accounts.move",
+            Self::DownloadAccountsRefresh => "download.accounts.refresh",
+            Self::DownloadPrefsSetAccounts { .. } => "download.prefs.set_accounts",
+            Self::DownloadSetDirect { .. } => "download.set_direct",
+            Self::DownloadVideoGalleryLimit { .. } => "download.video.gallery_limit",
+            Self::DownloadVideoButton => "download.video.button",
+            Self::DownloadVideoButtonHide => "download.video.button_hide",
+            Self::DownloadVideoButtonPick { .. } => "download.video.button_pick",
+            Self::DownloadVideoOpen { .. } => "download.video.open",
+            Self::DownloadVideoPick { .. } => "download.video.pick",
+            Self::DownloadVideoFormat { .. } => "download.video.format",
+            Self::DownloadVideoToggleEntry { .. } => "download.video.toggle_entry",
+            Self::DownloadVideoTickAll { .. } => "download.video.tick_all",
+            Self::DownloadVideoWholePlaylist { .. } => "download.video.whole_playlist",
+            Self::DownloadVideoStart { .. } => "download.video.start",
+            Self::DownloadVideoClose => "download.video.close",
+            Self::DownloadHelpersRefresh => "download.helpers.refresh",
+            Self::DownloadHelpersInstall { .. } => "download.helpers.install",
+            Self::DownloadHelpersRollBack { .. } => "download.helpers.roll_back",
+            Self::DownloadHelpersCheckUpdates => "download.helpers.check_updates",
+            Self::DownloadHelpersSetOwn { .. } => "download.helpers.set_own",
+            Self::DownloadVideoSetOptions { .. } => "download.video.set_options",
+            Self::DownloadPrefsSetVideo { .. } => "download.prefs.set_video",
+            Self::DownloadArchivePassword { .. } => "download.archive.password",
+            Self::DownloadArchiveAddPassword { .. } => "download.archive.add_password",
+            Self::DownloadArchiveForgetPasswords => "download.archive.forget_passwords",
+            Self::DownloadPrefsSetArchives { .. } => "download.prefs.set_archives",
+            Self::DownloadQueueSave { .. } => "download.queue.save",
+            Self::DownloadQueueRemove { .. } => "download.queue.remove",
+            Self::DownloadQueueStart { .. } => "download.queue.start",
+            Self::DownloadQueueStop { .. } => "download.queue.stop",
+            Self::DownloadQueueMoveItem { .. } => "download.queue.move_item",
+            Self::DownloadQueueAssign { .. } => "download.queue.assign",
+            Self::DownloadPowerCancel => "download.power.cancel",
+            Self::DownloadPrefsSetGeneral { .. } => "download.prefs.set_general",
+            Self::DownloadClipboardAnswer { .. } => "download.clipboard.answer",
+            Self::DownloadTorrentOpen { .. } => "download.torrent.open",
+            Self::DownloadTorrentConfirm { .. } => "download.torrent.confirm",
+            Self::DownloadTorrentDismiss => "download.torrent.dismiss",
+            Self::DownloadTorrentSetFiles { .. } => "download.torrent.set_files",
+            Self::DownloadTorrentSetLimits { .. } => "download.torrent.set_limits",
+            Self::DownloadTorrentRecheck { .. } => "download.torrent.recheck",
+            Self::DownloadTorrentAnnounce { .. } => "download.torrent.announce",
+            Self::DownloadTorrentWatch { .. } => "download.torrent.watch",
+            Self::DownloadPrefsSetTorrents { .. } => "download.prefs.set_torrents",
+            Self::DownloadTorrentRefreshLists => "download.torrent.refresh_lists",
+            Self::DownloadRssFeedSave { .. } => "download.rss.feed.save",
+            Self::DownloadRssFeedRemove { .. } => "download.rss.feed.remove",
+            Self::DownloadRssFeedRefresh { .. } => "download.rss.feed.refresh",
+            Self::DownloadRssRuleSave { .. } => "download.rss.rule.save",
+            Self::DownloadRssRuleRemove { .. } => "download.rss.rule.remove",
+            Self::DownloadRssTake { .. } => "download.rss.take",
+            Self::DownloadPrefsSetNetwork { .. } => "download.prefs.set_network",
+            Self::DownloadPrefsSetProxyPassword { .. } => "download.prefs.set_proxy_password",
+            Self::DownloadPrefsSetCapture { .. } => "download.prefs.set_capture",
+            Self::DownloadSiteRuleSave { .. } => "download.site_rule.save",
+            Self::DownloadSiteRuleRemove { .. } => "download.site_rule.remove",
+            Self::DownloadSiteLoginSave { .. } => "download.site_login.save",
+            Self::DownloadSiteLoginRemove { .. } => "download.site_login.remove",
+            Self::DownloadNetworkRefresh => "download.network.refresh",
+            Self::DownloadNetworkTest { .. } => "download.network.test",
+            Self::DownloadHostLimitClear { .. } => "download.host_limit.clear",
             Self::LibraryMediaSetEnabled { .. } => "library.media.set_enabled",
             Self::LibraryMediaRefresh => "library.media.refresh",
             Self::LibraryMediaPreviewOpen { .. } => "library.media.preview.open",
@@ -1555,6 +2249,10 @@ impl Command {
             }
             Self::UblockInvoke { action } => action.command_name(),
             Self::ExtensionRemove { .. } => "extension.remove",
+            Self::ExtensionUninstall { .. } => "extension.uninstall",
+            Self::ExtensionMove { .. } => "extension.move",
+            Self::ExtensionReport { .. } => "extension.report",
+            Self::ExtensionSetSiteAccess { .. } => "extension.set_site_access",
             Self::ExtensionReload { .. } => "extension.reload",
             Self::ExtensionInstallPath { .. } => "extension.install_path",
             Self::ExtensionOpenOptions { .. } => "extension.open_options",
@@ -1663,6 +2361,42 @@ impl Command {
             "site.reader_mode.toggle" => Ok(Self::SiteReaderModeToggle {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
+            "site.get_extensions" => Ok(Self::SiteGetExtensions),
+            "site.identity.open" => Ok(Self::SiteIdentityOpen),
+            "page_info.open" => Ok(Self::PageInfoOpen {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                section: find_arg(args, "section")
+                    .and_then(crate::site_info::PageInfoSection::parse)
+                    .unwrap_or_default(),
+            }),
+            "site.clear_data.confirm" => Ok(Self::SiteClearDataConfirm {
+                base_domain: parse_required_string_arg(name, args, "base_domain")?,
+            }),
+            "site.bookmark.edit" => Ok(Self::SiteBookmarkEdit {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "bookmark.update" => Ok(Self::BookmarkUpdate {
+                bookmark_id: crate::model::BookmarkId(parse_required_u64_arg(name, args, "bookmark_id")?),
+                title: parse_required_string_arg(name, args, "title")?,
+                folder_id: parse_optional_u64_arg(name, args, "folder_id")?.unwrap_or(crate::model::BOOKMARKS_TOOLBAR),
+                spaces: find_arg(args, "spaces")
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|id| id.trim().parse::<u64>().ok())
+                    .map(crate::model::SpaceId)
+                    .collect(),
+            }),
+            "bookmark.remove" => Ok(Self::BookmarkRemove {
+                bookmark_id: crate::model::BookmarkId(parse_required_u64_arg(name, args, "bookmark_id")?),
+            }),
+            "download.record_file" => Ok(Self::DownloadRecordFile {
+                path: parse_required_string_arg(name, args, "path")?,
+                url: find_arg(args, "url").unwrap_or("").to_string(),
+            }),
+            "bookmark.folder.create" => Ok(Self::BookmarkFolderCreate {
+                parent: parse_optional_u64_arg(name, args, "parent")?.unwrap_or(crate::model::OTHER_BOOKMARKS),
+                title: find_arg(args, "title").unwrap_or("New Folder").to_string(),
+            }),
             "settings.set_search_engine" => Ok(Self::SettingsSetSearchEngine {
                 name: parse_required_string_arg(name, args, "name")?,
                 search_url: parse_required_string_arg(name, args, "search_url")?,
@@ -1739,7 +2473,7 @@ impl Command {
             "folder.unload_tabs" => Ok(Self::FolderUnloadTabs {
                 folder_id: FolderId(parse_required_u64_arg(name, args, "folder_id")?),
             }),
-            "folder.reorder" => Ok(Self::FolderReorder {
+            "folder.reorder" | "folder.move" => Ok(Self::FolderReorder {
                 folder_id: FolderId(parse_required_u64_arg(name, args, "folder_id")?),
                 target_index: parse_required_u64_arg(name, args, "target_index")? as usize,
                 parent_folder_id: parse_optional_u64_arg(name, args, "parent_folder_id")?.map(FolderId),
@@ -1805,6 +2539,7 @@ impl Command {
                 name: find_arg(args, "name").map(str::to_string),
                 space_id: parse_optional_u64_arg(name, args, "space_id")?.map(SpaceId),
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                parent_folder_id: parse_optional_u64_arg(name, args, "parent_folder_id")?.map(FolderId),
             }),
             "folder.rename" => Ok(Self::FolderRename {
                 folder_id: FolderId(parse_required_u64_arg(name, args, "folder_id")?),
@@ -2489,6 +3224,75 @@ impl Command {
             "history.copy_url" => Ok(Self::HistoryCopyUrl {
                 entry_id: HistoryEntryId(parse_required_u64_arg(name, args, "entry_id")?),
             }),
+            "download.add" => {
+                let url = find_arg(args, "url")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `url`".to_string(),
+                    })?
+                    .to_string();
+                let folder = find_arg(args, "folder")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let filename = find_arg(args, "filename")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let start = parse_bool_arg(name, args, "start", true)?;
+                Ok(Self::DownloadAdd {
+                    url,
+                    folder,
+                    filename,
+                    start,
+                })
+            }
+            "download.add_from_page"
+            | "page.download_link"
+            | "page.save_link_as"
+            | "page.save_image"
+            | "page.download_image" => {
+                let url = find_arg(args, "url")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `url`".to_string(),
+                    })?
+                    .to_string();
+                let tab_id = parse_optional_u64_arg(name, args, "tab_id")?.map(TabId);
+                let referrer = find_arg(args, "referrer")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let suggested_filename = find_arg(args, "suggested_filename")
+                    .or_else(|| find_arg(args, "filename"))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let cookie_header = find_arg(args, "cookie_header")
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let user_agent = find_arg(args, "user_agent")
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let is_private = parse_bool_arg(name, args, "is_private", false)?;
+                let default_save_as = matches!(name, "page.save_link_as" | "page.save_image");
+                let save_as = parse_bool_arg(name, args, "save_as", default_save_as)?;
+                Ok(Self::DownloadAddFromPage {
+                    tab_id,
+                    url,
+                    referrer,
+                    suggested_filename,
+                    cookie_header,
+                    user_agent,
+                    is_private,
+                    save_as,
+                })
+            }
+            "download.prompt_url" => Ok(Self::DownloadPromptUrl),
             "download.open" => Ok(Self::DownloadOpen {
                 download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
             }),
@@ -2517,7 +3321,464 @@ impl Command {
             "download.toggle_open_when_done" => Ok(Self::DownloadToggleOpenWhenDone {
                 download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
             }),
+            "download.stop_keep" => Ok(Self::DownloadStopKeep {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.verify" => {
+                let download_id = DownloadId(parse_required_u64_arg(name, args, "download_id")?);
+                let algo_raw = find_arg(args, "algorithm").unwrap_or("sha256");
+                let algorithm =
+                    ChecksumAlgorithm::from_name(algo_raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unsupported checksum algorithm `{algo_raw}`"),
+                    })?;
+                let expected = find_arg(args, "expected")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                Ok(Self::DownloadVerify {
+                    download_id,
+                    algorithm,
+                    expected,
+                })
+            }
+            "download.set_connections" => {
+                let download_id = DownloadId(parse_required_u64_arg(name, args, "download_id")?);
+                let connections = (parse_required_u64_arg(name, args, "connections")? as u32).clamp(1, 128);
+                Ok(Self::DownloadSetConnections {
+                    download_id,
+                    connections,
+                })
+            }
+            "download.set_speed_limit" => {
+                let download_id = DownloadId(parse_required_u64_arg(name, args, "download_id")?);
+                let bytes_per_sec = parse_optional_u64_arg(name, args, "bytes_per_sec")?.filter(|&v| v > 0);
+                Ok(Self::DownloadSetSpeedLimit {
+                    download_id,
+                    bytes_per_sec,
+                })
+            }
+            "download.set_global_speed_limit" => {
+                let bytes_per_sec = parse_optional_u64_arg(name, args, "bytes_per_sec")?.filter(|&v| v > 0);
+                Ok(Self::DownloadSetGlobalSpeedLimit { bytes_per_sec })
+            }
+            "download.start_over" | "download.restart" => Ok(Self::DownloadStartOver {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.open_details" => Ok(Self::DownloadOpenDetails {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.close_details" => Ok(Self::DownloadCloseDetails),
             "download.tick" => Ok(Self::DownloadTick),
+            "download.add_dialog.open" => Ok(Self::DownloadAddDialogOpen {
+                input: find_arg(args, "input").map(ToString::to_string),
+                mode: find_arg(args, "mode")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_string()),
+            }),
+            "download.add_dialog.probe" => Ok(Self::DownloadAddDialogProbe {
+                input: find_arg(args, "input").map(ToString::to_string).ok_or_else(|| {
+                    CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `input`".to_string(),
+                    }
+                })?,
+            }),
+            "download.add_dialog.confirm" => Ok(Self::DownloadAddDialogConfirm {
+                filename: find_arg(args, "filename")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_string()),
+                folder: find_arg(args, "folder")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_string()),
+                category: find_arg(args, "category")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_string()),
+                description: find_arg(args, "description")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_string()),
+                start: parse_start_when(find_arg(args, "start")),
+            }),
+            "download.add_dialog.duplicate" => Ok(Self::DownloadAddDialogDuplicate {
+                choice: find_arg(args, "choice").map(ToString::to_string).ok_or_else(|| {
+                    CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `choice`".to_string(),
+                    }
+                })?,
+            }),
+            "download.add_dialog.close" => Ok(Self::DownloadAddDialogClose),
+            "download.add_batch" => Ok(Self::DownloadAddBatch {
+                pattern: find_arg(args, "pattern").map(ToString::to_string).ok_or_else(|| {
+                    CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `pattern`".to_string(),
+                    }
+                })?,
+                folder: find_arg(args, "folder")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_string()),
+                start: parse_start_when(find_arg(args, "start")),
+            }),
+            "download.add_list" => Ok(Self::DownloadAddList {
+                text: find_arg(args, "text")
+                    .map(ToString::to_string)
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `text`".to_string(),
+                    })?,
+                folder: find_arg(args, "folder")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_string()),
+                start: parse_start_when(find_arg(args, "start")),
+            }),
+            "download.import_list" => Ok(Self::DownloadImportList {
+                path: find_arg(args, "path")
+                    .map(ToString::to_string)
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `path`".to_string(),
+                    })?,
+            }),
+            "download.export_list" => Ok(Self::DownloadExportList {
+                path: find_arg(args, "path")
+                    .map(ToString::to_string)
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `path`".to_string(),
+                    })?,
+            }),
+            "download.properties.open" => Ok(Self::DownloadPropertiesOpen {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.properties.save" => Ok(Self::DownloadPropertiesSave {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+                properties: Box::new(parse_json_arg(name, args, "properties")?),
+            }),
+            "download.delete" => Ok(Self::DownloadDelete {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+                with_file: parse_bool_arg(name, args, "with_file", false)?,
+            }),
+            "download.delete_completed" => Ok(Self::DownloadDeleteCompleted {
+                with_files: parse_bool_arg(name, args, "with_files", false)?,
+            }),
+            "download.redownload" => Ok(Self::DownloadRedownload {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.archive.test" => Ok(Self::DownloadArchiveTest {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.archive.extract" => Ok(Self::DownloadArchiveExtract {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.archive.cancel" => Ok(Self::DownloadArchiveCancel {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.archive.repair" => Ok(Self::DownloadArchiveRepair {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.archive.dismiss" => Ok(Self::DownloadArchiveDismiss {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.archive.ask_password" => Ok(Self::DownloadArchiveAskPassword {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.grabber.add" => Ok(Self::DownloadGrabberAdd {
+                text: parse_required_string_arg(name, args, "text")?,
+                source: find_arg(args, "source").map(str::to_string),
+                expand: parse_bool_arg(name, args, "expand", true)?,
+            }),
+            "download.grabber.collect" => Ok(Self::DownloadGrabberCollect {
+                scope: find_arg(args, "scope").map(str::to_string),
+            }),
+            "download.grabber.toggle" => Ok(Self::DownloadGrabberToggle {
+                id: parse_required_u64_arg(name, args, "id")?,
+                checked: parse_bool_arg(name, args, "checked", true)?,
+            }),
+            "download.grabber.expand_package" => Ok(Self::DownloadGrabberExpandPackage {
+                id: parse_required_u64_arg(name, args, "id")?,
+                expanded: parse_bool_arg(name, args, "expanded", true)?,
+            }),
+            "download.grabber.rename" => Ok(Self::DownloadGrabberRename {
+                id: parse_required_u64_arg(name, args, "id")?,
+                name: parse_required_string_arg(name, args, "name")?,
+            }),
+            "download.grabber.remove" => Ok(Self::DownloadGrabberRemove {
+                id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "download.grabber.clear" => Ok(Self::DownloadGrabberClear),
+            "download.grabber.look_up" => Ok(Self::DownloadGrabberLookUp),
+            "download.grabber.start" => Ok(Self::DownloadGrabberStart {
+                later: parse_bool_arg(name, args, "later", false)?,
+            }),
+            "download.grabber.zip_open" => Ok(Self::DownloadGrabberZipOpen {
+                url: parse_required_string_arg(name, args, "url")?,
+            }),
+            "download.grabber.zip_toggle" => Ok(Self::DownloadGrabberZipToggle {
+                index: parse_required_u64_arg(name, args, "index")?,
+            }),
+            "download.grabber.zip_fetch" => Ok(Self::DownloadGrabberZipFetch),
+            "download.grabber.zip_close" => Ok(Self::DownloadGrabberZipClose),
+            "download.cnl.answer" => Ok(Self::DownloadClickNLoadAnswer {
+                id: parse_required_u64_arg(name, args, "id")?,
+                accept: parse_bool_arg(name, args, "accept", true)?,
+            }),
+            "download.prefs.set_click_n_load" => Ok(Self::DownloadPrefsSetClickNLoad {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "download.grabber.set_filters" => Ok(Self::DownloadGrabberSetFilters {
+                filters: Box::new(parse_json_arg(name, args, "filters")?),
+            }),
+            "download.prefs.set_outside" => Ok(Self::DownloadPrefsSetOutside {
+                prefs: Box::new(parse_json_arg(name, args, "prefs")?),
+            }),
+            "download.aria2.new_secret" => Ok(Self::DownloadAria2NewSecret),
+            "download.accounts.choose" => Ok(Self::DownloadAccountsChoose {
+                service: parse_required_string_arg(name, args, "service")?,
+            }),
+            "download.accounts.sign_in" => Ok(Self::DownloadAccountsSignIn {
+                service: parse_required_string_arg(name, args, "service")?,
+            }),
+            "download.accounts.add_token" => Ok(Self::DownloadAccountsAddToken {
+                service: parse_required_string_arg(name, args, "service")?,
+                token: parse_required_string_arg(name, args, "token")?,
+            }),
+            "download.accounts.sign_in_password" => Ok(Self::DownloadAccountsSignInPassword {
+                service: parse_required_string_arg(name, args, "service")?,
+                login: parse_required_string_arg(name, args, "login")?,
+                password: parse_required_string_arg(name, args, "password")?,
+            }),
+            "download.accounts.cancel_sign_in" => Ok(Self::DownloadAccountsCancelSignIn),
+            "download.accounts.remove" => Ok(Self::DownloadAccountsRemove {
+                id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "download.accounts.move" => Ok(Self::DownloadAccountsMove {
+                id: parse_required_u64_arg(name, args, "id")?,
+                up: parse_bool_arg(name, args, "up", true)?,
+            }),
+            "download.accounts.refresh" => Ok(Self::DownloadAccountsRefresh),
+            "download.prefs.set_accounts" => Ok(Self::DownloadPrefsSetAccounts {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+                torrents: parse_bool_arg(name, args, "torrents", false)?,
+            }),
+            "download.set_direct" => Ok(Self::DownloadSetDirect {
+                download_id: parse_required_u64_arg(name, args, "download_id")?,
+                direct: parse_bool_arg(name, args, "direct", true)?,
+            }),
+            "download.video.gallery_limit" => Ok(Self::DownloadVideoGalleryLimit {
+                limit: find_arg(args, "limit").and_then(|v| v.trim().parse().ok()),
+            }),
+            "download.video.button" => Ok(Self::DownloadVideoButton),
+            "download.video.button_hide" => Ok(Self::DownloadVideoButtonHide),
+            "download.video.button_pick" => Ok(Self::DownloadVideoButtonPick {
+                pick: parse_required_string_arg(name, args, "pick")?,
+            }),
+            "download.video.open" => Ok(Self::DownloadVideoOpen {
+                url: parse_required_string_arg(name, args, "url")?,
+            }),
+            "download.video.pick" => Ok(Self::DownloadVideoPick {
+                pick: parse_required_string_arg(name, args, "pick")?,
+            }),
+            "download.video.format" => Ok(Self::DownloadVideoFormat {
+                format: find_arg(args, "format").map(str::to_string).filter(|s| !s.is_empty()),
+            }),
+            "download.video.toggle_entry" => Ok(Self::DownloadVideoToggleEntry {
+                index: parse_required_u64_arg(name, args, "index")?,
+            }),
+            "download.video.tick_all" => Ok(Self::DownloadVideoTickAll {
+                on: parse_bool_arg(name, args, "on", true)?,
+            }),
+            "download.video.whole_playlist" => Ok(Self::DownloadVideoWholePlaylist {
+                on: parse_bool_arg(name, args, "on", true)?,
+            }),
+            "download.video.start" => Ok(Self::DownloadVideoStart {
+                later: parse_bool_arg(name, args, "later", false)?,
+            }),
+            "download.video.close" => Ok(Self::DownloadVideoClose),
+            "download.helpers.refresh" => Ok(Self::DownloadHelpersRefresh),
+            "download.helpers.install" => Ok(Self::DownloadHelpersInstall {
+                name: parse_required_string_arg(name, args, "name")?,
+                version: find_arg(args, "version").map(str::to_string).filter(|s| !s.is_empty()),
+            }),
+            "download.helpers.roll_back" => Ok(Self::DownloadHelpersRollBack {
+                name: parse_required_string_arg(name, args, "name")?,
+            }),
+            "download.helpers.check_updates" => Ok(Self::DownloadHelpersCheckUpdates),
+            "download.helpers.set_own" => Ok(Self::DownloadHelpersSetOwn {
+                name: parse_required_string_arg(name, args, "name")?,
+                path: find_arg(args, "path").map(str::to_string).filter(|s| !s.is_empty()),
+            }),
+            "download.video.set_options" => Ok(Self::DownloadVideoSetOptions {
+                options: Box::new(parse_json_arg(name, args, "options")?),
+            }),
+            "download.prefs.set_video" => Ok(Self::DownloadPrefsSetVideo {
+                prefs: Box::new(parse_json_arg(name, args, "prefs")?),
+            }),
+            "download.archive.password" => Ok(Self::DownloadArchivePassword {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+                password: parse_required_string_arg(name, args, "password")?,
+                remember: parse_bool_arg(name, args, "remember", false)?,
+            }),
+            "download.archive.add_password" => Ok(Self::DownloadArchiveAddPassword {
+                password: parse_required_string_arg(name, args, "password")?,
+            }),
+            "download.archive.forget_passwords" => Ok(Self::DownloadArchiveForgetPasswords),
+            "download.prefs.set_archives" => Ok(Self::DownloadPrefsSetArchives {
+                prefs: Box::new(parse_json_arg(name, args, "prefs")?),
+            }),
+            "download.queue.save" => Ok(Self::DownloadQueueSave {
+                queue: Box::new(parse_json_arg(name, args, "queue")?),
+            }),
+            "download.queue.remove" => Ok(Self::DownloadQueueRemove {
+                id: find_arg(args, "id")
+                    .map(ToString::to_string)
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `id`".to_string(),
+                    })?,
+            }),
+            "download.queue.start" => Ok(Self::DownloadQueueStart {
+                id: find_arg(args, "id")
+                    .map(ToString::to_string)
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `id`".to_string(),
+                    })?,
+            }),
+            "download.queue.stop" => Ok(Self::DownloadQueueStop {
+                id: find_arg(args, "id")
+                    .map(ToString::to_string)
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `id`".to_string(),
+                    })?,
+            }),
+            "download.queue.move_item" => Ok(Self::DownloadQueueMoveItem {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+                delta: find_arg(args, "delta")
+                    .and_then(|d| d.trim().parse().ok())
+                    .unwrap_or(-1),
+            }),
+            "download.queue.assign" => Ok(Self::DownloadQueueAssign {
+                download_ids: parse_json_arg(name, args, "download_ids")?,
+                queue_id: find_arg(args, "queue_id").map(ToString::to_string).ok_or_else(|| {
+                    CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `queue_id`".to_string(),
+                    }
+                })?,
+            }),
+            "download.power.cancel" => Ok(Self::DownloadPowerCancel),
+            "download.prefs.set_general" => Ok(Self::DownloadPrefsSetGeneral {
+                general: Box::new(parse_json_arg(name, args, "general")?),
+            }),
+            "download.clipboard.answer" => Ok(Self::DownloadClipboardAnswer {
+                take: parse_bool_arg(name, args, "take", false)?,
+            }),
+            "download.torrent.open" => Ok(Self::DownloadTorrentOpen {
+                source: find_arg(args, "source")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string())
+                    .ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `source`".to_string(),
+                    })?,
+            }),
+            "download.torrent.confirm" => Ok(Self::DownloadTorrentConfirm {
+                files: match find_arg(args, "files") {
+                    Some(_) => Some(parse_json_arg(name, args, "files")?),
+                    None => None,
+                },
+                folder: find_arg(args, "folder")
+                    .filter(|f| !f.trim().is_empty())
+                    .map(ToString::to_string),
+                paused: parse_bool_arg(name, args, "paused", false)?,
+                sequential: parse_bool_arg(name, args, "sequential", false)?,
+                renames: match find_arg(args, "renames") {
+                    Some(_) => parse_json_arg(name, args, "renames")?,
+                    None => Vec::new(),
+                },
+            }),
+            "download.torrent.dismiss" => Ok(Self::DownloadTorrentDismiss),
+            "download.torrent.set_files" => Ok(Self::DownloadTorrentSetFiles {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+                files: parse_json_arg(name, args, "files")?,
+            }),
+            "download.torrent.set_limits" => Ok(Self::DownloadTorrentSetLimits {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+                download_bps: parse_optional_u64_arg(name, args, "down")?.map(|v| v.min(u64::from(u32::MAX)) as u32),
+                upload_bps: parse_optional_u64_arg(name, args, "up")?.map(|v| v.min(u64::from(u32::MAX)) as u32),
+                ratio_limit_milli: parse_optional_u64_arg(name, args, "ratio_milli")?
+                    .map(|v| v.min(u64::from(u32::MAX)) as u32),
+            }),
+            "download.torrent.recheck" => Ok(Self::DownloadTorrentRecheck {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.torrent.announce" => Ok(Self::DownloadTorrentAnnounce {
+                download_id: DownloadId(parse_required_u64_arg(name, args, "download_id")?),
+            }),
+            "download.torrent.watch" => Ok(Self::DownloadTorrentWatch {
+                download_id: parse_optional_u64_arg(name, args, "download_id")?.map(DownloadId),
+            }),
+            "download.prefs.set_torrents" => Ok(Self::DownloadPrefsSetTorrents {
+                settings: Box::new(parse_json_arg(name, args, "settings")?),
+            }),
+            "download.torrent.refresh_lists" => Ok(Self::DownloadTorrentRefreshLists),
+            "download.rss.feed.save" => Ok(Self::DownloadRssFeedSave {
+                feed: Box::new(parse_json_arg(name, args, "feed")?),
+            }),
+            "download.rss.feed.remove" => Ok(Self::DownloadRssFeedRemove {
+                id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "download.rss.feed.refresh" => Ok(Self::DownloadRssFeedRefresh {
+                id: parse_optional_u64_arg(name, args, "id")?,
+            }),
+            "download.rss.rule.save" => Ok(Self::DownloadRssRuleSave {
+                rule: Box::new(parse_json_arg(name, args, "rule")?),
+            }),
+            "download.rss.rule.remove" => Ok(Self::DownloadRssRuleRemove {
+                id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "download.rss.take" => Ok(Self::DownloadRssTake {
+                feed_id: parse_required_u64_arg(name, args, "feed_id")?,
+                item_id: find_arg(args, "item_id").unwrap_or_default().to_string(),
+            }),
+            "download.prefs.set_network" => Ok(Self::DownloadPrefsSetNetwork {
+                network: Box::new(parse_json_arg(name, args, "network")?),
+            }),
+            "download.prefs.set_proxy_password" => Ok(Self::DownloadPrefsSetProxyPassword {
+                password: find_arg(args, "password")
+                    .filter(|p| !p.is_empty())
+                    .map(ToString::to_string),
+            }),
+            "download.prefs.set_capture" => Ok(Self::DownloadPrefsSetCapture {
+                capture: Box::new(parse_json_arg(name, args, "capture")?),
+            }),
+            "download.site_rule.save" => Ok(Self::DownloadSiteRuleSave {
+                rule: Box::new(parse_json_arg(name, args, "rule")?),
+            }),
+            "download.site_rule.remove" => Ok(Self::DownloadSiteRuleRemove {
+                id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "download.site_login.save" => Ok(Self::DownloadSiteLoginSave {
+                login: Box::new(parse_json_arg(name, args, "login")?),
+                password: find_arg(args, "password").map(ToString::to_string),
+            }),
+            "download.site_login.remove" => Ok(Self::DownloadSiteLoginRemove {
+                id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "download.network.refresh" => Ok(Self::DownloadNetworkRefresh),
+            "download.network.test" => Ok(Self::DownloadNetworkTest {
+                dns: find_arg(args, "kind").is_none_or(|k| k.eq_ignore_ascii_case("dns")),
+                target: find_arg(args, "target")
+                    .filter(|t| !t.trim().is_empty())
+                    .map(ToString::to_string),
+            }),
+            "download.host_limit.clear" => Ok(Self::DownloadHostLimitClear {
+                host: find_arg(args, "host")
+                    .filter(|h| !h.trim().is_empty())
+                    .map(ToString::to_string),
+            }),
             "library.media.set_enabled" => Ok(Self::LibraryMediaSetEnabled {
                 enabled: parse_bool_arg(name, args, "enabled", true)?,
             }),
@@ -3058,6 +4319,89 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             title: "Toggle Reader Mode".to_string(),
             description: "Toggle reader view for the active page".to_string(),
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "site.bookmark.edit".to_string(),
+            title: "Bookmark Current Tab".to_string(),
+            description: "Bookmark the page if needed and open the bookmark panel".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "bookmark.update".to_string(),
+            title: "Edit Bookmark".to_string(),
+            description: "Change a bookmark's name, folder and spaces".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("bookmark_id", ArgumentType::String, true, "Bookmark ID"),
+                ArgumentSchema::new("title", ArgumentType::String, true, "Name"),
+                ArgumentSchema::new("folder_id", ArgumentType::String, false, "Folder ID"),
+                ArgumentSchema::new("spaces", ArgumentType::String, false, "Comma-separated space IDs"),
+            ],
+        },
+        CommandDescriptor {
+            name: "bookmark.remove".to_string(),
+            title: "Remove Bookmark".to_string(),
+            description: "Delete a bookmark".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "bookmark_id",
+                ArgumentType::String,
+                true,
+                "Bookmark ID",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.record_file".to_string(),
+            title: "Record Saved File".to_string(),
+            description: "List a file the browser saved itself as a finished download".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("path", ArgumentType::String, true, "File path"),
+                ArgumentSchema::new("url", ArgumentType::String, false, "Page the file came from"),
+            ],
+        },
+        CommandDescriptor {
+            name: "bookmark.folder.create".to_string(),
+            title: "New Bookmark Folder".to_string(),
+            description: "Create a bookmark folder".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("parent", ArgumentType::String, false, "Parent folder ID"),
+                ArgumentSchema::new("title", ArgumentType::String, false, "Name"),
+            ],
+        },
+        CommandDescriptor {
+            name: "site.clear_data.confirm".to_string(),
+            title: "Remove Cookies and Site Data".to_string(),
+            description: "Remove the cookies and site data of a base domain and its subdomains".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "base_domain",
+                ArgumentType::String,
+                true,
+                "Base domain",
+            )],
+        },
+        CommandDescriptor {
+            name: "site.identity.open".to_string(),
+            title: "Site Information".to_string(),
+            description: "Open the connection security popup for the active page".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "page_info.open".to_string(),
+            title: "Page Info".to_string(),
+            description: "Open Page Info for a tab: general, media, permissions or security".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab"),
+                ArgumentSchema::new(
+                    "section",
+                    ArgumentType::String,
+                    false,
+                    "general, media, permissions or security",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "site.get_extensions".to_string(),
+            title: "Add Extensions".to_string(),
+            description: "Switch to the add-ons store, opening it in a new tab if none is open".to_string(),
+            arguments: Vec::new(),
         },
         CommandDescriptor {
             name: "settings.set_search_engine".to_string(),
@@ -4233,6 +5577,1055 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             )],
         },
         CommandDescriptor {
+            name: "download.stop_keep".to_string(),
+            title: "Stop and Keep Download".to_string(),
+            description: "Stop an endless or unknown-size stream and keep all bytes received so far".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Target download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.verify".to_string(),
+            title: "Verify Download Checksum".to_string(),
+            description: "Compute and verify MD5, SHA-1, SHA-256, SHA-512, or CRC32 digest on a download".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Target download id"),
+                ArgumentSchema::new(
+                    "algorithm",
+                    ArgumentType::String,
+                    false,
+                    "Digest algorithm (md5, sha1, sha256, sha512, crc32; defaults to sha256)",
+                ),
+                ArgumentSchema::new(
+                    "expected",
+                    ArgumentType::String,
+                    false,
+                    "Optional expected hex digest to verify against",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.set_connections".to_string(),
+            title: "Set Download Connections".to_string(),
+            description: "Set the maximum concurrent segment connections (1..=128) for a download".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Target download id"),
+                ArgumentSchema::new(
+                    "connections",
+                    ArgumentType::Integer,
+                    true,
+                    "Target connection count (1..=128)",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.set_speed_limit".to_string(),
+            title: "Set Download Speed Limit".to_string(),
+            description: "Set or clear (0/omitted) the per-download speed limit in bytes/sec".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Target download id"),
+                ArgumentSchema::new(
+                    "bytes_per_sec",
+                    ArgumentType::Integer,
+                    false,
+                    "Speed cap in bytes/sec (omit or pass 0 for unlimited)",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.set_global_speed_limit".to_string(),
+            title: "Set Global Download Speed Limit".to_string(),
+            description: "Set or clear (0/omitted) the global speed limit across all downloads in bytes/sec"
+                .to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "bytes_per_sec",
+                ArgumentType::Integer,
+                false,
+                "Global speed cap in bytes/sec (omit or pass 0 for unlimited)",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.start_over".to_string(),
+            title: "Start Download Over".to_string(),
+            description: "Discard partial resume state and restart the download from byte 0".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Target download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.open_details".to_string(),
+            title: "Open Download Details".to_string(),
+            description: "Open the live segment, speed, validator, and log details popover for a download".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Target download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.close_details".to_string(),
+            title: "Close Download Details".to_string(),
+            description: "Close the open Download Details popover".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "download.add_dialog.open".to_string(),
+            title: "Add Download".to_string(),
+            description: "Open the add download dialog, optionally with an address, pattern or list".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "input",
+                    ArgumentType::String,
+                    false,
+                    "Address, batch pattern or text with links",
+                ),
+                ArgumentSchema::new("mode", ArgumentType::String, false, "single, batch or list"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.add_dialog.probe".to_string(),
+            title: "Check Address".to_string(),
+            description: "Ask the server about the address in the add dialog, or expand its pattern or list"
+                .to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "input",
+                ArgumentType::String,
+                true,
+                "Address, pattern or text",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.add_dialog.confirm".to_string(),
+            title: "Confirm Add Download".to_string(),
+            description: "Add the download (or every download) shown in the add dialog".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("filename", ArgumentType::String, false, "File name"),
+                ArgumentSchema::new("folder", ArgumentType::String, false, "Folder"),
+                ArgumentSchema::new("category", ArgumentType::String, false, "Category id"),
+                ArgumentSchema::new("description", ArgumentType::String, false, "Description"),
+                ArgumentSchema::new("start", ArgumentType::String, false, "now, later, or queue:<id>"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.add_dialog.duplicate".to_string(),
+            title: "Answer Duplicate".to_string(),
+            description: "Answer the add dialog's duplicate question: number, resume, open or cancel".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "choice",
+                ArgumentType::String,
+                true,
+                "number, resume, open or cancel",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.add_dialog.close".to_string(),
+            title: "Close Add Download".to_string(),
+            description: "Close the add download dialog".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "download.add_batch".to_string(),
+            title: "Add Batch".to_string(),
+            description: "Add every address a pattern such as https://x/img[001-120].jpg makes".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("pattern", ArgumentType::String, true, "Batch pattern"),
+                ArgumentSchema::new("folder", ArgumentType::String, false, "Folder"),
+                ArgumentSchema::new("start", ArgumentType::String, false, "now, later, or queue:<id>"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.add_list".to_string(),
+            title: "Add Links".to_string(),
+            description: "Add every address found in a piece of text".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("text", ArgumentType::String, true, "Text with links"),
+                ArgumentSchema::new("folder", ArgumentType::String, false, "Folder"),
+                ArgumentSchema::new("start", ArgumentType::String, false, "now, later, or queue:<id>"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.import_list".to_string(),
+            title: "Import Links".to_string(),
+            description: "Import addresses from a text file or another download manager's export (.ef2)".to_string(),
+            arguments: vec![ArgumentSchema::new("path", ArgumentType::String, true, "File path")],
+        },
+        CommandDescriptor {
+            name: "download.export_list".to_string(),
+            title: "Export Links".to_string(),
+            description: "Export every address in the list to a text file".to_string(),
+            arguments: vec![ArgumentSchema::new("path", ArgumentType::String, true, "File path")],
+        },
+        CommandDescriptor {
+            name: "download.properties.open".to_string(),
+            title: "Download Properties…".to_string(),
+            description: "Open the properties sheet of a download".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.properties.save".to_string(),
+            title: "Download Properties".to_string(),
+            description: "Rename, move, describe, categorise a download or set its finish actions".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Download id"),
+                ArgumentSchema::new("properties", ArgumentType::String, true, "JSON properties"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.delete".to_string(),
+            title: "Delete Download".to_string(),
+            description: "Remove a download from the list, and its file to the Trash if asked".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Download id"),
+                ArgumentSchema::new(
+                    "with_file",
+                    ArgumentType::Bool,
+                    false,
+                    "Also move the file to the Trash",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.delete_completed".to_string(),
+            title: "Delete Completed".to_string(),
+            description: "Remove every finished download, and their files to the Trash if asked".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "with_files",
+                ArgumentType::Bool,
+                false,
+                "Also move the files to the Trash",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.redownload".to_string(),
+            title: "Download Again".to_string(),
+            description: "Add the same address again as a new download".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.archive.test".to_string(),
+            title: "Test Archive".to_string(),
+            description: "Test a finished archive for errors".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.archive.extract".to_string(),
+            title: "Extract Archive".to_string(),
+            description: "Extract a finished archive next to it".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.archive.cancel".to_string(),
+            title: "Stop Archive Work".to_string(),
+            description: "Stop testing, repairing or extracting an archive".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.archive.repair".to_string(),
+            title: "Repair Archive".to_string(),
+            description: "Download the damaged parts of an archive again".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.archive.dismiss".to_string(),
+            title: "Dismiss Archive Status".to_string(),
+            description: "Clear an archive's status line".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.archive.ask_password".to_string(),
+            title: "Enter Archive Password".to_string(),
+            description: "Open the sheet that asks for an archive's password".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.grabber.add".to_string(),
+            title: "Add Links to Grabber".to_string(),
+            description: "Add the links in a text to the link grabber".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("text", ArgumentType::String, true, "Text with links"),
+                ArgumentSchema::new("source", ArgumentType::String, false, "Where the links came from"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.grabber.collect".to_string(),
+            title: "Grab Links".to_string(),
+            description: "Gather the links of the current page (or its selection, or its images) into the grabber"
+                .to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "scope",
+                ArgumentType::String,
+                false,
+                "page, selection, images or media",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.grabber.toggle".to_string(),
+            title: "Tick in Grabber".to_string(),
+            description: "Tick or untick a link or a whole package".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("id", ArgumentType::Integer, true, "Item or package id"),
+                ArgumentSchema::new("checked", ArgumentType::Bool, false, "Ticked"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.grabber.expand_package".to_string(),
+            title: "Open Package".to_string(),
+            description: "Show or hide a package's links".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("id", ArgumentType::Integer, true, "Package id"),
+                ArgumentSchema::new("expanded", ArgumentType::Bool, false, "Shown"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.grabber.rename".to_string(),
+            title: "Rename Package".to_string(),
+            description: "Rename a package (and its folder)".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("id", ArgumentType::Integer, true, "Package id"),
+                ArgumentSchema::new("name", ArgumentType::String, true, "New name"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.grabber.remove".to_string(),
+            title: "Remove from Grabber".to_string(),
+            description: "Remove a link or a package from the grabber".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "id",
+                ArgumentType::Integer,
+                true,
+                "Item or package id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.grabber.clear".to_string(),
+            title: "Clear Grabber".to_string(),
+            description: "Remove everything from the link grabber".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.grabber.look_up".to_string(),
+            title: "Look Up Links".to_string(),
+            description: "Check the grabber's links again: name, size, online".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.grabber.start".to_string(),
+            title: "Download Ticked Links".to_string(),
+            description: "Download the ticked links, each package into its folder".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "later",
+                ArgumentType::Bool,
+                false,
+                "Put them in Download later instead",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.grabber.zip_open".to_string(),
+            title: "Look Inside ZIP".to_string(),
+            description: "List the files inside a ZIP on a server".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "url",
+                ArgumentType::String,
+                true,
+                "Address of the ZIP",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.grabber.zip_toggle".to_string(),
+            title: "Choose File in ZIP".to_string(),
+            description: "Choose or unchoose a file inside the ZIP".to_string(),
+            arguments: vec![ArgumentSchema::new("index", ArgumentType::Integer, true, "Entry index")],
+        },
+        CommandDescriptor {
+            name: "download.grabber.zip_fetch".to_string(),
+            title: "Download Chosen Files".to_string(),
+            description: "Download only the chosen files from inside the ZIP".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.grabber.zip_close".to_string(),
+            title: "Close ZIP".to_string(),
+            description: "Close the list of files inside the ZIP".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.cnl.answer".to_string(),
+            title: "Answer Click'n'Load".to_string(),
+            description: "Take or refuse a package a page sent with Click'n'Load".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("id", ArgumentType::Integer, true, "Offer id"),
+                ArgumentSchema::new("accept", ArgumentType::Bool, false, "Take it into the grabber"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_click_n_load".to_string(),
+            title: "Click'n'Load".to_string(),
+            description: "Listen for Click'n'Load packages on 127.0.0.1:9666".to_string(),
+            arguments: vec![ArgumentSchema::new("enabled", ArgumentType::Bool, false, "Listen")],
+        },
+        CommandDescriptor {
+            name: "download.grabber.set_filters".to_string(),
+            title: "Filter Grabber".to_string(),
+            description: "Show only some types or sizes of links in the grabber".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "filters",
+                ArgumentType::String,
+                true,
+                "Filters as JSON",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_outside".to_string(),
+            title: "Automation Settings".to_string(),
+            description: "Agents managing downloads, and the aria2 RPC".to_string(),
+            arguments: vec![ArgumentSchema::new("prefs", ArgumentType::String, true, "As JSON")],
+        },
+        CommandDescriptor {
+            name: "download.aria2.new_secret".to_string(),
+            title: "New aria2 Secret".to_string(),
+            description: "Make a new secret token for the aria2 RPC".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.accounts.choose".to_string(),
+            title: "Add Debrid Account".to_string(),
+            description: "Open the add-account sheet for a service".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "service",
+                ArgumentType::String,
+                true,
+                "real-debrid, alldebrid, premiumize, torbox or mega-debrid",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.accounts.sign_in".to_string(),
+            title: "Sign In With a Code".to_string(),
+            description: "Sign in by a code typed on the service's page".to_string(),
+            arguments: vec![ArgumentSchema::new("service", ArgumentType::String, true, "Service")],
+        },
+        CommandDescriptor {
+            name: "download.accounts.add_token".to_string(),
+            title: "Use a Token".to_string(),
+            description: "Add an account by its API token or key".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("service", ArgumentType::String, true, "Service"),
+                ArgumentSchema::new("token", ArgumentType::String, true, "API token or key"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.accounts.sign_in_password".to_string(),
+            title: "Sign In With a Password".to_string(),
+            description: "Add a Mega-Debrid account by user name and password".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("service", ArgumentType::String, true, "Service"),
+                ArgumentSchema::new("login", ArgumentType::String, true, "User name"),
+                ArgumentSchema::new("password", ArgumentType::String, true, "Password"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.accounts.cancel_sign_in".to_string(),
+            title: "Close Sign-In".to_string(),
+            description: "Close the add-account sheet".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.accounts.remove".to_string(),
+            title: "Remove Account".to_string(),
+            description: "Remove a debrid account (its sign-in leaves the keychain)".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::Integer, true, "Account id")],
+        },
+        CommandDescriptor {
+            name: "download.accounts.move".to_string(),
+            title: "Move Account".to_string(),
+            description: "Move an account up or down the order links go through".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("id", ArgumentType::Integer, true, "Account id"),
+                ArgumentSchema::new("up", ArgumentType::Bool, false, "Up (else down)"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.accounts.refresh".to_string(),
+            title: "Check Accounts".to_string(),
+            description: "Check every account and its supported hosts again".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_accounts".to_string(),
+            title: "Accounts Settings".to_string(),
+            description: "Turn debrid accounts and sending torrents to them on or off".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "enabled",
+                    ArgumentType::Bool,
+                    false,
+                    "Download supported links through the accounts",
+                ),
+                ArgumentSchema::new(
+                    "torrents",
+                    ArgumentType::Bool,
+                    false,
+                    "Send torrents to the first account",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.set_direct".to_string(),
+            title: "Download Directly".to_string(),
+            description: "Download a link from its host directly, not through a debrid account (or through it again)"
+                .to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Download id"),
+                ArgumentSchema::new("direct", ArgumentType::Bool, false, "Directly"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.video.tick_all".to_string(),
+            title: "Tick All Playlist Entries".to_string(),
+            description: "Tick every entry of the playlist in the video panel, or none".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "on",
+                ArgumentType::Bool,
+                false,
+                "Tick (default) or untick",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.video.whole_playlist".to_string(),
+            title: "Whole Playlist".to_string(),
+            description: "Show the whole playlist the address also names, or only its video".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "on",
+                ArgumentType::Bool,
+                false,
+                "The playlist (default) or the video",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.video.gallery_limit".to_string(),
+            title: "Gallery File Limit".to_string(),
+            description: "Download only the first files of a gallery (empty: all)".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "limit",
+                ArgumentType::Integer,
+                false,
+                "How many files",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.video.button".to_string(),
+            title: "Download This Video".to_string(),
+            description: "Download the video under the pointer: the file it plays, else the page through yt-dlp"
+                .to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.video.button_pick".to_string(),
+            title: "Download Video Quality".to_string(),
+            description: "Download this quality of the video under the pointer (all: open the panel)".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "pick",
+                ArgumentType::String,
+                true,
+                "best, 1080p, mp3, all, …",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.video.button_hide".to_string(),
+            title: "Hide Video Button".to_string(),
+            description: "Hide the download button on the video under the pointer".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.video.open".to_string(),
+            title: "Download Video".to_string(),
+            description: "Open the video panel for an address: resolve it and pick a quality".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "url",
+                ArgumentType::String,
+                true,
+                "Address of the video or playlist",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.video.pick".to_string(),
+            title: "Video Quality".to_string(),
+            description: "Pick a quality in the video panel".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "pick",
+                ArgumentType::String,
+                true,
+                "best, 1080p, audio, mp3, …",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.video.format".to_string(),
+            title: "Video Format".to_string(),
+            description: "Choose one format from the table (empty: back to the pick)".to_string(),
+            arguments: vec![ArgumentSchema::new("format", ArgumentType::String, false, "Format id")],
+        },
+        CommandDescriptor {
+            name: "download.video.toggle_entry".to_string(),
+            title: "Tick Playlist Entry".to_string(),
+            description: "Tick or untick a playlist entry".to_string(),
+            arguments: vec![ArgumentSchema::new("index", ArgumentType::Integer, true, "Entry index")],
+        },
+        CommandDescriptor {
+            name: "download.video.start".to_string(),
+            title: "Start Video Download".to_string(),
+            description: "Download what the video panel shows".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "later",
+                ArgumentType::Bool,
+                false,
+                "Put it in Download later instead",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.video.close".to_string(),
+            title: "Close Video Panel".to_string(),
+            description: "Close the video panel".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.helpers.refresh".to_string(),
+            title: "Find Helpers".to_string(),
+            description: "Look again for yt-dlp, ffmpeg, a JavaScript runtime, gallery-dl and 7-Zip".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.helpers.install".to_string(),
+            title: "Install Helper".to_string(),
+            description: "Install or update a helper program".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("name", ArgumentType::String, true, "yt-dlp, ffmpeg, deno or gallery-dl"),
+                ArgumentSchema::new("version", ArgumentType::String, false, "A newer yt-dlp release"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.helpers.roll_back".to_string(),
+            title: "Roll Back Helper".to_string(),
+            description: "Go back to the helper's previous version".to_string(),
+            arguments: vec![ArgumentSchema::new("name", ArgumentType::String, true, "Helper name")],
+        },
+        CommandDescriptor {
+            name: "download.helpers.check_updates".to_string(),
+            title: "Check Helper Updates".to_string(),
+            description: "Look for a newer yt-dlp".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.helpers.set_own".to_string(),
+            title: "Use Own Helper".to_string(),
+            description: "Use your own copy of a helper program (empty: Zendia's or the system's)".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("name", ArgumentType::String, true, "Helper name"),
+                ArgumentSchema::new("path", ArgumentType::String, false, "Path of the program"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.video.set_options".to_string(),
+            title: "Video Options".to_string(),
+            description: "Change this video download's yt-dlp options".to_string(),
+            arguments: vec![ArgumentSchema::new("options", ArgumentType::String, true, "As JSON")],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_video".to_string(),
+            title: "Video Settings".to_string(),
+            description: "Save the video defaults and helper choices".to_string(),
+            arguments: vec![ArgumentSchema::new("prefs", ArgumentType::String, true, "As JSON")],
+        },
+        CommandDescriptor {
+            name: "download.archive.password".to_string(),
+            title: "Archive Password".to_string(),
+            description: "Try a password on an archive, and remember it if asked".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Download id"),
+                ArgumentSchema::new("password", ArgumentType::String, true, "Password"),
+                ArgumentSchema::new("remember", ArgumentType::Bool, false, "Add it to the saved passwords"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.archive.add_password".to_string(),
+            title: "Add Archive Password".to_string(),
+            description: "Add a password to try on archives".to_string(),
+            arguments: vec![ArgumentSchema::new("password", ArgumentType::String, true, "Password")],
+        },
+        CommandDescriptor {
+            name: "download.archive.forget_passwords".to_string(),
+            title: "Forget Archive Passwords".to_string(),
+            description: "Remove every saved archive password".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_archives".to_string(),
+            title: "Archive Settings".to_string(),
+            description: "Save how finished archives are tested and extracted".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "prefs",
+                ArgumentType::String,
+                true,
+                "Archive settings as JSON",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.queue.save".to_string(),
+            title: "Save Queue".to_string(),
+            description: "Add (empty id) or update a queue, its schedule, quota and when-done action".to_string(),
+            arguments: vec![ArgumentSchema::new("queue", ArgumentType::String, true, "JSON queue")],
+        },
+        CommandDescriptor {
+            name: "download.queue.remove".to_string(),
+            title: "Remove Queue".to_string(),
+            description: "Remove a queue; its downloads go to the main queue".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::String, true, "Queue id")],
+        },
+        CommandDescriptor {
+            name: "download.queue.start".to_string(),
+            title: "Start Queue".to_string(),
+            description: "Start a queue now".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::String, true, "Queue id")],
+        },
+        CommandDescriptor {
+            name: "download.queue.stop".to_string(),
+            title: "Stop Queue".to_string(),
+            description: "Stop a queue and pause what it is downloading".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::String, true, "Queue id")],
+        },
+        CommandDescriptor {
+            name: "download.queue.move_item".to_string(),
+            title: "Move In Queue".to_string(),
+            description: "Move a download up (-1) or down (1) in its queue".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Download id"),
+                ArgumentSchema::new("delta", ArgumentType::Integer, false, "-1 up, 1 down"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.queue.assign".to_string(),
+            title: "Move To Queue".to_string(),
+            description: "Put downloads in a queue".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_ids", ArgumentType::String, true, "JSON list of download ids"),
+                ArgumentSchema::new("queue_id", ArgumentType::String, true, "Queue id"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.power.cancel".to_string(),
+            title: "Cancel Power Action".to_string(),
+            description: "Cancel the sleep, hibernate, shut down or quit counting down after a queue finished"
+                .to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_general".to_string(),
+            title: "General Download Settings".to_string(),
+            description: "Replace duplicates, finish actions, categories and notification settings".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "general",
+                ArgumentType::String,
+                true,
+                "JSON settings",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.clipboard.answer".to_string(),
+            title: "Answer Clipboard Offer".to_string(),
+            description: "Add (take) or dismiss the link the clipboard watcher offers".to_string(),
+            arguments: vec![ArgumentSchema::new("take", ArgumentType::Bool, false, "Add the link")],
+        },
+        CommandDescriptor {
+            name: "download.torrent.open".to_string(),
+            title: "Add Torrent".to_string(),
+            description: "Open the torrent add dialog for a magnet link, .torrent URL or .torrent file".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "source",
+                ArgumentType::String,
+                true,
+                "Magnet link, URL or path",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.torrent.confirm".to_string(),
+            title: "Confirm Torrent".to_string(),
+            description: "Add the torrent shown in the add dialog".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "files",
+                    ArgumentType::String,
+                    false,
+                    "JSON list of file indexes to download",
+                ),
+                ArgumentSchema::new("folder", ArgumentType::String, false, "Folder"),
+                ArgumentSchema::new("paused", ArgumentType::Bool, false, "Add paused"),
+                ArgumentSchema::new("sequential", ArgumentType::Bool, false, "Fetch in order"),
+                ArgumentSchema::new("renames", ArgumentType::String, false, "JSON list of [index, new name]"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.torrent.dismiss".to_string(),
+            title: "Close Torrent Dialog".to_string(),
+            description: "Close the torrent add dialog without adding".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "download.torrent.set_files".to_string(),
+            title: "Choose Torrent Files".to_string(),
+            description: "Change which files of a torrent are downloaded".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Download id"),
+                ArgumentSchema::new("files", ArgumentType::String, true, "JSON list of file indexes"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.torrent.set_limits".to_string(),
+            title: "Torrent Limits".to_string(),
+            description: "Set a torrent's speed limits and seeding ratio".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("download_id", ArgumentType::Integer, true, "Download id"),
+                ArgumentSchema::new("down", ArgumentType::Integer, false, "Download bytes per second"),
+                ArgumentSchema::new("up", ArgumentType::Integer, false, "Upload bytes per second"),
+                ArgumentSchema::new(
+                    "ratio_milli",
+                    ArgumentType::Integer,
+                    false,
+                    "Seeding ratio in thousandths",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.torrent.recheck".to_string(),
+            title: "Recheck Torrent".to_string(),
+            description: "Check every piece of a torrent on disk again".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.torrent.announce".to_string(),
+            title: "Ask Trackers".to_string(),
+            description: "Ask a torrent's trackers for peers now".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                true,
+                "Download id",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.torrent.watch".to_string(),
+            title: "Watch Torrent".to_string(),
+            description: "Show live peers, trackers and pieces of a torrent".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "download_id",
+                ArgumentType::Integer,
+                false,
+                "Download id; omit to stop",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_torrents".to_string(),
+            title: "Torrent Settings".to_string(),
+            description: "Replace the torrent session settings".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "settings",
+                ArgumentType::String,
+                true,
+                "JSON settings",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.torrent.refresh_lists".to_string(),
+            title: "Refresh Torrent Lists".to_string(),
+            description: "Fetch the blocklist and public tracker list again".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "download.rss.feed.save".to_string(),
+            title: "Save RSS Feed".to_string(),
+            description: "Add or update an RSS feed".to_string(),
+            arguments: vec![ArgumentSchema::new("feed", ArgumentType::String, true, "JSON feed")],
+        },
+        CommandDescriptor {
+            name: "download.rss.feed.remove".to_string(),
+            title: "Remove RSS Feed".to_string(),
+            description: "Remove an RSS feed".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::Integer, true, "Feed id")],
+        },
+        CommandDescriptor {
+            name: "download.rss.feed.refresh".to_string(),
+            title: "Refresh RSS Feed".to_string(),
+            description: "Fetch a feed now, or every feed".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::Integer, false, "Feed id")],
+        },
+        CommandDescriptor {
+            name: "download.rss.rule.save".to_string(),
+            title: "Save RSS Rule".to_string(),
+            description: "Add or update an RSS download rule".to_string(),
+            arguments: vec![ArgumentSchema::new("rule", ArgumentType::String, true, "JSON rule")],
+        },
+        CommandDescriptor {
+            name: "download.rss.rule.remove".to_string(),
+            title: "Remove RSS Rule".to_string(),
+            description: "Remove an RSS download rule".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::Integer, true, "Rule id")],
+        },
+        CommandDescriptor {
+            name: "download.rss.take".to_string(),
+            title: "Download Feed Item".to_string(),
+            description: "Download one feed item by hand".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("feed_id", ArgumentType::Integer, true, "Feed id"),
+                ArgumentSchema::new("item_id", ArgumentType::String, true, "Item id"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_network".to_string(),
+            title: "Set Download Network Settings".to_string(),
+            description: "Replace the download proxy, DNS, adapter, kill switch and connection defaults".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "network",
+                ArgumentType::String,
+                true,
+                "NetworkConfigSpec as JSON",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_proxy_password".to_string(),
+            title: "Set Download Proxy Password".to_string(),
+            description: "Store the manual proxy password in the keychain (empty forgets it)".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "password",
+                ArgumentType::String,
+                false,
+                "The password",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.prefs.set_capture".to_string(),
+            title: "Set Download Capture Rules".to_string(),
+            description: "Choose which page downloads Zendia's download engine takes".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "capture",
+                ArgumentType::String,
+                true,
+                "CaptureRules as JSON",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.site_rule.save".to_string(),
+            title: "Save Download Site Rule".to_string(),
+            description: "Add (id 0) or update a site rule: User-Agent, headers, connections, proxy, adapter"
+                .to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "rule",
+                ArgumentType::String,
+                true,
+                "SiteRule as JSON",
+            )],
+        },
+        CommandDescriptor {
+            name: "download.site_rule.remove".to_string(),
+            title: "Remove Download Site Rule".to_string(),
+            description: "Delete a download site rule".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::Integer, true, "Site rule id")],
+        },
+        CommandDescriptor {
+            name: "download.site_login.save".to_string(),
+            title: "Save Download Site Login".to_string(),
+            description: "Add (id 0) or update a site login; the password goes to the keychain".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("login", ArgumentType::String, true, "SiteLogin as JSON"),
+                ArgumentSchema::new(
+                    "password",
+                    ArgumentType::String,
+                    false,
+                    "New password (omit to keep the stored one)",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.site_login.remove".to_string(),
+            title: "Remove Download Site Login".to_string(),
+            description: "Delete a site login and its stored password".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::Integer, true, "Site login id")],
+        },
+        CommandDescriptor {
+            name: "download.network.refresh".to_string(),
+            title: "Refresh Network Adapters".to_string(),
+            description: "List network adapters and learned host limits from the download engine".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "download.network.test".to_string(),
+            title: "Test Download Network".to_string(),
+            description: "Test the saved DNS or proxy settings".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("kind", ArgumentType::String, false, "dns or proxy"),
+                ArgumentSchema::new(
+                    "target",
+                    ArgumentType::String,
+                    false,
+                    "Host name (DNS) or address (proxy) to try",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.host_limit.clear".to_string(),
+            title: "Clear Learned Host Limit".to_string(),
+            description: "Forget a learned per-host connection limit (all hosts when omitted)".to_string(),
+            arguments: vec![ArgumentSchema::new("host", ArgumentType::String, false, "Host name")],
+        },
+        CommandDescriptor {
             name: "download.tick".to_string(),
             title: "Tick Download Progress".to_string(),
             description: "Advance active stub transfers by one progress step".to_string(),
@@ -4819,6 +7212,35 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             name: "debug.toggle_agent_service".to_string(),
             title: "Toggle AgentServer Health (Debug)".to_string(),
             description: "Toggle AgentServer between Running and Stopped to preview the service-down state".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "download.add".to_string(),
+            title: "Download URL".to_string(),
+            description: "Start or queue a download for a URL".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("url", ArgumentType::String, true, "URL to download"),
+                ArgumentSchema::new("folder", ArgumentType::String, false, "Destination folder"),
+                ArgumentSchema::new("filename", ArgumentType::String, false, "Explicit file name"),
+                ArgumentSchema::new("start", ArgumentType::Bool, false, "Start immediately (default true)"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.add_from_page".to_string(),
+            title: "Download Link from Page".to_string(),
+            description: "Download a link or media resource from a tab with its referrer and cookies".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Originating tab"),
+                ArgumentSchema::new("url", ArgumentType::String, true, "Resource URL"),
+                ArgumentSchema::new("referrer", ArgumentType::String, false, "Referrer URL"),
+                ArgumentSchema::new("suggested_filename", ArgumentType::String, false, "Suggested file name"),
+                ArgumentSchema::new("save_as", ArgumentType::Bool, false, "Prompt for destination path"),
+            ],
+        },
+        CommandDescriptor {
+            name: "download.prompt_url".to_string(),
+            title: "Download URL...".to_string(),
+            description: "Open the URL prompt to download a file directly".to_string(),
             arguments: Vec::new(),
         },
     ];

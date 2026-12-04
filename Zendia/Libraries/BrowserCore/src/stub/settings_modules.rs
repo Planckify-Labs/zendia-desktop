@@ -134,6 +134,34 @@ pub(crate) fn parse_command(name: &str, args: &[(String, String)]) -> Result<Opt
         "extension.remove" => Ok(Some(Command::ExtensionRemove {
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
         })),
+        "extension.uninstall" => Ok(Some(Command::ExtensionUninstall {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+            report: parse_bool_arg(name, args, "report", false)?,
+        })),
+        "extension.move" => {
+            let raw = parse_required_string(name, args, "direction")?;
+            let delta = match raw.trim() {
+                "up" | "-1" => -1,
+                "down" | "1" => 1,
+                other => {
+                    return Err(CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("argument `direction` must be `up` or `down`, got `{other}`"),
+                    });
+                }
+            };
+            Ok(Some(Command::ExtensionMove {
+                extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+                delta,
+            }))
+        }
+        "extension.report" => Ok(Some(Command::ExtensionReport {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+        })),
+        "extension.set_site_access" => Ok(Some(Command::ExtensionSetSiteAccess {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+            always: parse_bool_arg(name, args, "always", true)?,
+        })),
         "extension.reload" => Ok(Some(Command::ExtensionReload {
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
         })),
@@ -345,6 +373,54 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension id"),
                 ArgumentSchema::new("pinned", ArgumentType::Bool, true, "Whether pinned to toolbar"),
             ],
+        },
+        CommandDescriptor {
+            name: "extension.uninstall".to_string(),
+            title: "Remove Extension".to_string(),
+            description: "Uninstall a WebExtension the user confirmed, optionally reporting it".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension ID"),
+                ArgumentSchema::new(
+                    "report",
+                    ArgumentType::Bool,
+                    false,
+                    "Open the report page after removal",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "extension.move".to_string(),
+            title: "Move Extension".to_string(),
+            description: "Move an extension's tile in the site panel up or down".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension ID"),
+                ArgumentSchema::new("direction", ArgumentType::String, true, "`up` or `down`"),
+            ],
+        },
+        CommandDescriptor {
+            name: "extension.set_site_access".to_string(),
+            title: "Set Extension Site Access".to_string(),
+            description: "Let an extension read and change the active site always, or only when clicked".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension ID"),
+                ArgumentSchema::new(
+                    "always",
+                    ArgumentType::Bool,
+                    false,
+                    "Always allow (default) or only when clicked",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "extension.report".to_string(),
+            title: "Report Extension".to_string(),
+            description: "Open the store page that reports an extension".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "extension_id",
+                ArgumentType::String,
+                true,
+                "Extension ID",
+            )],
         },
         CommandDescriptor {
             name: "extension.remove".to_string(),
@@ -599,6 +675,7 @@ pub fn sync_module_contributions(model: &mut BrowserModel) {
 
     // Keep site panel extension tiles in sync with unpinned extensions (single-location rule).
     model.site_extensions = unpinned_site_extensions(&model.extensions);
+    crate::modules::apply_extension_order(&mut model.site_extensions, &model.extension_order);
 
     // Replace only Plugin-sourced side panel entries.
     model
@@ -637,6 +714,59 @@ impl StubBackend {
             }
         }
         sync_module_contributions(&mut state.model);
+    }
+
+    /// The per-site access block for `extension_id` on the active page.
+    pub fn extension_origin_controls(&self, extension_id: &ExtensionId) -> Option<crate::modules::OriginControls> {
+        let (tab, url) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let tab = state.model.active_tab()?;
+            (tab.view_id.map(|id| id as i64), tab.url.clone())
+        };
+        self.current_extension_source()?
+            .origin_controls(extension_id, tab, &url)
+    }
+
+    fn extension_report_url(&self, extension_id: &ExtensionId) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state
+            .model
+            .extension(extension_id)
+            .map(crate::modules::extension_report_url)
+    }
+
+    /// Moves `extension_id`'s tile one place (`delta` is -1 or 1) among the site panel's tiles, and saves the order.
+    fn handle_extension_move(&self, extension_id: ExtensionId, delta: i32) -> CommandResult {
+        let (order, path, record) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut order: Vec<ExtensionId> = state
+                .model
+                .site_extensions
+                .iter()
+                .filter_map(|tile| tile.extension_id())
+                .collect();
+            let Some(at) = order.iter().position(|id| *id == extension_id) else {
+                return Err(CommandError::Failed(format!(
+                    "`{}` has no tile in the site panel",
+                    extension_id.0
+                )));
+            };
+            let to = at as i64 + i64::from(delta.signum());
+            if to < 0 || to >= order.len() as i64 {
+                return Ok(());
+            }
+            order.swap(at, to as usize);
+            state.model.extension_order = order.clone();
+            let record = crate::site_store::record_from_sites(state.model.site_info.values(), &order);
+            (order, state.site_store_path.clone(), record)
+        };
+        if let Some(path) = path
+            && let Err(error) = crate::site_store::save_site_store_to(&path, &record)
+        {
+            eprintln!("zendia: failed to save site-settings.json: {error}");
+        }
+        self.bus.publish(Event::ExtensionOrderChanged { order });
+        Ok(())
     }
 
     pub(crate) fn handle_settings_or_module_command(&self, command: Command) -> CommandResult {
@@ -952,6 +1082,50 @@ impl StubBackend {
                 self.show_toast(message, None, Some(2800));
                 Ok(())
             }
+            Command::ExtensionUninstall { extension_id, report } => {
+                // Ask the store for the report page before the extension is gone.
+                let report_url = report.then(|| self.extension_report_url(&extension_id)).flatten();
+                if let Some(source) = self.current_extension_source() {
+                    source.remove_confirmed(&extension_id)?;
+                } else {
+                    self.handle_settings_or_module_command(Command::ExtensionRemove {
+                        extension_id: extension_id.clone(),
+                    })?;
+                }
+                if let Some(url) = report_url {
+                    crate::BrowserCore::invoke(
+                        self,
+                        Command::TabNew {
+                            url: Some(url),
+                            after: None,
+                            activate: true,
+                        },
+                    )?;
+                }
+                Ok(())
+            }
+            Command::ExtensionMove { extension_id, delta } => self.handle_extension_move(extension_id, delta),
+            Command::ExtensionSetSiteAccess { extension_id, always } => {
+                let url = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.active_tab().map(|tab| tab.url.clone()).unwrap_or_default()
+                };
+                match self.current_extension_source() {
+                    Some(source) => source.set_site_access(&extension_id, &url, always),
+                    None => Ok(()),
+                }
+            }
+            Command::ExtensionReport { extension_id } => match self.extension_report_url(&extension_id) {
+                Some(url) => crate::BrowserCore::invoke(
+                    self,
+                    Command::TabNew {
+                        url: Some(url),
+                        after: None,
+                        activate: true,
+                    },
+                ),
+                None => Err(CommandError::Failed(format!("unknown extension `{}`", extension_id.0))),
+            },
             Command::ExtensionRemove { extension_id } => {
                 if let Some(source) = self.current_extension_source() {
                     {

@@ -653,6 +653,8 @@ public:
     };
     NonnullRefPtr<Core::Promise<LexicalPath>> take_screenshot(ScreenshotType);
     void take_and_save_screenshot(ScreenshotType);
+    // Zendia: a screenshot handed to the caller instead of saved, for a UI that shows and saves it itself.
+    NonnullRefPtr<Core::Promise<NonnullRefPtr<Gfx::Bitmap>>> take_screenshot_bitmap(ScreenshotType);
     void save_screenshot(Gfx::Bitmap const&);
     NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
     virtual void did_receive_screenshot(Badge<WebContentPage>, Gfx::ShareableBitmap const&);
@@ -1181,6 +1183,7 @@ protected:
     RefPtr<Core::Timer> m_repeated_crash_timer;
 
     RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
+    RefPtr<Core::Promise<NonnullRefPtr<Gfx::Bitmap>>> m_pending_bitmap_screenshot;
     RefPtr<Core::Promise<String>> m_pending_info_request;
 
     u64 m_next_webdriver_user_prompt_request_id { 0 };

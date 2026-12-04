@@ -959,6 +959,53 @@ impl ExtensionSource for ExtensionAdapter {
         .map_err(|e| CommandError::Failed(format!("remove_extension failed: {e}")))
     }
 
+    fn origin_controls(
+        &self,
+        extension_id: &ExtensionId,
+        tab: Option<i64>,
+        url: &str,
+    ) -> Option<zendia_browser_core::modules::OriginControls> {
+        let conn = self.connection().ok()?;
+        let reply = conn
+            .request_sync(
+                json!({ "op": "origin_controls", "extensionId": extension_id.as_str(), "tabId": tab, "url": url }),
+                Vec::new(),
+                Duration::from_millis(400),
+            )
+            .ok()?;
+        let data = reply.json.get("data")?;
+        let flag = |key: &str| data.get(key).and_then(Value::as_bool).unwrap_or(false);
+        data.is_object().then(|| zendia_browser_core::modules::OriginControls {
+            no_access: flag("noAccess"),
+            all_domains: flag("allDomains"),
+            when_clicked: flag("whenClicked"),
+            always_on: flag("alwaysOn"),
+            has_access: flag("hasAccess"),
+            host: data.get("host").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+    }
+
+    fn set_site_access(&self, extension_id: &ExtensionId, url: &str, always: bool) -> CommandResult {
+        let conn = self.connection()?;
+        conn.send_event(json!({
+            "op": "set_site_access",
+            "extensionId": extension_id.as_str(),
+            "url": url,
+            "always": always,
+        }))
+        .map_err(|e| CommandError::Failed(format!("set_site_access failed: {e}")))
+    }
+
+    fn remove_confirmed(&self, extension_id: &ExtensionId) -> CommandResult {
+        let conn = self.connection()?;
+        conn.send_event(json!({
+            "op": "remove_extension",
+            "extensionId": extension_id.as_str(),
+            "confirm": false,
+        }))
+        .map_err(|e| CommandError::Failed(format!("remove_extension failed: {e}")))
+    }
+
     fn reload(&self, extension_id: &ExtensionId) -> CommandResult {
         let conn = self.connection()?;
         conn.send_event(json!({
@@ -1292,6 +1339,7 @@ fn parse_ui_snapshot(snapshot: &Value) -> (Vec<ExtensionInfo>, Vec<ExtensionComm
                 popup_url,
                 toolbar_item_id: ContributionId::new(format!("ext.{id_str}")),
                 command: "extension.invoke_action".to_string(),
+                store: item.get("store").and_then(Value::as_str).map(str::to_string),
             });
         }
     }
@@ -1329,13 +1377,32 @@ fn parse_ui_snapshot(snapshot: &Value) -> (Vec<ExtensionInfo>, Vec<ExtensionComm
 fn parse_context_menu_items(items: &[Value], inherited_ext: Option<&str>) -> Vec<ExtensionContextMenuItem> {
     let mut out = Vec::new();
     for item in items {
+        // cgx-webext answers with one group per extension: `{ extensionId, name, items }`.
+        if let (Some(ext_id), Some(group_items)) = (
+            item.get("extensionId").and_then(Value::as_str),
+            item.get("items").and_then(Value::as_array),
+        ) {
+            out.push(ExtensionContextMenuItem {
+                extension_id: ExtensionId::new(ext_id.to_string()),
+                item_id: String::new(),
+                title: item.get("name").and_then(Value::as_str).unwrap_or(ext_id).to_string(),
+                enabled: true,
+                is_separator: false,
+                kind: "group".to_string(),
+                checked: false,
+                children: parse_context_menu_items(group_items, Some(ext_id)),
+            });
+            continue;
+        }
         let Some(ext_id) = item.get("extensionId").and_then(Value::as_str).or(inherited_ext) else {
             continue;
         };
         let item_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let title = item.get("title").and_then(Value::as_str).unwrap_or("").to_string();
         let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        let is_separator = item.get("type").and_then(Value::as_str) == Some("separator");
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("normal").to_string();
+        let is_separator = kind == "separator";
+        let checked = item.get("checked").and_then(Value::as_bool).unwrap_or(false);
         let children = item
             .get("children")
             .and_then(Value::as_array)
@@ -1347,6 +1414,8 @@ fn parse_context_menu_items(items: &[Value], inherited_ext: Option<&str>) -> Vec
             title,
             enabled,
             is_separator,
+            kind,
+            checked,
             children,
         });
     }

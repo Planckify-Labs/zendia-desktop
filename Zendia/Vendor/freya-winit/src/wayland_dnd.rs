@@ -1150,6 +1150,14 @@ pub(crate) fn parse_uri_list_bytes(raw: &[u8]) -> Vec<PathBuf> {
             v
         } else if trimmed.starts_with(b"/") {
             trimmed.to_vec()
+        } else if [&b"https://"[..], b"http://", b"ftp://", b"ftps://", b"magnet:?"]
+            .iter()
+            .any(|scheme| trimmed.len() > scheme.len() && trimmed[..scheme.len()].eq_ignore_ascii_case(scheme))
+        {
+            // A link dragged from a browser or chat arrives as-is (Zendia: the downloads panel adds it). It stays
+            // percent-encoded, as an address should.
+            paths.push(PathBuf::from(OsString::from_vec(trimmed.to_vec())));
+            continue;
         } else {
             continue;
         };
@@ -1195,6 +1203,19 @@ mod tests {
             vec![
                 PathBuf::from("/home/user/My Docs/report (1).pdf"),
                 PathBuf::from("/tmp/shot.png"),
+            ]
+        );
+    }
+
+    #[test]
+    fn dragged_web_links_pass_through() {
+        let raw = b"https://example.org/a%20b.zip\r\nmagnet:?xt=urn:btih:abc\r\njavascript:alert(1)\r\n";
+        let paths = parse_uri_list_bytes(raw);
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("https://example.org/a%20b.zip"),
+                PathBuf::from("magnet:?xt=urn:btih:abc"),
             ]
         );
     }

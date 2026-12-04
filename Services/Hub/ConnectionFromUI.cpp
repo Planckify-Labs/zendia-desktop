@@ -6,6 +6,8 @@
 
 #include <AK/AnyOf.h>
 #include <AK/Array.h>
+#include <AK/LexicalPath.h>
+#include <AK/StringBuilder.h>
 #include <Hub/Application.h>
 #include <Hub/ConnectionFromUI.h>
 #include <Hub/Proxies.h>
@@ -15,6 +17,7 @@
 #include <LibRequests/RequestClient.h>
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CookieJar.h>
 #include <LibWebView/CrashReportStore.h>
 #include <LibWebView/DefaultBrowser.h>
 #include <LibWebView/GamepadManager.h>
@@ -56,6 +59,7 @@ ConnectionFromUI::ConnectionFromUI(NonnullOwnPtr<IPC::Transport> transport)
 
 ConnectionFromUI::~ConnectionFromUI()
 {
+    Application::the().set_zendia_download_offers_enabled(false);
     WebView::ApplicationWebUI::set_callbacks({});
     Application::settings().on_persist = nullptr;
     auto& browser_process = Application::the().browser_process();
@@ -1560,6 +1564,134 @@ void ConnectionFromUI::view_reset_site_permissions(u64 view_id, URL::Origin orig
         view->reset_site_permissions(origin);
         view->push_state_to_ui();
     }
+}
+
+void ConnectionFromUI::zendia_set_download_offers(bool enabled)
+{
+    if (!enabled) {
+        Application::the().set_zendia_download_offers_enabled(false);
+        return;
+    }
+
+    Application::the().set_zendia_download_offers_enabled(true, [this](u64 offer_id, WebView::Application::ZendiaDownloadOffer const& offer) {
+        async_zendia_download_offered(
+            offer_id,
+            offer.view_id,
+            offer.url,
+            offer.method,
+            offer.referrer,
+            offer.suggested_filename,
+            offer.total_size,
+            offer.mime_type,
+            offer.is_private,
+            offer.cookie_header,
+            offer.user_agent);
+    });
+}
+
+void ConnectionFromUI::zendia_answer_download_offer(u64 offer_id, bool taken)
+{
+    Application::the().answer_zendia_download_offer(offer_id, taken);
+}
+
+void ConnectionFromUI::zendia_start_page_download(Optional<u64> view_id, URL::URL url, Optional<ByteString> destination)
+{
+    auto is_private = WebView::IsPrivate::No;
+    if (view_id.has_value()) {
+        if (auto* view = find_view(*view_id))
+            is_private = view->is_private();
+    }
+
+    if (destination.has_value() && !destination->is_empty()) {
+        Application::the().file_downloader().download_file(
+            is_private,
+            url,
+            LexicalPath { *destination },
+            WebView::FileDownloader::MayReplaceDestination::Yes);
+        return;
+    }
+
+    auto suggested_filename = url.has_an_opaque_path() ? ByteString {} : url.basename();
+    if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
+        Application::the().file_downloader().download_file(is_private, url, download_path.release_value(), WebView::FileDownloader::MayReplaceDestination::No);
+}
+
+static void append_netscape_field(StringBuilder& builder, StringView value)
+{
+    for (auto ch : value) {
+        if (ch == '\t' || ch == '\r' || ch == '\n')
+            builder.append(' ');
+        else
+            builder.append(ch);
+    }
+}
+
+Messages::HubServer::ZendiaSiteDataInfoResponse ConnectionFromUI::zendia_site_data_info(URL::URL url)
+{
+    if (!url.host().has_value())
+        return { String {}, false, false, 0 };
+    auto base_domain = url.host()->registrable_domain();
+    if (!base_domain.has_value())
+        base_domain = MUST(String::from_utf8(url.serialized_host()));
+    auto usage = Application::the().clear_site_data(*base_domain, true);
+    return { *base_domain, usage.has_cookies, usage.has_storage, usage.storage_bytes };
+}
+
+void ConnectionFromUI::zendia_clear_site_data(String base_domain)
+{
+    Application::the().clear_site_data(base_domain);
+}
+
+void ConnectionFromUI::zendia_take_screenshot(u64 view_id, u64 request_id, WebView::ViewImplementation::ScreenshotType screenshot_type)
+{
+    auto* view = find_view(view_id);
+    if (!view) {
+        async_zendia_screenshot_taken(view_id, request_id, {});
+        return;
+    }
+    view->take_screenshot_bitmap(screenshot_type)
+        ->when_resolved([this, view_id, request_id](NonnullRefPtr<Gfx::Bitmap> const& bitmap) {
+            async_zendia_screenshot_taken(view_id, request_id, bitmap->to_shareable_bitmap());
+        })
+        .when_rejected([this, view_id, request_id](auto const&) {
+            async_zendia_screenshot_taken(view_id, request_id, {});
+        });
+}
+
+Messages::HubServer::ZendiaCookiesForUrlResponse ConnectionFromUI::zendia_cookies_for_url(Optional<u64> view_id, URL::URL url)
+{
+    WebView::CookieJar* cookie_jar = nullptr;
+    if (view_id.has_value()) {
+        if (auto* view = find_view(*view_id))
+            cookie_jar = view->session().cookie_jar.ptr();
+    }
+    if (!cookie_jar)
+        cookie_jar = Application::the().default_cookie_jar();
+    if (!cookie_jar)
+        return { String {}, String {} };
+
+    auto cookie_header = cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+
+    StringBuilder netscape;
+    netscape.append("# Netscape HTTP Cookie File\n"sv);
+    for (auto const& cookie : cookie_jar->get_all_cookies_webdriver(url)) {
+        if (!cookie.host_only && !cookie.domain.starts_with('.'))
+            netscape.append('.');
+        append_netscape_field(netscape, cookie.domain);
+        netscape.append('\t');
+        netscape.append(cookie.host_only ? "FALSE\t"sv : "TRUE\t"sv);
+        append_netscape_field(netscape, cookie.path.is_empty() ? "/"sv : cookie.path.bytes_as_string_view());
+        netscape.append('\t');
+        netscape.append(cookie.secure ? "TRUE\t"sv : "FALSE\t"sv);
+        auto expiry = cookie.persistent ? max<i64>(0, cookie.expiry_time.seconds_since_epoch()) : 0;
+        netscape.appendff("{}\t", expiry);
+        append_netscape_field(netscape, cookie.name);
+        netscape.append('\t');
+        append_netscape_field(netscape, cookie.value);
+        netscape.append('\n');
+    }
+
+    return { move(cookie_header), MUST(netscape.to_string()) };
 }
 
 }

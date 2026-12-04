@@ -12,6 +12,7 @@ use crate::ui::chrome::WindowShell;
 use crate::ui::chrome::address_bar::SiteDataPanelCard;
 use crate::ui::chrome::menus::try_use_menu_state;
 use crate::ui::core_view::use_core;
+use crate::ui::downloads::settings::{DownloadsTab, DownloadsTabHint};
 use crate::ui::page::{PageArea, PaneMode};
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::settings::SettingsView;
@@ -71,6 +72,11 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
     set_service(&mut model, ServiceId::PluginHost, ServiceStatus::Running);
     set_service(&mut model, ServiceId::ExtensionServer, ServiceStatus::Running);
 
+    if state_id.starts_with("downloads-") {
+        fill_download_settings_fixture(&mut model, state_id);
+        super::torrent_fixtures::fill_torrent_settings(&mut model);
+        model.rss = super::torrent_fixtures::sample_rss(zendia_browser_core::downloads::current_unix_seconds());
+    }
     match state_id {
         "plugins-stopped" => {
             model.plugins.insert(0, sample_stopped_plugin());
@@ -139,6 +145,9 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
 }
 
 fn initial_group_for_state(state_id: &str) -> SettingsGroupId {
+    if state_id.starts_with("downloads-") {
+        return SettingsGroupId::Downloads;
+    }
     match state_id {
         "tab-management" => SettingsGroupId::TabManagement,
         "spaces" => SettingsGroupId::Spaces,
@@ -150,6 +159,200 @@ fn initial_group_for_state(state_id: &str) -> SettingsGroupId {
         "extensions-services" => SettingsGroupId::Extensions,
         _ => SettingsGroupId::LookAndFeel,
     }
+}
+
+fn initial_downloads_tab(state_id: &str) -> DownloadsTab {
+    match state_id {
+        "downloads-proxy-dns" => DownloadsTab::ProxyDns,
+        "downloads-adapter" | "downloads-adapter-down" => DownloadsTab::Adapter,
+        "downloads-site-rules" => DownloadsTab::SiteRules,
+        "downloads-site-logins" => DownloadsTab::SiteLogins,
+        "downloads-capture" => DownloadsTab::Capture,
+        "downloads-torrents" => DownloadsTab::Torrents,
+        "downloads-general" => DownloadsTab::General,
+        "downloads-categories" => DownloadsTab::Categories,
+        "downloads-finished" => DownloadsTab::Finished,
+        "downloads-archives" => DownloadsTab::Archives,
+        "downloads-video" => DownloadsTab::Video,
+        "downloads-helpers" => DownloadsTab::Helpers,
+        "downloads-accounts" | "downloads-accounts-code" => DownloadsTab::Accounts,
+        "downloads-automation" => DownloadsTab::Automation,
+        "downloads-feeds" => DownloadsTab::Feeds,
+        _ => DownloadsTab::Connection,
+    }
+}
+
+/// Sample download preferences and network facts for the Downloads settings states.
+fn fill_download_settings_fixture(model: &mut BrowserModel, state_id: &str) {
+    use zendia_browser_core::download_prefs::{
+        CaptureKey, CaptureRules, DownloadNetworkStatus, NetworkTestOutcome, SiteLogin, SiteRule,
+    };
+    use zendia_download_protocol::{
+        DnsMode, DnsProviderPreset, DnsTransport, ManualProxySpec, NetworkAdapterInfo, ProxyMode, ProxyProtocol,
+    };
+    model.helpers = super::video_fixtures::sample_helpers();
+    if state_id == "downloads-automation" {
+        model.download_prefs.outside.aria2 = true;
+        model.download_prefs.outside.aria2_origins = vec!["https://ariang.example".into()];
+        model.aria2 = Some((6800, "5f0c9a1e7d3b4c2a8e6f1d0b9c7a5e3f2b1d".into()));
+    }
+    {
+        use zendia_browser_core::downloads::debrid::{DebridAccount, SignInPhase, SignInState};
+        let acc = |id: u64, service: &str, name: &str, until: Option<i64>, hosts: usize, problem: Option<&str>| {
+            DebridAccount {
+                id,
+                service: service.into(),
+                name: name.into(),
+                premium: Some(until.is_some()),
+                premium_until: until,
+                traffic_left: None,
+                hosts: (0..hosts).map(|i| format!("host{i}.example")).collect(),
+                checked_at: 0,
+                problem: problem.map(str::to_string),
+            }
+        };
+        model.download_prefs.accounts.accounts = vec![
+            acc(1, "real-debrid", "ana.k", Some(1_812_000_000), 142, None),
+            acc(2, "alldebrid", "ana", Some(1_799_500_000), 96, None),
+            acc(3, "mega-debrid", "ana.k", None, 61, Some("Mega-Debrid: sign in again")),
+        ];
+        model.download_prefs.accounts.torrents = state_id == "downloads-accounts";
+        if state_id == "downloads-accounts-code" {
+            model.debrid_sign_in = Some(SignInState {
+                request_id: 1,
+                service: "real-debrid".into(),
+                phase: SignInPhase::Code {
+                    user_code: "X7KQ2P9M".into(),
+                    url: "https://real-debrid.com/device".into(),
+                    expires_at: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                        + 540,
+                },
+            });
+        }
+    }
+    if state_id == "downloads-video" {
+        let v = &mut model.download_prefs.video;
+        v.pick = "1080p".into();
+        v.defaults.subtitles.write = true;
+        v.defaults.subtitles.langs = vec!["en".into(), "de".into()];
+        v.defaults.post.embed_chapters = true;
+        v.defaults.post.embed_thumbnail = true;
+        v.defaults.sponsorblock.remove = vec!["sponsor".into()];
+        v.defaults.download.concurrent_fragments = Some(4);
+    }
+    let prefs = &mut model.download_prefs;
+    prefs.network.proxy_mode = ProxyMode::Manual;
+    prefs.network.manual_proxy = ManualProxySpec {
+        protocol: ProxyProtocol::Socks5,
+        host: "10.8.0.1".to_string(),
+        port: 1080,
+        username: Some("zendia".to_string()),
+        no_proxy: vec!["localhost".to_string(), ".lan".to_string()],
+        ..ManualProxySpec::default()
+    };
+    prefs.network.dns.mode = DnsMode::Preset {
+        preset: DnsProviderPreset::Quad9,
+        transport: DnsTransport::DoT,
+    };
+    prefs.network.dns.fallback_to_system = true;
+    prefs.network.bound_interface = Some("wg0".to_string());
+    prefs.network.kill_switch = true;
+    prefs.site_rules = vec![
+        SiteRule {
+            id: 1,
+            pattern: "releases.ubuntu.com".to_string(),
+            enabled: true,
+            max_connections: Some(16),
+            ..SiteRule::default()
+        },
+        SiteRule {
+            id: 2,
+            pattern: "*.huggingface.co".to_string(),
+            enabled: true,
+            headers: vec![("Authorization".to_string(), "Bearer hf_…".to_string())],
+            proxy: Some("direct".to_string()),
+            ..SiteRule::default()
+        },
+        SiteRule {
+            id: 3,
+            pattern: "https://cdn.example.org/private/*".to_string(),
+            enabled: false,
+            user_agent: Some("Wget/1.21".to_string()),
+            max_connections: Some(2),
+            adapter: Some("eth0".to_string()),
+            browser_like: true,
+            ..SiteRule::default()
+        },
+    ];
+    prefs.site_logins = vec![
+        SiteLogin {
+            id: 4,
+            pattern: "intranet.example.org".to_string(),
+            username: "sam".to_string(),
+            has_password: true,
+        },
+        SiteLogin {
+            id: 5,
+            pattern: "ftp://files.example.net/*".to_string(),
+            username: "anonymous".to_string(),
+            has_password: false,
+        },
+    ];
+    prefs.capture = CaptureRules {
+        always_extensions: vec!["pdf".to_string()],
+        never_extensions: vec!["exe".to_string(), "msi".to_string()],
+        never_sites: vec!["intranet.example.org".to_string()],
+        min_size_bytes: Some(2_000_000),
+        force_key: CaptureKey::CtrlAlt,
+        skip_key: CaptureKey::AltShift,
+        ..CaptureRules::default()
+    };
+    prefs.next_id = 6;
+    let adapter = |name: &str, v4: &[&str], v6: &[&str], up: bool| NetworkAdapterInfo {
+        name: name.to_string(),
+        ipv4: v4.iter().map(|s| s.to_string()).collect(),
+        ipv6: v6.iter().map(|s| s.to_string()).collect(),
+        is_up: up,
+        is_loopback: false,
+    };
+    let wg_up = state_id != "downloads-adapter-down";
+    let mut adapters = vec![
+        adapter("wlan0", &["192.168.1.24"], &["fe80::8a2:1ff:fe3c:12"], true),
+        adapter("eth0", &[], &[], false),
+    ];
+    if wg_up {
+        adapters.push(adapter("wg0", &["10.8.0.2"], &[], true));
+    }
+    let now = zendia_browser_core::downloads::current_unix_seconds();
+    model.download_network = DownloadNetworkStatus {
+        adapters,
+        bound_interface: Some("wg0".to_string()),
+        bound_interface_up: wg_up,
+        reason: (!wg_up).then(|| "Network adapter `wg0` is not connected (kill switch active)".to_string()),
+        learned_hosts: vec![
+            ("dl.example.com".to_string(), 2, now + 5 * 3600),
+            ("mirror.kernel.org".to_string(), 4, now + 40 * 60),
+        ],
+        last_dns_test: Some(NetworkTestOutcome {
+            request_id: 1,
+            running: false,
+            ok: true,
+            latency_ms: Some(23),
+            detail: "example.com is 93.184.215.14, 2606:2800:21f:cb07:6820:80da:af6b:8b2c".to_string(),
+        }),
+        last_proxy_test: Some(NetworkTestOutcome {
+            request_id: 2,
+            running: false,
+            ok: false,
+            latency_ms: None,
+            detail: "Cannot reach proxy `10.8.0.1:1080`: connection refused".to_string(),
+        }),
+        secret_location: "the system keychain".to_string(),
+        archive_passwords: 3,
+    };
 }
 
 fn initial_search_for_state(state_id: &str) -> String {
@@ -168,6 +371,8 @@ impl Component for SettingsSection {
         let dock_state = try_use_dock_state();
         let mut active_group = use_state(|| initial_group_for_state(&self.state_id));
         let mut search_query = use_state(|| initial_search_for_state(&self.state_id));
+        let mut downloads_tab = use_state(|| initial_downloads_tab(&self.state_id));
+        use_provide_context(|| DownloadsTabHint(downloads_tab));
         let location = use_state(|| "https://zendia.local/docs".to_string());
         let location_a11y_id = use_hook(AccessibilityId::new_unique);
         let mut applied_state = use_state(String::new);
@@ -179,6 +384,7 @@ impl Component for SettingsSection {
             self.gallery_core.stub().replace_model(fixture);
             active_group.set(initial_group_for_state(&self.state_id));
             search_query.set(initial_search_for_state(&self.state_id));
+            downloads_tab.set(initial_downloads_tab(&self.state_id));
             if let Some(ms) = menu_state {
                 ms.close_all();
             }

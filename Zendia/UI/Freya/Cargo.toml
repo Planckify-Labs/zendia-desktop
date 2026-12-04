@@ -23,6 +23,8 @@ name = "zendia-gallery"
 path = "src/bin/gallery.rs"
 
 [dependencies]
+# The screenshot tool's Copy puts an image on the clipboard, which Freya's text-only clipboard cannot.
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 async-channel = "2.3"
 base64 = "0.22"
 cpal = "0.15"
@@ -30,10 +32,16 @@ freya = { version = "0.5.4", features = ["engine"] }
 hub-protocol = { workspace = true }
 libc = "0.2"
 libipc_rust = { workspace = true }
+png = "0.18"
 rfd = "0.17"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+url = "2.5"
+zendia-aria2-rpc.workspace = true
 zendia-automation = { workspace = true }
 zendia-browser-core = { workspace = true }
+zendia-site-security = { workspace = true }
+zendia-download-protocol = { workspace = true }
 zendia-keymap = { workspace = true }
 zendia-module-api = { workspace = true }
 zendia-service = { workspace = true }
