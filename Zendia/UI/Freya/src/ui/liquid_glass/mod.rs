@@ -18,6 +18,16 @@
 //! - [`spring`], [`press`]: the springs glass moves on, and how it answers a press.
 //! - [`tokens`]: the colours for a light and a dark page.
 //!
+//! On top of glisse's material, the rules that make glass practical (Zendia/Documentation/LiquidGlassResearch.md):
+//!
+//! - [`appearance`]: the transparency setting, Reduce Transparency, Increase Contrast, Reduce Motion, window focus.
+//! - [`adapt`]: glass measures what's behind it; small glass flips light and dark, shadows rise over text, Clear
+//!   glass dims bright content.
+//! - [`corners`]: fixed, capsule and concentric corners, nested from the window's.
+//! - [`content`]: text and icons on glass that flip with it.
+//! - [`scroll_edge`]: the soft and hard scroll edge effects under floating bars.
+//! - [`group`]: shapes that merge as they approach, and a press light that spreads to its neighbours.
+//!
 //! glisse's site sets everything in Geist; [`with_glass_fonts`] adds it to a window.
 
 #![allow(dead_code)]
@@ -26,13 +36,19 @@
 // own.
 #![allow(clippy::disallowed_methods)]
 
+pub mod adapt;
+pub mod appearance;
+pub mod content;
+pub mod corners;
 pub mod filters;
 pub mod geometry;
 pub mod glass;
+pub mod group;
 pub mod maps;
 pub mod optics;
 pub mod picture;
 pub mod press;
+pub mod scroll_edge;
 pub mod skia;
 pub mod slider;
 pub mod spring;
@@ -40,10 +56,18 @@ pub mod tab_bar;
 pub mod text;
 pub mod tokens;
 
+pub use adapt::{Adaptation, Probe, Underneath};
+pub use appearance::{
+    GlassAppearance, use_desktop_glass_appearance, use_glass_appearance, use_provide_glass_appearance,
+};
+pub use content::{Emphasis, GlassIcon, GlassText, IconSize};
+pub use corners::{ContainerCorner, Corners, concentric, control_radius, use_provide_glass_corners};
 pub use glass::{Glass, GlassMaterial, GlassTune, GlassVariant, RimLit, paint_glass};
+pub use group::{GlassGroup, GroupShape};
 pub use picture::{
     GlassBackdrop, GlassPicture, backdrop_picture, picture, try_use_glass_backdrop, use_provide_glass_backdrop,
 };
+pub use scroll_edge::{ScrollEdge, ScrollEdgeSide, ScrollEdgeStyle};
 pub use slider::GlassSlider;
 pub use tab_bar::{GlassTabBar, TabItem};
 pub use text::{TextLook, css_text, paint_css_text};

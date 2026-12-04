@@ -229,6 +229,107 @@ impl GlassTokens {
         }
     }
 
+    /// These tokens `t` of the way to `other` (colours mixed premultiplied, as CSS mixes them): how glass eases from
+    /// light to dark when it flips.
+    pub fn blend(&self, other: &GlassTokens, t: f32) -> GlassTokens {
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return *self;
+        }
+        if t >= 1.0 {
+            return *other;
+        }
+        let c = |a: Rgba, b: Rgba| b.mix(t, a);
+        let f = |a: f32, b: f32| a + (b - a) * t;
+        GlassTokens {
+            scheme: if t < 0.5 { self.scheme } else { other.scheme },
+            foreground: c(self.foreground, other.foreground),
+            muted: c(self.muted, other.muted),
+            glass: c(self.glass, other.glass),
+            glass_active: c(self.glass_active, other.glass_active),
+            glass_clear: c(self.glass_clear, other.glass_clear),
+            glass_clear_active: c(self.glass_clear_active, other.glass_clear_active),
+            edge: c(self.edge, other.edge),
+            drop: c(self.drop, other.drop),
+            selection: c(self.selection, other.selection),
+            tab_selection: c(self.tab_selection, other.tab_selection),
+            tab_well: c(self.tab_well, other.tab_well),
+            tab_vivid: (
+                c(self.tab_vivid.0, other.tab_vivid.0),
+                f(self.tab_vivid.1, other.tab_vivid.1),
+            ),
+            lens: c(self.lens, other.lens),
+            lens_drop: c(self.lens_drop, other.lens_drop),
+            segment_track: c(self.segment_track, other.segment_track),
+            segment_thumb: c(self.segment_thumb, other.segment_thumb),
+            segment_label: c(self.segment_label, other.segment_label),
+            surface: c(self.surface, other.surface),
+            shadow: c(self.shadow, other.shadow),
+            hover: c(self.hover, other.hover),
+            track: c(self.track, other.track),
+            rail: c(self.rail, other.rail),
+            on: c(self.on, other.on),
+            fill: c(self.fill, other.fill),
+            ring: c(self.ring, other.ring),
+            lens_shine: f(self.lens_shine, other.lens_shine),
+            rim_shine: f(self.rim_shine, other.rim_shine),
+            field_glass: c(self.field_glass, other.field_glass),
+            field_glass_active: c(self.field_glass_active, other.field_glass_active),
+            field_saturate: f(self.field_saturate, other.field_saturate),
+            field_gain: f(self.field_gain, other.field_gain),
+            field_shine: f(self.field_shine, other.field_shine),
+            field_outline: c(self.field_outline, other.field_outline),
+            field_shade: c(self.field_shade, other.field_shade),
+            field_inner: c(self.field_inner, other.field_inner),
+        }
+    }
+
+    /// Whether these are a light page's tokens (or mostly).
+    pub fn is_light(&self) -> bool {
+        self.lens_shine < 0.0
+    }
+
+    /// Increase Contrast's tokens: glass mostly white or black, text at full strength, and an edge strong enough to
+    /// be a border.
+    pub fn contrasted(&self) -> GlassTokens {
+        let light = self.is_light();
+        let (ink, paper) = if light {
+            (rgb(0.0, 0.0, 0.0), rgb(255.0, 255.0, 255.0))
+        } else {
+            (rgb(255.0, 255.0, 255.0), rgb(18.0, 18.0, 20.0))
+        };
+        let solid = paper.with_alpha(0.96);
+        let pressed = if light {
+            rgba(228.0, 228.0, 232.0, 0.98)
+        } else {
+            rgba(52.0, 52.0, 56.0, 0.98)
+        };
+        GlassTokens {
+            foreground: ink,
+            muted: ink.with_alpha(0.8),
+            glass: solid,
+            glass_active: pressed,
+            glass_clear: solid,
+            glass_clear_active: pressed,
+            edge: ink.with_alpha(0.6),
+            selection: ink.with_alpha(0.22),
+            tab_selection: ink.with_alpha(if light { 0.16 } else { 0.0 }),
+            track: ink.with_alpha(0.5),
+            rail: ink.with_alpha(0.3),
+            ring: ink.with_alpha(0.9),
+            rim_shine: 0.0,
+            field_glass: solid,
+            field_glass_active: pressed,
+            field_saturate: 1.0,
+            field_gain: 1.0,
+            field_shine: 0.0,
+            field_outline: ink.with_alpha(0.6),
+            field_shade: TRANSPARENT,
+            field_inner: TRANSPARENT,
+            ..*self
+        }
+    }
+
     /// A tab bar's selected colour: `color-mix(in srgb, var(--lg-fill), var(--lg-tab-vivid))`.
     pub fn tab_selected(&self) -> Rgba {
         let (vivid, share) = self.tab_vivid;
@@ -250,5 +351,29 @@ pub fn use_glass_tokens() -> GlassTokens {
     match try_consume_context::<State<GlassTokens>>() {
         Some(state) => *state.read(),
         None => GlassTokens::DARK,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blending_ends_on_each_scheme() {
+        assert_eq!(GlassTokens::LIGHT.blend(&GlassTokens::DARK, 0.0), GlassTokens::LIGHT);
+        assert_eq!(GlassTokens::LIGHT.blend(&GlassTokens::DARK, 1.0), GlassTokens::DARK);
+        let half = GlassTokens::LIGHT.blend(&GlassTokens::DARK, 0.5);
+        assert_eq!(half.scheme, GlassScheme::Dark);
+        assert!(half.lens_shine > GlassTokens::LIGHT.lens_shine && half.lens_shine < GlassTokens::DARK.lens_shine);
+    }
+
+    #[test]
+    fn contrast_is_black_or_white() {
+        let light = GlassTokens::LIGHT.contrasted();
+        assert_eq!(light.foreground, rgb(0.0, 0.0, 0.0));
+        assert!(light.glass.a > 0.9 && light.glass.r == 255.0);
+        let dark = GlassTokens::DARK.contrasted();
+        assert_eq!(dark.foreground, rgb(255.0, 255.0, 255.0));
+        assert!(dark.edge.a >= 0.6);
     }
 }

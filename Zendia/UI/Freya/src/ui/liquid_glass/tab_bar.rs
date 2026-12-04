@@ -27,6 +27,8 @@ use skia_safe::canvas::SaveLayerRec;
 use skia_safe::textlayout::{FontCollection, TextAlign};
 use skia_safe::{BlendMode, Canvas, Paint, PaintCap, PaintJoin, PaintStyle, Path, RRect, Rect as SkRect};
 
+use super::adapt::{Probe, use_adaptation};
+use super::appearance::use_glass_appearance;
 use super::filters::{self, FitInput, LensOver, Placed};
 use super::geometry::Shape;
 use super::glass::{GlassMaterial, Visual, density, paint_glass};
@@ -36,7 +38,7 @@ use super::skia::snap;
 use super::skia::{BoxShadow, cached_image, draw_stretched, image_from_rgba, paint_box_shadow, radial};
 use super::spring::{EASE, use_spring, use_transition};
 use super::text::{TextLook, paint_cap_centred_text, paint_css_text};
-use super::tokens::{GlassTokens, Rgba, TRANSPARENT, use_glass_tokens};
+use super::tokens::{GlassTokens, Rgba, TRANSPARENT, rgba, use_glass_tokens};
 
 /// A tab: its value, its label, and its icon as an SVG path in a 24px box, stroked 2px wide.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,11 +192,31 @@ struct Frame {
     /// How far each tab has brightened under the pointer, 0 to 1.
     hover: Vec<f32>,
     backdrop: Option<GlassBackdrop>,
+    /// The bar's glass, with the person's settings and what's behind it applied.
+    material: GlassMaterial,
+    /// Reads what's behind the bar.
+    probe: Option<Probe>,
+    /// The darkened edge's opacity.
+    edge: f32,
+    /// How strong the bar's drop shadow is against its own.
+    shadow: f32,
 }
 
 impl Component for GlassTabBar {
     fn render(&self) -> impl IntoElement {
-        let tokens = use_glass_tokens();
+        let given = use_glass_tokens();
+        let appearance = use_glass_appearance();
+        // A tab bar is small glass: it flips light and dark with what's behind it.
+        let (probe, adaptation) = use_adaptation(true, true, given.scheme, &appearance);
+        let mut tokens = adaptation.tokens(&given);
+        if appearance.increase_contrast {
+            tokens = tokens.contrasted();
+        }
+        let material = GlassMaterial::field(&tokens)
+            .with_appearance(&appearance, &tokens, super::glass::GlassVariant::Default, false)
+            .adapted(&adaptation);
+        // With Reduce Motion the selection slides without lifting into a lens or overshooting.
+        let motion = !appearance.reduce_motion;
         let backdrop = try_use_glass_backdrop();
         let a11y = use_a11y();
         let focus = use_focus(a11y);
@@ -241,7 +263,12 @@ impl Component for GlassTabBar {
             active.set(selected);
             if gesture.peek().is_none() && selected >= 0 {
                 let instant = !*shown.peek();
-                x.tune(REST[0], REST[1]);
+                let damping = if motion {
+                    REST[1]
+                } else {
+                    REST[1].max(2.0 * REST[0].sqrt())
+                };
+                x.tune(REST[0], damping);
                 lift.tune(REST[2], REST[3]);
                 x.set(selected as f32 * slot, instant, None);
                 lift.set(0.0, instant, None);
@@ -268,6 +295,18 @@ impl Component for GlassTabBar {
             ring,
             hover: hovers.iter().map(|fade| fade.value()).collect(),
             backdrop,
+            material,
+            probe: adaptation.active.then_some(probe),
+            edge: if appearance.increase_contrast || !adaptation.active {
+                0.0
+            } else {
+                (0.05 + 0.15 * adaptation.light) * if appearance.window_focused { 1.0 } else { 0.6 }
+            },
+            shadow: if adaptation.active {
+                (1.0 + 1.6 * adaptation.busy) * if appearance.window_focused { 1.0 } else { 0.45 }
+            } else {
+                1.0
+            },
         };
         let width = count as f32 * slot + 2.0 * metrics.inset;
         let height = metrics.tab_height + 2.0 * metrics.inset;
@@ -295,10 +334,16 @@ impl Component for GlassTabBar {
         // Heads the lens for `target`, lifted or not, on the drag's springs while there's a drag.
         let mut move_to = move |target: f32, lifted: bool, instant: bool, dragging: bool| {
             let [slide_k, slide_d, lift_k, lift_d] = if dragging { DRAG } else { REST };
+            // Critically damped with Reduce Motion: no overshoot.
+            let slide_d = if motion {
+                slide_d
+            } else {
+                slide_d.max(2.0 * slide_k.sqrt())
+            };
             x.tune(slide_k, slide_d);
             lift.tune(lift_k, lift_d);
             x.set(target, instant, None);
-            lift.set(if lifted { 1.0 } else { 0.0 }, instant, None);
+            lift.set(if lifted && motion { 1.0 } else { 0.0 }, instant, None);
         };
 
         let mut light = move |pointer_x: f32, left: f32, lens_x: f32| {
@@ -607,18 +652,36 @@ fn paint_bar(canvas: &Canvas, fonts: &FontCollection, scale_factor: f64, frame: 
 
     // 1. The bar's glass: a field's, with its hairline and side shades outside it.
     let bar = RRect::new_rect_xy(SkRect::from_wh(width, height), height / 2.0, height / 2.0);
+    if let Some(probe) = &frame.probe {
+        probe.measure(canvas, Visual::of(canvas, width, height, scale_factor).device);
+    }
+    let drop = if frame.probe.is_some() {
+        // Over text the shadow rises, as it does for all adaptive glass.
+        rgba(0.0, 0.0, 0.0, 0.07 * frame.shadow)
+    } else {
+        tokens.drop
+    };
     for shadow in [
         BoxShadow::new(0.0, 0.0, 0.0, 0.5, tokens.field_outline, false),
         BoxShadow::new(1.5, 0.0, 0.0, -0.5, tokens.field_shade, false),
         BoxShadow::new(-1.5, 0.0, 0.0, -0.5, tokens.field_shade, false),
-        BoxShadow::new(0.0, 1.0, 3.0, 0.0, tokens.drop, false),
+        BoxShadow::new(0.0, 1.0, 3.0, 0.0, drop, false),
     ] {
         paint_box_shadow(canvas, &bar, &shadow);
+    }
+    // The darkened edge just outside it.
+    if frame.edge > 0.0 {
+        let mut line = Paint::default();
+        line.set_anti_alias(true);
+        line.set_style(PaintStyle::Stroke);
+        line.set_stroke_width(1.0);
+        line.set_color(rgba(0.0, 0.0, 0.0, frame.edge).sk());
+        canvas.draw_rrect(super::skia::spread_rrect(&bar, 0.5), &line);
     }
     {
         let count = canvas.save();
         canvas.clip_rrect(bar, skia_safe::ClipOp::Intersect, true);
-        let material = GlassMaterial::field(tokens);
+        let material = frame.material;
         let shape = Shape::capsule(width, height);
         paint_glass(canvas, scale_factor, &shape, &material, frame.backdrop.as_ref(), &[]);
         // The glow under a lifted lens: a wide circle about the pointer.

@@ -74,7 +74,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         title: "Liquid Glass",
         phase: 0,
         icon: "sparkles",
-        summary: "glisse's Liquid Glass ported to Freya: glass over pictures, a lens, a tab bar and sliders.",
+        summary: "glisse's Liquid Glass ported to Freya, made practical: adaptive glass, appearance settings, scroll edges, merging shapes.",
         states: &[
             GalleryStateSpec {
                 id: "overview",
@@ -100,6 +100,21 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "slider",
                 label: "Slider",
                 description: "A slider whose thumb, held, lifts into a lens over its track.",
+            },
+            GalleryStateSpec {
+                id: "browser",
+                label: "In a browser",
+                description: "Glass where something moves behind it: a toolbar and find bar over a scrolling page, with the scroll edge effect, small glass flipping light and dark, and Clear media controls dimming a bright video.",
+            },
+            GalleryStateSpec {
+                id: "motion",
+                label: "Motion",
+                description: "Glass that materializes instead of fading, shapes that merge as they come together, and a press light that spreads to its neighbours.",
+            },
+            GalleryStateSpec {
+                id: "shapes",
+                label: "Shapes",
+                description: "Concentric corners nested from the window's, what pinched and flared corners look like, and the desktop's control sizes.",
             },
         ],
     },

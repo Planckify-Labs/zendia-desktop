@@ -1,0 +1,481 @@
+/*
+ * Copyright (c) 2026-present, the Zendia developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! Glass shapes that blend together, as SwiftUI's `GlassEffectContainer`: shapes in one group are drawn as one piece
+//! of glass, so as they come within [`GlassGroup::spacing`] of each other they reach out and merge, and part again as
+//! they move apart. A press lights the pressed shape from under the pointer, and the light spreads onto the glass
+//! near it.
+//!
+//! The whole group is one backdrop filter: a shader that takes the shapes' smooth union as a distance field, bends
+//! what's behind through its rim (each colour a little apart), frosts, saturates and tints it, lights the rim from the
+//! top left and darkens the edge just outside it.
+
+use std::cell::OnceCell;
+
+use freya::prelude::*;
+use skia_safe::canvas::SaveLayerRec;
+use skia_safe::runtime_effect::RuntimeShaderBuilder;
+use skia_safe::{Canvas, RuntimeEffect, image_filters};
+
+use super::adapt::{Probe, SMALL_GLASS, use_adaptation};
+use super::appearance::use_glass_appearance;
+use super::glass::{GlassMaterial, GlassVariant, Visual};
+use super::spring::{EASE, EASE_IN_OUT, Transition, use_transition};
+use super::tokens::{GlassTokens, use_glass_tokens, use_provide_glass_tokens};
+
+/// The most shapes in one group.
+pub const MAX_SHAPES: usize = 8;
+
+const SKSL: &str = r#"
+uniform shader backdrop;
+uniform float4 b0; uniform float4 b1; uniform float4 b2; uniform float4 b3;
+uniform float4 b4; uniform float4 b5; uniform float4 b6; uniform float4 b7;
+uniform float4 r0; uniform float4 r1;
+uniform float count;
+uniform float k;
+uniform float depth;
+uniform float bend;
+uniform float split;
+uniform float4 tint;
+uniform float saturation;
+uniform float gain;
+uniform float rim;
+uniform float shade;
+uniform float3 light;
+uniform float reach;
+
+float box(float2 p, float2 c, float2 h, float r) {
+  float2 q = abs(p - c) - h + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// A smooth minimum: shapes closer than k reach out to each other.
+float blend(float a, float b) {
+  if (k <= 0.0) { return min(a, b); }
+  float h = max(k - abs(a - b), 0.0) / k;
+  return min(a, b) - h * h * k * 0.25;
+}
+
+// Shapes past `count` are skipped.
+float joined(float d, float2 p, float index, float4 b, float r) {
+  return index < count ? blend(d, box(p, b.xy, b.zw, r)) : d;
+}
+
+float field(float2 p) {
+  float d = 1e5;
+  d = joined(d, p, 0.0, b0, r0.x);
+  d = joined(d, p, 1.0, b1, r0.y);
+  d = joined(d, p, 2.0, b2, r0.z);
+  d = joined(d, p, 3.0, b3, r0.w);
+  d = joined(d, p, 4.0, b4, r1.x);
+  d = joined(d, p, 5.0, b5, r1.y);
+  d = joined(d, p, 6.0, b6, r1.z);
+  d = joined(d, p, 7.0, b7, r1.w);
+  return d;
+}
+
+half4 main(float2 p) {
+  float d = field(p);
+  float cover = clamp(0.5 - d, 0.0, 1.0);
+  // Just outside, the darkened edge.
+  float ring = shade * clamp(1.0 - abs(d - 1.0) / 1.5, 0.0, 1.0);
+  if (cover <= 0.0) {
+    return half4(0.0, 0.0, 0.0, ring);
+  }
+  float e = 0.75;
+  float2 n = float2(field(p + float2(e, 0.0)) - field(p - float2(e, 0.0)),
+                    field(p + float2(0.0, e)) - field(p - float2(0.0, e)));
+  n = n / max(length(n), 1e-4);
+  // As Apple's bevel: a point x of the way in from the rim shows what's bend * (1 - sqrt((2 - x) x)) further in.
+  float x = clamp(-d / max(depth, 0.001), 0.0, 1.0);
+  float pull = bend * (1.0 - sqrt((2.0 - x) * x));
+  float2 at = p - n * pull;
+  float2 apart = n * pull * split;
+  float3 c = float3(backdrop.eval(at + apart).r, backdrop.eval(at).g, backdrop.eval(at - apart).b);
+  c = min(c * gain, float3(1.0));
+  float grey = dot(c, float3(0.2126, 0.7152, 0.0722));
+  c = clamp(mix(float3(grey), c, saturation), 0.0, 1.0);
+  c = mix(c, tint.rgb, tint.a);
+  // The rim, lit from the top left (and a little from the bottom right).
+  float line = clamp(1.0 + d / 1.5, 0.0, 1.0);
+  float glow = clamp(1.0 + d / max(depth * 0.6, 1.5), 0.0, 1.0);
+  float key = clamp(dot(n, float2(-0.7071, -0.7071)), 0.0, 1.0);
+  float fill = clamp(dot(n, float2(0.7071, 0.7071)), 0.0, 1.0);
+  float lit = rim * (0.3 + 0.7 * max(key, 0.6 * fill)) * max(line * line, 0.45 * glow * glow);
+  c = mix(c, float3(1.0), clamp(lit, 0.0, 1.0));
+  // The press's light, spreading onto the glass near it.
+  float2 off = p - light.xy;
+  float l = light.z * exp(-dot(off, off) / max(reach * reach, 1.0));
+  c = mix(c, float3(1.0), clamp(0.2 * l, 0.0, 1.0));
+  return half4(half3(c * cover), cover) + half4(0.0, 0.0, 0.0, ring * (1.0 - cover));
+}
+"#;
+
+thread_local! {
+    static EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
+}
+
+fn with_effect<T>(run: impl FnOnce(&RuntimeEffect) -> T) -> Option<T> {
+    EFFECT.with(|cell| {
+        cell.get_or_init(|| match RuntimeEffect::make_for_shader(SKSL, None) {
+            Ok(effect) => Some(effect),
+            Err(error) => {
+                eprintln!("liquid glass: group shader failed to compile: {error}");
+                None
+            }
+        })
+        .as_ref()
+        .map(run)
+    })
+}
+
+/// A shape in a group: its box (logical px from the group's top left), its corner radius (a capsule when `None`),
+/// and what's on it.
+#[derive(Clone, PartialEq)]
+pub struct GroupShape {
+    pub key: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: Option<f32>,
+    pub content: Option<Element>,
+    pub on_press: Option<EventHandler<()>>,
+}
+
+impl GroupShape {
+    pub fn new(key: impl Into<String>, x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            key: key.into(),
+            x,
+            y,
+            width,
+            height,
+            radius: None,
+            content: None,
+            on_press: None,
+        }
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+
+    pub fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_element());
+        self
+    }
+
+    pub fn on_press(mut self, handler: impl Into<EventHandler<()>>) -> Self {
+        self.on_press = Some(handler.into());
+        self
+    }
+
+    fn corner(&self) -> f32 {
+        self.radius
+            .unwrap_or(self.width.min(self.height) / 2.0)
+            .clamp(0.0, self.width.min(self.height) / 2.0)
+    }
+}
+
+/// Glass shapes drawn as one piece of glass, merging when close.
+#[derive(Clone, PartialEq)]
+pub struct GlassGroup {
+    width: f32,
+    height: f32,
+    spacing: f32,
+    shapes: Vec<GroupShape>,
+    key: DiffKey,
+}
+
+impl KeyExt for GlassGroup {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl GlassGroup {
+    /// A group `width` by `height` px; its shapes are laid inside that box.
+    pub fn new(width: f32, height: f32) -> Self {
+        Self {
+            width,
+            height,
+            spacing: 16.0,
+            shapes: Vec::new(),
+            key: DiffKey::None,
+        }
+    }
+
+    /// How close shapes come before they start to blend, px (`GlassEffectContainer(spacing:)`).
+    pub fn spacing(mut self, spacing: f32) -> Self {
+        self.spacing = spacing.max(0.0);
+        self
+    }
+
+    pub fn shape(mut self, shape: GroupShape) -> Self {
+        if self.shapes.len() < MAX_SHAPES {
+            self.shapes.push(shape);
+        }
+        self
+    }
+}
+
+/// Room around the group for the rim, the edge and the shapes' growth when pressed.
+const ROOM: f32 = 16.0;
+
+/// What the group's frame is drawn from.
+#[derive(Clone)]
+struct GroupFrame {
+    boxes: Vec<[f32; 5]>,
+    spacing: f32,
+    material: GlassMaterial,
+    edge: f32,
+    light: (f32, f32, f32),
+    reach: f32,
+}
+
+impl Component for GlassGroup {
+    fn render(&self) -> impl IntoElement {
+        let given = use_glass_tokens();
+        let appearance = use_glass_appearance();
+        let motion = !appearance.reduce_motion;
+        let small = self
+            .shapes
+            .iter()
+            .all(|shape| shape.width.min(shape.height) <= SMALL_GLASS);
+        let (probe, adaptation) = use_adaptation(true, small, given.scheme, &appearance);
+        let mut tokens = adaptation.tokens(&given);
+        if appearance.increase_contrast {
+            tokens = tokens.contrasted();
+        }
+        let material = GlassMaterial::of(&tokens, GlassVariant::Default, None)
+            .with_appearance(&appearance, &tokens, GlassVariant::Default, false)
+            .adapted(&adaptation);
+
+        // Which shape is held, and where the pointer is (group px); the light comes in at once and fades over 0.3s.
+        let mut held = use_state(|| None::<usize>);
+        let mut pointer = use_state(|| (0.0f32, 0.0f32));
+        // The group's top left in the window, found when a press begins.
+        let mut origin = use_state(|| (0.0f32, 0.0f32));
+        let mut lit: Transition = use_transition(0.0);
+        let mut grow: Transition = use_transition(0.0);
+
+        let edge = if appearance.increase_contrast || !adaptation.active {
+            0.0
+        } else {
+            (0.05 + 0.15 * adaptation.light) * if appearance.window_focused { 1.0 } else { 0.6 }
+        };
+        let growth = grow.value();
+        let held_now = *held.read();
+        let boxes: Vec<[f32; 5]> = self
+            .shapes
+            .iter()
+            .enumerate()
+            .map(|(index, shape)| {
+                let by = if held_now == Some(index) && motion {
+                    growth * 6.0 / shape.width.max(shape.height)
+                } else {
+                    0.0
+                };
+                let (w, h) = (shape.width * (1.0 + by), shape.height * (1.0 + by));
+                let radius = shape.corner() * (1.0 + by);
+                [
+                    shape.x + shape.width / 2.0,
+                    shape.y + shape.height / 2.0,
+                    w / 2.0,
+                    h / 2.0,
+                    radius,
+                ]
+            })
+            .collect();
+        let (px, py) = *pointer.read();
+        let reach = self.shapes.iter().map(|shape| shape.height).fold(0.0f32, f32::max) * 1.4 + 40.0;
+        let frame = GroupFrame {
+            boxes: boxes.clone(),
+            spacing: self.spacing,
+            material,
+            edge,
+            light: (px, py, lit.value()),
+            reach,
+        };
+        let callback = RenderCallback::new(move |ctx| {
+            let scale_factor = ctx.scale_factor;
+            let (width, height) = (ctx.size.width, ctx.size.height);
+            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
+                paint_group(canvas, scale_factor, (width, height), &frame, &probe);
+            }
+        });
+
+        let shapes = self.shapes.iter().enumerate().map(|(index, shape)| {
+            let [cx, cy, hw, hh, _] = boxes[index];
+            let on_press = shape.on_press.clone();
+            let mut element = rect()
+                .key(shape.key.clone())
+                .position(Position::new_absolute().left(cx - hw).top(cy - hh))
+                .width(Size::px(hw * 2.0))
+                .height(Size::px(hh * 2.0))
+                .center()
+                .on_pointer_down(move |event: Event<PointerEventData>| {
+                    let local = event.element_location();
+                    let global = event.global_location();
+                    // The shape's box starts where its grown box does.
+                    let (left, top) = (cx - hw, cy - hh);
+                    let at = (left + local.x as f32, top + local.y as f32);
+                    origin.set((global.x as f32 - at.0, global.y as f32 - at.1));
+                    pointer.set(at);
+                    held.set(Some(index));
+                    lit.set(1.0, 0.0, EASE);
+                    grow.set(1.0, 0.18, EASE);
+                })
+                .on_global_pointer_move(move |event: Event<PointerEventData>| {
+                    if *held.peek() != Some(index) {
+                        return;
+                    }
+                    let global = event.global_location();
+                    let (ox, oy) = *origin.peek();
+                    pointer.set((global.x as f32 - ox, global.y as f32 - oy));
+                })
+                .on_global_pointer_up(move |_: Event<PointerEventData>| {
+                    if *held.peek() == Some(index) {
+                        held.set(None);
+                        lit.set(0.0, 0.3, EASE_IN_OUT);
+                        grow.set(0.0, 0.3, EASE_IN_OUT);
+                    }
+                })
+                .on_press(move |_| {
+                    if let Some(handler) = &on_press {
+                        handler.call(());
+                    }
+                });
+            if let Some(content) = &shape.content {
+                element = element.child(content.clone());
+            }
+            element.into_element()
+        });
+
+        rect()
+            .width(Size::px(self.width))
+            .height(Size::px(self.height))
+            .child(
+                rect()
+                    .position(Position::new_absolute().left(-ROOM).top(-ROOM))
+                    .width(Size::px(self.width + 2.0 * ROOM))
+                    .height(Size::px(self.height + 2.0 * ROOM))
+                    .interactive(false)
+                    .background(Fill::Callback(callback)),
+            )
+            .child(GroupContent {
+                tokens,
+                shapes: shapes.collect(),
+            })
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+/// The shapes' contents, given the group's colours so they flip with it.
+#[derive(Clone, PartialEq)]
+struct GroupContent {
+    tokens: GlassTokens,
+    shapes: Vec<Element>,
+}
+
+impl Component for GroupContent {
+    fn render(&self) -> impl IntoElement {
+        use_provide_glass_tokens(self.tokens);
+        rect()
+            .position(Position::new_absolute())
+            .width(Size::percent(100.0))
+            .height(Size::percent(100.0))
+            .layer(Layer::Relative(2))
+            .color(self.tokens.foreground.color())
+            .children(self.shapes.clone())
+    }
+}
+
+fn paint_group(canvas: &Canvas, scale_factor: f64, size: (f32, f32), frame: &GroupFrame, probe: &Probe) {
+    if frame.boxes.is_empty() {
+        return;
+    }
+    let visual = Visual::of(canvas, size.0, size.1, scale_factor);
+    // What's behind the shapes' bounds.
+    let bounds = frame.boxes.iter().fold(None::<skia_safe::Rect>, |acc, b| {
+        let rect = skia_safe::Rect::from_xywh(b[0] - b[2] + ROOM, b[1] - b[3] + ROOM, b[2] * 2.0, b[3] * 2.0);
+        Some(match acc {
+            Some(mut acc) => {
+                acc.join(rect);
+                acc
+            }
+            None => rect,
+        })
+    });
+    if let Some(bounds) = bounds {
+        let device = skia_safe::Rect::from_xywh(
+            visual.device.left + bounds.left * visual.scale_factor,
+            visual.device.top + bounds.top * visual.scale_factor,
+            bounds.width() * visual.scale_factor,
+            bounds.height() * visual.scale_factor,
+        );
+        probe.measure(canvas, device);
+    }
+    let restore = visual.enter(canvas);
+    let material = &frame.material;
+    let shorter = frame
+        .boxes
+        .iter()
+        .map(|b| b[2].min(b[3]) * 2.0)
+        .fold(f32::MAX, f32::min);
+    let depth = (shorter * 0.3).clamp(4.0, 24.0);
+    let filtered = with_effect(|effect| {
+        let mut builder = RuntimeShaderBuilder::new(effect.clone());
+        let mut radii = [0f32; MAX_SHAPES];
+        for (index, radius) in radii.iter_mut().enumerate() {
+            let b = frame.boxes.get(index).copied().unwrap_or([0.0; 5]);
+            builder
+                .set_uniform_float(format!("b{index}"), &[b[0] + ROOM, b[1] + ROOM, b[2], b[3]])
+                .ok()?;
+            *radius = b[4];
+        }
+        builder.set_uniform_float("r0", &radii[0..4]).ok()?;
+        builder.set_uniform_float("r1", &radii[4..8]).ok()?;
+        let tint = material.tint.unit();
+        builder
+            .set_uniform_float("count", &[frame.boxes.len().min(MAX_SHAPES) as f32])
+            .ok()?;
+        builder.set_uniform_float("k", &[frame.spacing]).ok()?;
+        builder.set_uniform_float("depth", &[depth]).ok()?;
+        builder.set_uniform_float("bend", &[depth * 0.6]).ok()?;
+        builder.set_uniform_float("split", &[0.12]).ok()?;
+        builder.set_uniform_float("tint", &tint).ok()?;
+        builder.set_uniform_float("saturation", &[material.saturate]).ok()?;
+        builder.set_uniform_float("gain", &[material.gain]).ok()?;
+        builder
+            .set_uniform_float("rim", &[(material.rim_shine * 1.6).min(1.0)])
+            .ok()?;
+        builder.set_uniform_float("shade", &[frame.edge]).ok()?;
+        builder
+            .set_uniform_float("light", &[frame.light.0 + ROOM, frame.light.1 + ROOM, frame.light.2])
+            .ok()?;
+        builder.set_uniform_float("reach", &[frame.reach]).ok()?;
+        let frost = if material.blur > 0.0 {
+            image_filters::blur((material.blur, material.blur), skia_safe::TileMode::Clamp, None, None)
+        } else {
+            None
+        };
+        let radius = depth + 4.0;
+        image_filters::runtime_shader_with_options(&builder, radius, "backdrop", frost, false)
+    })
+    .flatten();
+    if let Some(filter) = filtered {
+        let area = skia_safe::Rect::from_wh(visual.size().0, visual.size().1);
+        canvas.save_layer(&SaveLayerRec::default().bounds(&area).backdrop(&filter));
+        canvas.restore();
+    }
+    canvas.restore_to_count(restore);
+}

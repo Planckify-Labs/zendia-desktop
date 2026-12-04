@@ -9,17 +9,28 @@
 //! Its examples stand in preview frames over glisse's own backdrops (Apple's desktop pictures, cut to 16:10), which a
 //! row of swatches switches between: the tab bar over Ventura, and a lens to drag about, its make set by six sliders.
 //! Code tabs are left out.
+//!
+//! Every state starts with the glass's appearance settings (transparency, Reduce Transparency, Increase Contrast,
+//! Reduce Motion, adaptivity, window focus), kept across states; the states "In a browser", "Motion" and "Shapes" show
+//! the practical rules (LiquidGlassResearch.md) at work.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::ui::liquid_glass::appearance::{GlassAppearance, use_provide_glass_appearance};
+use crate::ui::liquid_glass::content::paths;
+use crate::ui::liquid_glass::corners::{ContainerCorner, Corners, control_radius, use_provide_glass_corners};
 use crate::ui::liquid_glass::glass::{Glass, GlassTune};
+use crate::ui::liquid_glass::group::{GlassGroup, GroupShape};
 use crate::ui::liquid_glass::picture::GLASS_OVER_BACKDROP;
 use crate::ui::liquid_glass::picture::{
     GlassBackdrop, GlassPicture, backdrop_picture, picture, use_provide_glass_backdrop,
 };
+use crate::ui::liquid_glass::scroll_edge::{ScrollEdge, ScrollEdgeSide, ScrollEdgeStyle};
 use crate::ui::liquid_glass::spring::{Transition, use_transition};
 use crate::ui::liquid_glass::tab_bar::{GlassTabBar, TabItem};
 use crate::ui::liquid_glass::tokens::{GlassScheme, GlassTokens, Rgba, rgb, rgba, use_provide_glass_tokens};
+use crate::ui::liquid_glass::{Emphasis, GlassIcon, GlassText, IconSize};
 use crate::ui::liquid_glass::{GEIST_FAMILY, GlassSlider, GlassVariant, TextLook, css_text};
 use crate::ui::theme::{ResolvedScheme, use_theme};
 use freya::prelude::*;
@@ -200,13 +211,67 @@ const LENS: [Setting; 6] = [
 /// The page's text column: glisse's `.site-page` is 824px wide with 32px either side.
 const COLUMN: f32 = 760.0;
 
+thread_local! {
+    /// The appearance settings, kept while the gallery switches states (each state mounts the section afresh).
+    static APPEARANCE: Cell<Option<GlassAppearance>> = const { Cell::new(None) };
+    /// What the desktop said about contrast and motion, once asked.
+    static DESKTOP: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
+}
+
 impl Component for LiquidGlassSection {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let site = Site::of(theme.scheme == ResolvedScheme::Dark);
         let lens = use_state(LensSettings::default);
+        // Controls on the page itself (the settings' sliders) take the page's colours; each stage provides its own.
+        use_provide_glass_tokens(GlassTokens::of(site.scheme()));
+        let appearance = use_provide_glass_appearance(|| APPEARANCE.get().unwrap_or_default());
+        let mut desktop = use_state(|| DESKTOP.get());
+        // The desktop is asked once, off the UI thread; what it says turns its settings on.
+        use_hook(move || {
+            if DESKTOP.get().is_some() {
+                return;
+            }
+            let mut appearance = appearance;
+            spawn(async move {
+                let read = thread(GlassAppearance::from_desktop).await;
+                DESKTOP.set(Some((read.increase_contrast, read.reduce_motion)));
+                desktop.set(Some((read.increase_contrast, read.reduce_motion)));
+                let mut now = appearance.write();
+                now.increase_contrast |= read.increase_contrast;
+                now.reduce_motion |= read.reduce_motion;
+            });
+        });
+        APPEARANCE.set(Some(*appearance.read()));
+        let panel = AppearancePanel {
+            site,
+            appearance,
+            desktop: *desktop.read(),
+        };
 
         let body: Element = match self.state_id.as_str() {
+            // A browser's chrome over a page: where glass goes, and how it stays legible.
+            "browser" => BrowserDemo { site }.into_element(),
+            // Glass that comes and goes, merges and spreads its light.
+            "motion" => rect()
+                .width(Size::fill())
+                .child(Preview {
+                    site,
+                    scene: Scene::Sonoma,
+                    offered: SCENES.to_vec(),
+                    height: 300.0,
+                    content: Demo::Materialize,
+                })
+                .child(Preview {
+                    site,
+                    scene: Scene::Ventura,
+                    offered: SCENES.to_vec(),
+                    height: 260.0,
+                    content: Demo::Merge,
+                })
+                .into_element(),
+            // Fixed, capsule and concentric corners.
+            "shapes" => ShapesDemo { site }.into_element(),
             // The Tab Bar page.
             "tab-bar" => Preview {
                 site,
@@ -295,7 +360,7 @@ impl Component for LiquidGlassSection {
                 .main_align(Alignment::Start)
                 .cross_align(Alignment::Center)
                 .padding(Gaps::new(24.0, 32.0, 80.0, 32.0))
-                .child(rect().width(Size::px(COLUMN)).child(body)),
+                .child(rect().width(Size::px(COLUMN)).child(panel).child(body)),
         )
     }
 
@@ -312,6 +377,10 @@ enum Demo {
     Glass,
     Tints,
     Slider,
+    Materialize,
+    Merge,
+    Shapes,
+    Density,
 }
 
 /// A live example over a backdrop, as glisse's `Preview`: a bar with the backdrop's swatches over a stage.
@@ -493,6 +562,10 @@ impl Component for Stage {
             Demo::Glass => centred(GlassDemo.into_element()),
             Demo::Tints => centred(TintsDemo.into_element()),
             Demo::Slider => centred(SliderDemo.into_element()),
+            Demo::Materialize => centred(MaterializeDemo.into_element()),
+            Demo::Merge => centred(MergeDemo.into_element()),
+            Demo::Shapes => centred(ShapesRow.into_element()),
+            Demo::Density => centred(DensityRow.into_element()),
         };
 
         rect()
@@ -577,23 +650,37 @@ impl Component for TabBarDemo {
 
 /// A card of glass with a title and an optional note (examples/glass.tsx, glass-tint.tsx): 24px corners, 16px by
 /// 18px of padding, the title in bold and the note smaller and fainter.
-fn card(variant: GlassVariant, tint: Option<Rgba>, width: f32, colour: Rgba, title: &str, note: Option<&str>) -> Glass {
+///
+/// Untinted, the text takes the glass's own colour, so it flips with the glass; on tinted glass it's `on_tint`.
+fn card(
+    variant: GlassVariant,
+    tint: Option<Rgba>,
+    width: f32,
+    on_tint: Rgba,
+    title: &str,
+    note: Option<&str>,
+) -> Glass {
     let mut glass = Glass::new()
         .width(Size::px(width))
         .corner_radius(24.0)
         .variant(variant)
         .interactive(true)
-        .padding(Gaps::new(16.0, 18.0, 16.0, 18.0))
-        .child(css_text(title, TextLook::new(15.0, 700, colour)));
-    if let Some(tint) = tint {
-        glass = glass.tint(tint);
-    }
+        .padding(Gaps::new(16.0, 18.0, 16.0, 18.0));
+    glass = match tint {
+        Some(tint) => glass
+            .tint(tint)
+            .child(css_text(title, TextLook::new(15.0, 700, on_tint))),
+        None => glass.child(GlassText::new(title, 15.0).weight(700)),
+    };
     if let Some(note) = note {
-        glass = glass.child(
-            rect()
-                .margin(Gaps::new(2.0, 0.0, 0.0, 0.0))
-                .child(css_text(note, TextLook::new(12.0, 400, colour.fade(0.7)))),
-        );
+        let line: Element = match tint {
+            Some(_) => css_text(note, TextLook::new(12.0, 400, on_tint.fade(0.7))).into_element(),
+            None => GlassText::new(note, 12.0)
+                .weight(500)
+                .emphasis(Emphasis::Secondary)
+                .into_element(),
+        };
+        glass = glass.child(rect().margin(Gaps::new(2.0, 0.0, 0.0, 0.0)).child(line));
     }
     glass
 }
@@ -726,7 +813,12 @@ struct LensDemo {
 fn use_lift(held: bool) -> f32 {
     let mut lift = use_state(|| 0.0f32);
     let mut running = use_state(|| false);
+    // Read by the running task each frame, so letting go while it lifts turns it straight back.
+    let mut aim = use_state(|| 0.0f32);
     let target = if held { 1.0 } else { 0.0 };
+    if *aim.peek() != target {
+        aim.set(target);
+    }
     if *lift.peek() != target && !*running.peek() {
         running.set(true);
         let ticker = RenderingTicker::get();
@@ -736,7 +828,7 @@ fn use_lift(held: bool) -> f32 {
                 platform.send(UserEvent::RequestRedraw);
                 ticker.tick().await;
                 let now = *lift.peek();
-                let to = target;
+                let to = *aim.peek();
                 let next = if (to - now).abs() < 0.01 {
                     to
                 } else {
@@ -879,9 +971,902 @@ impl Component for LensDemo {
                 Glass::new()
                     .size(size, size)
                     .corner_radius(size / 2.0)
+                    .optical(true)
                     .tune(tune)
                     .scale(shown_scale, shown_scale),
             )
             .maybe_child(ring)
+    }
+}
+
+/// A toggle on the page (not glass: it sits in the content layer): filled when on.
+#[derive(Clone, PartialEq)]
+struct Pill {
+    site: Site,
+    label: &'static str,
+    on: bool,
+    on_press: EventHandler<()>,
+}
+
+impl Component for Pill {
+    fn render(&self) -> impl IntoElement {
+        let site = self.site;
+        let on_press = self.on_press.clone();
+        let (fill, text) = if self.on {
+            (site.fg, site.bg)
+        } else {
+            (rgba(0.0, 0.0, 0.0, 0.0), site.fg)
+        };
+        rect()
+            .a11y_role(AccessibilityRole::Button)
+            .padding(Gaps::new(4.0, 11.0, 4.0, 11.0))
+            .corner_radius(CornerRadius::new_all(999.0))
+            .background(fill.color())
+            .border(
+                Border::new()
+                    .width(1.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(if self.on { site.fg.color() } else { site.line.color() }),
+            )
+            .on_press(move |_| on_press.call(()))
+            .child(css_text(self.label, TextLook::new(12.0, 500, text)))
+    }
+
+    fn render_key(&self) -> DiffKey {
+        DiffKey::from(&self.label)
+    }
+}
+
+/// The glass's appearance settings, at the top of every state.
+#[derive(Clone, PartialEq)]
+struct AppearancePanel {
+    site: Site,
+    appearance: State<GlassAppearance>,
+    /// What the desktop said: high contrast, reduced motion.
+    desktop: Option<(bool, bool)>,
+}
+
+impl Component for AppearancePanel {
+    fn render(&self) -> impl IntoElement {
+        let site = self.site;
+        let mut appearance = self.appearance;
+        let now = *appearance.read();
+        let desktop = match self.desktop {
+            Some((contrast, motion)) => format!(
+                "Desktop: contrast {}, motion {}",
+                if contrast { "high" } else { "normal" },
+                if motion { "reduced" } else { "full" }
+            ),
+            None => "Asking the desktop…".to_string(),
+        };
+        let pill = |label: &'static str, on: bool, flip: fn(&mut GlassAppearance)| {
+            Pill {
+                site,
+                label,
+                on,
+                on_press: EventHandler::new(move |_| flip(&mut appearance.write())),
+            }
+            .into_element()
+        };
+        rect()
+            .width(Size::fill())
+            .margin(Gaps::new(0.0, 0.0, 8.0, 0.0))
+            .padding(Gaps::new(12.0, 16.0, 14.0, 16.0))
+            .corner_radius(CornerRadius::new_all(14.0))
+            .background(site.subtle.color())
+            .border(
+                Border::new()
+                    .width(1.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(site.line.color()),
+            )
+            .spacing(8.0)
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .main_align(Alignment::SpaceBetween)
+                    .cross_align(Alignment::Center)
+                    .child(css_text("Appearance", TextLook::new(13.0, 600, site.fg)))
+                    .child(css_text(desktop, TextLook::new(12.0, 400, site.muted))),
+            )
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::Center)
+                    .spacing(12.0)
+                    .child(css_text("Transparency", TextLook::new(13.0, 500, site.fg)))
+                    .child(css_text("Clear", TextLook::new(12.0, 400, site.muted)))
+                    .child(
+                        rect().width(Size::px(260.0)).child(
+                            GlassSlider::new(now.effective_tinting())
+                                .range(0.0, 1.0)
+                                .step(0.05)
+                                .disabled(now.reduces_transparency())
+                                .on_change(move |next: f32| appearance.write().tinting = next)
+                                .key("tinting"),
+                        ),
+                    )
+                    .child(css_text("Tinted", TextLook::new(12.0, 400, site.muted)))
+                    .child(css_text(
+                        format!("{:.2}", now.effective_tinting()),
+                        TextLook {
+                            features: vec!["tnum"],
+                            ..TextLook::new(13.0, 400, site.muted)
+                        },
+                    ))
+                    // Locked while transparency is reduced (Increase Contrast reduces it too, as on macOS): say why.
+                    .maybe_child(now.reduces_transparency().then(|| {
+                        css_text(
+                            if now.increase_contrast {
+                                "Locked to Tinted by Increase Contrast"
+                            } else {
+                                "Locked to Tinted by Reduce Transparency"
+                            },
+                            TextLook::new(12.0, 500, site.fg),
+                        )
+                    })),
+            )
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .spacing(6.0)
+                    .child(pill("Adaptive", now.adaptive, |a| a.adaptive = !a.adaptive))
+                    .child(pill("Reduce Transparency", now.reduce_transparency, |a| {
+                        a.reduce_transparency = !a.reduce_transparency
+                    }))
+                    .child(pill("Increase Contrast", now.increase_contrast, |a| {
+                        a.increase_contrast = !a.increase_contrast
+                    }))
+                    .child(pill("Reduce Motion", now.reduce_motion, |a| {
+                        a.reduce_motion = !a.reduce_motion
+                    }))
+                    .child(pill("Window focused", now.window_focused, |a| {
+                        a.window_focused = !a.window_focused
+                    }))
+                    .child(
+                        rect()
+                            .margin(Gaps::new(0.0, 0.0, 0.0, 6.0))
+                            .on_press(move |_| {
+                                let keep = appearance.peek().window_focused;
+                                appearance.set(GlassAppearance {
+                                    window_focused: keep,
+                                    ..GlassAppearance::default()
+                                })
+                            })
+                            .padding(Gaps::new(4.0, 4.0, 4.0, 4.0))
+                            .child(css_text("Reset", TextLook::new(12.0, 500, site.muted))),
+                    ),
+            )
+    }
+}
+
+/// A page's colours: its background, text and fainter text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Page {
+    bg: Rgba,
+    fg: Rgba,
+    muted: Rgba,
+    band: Rgba,
+    band_fg: Rgba,
+}
+
+const PAGE_LIGHT: Page = Page {
+    bg: rgb(255.0, 255.0, 255.0),
+    fg: rgb(24.0, 24.0, 27.0),
+    muted: rgb(90.0, 90.0, 98.0),
+    band: rgb(16.0, 16.0, 20.0),
+    band_fg: rgb(245.0, 245.0, 247.0),
+};
+
+const PAGE_DARK: Page = Page {
+    bg: rgb(22.0, 22.0, 26.0),
+    fg: rgb(236.0, 236.0, 240.0),
+    muted: rgb(160.0, 160.0, 170.0),
+    band: rgb(244.0, 244.0, 246.0),
+    band_fg: rgb(24.0, 24.0, 27.0),
+};
+
+/// The window's corner radius in the demos: macOS's for a window with a toolbar.
+const WINDOW_RADIUS: f32 = 26.0;
+/// The toolbar's band: 8px, a 36px bar, 8px.
+const BAR: f32 = 52.0;
+
+const ARTICLE: [&str; 6] = [
+    "Glass is at its best where something moves behind it: a page scrolling under the toolbar, a video under its \
+     controls. Over a still, white page it has nothing to bend, so it has to earn its place by staying out of the way.",
+    "Small pieces of glass, like these toolbar buttons, watch what passes beneath them. Scroll the dark band under the \
+     toolbar and they turn dark with it, their symbols turning light; scroll back and they turn light again.",
+    "Over text, glass frosts a little more and casts a deeper shadow, so its own symbols stay readable over the words \
+     beneath. Over a plain page the shadow falls away.",
+    "Where the page runs under the bar, the scroll edge effect softens it and lets it dissolve into the background. A \
+     hard edge, a uniform band with a hairline, suits a toolbar with pinned headers, as on macOS.",
+    "Clear glass is only for media. Over a bright frame it brings its own dimming layer, 35% black, so that what sits \
+     on it can stay bold and bright; over a dark frame it needs none.",
+    "Reduce Transparency, Increase Contrast and Reduce Motion are followed everywhere, and the transparency slider \
+     runs from the clearest glass to fully tinted. Try them from the panel above while you scroll.",
+];
+
+/// A browser's chrome over a page: a toolbar of glass, a find bar, media controls of Clear glass, and the scroll edge
+/// effect under the bars.
+#[derive(Clone, PartialEq)]
+struct BrowserDemo {
+    site: Site,
+}
+
+impl Component for BrowserDemo {
+    fn render(&self) -> impl IntoElement {
+        let site = self.site;
+        let mut style = use_state(|| ScrollEdgeStyle::Soft);
+        let mut dark = use_state(|| false);
+        let mut finding = use_state(|| true);
+        let mut bright_frame = use_state(|| true);
+        let controller = use_scroll_controller(ScrollConfig::default);
+        let page = if *dark.read() { PAGE_DARK } else { PAGE_LIGHT };
+        use_provide_glass_tokens(if *dark.read() {
+            GlassTokens::DARK
+        } else {
+            GlassTokens::LIGHT
+        });
+        use_provide_glass_corners(ContainerCorner {
+            radius: WINDOW_RADIUS,
+            inset: 8.0,
+        });
+
+        let scrolled = controller.position().y.abs();
+        let under_top = (scrolled / 24.0).clamp(0.0, 1.0);
+        let finding_now = *finding.read();
+        let under_bottom = match *controller.bounds.read() {
+            Some((content, viewport)) => ((content.height - viewport.height - scrolled) / 24.0).clamp(0.0, 1.0),
+            None => 1.0,
+        };
+
+        let toggles = rect()
+            .width(Size::fill())
+            .direction(Direction::Horizontal)
+            .spacing(6.0)
+            .margin(Gaps::new(8.0, 0.0, 10.0, 0.0))
+            .child(
+                Pill {
+                    site,
+                    label: "Soft edge",
+                    on: *style.read() == ScrollEdgeStyle::Soft,
+                    on_press: EventHandler::new(move |_| style.set(ScrollEdgeStyle::Soft)),
+                }
+                .into_element(),
+            )
+            .child(
+                Pill {
+                    site,
+                    label: "Hard edge",
+                    on: *style.read() == ScrollEdgeStyle::Hard,
+                    on_press: EventHandler::new(move |_| style.set(ScrollEdgeStyle::Hard)),
+                }
+                .into_element(),
+            )
+            .child(
+                Pill {
+                    site,
+                    label: "Dark page",
+                    on: *dark.read(),
+                    on_press: EventHandler::new(move |_| {
+                        let next = !*dark.peek();
+                        dark.set(next)
+                    }),
+                }
+                .into_element(),
+            )
+            .child(
+                Pill {
+                    site,
+                    label: "Find bar",
+                    on: finding_now,
+                    on_press: EventHandler::new(move |_| {
+                        let next = !*finding.peek();
+                        finding.set(next)
+                    }),
+                }
+                .into_element(),
+            )
+            .child(
+                Pill {
+                    site,
+                    label: "Bright video frame",
+                    on: *bright_frame.read(),
+                    on_press: EventHandler::new(move |_| {
+                        let next = !*bright_frame.peek();
+                        bright_frame.set(next)
+                    }),
+                }
+                .into_element(),
+            );
+
+        let paragraph = move |text: &'static str| {
+            label()
+                .width(Size::fill())
+                .text(text)
+                .font_size(15.0)
+                .line_height(1.6)
+                .color(page.fg.color())
+                .into_element()
+        };
+        let article = rect()
+            .width(Size::fill())
+            // At rest nothing is under the toolbar: the page starts below it.
+            .padding(Gaps::new(BAR + 16.0, 40.0, 80.0, 40.0))
+            .spacing(16.0)
+            .color(page.fg.color())
+            .child(
+                label()
+                    .width(Size::fill())
+                    .text("Glass is only as good as what's behind it")
+                    .font_size(28.0)
+                    .font_weight(FontWeight::BOLD)
+                    .color(page.fg.color()),
+            )
+            .child(
+                label()
+                    .text("A demo page · scroll it under the toolbar")
+                    .font_size(13.0)
+                    .color(page.muted.color()),
+            )
+            .child(paragraph(ARTICLE[0]))
+            .child(paragraph(ARTICLE[1]))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(28.0, 28.0, 28.0, 28.0))
+                    .corner_radius(CornerRadius::new_all(16.0))
+                    .background(page.band.color())
+                    .spacing(10.0)
+                    .child(
+                        label()
+                            .text("A dark band")
+                            .font_size(22.0)
+                            .font_weight(FontWeight::BOLD)
+                            .color(page.band_fg.color()),
+                    )
+                    .child(
+                        label()
+                            .width(Size::fill())
+                            .text(
+                                "Scroll this under the toolbar. The small glass flips to dark, and the scroll edge \
+                                 dims instead of whitening.",
+                            )
+                            .font_size(15.0)
+                            .line_height(1.6)
+                            .color(page.band_fg.color()),
+                    )
+                    .child(rect().height(Size::px(90.0))),
+            )
+            .child(paragraph(ARTICLE[2]))
+            .child(paragraph(ARTICLE[3]))
+            .child(VideoBlock {
+                bright: *bright_frame.read(),
+            })
+            .child(paragraph(ARTICLE[4]))
+            .child(paragraph(ARTICLE[5]))
+            .child(paragraph(ARTICLE[0]))
+            .child(paragraph(ARTICLE[2]));
+
+        let toolbar = rect()
+            .position(Position::new_absolute().left(8.0).top(8.0))
+            .layer(Layer::Relative(40))
+            .width(Size::func_data(|context| Some(context.parent - 16.0), &"toolbar"))
+            .height(Size::px(36.0))
+            .direction(Direction::Horizontal)
+            .main_align(Alignment::SpaceBetween)
+            .cross_align(Alignment::Center)
+            .child(
+                rect()
+                    .direction(Direction::Horizontal)
+                    .spacing(8.0)
+                    .child(icon_glass("sidebar", &[paths::SIDEBAR]))
+                    .child(icon_glass("history", &[paths::BACK, paths::FORWARD])),
+            )
+            .child(
+                Glass::new()
+                    .size(340.0, 36.0)
+                    .corners(Corners::CONCENTRIC)
+                    .padding(Gaps::new(0.0, 8.0, 0.0, 14.0))
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .direction(Direction::Horizontal)
+                            .main_align(Alignment::SpaceBetween)
+                            .cross_align(Alignment::Center)
+                            .child(GlassText::new("glisse.kelvinzhang.ca/glass", 13.0).weight(500))
+                            .child(GlassIcon::new(paths::RELOAD).size(IconSize::Regular)),
+                    )
+                    .key("address"),
+            )
+            .child(icon_glass("actions", &[paths::SHARE, paths::MORE]));
+
+        let find_bar = finding_now.then(|| {
+            rect()
+                .position(Position::new_absolute().left((COLUMN - 380.0) / 2.0).bottom(12.0))
+                .layer(Layer::Relative(40))
+                .child(
+                    Glass::new()
+                        .size(380.0, 40.0)
+                        .padding(Gaps::new(0.0, 6.0, 0.0, 14.0))
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::Center)
+                                .spacing(8.0)
+                                .child(GlassIcon::new(paths::SEARCH).size(IconSize::Regular))
+                                .child(
+                                    rect()
+                                        .width(Size::px(150.0))
+                                        .child(GlassText::new("glass", 14.0).weight(500)),
+                                )
+                                .child(
+                                    GlassText::new("3 of 12", 13.0)
+                                        .weight(500)
+                                        .emphasis(Emphasis::Secondary)
+                                        .features(vec!["tnum"]),
+                                )
+                                .child(icon_button(paths::UP))
+                                .child(icon_button(paths::DOWN))
+                                .child(icon_button(paths::CLOSE)),
+                        )
+                        .key("find"),
+                )
+        });
+
+        let window = rect()
+            .width(Size::fill())
+            .height(Size::px(540.0))
+            .corner_radius(CornerRadius::new_all(WINDOW_RADIUS))
+            .overflow(Overflow::Clip)
+            .background(page.bg.color())
+            .border(
+                Border::new()
+                    .width(1.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(site.line.color()),
+            )
+            .child(
+                ScrollView::new_controlled(controller)
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .child(article),
+            )
+            .child(
+                rect()
+                    .position(Position::new_absolute().left(0.0).top(0.0))
+                    .layer(Layer::Relative(30))
+                    .width(Size::percent(100.0))
+                    .height(Size::px(BAR + 28.0))
+                    .child(
+                        ScrollEdge::new(ScrollEdgeSide::Top, page.bg)
+                            .style(*style.read())
+                            .band(BAR)
+                            .amount(under_top),
+                    ),
+            )
+            .child(
+                rect()
+                    .position(Position::new_absolute().left(0.0).bottom(0.0))
+                    .layer(Layer::Relative(30))
+                    .width(Size::percent(100.0))
+                    .height(Size::px(84.0))
+                    .child(
+                        ScrollEdge::new(ScrollEdgeSide::Bottom, page.bg)
+                            .style(*style.read())
+                            .band(64.0)
+                            .amount(if finding_now { under_bottom } else { 0.0 }),
+                    ),
+            )
+            .child(toolbar)
+            .maybe_child(find_bar);
+
+        rect().width(Size::fill()).child(toggles).child(window)
+    }
+}
+
+/// A capsule of glass holding symbol buttons: one group of related actions (at most three groups to a bar).
+fn icon_glass(key: &'static str, icons: &[&'static str]) -> Element {
+    Glass::new()
+        .size(
+            36.0 * icons.len() as f32 + if icons.len() > 1 { 4.0 } else { 0.0 },
+            36.0,
+        )
+        .corners(Corners::CONCENTRIC)
+        .interactive(true)
+        .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
+        .child(
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .direction(Direction::Horizontal)
+                .main_align(Alignment::SpaceAround)
+                .cross_align(Alignment::Center)
+                .children(icons.iter().map(|path| GlassIcon::new(*path).into_element())),
+        )
+        .key(key)
+        .into_element()
+}
+
+/// A symbol button on glass: no glass of its own (never glass on glass), only a fill under the pointer.
+fn icon_button(path: &'static str) -> Element {
+    IconButton { path }.into_element()
+}
+
+#[derive(Clone, PartialEq)]
+struct IconButton {
+    path: &'static str,
+}
+
+impl Component for IconButton {
+    fn render(&self) -> impl IntoElement {
+        let tokens = crate::ui::liquid_glass::use_glass_tokens();
+        let mut hovered = use_state(|| false);
+        rect()
+            .width(Size::px(30.0))
+            .height(Size::px(30.0))
+            .center()
+            .corner_radius(CornerRadius::new_all(15.0))
+            .background(if *hovered.read() {
+                tokens.hover.color()
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_pointer_over(move |_| hovered.set(true))
+            .on_pointer_out(move |_| hovered.set(false))
+            .child(GlassIcon::new(self.path).size(IconSize::Regular))
+    }
+
+    fn render_key(&self) -> DiffKey {
+        DiffKey::from(&self.path)
+    }
+}
+
+/// A video in the page, with media controls of Clear glass over it: dimmed under a bright frame, not under a dark one.
+#[derive(Clone, PartialEq)]
+struct VideoBlock {
+    bright: bool,
+}
+
+impl Component for VideoBlock {
+    fn render(&self) -> impl IntoElement {
+        let scene = if self.bright { Scene::Sky } else { Scene::Ventura };
+        let backdrop = use_hook(GlassBackdrop::new);
+        backdrop.set_picture(scene.picture());
+        use_provide_glass_backdrop(backdrop.clone());
+        use_provide_glass_tokens(GlassTokens::DARK);
+        let mut playing = use_state(|| false);
+        let play = if *playing.read() { paths::PAUSE } else { paths::PLAY };
+        rect()
+            .width(Size::fill())
+            .height(Size::px(300.0))
+            .corner_radius(CornerRadius::new_all(16.0))
+            .overflow(Overflow::Clip)
+            .child(
+                rect()
+                    .position(Position::new_absolute())
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .child(backdrop_picture(&backdrop)),
+            )
+            .child(
+                rect()
+                    .layer(Layer::Relative(GLASS_OVER_BACKDROP))
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .main_align(Alignment::End)
+                    .cross_align(Alignment::Center)
+                    .padding(Gaps::new(0.0, 0.0, 18.0, 0.0))
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::Center)
+                            .spacing(10.0)
+                            .child(
+                                Glass::new()
+                                    .size(48.0, 48.0)
+                                    .variant(GlassVariant::Clear)
+                                    .interactive(true)
+                                    .child(
+                                        rect()
+                                            .width(Size::fill())
+                                            .height(Size::fill())
+                                            .center()
+                                            .on_press(move |_| {
+                                                let next = !*playing.peek();
+                                                playing.set(next)
+                                            })
+                                            .child(GlassIcon::new(play).filled(true)),
+                                    )
+                                    .key("play"),
+                            )
+                            .child(
+                                Glass::new()
+                                    .size(150.0, 40.0)
+                                    .variant(GlassVariant::Clear)
+                                    .child(
+                                        rect().width(Size::fill()).height(Size::fill()).center().child(
+                                            GlassText::new("0:42 / 3:15", 14.0).weight(700).features(vec!["tnum"]),
+                                        ),
+                                    )
+                                    .key("time"),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// Glass that comes and goes: it materializes, bending light in, and dematerializes the same way.
+#[derive(Clone, PartialEq)]
+struct MaterializeDemo;
+
+impl Component for MaterializeDemo {
+    fn render(&self) -> impl IntoElement {
+        let mut shown = use_state(|| true);
+        let now = *shown.read();
+        rect()
+            .cross_align(Alignment::Center)
+            .spacing(16.0)
+            .child(
+                Glass::new()
+                    .size(96.0, 36.0)
+                    .interactive(true)
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .center()
+                            .on_press(move |_| shown.set(!now))
+                            .child(GlassText::new(if now { "Hide" } else { "Show" }, 14.0)),
+                    )
+                    .key("toggle"),
+            )
+            .child(
+                Glass::new()
+                    .size(300.0, 120.0)
+                    .corner_radius(28.0)
+                    .variant(GlassVariant::Regular)
+                    .shown(now)
+                    .padding(Gaps::new(18.0, 20.0, 18.0, 20.0))
+                    .child(GlassText::new("Materializes", 17.0).weight(700))
+                    .child(
+                        GlassText::new("It bends light in and out instead of fading", 13.0)
+                            .weight(500)
+                            .emphasis(Emphasis::Secondary),
+                    )
+                    .child(
+                        rect()
+                            .margin(Gaps::new(14.0, 0.0, 0.0, 0.0))
+                            .direction(Direction::Horizontal)
+                            .spacing(18.0)
+                            .child(GlassIcon::new(paths::HOME))
+                            .child(GlassIcon::new(paths::SEARCH))
+                            .child(GlassIcon::new(paths::LIBRARY))
+                            .child(GlassIcon::new(paths::STAR)),
+                    )
+                    .key("panel"),
+            )
+    }
+}
+
+/// Shapes in one group of glass merge as they come together, and a press lights its neighbours too.
+#[derive(Clone, PartialEq)]
+struct MergeDemo;
+
+impl Component for MergeDemo {
+    fn render(&self) -> impl IntoElement {
+        let mut together = use_state(|| false);
+        let mut spacing = use_state(|| 20.0f32);
+        let mut gather: Transition = use_transition(0.0);
+        let aim = if *together.read() { 1.0 } else { 0.0 };
+        if gather.target() != aim {
+            gather.set(aim, 0.6, [0.3, 1.25, 0.5, 1.0]);
+        }
+        let t = gather.value();
+        let (width, height) = (340.0f32, 56.0f32);
+        let icons = [paths::HOME, paths::SEARCH, paths::LIBRARY, paths::STAR];
+        let size = 52.0;
+        let gap = 34.0 + (2.0 - 34.0) * t;
+        let across = size * 4.0 + gap * 3.0;
+        let mut group = GlassGroup::new(width, height).spacing(*spacing.read());
+        for (index, icon) in icons.iter().enumerate() {
+            let x = (width - across) / 2.0 + index as f32 * (size + gap);
+            group = group.shape(
+                GroupShape::new(format!("shape-{index}"), x, (height - 44.0) / 2.0, size, 44.0)
+                    .content(GlassIcon::new(*icon)),
+            );
+        }
+        let now = *together.read();
+        rect().cross_align(Alignment::Center).spacing(18.0).child(group).child(
+            rect()
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::Center)
+                .spacing(14.0)
+                .child(
+                    Glass::new()
+                        .size(112.0, 36.0)
+                        .interactive(true)
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .center()
+                                .on_press(move |_| together.set(!now))
+                                .child(GlassText::new(if now { "Apart" } else { "Together" }, 14.0)),
+                        )
+                        .key("gather"),
+                )
+                .child(css_text("Spacing", TextLook::new(13.0, 500, rgb(255.0, 255.0, 255.0))))
+                .child(
+                    rect().width(Size::px(140.0)).child(
+                        GlassSlider::new(*spacing.read())
+                            .range(0.0, 40.0)
+                            .step(1.0)
+                            .on_change(move |next: f32| spacing.set(next))
+                            .key("spacing"),
+                    ),
+                ),
+        )
+    }
+}
+
+/// Corners that nest: a window, a toolbar concentric with it, and a card concentric with that; then what happens when
+/// they don't, and the desktop's control sizes.
+#[derive(Clone, PartialEq)]
+struct ShapesDemo {
+    site: Site,
+}
+
+impl Component for ShapesDemo {
+    fn render(&self) -> impl IntoElement {
+        let site = self.site;
+        rect()
+            .width(Size::fill())
+            .child(Preview {
+                site,
+                scene: Scene::Sonoma,
+                offered: SCENES.to_vec(),
+                height: 300.0,
+                content: Demo::Shapes,
+            })
+            .child(Preview {
+                site,
+                scene: Scene::Plain,
+                offered: SCENES.to_vec(),
+                height: 170.0,
+                content: Demo::Density,
+            })
+    }
+}
+
+/// A window outline, `radius` at its corners, with glass `inset` px in whose corners are `inner`.
+fn window_with(label: &'static str, inner: Corners, note: &'static str) -> Element {
+    WindowShape { label, inner, note }.into_element()
+}
+
+#[derive(Clone, PartialEq)]
+struct WindowShape {
+    label: &'static str,
+    inner: Corners,
+    note: &'static str,
+}
+
+impl Component for WindowShape {
+    fn render(&self) -> impl IntoElement {
+        use_provide_glass_corners(ContainerCorner {
+            radius: WINDOW_RADIUS,
+            inset: 10.0,
+        });
+        let colour = rgb(255.0, 255.0, 255.0);
+        rect()
+            .cross_align(Alignment::Center)
+            .spacing(8.0)
+            .child(
+                rect()
+                    .width(Size::px(200.0))
+                    .height(Size::px(150.0))
+                    .padding(Gaps::new_all(10.0))
+                    .corner_radius(CornerRadius::new_all(WINDOW_RADIUS))
+                    .border(
+                        Border::new()
+                            .width(2.0)
+                            .alignment(BorderAlignment::Inner)
+                            .fill(colour.with_alpha(0.85).color()),
+                    )
+                    .child(
+                        Glass::new()
+                            .size(180.0, 56.0)
+                            .corners(self.inner)
+                            .variant(GlassVariant::Regular)
+                            .padding(Gaps::new(0.0, 16.0, 0.0, 16.0))
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::fill())
+                                    .main_align(Alignment::Center)
+                                    .child(GlassText::new(self.label, 14.0)),
+                            ),
+                    ),
+            )
+            .child(css_text(self.note, TextLook::new(12.0, 500, colour.with_alpha(0.85))))
+    }
+
+    fn render_key(&self) -> DiffKey {
+        DiffKey::from(&self.label)
+    }
+}
+
+/// The three corners compared.
+#[derive(Clone, PartialEq)]
+struct ShapesRow;
+
+impl Component for ShapesRow {
+    fn render(&self) -> impl IntoElement {
+        rect()
+            .direction(Direction::Horizontal)
+            .spacing(20.0)
+            .child(window_with(
+                "Concentric",
+                Corners::CONCENTRIC,
+                "26 − 10 = 16px: the curves run together",
+            ))
+            .child(window_with(
+                "Too round",
+                Corners::Fixed(28.0),
+                "The gap flares open at the corner",
+            ))
+            .child(window_with(
+                "Too square",
+                Corners::Fixed(4.0),
+                "The gap pinches at the corner",
+            ))
+    }
+}
+
+/// Desktop density: small and medium controls are rounded rectangles; large ones, and the one primary action, are
+/// capsules. Only the primary action is tinted.
+#[derive(Clone, PartialEq)]
+struct DensityRow;
+
+impl Component for DensityRow {
+    fn render(&self) -> impl IntoElement {
+        let control = |label: &'static str, height: f32, width: f32, stands_out: bool, tint: Option<Rgba>| {
+            let mut glass = Glass::new()
+                .size(width, height)
+                .corner_radius(control_radius(height, stands_out))
+                .interactive(true);
+            let text: Element = match tint {
+                Some(tint) => {
+                    glass = glass.tint(tint);
+                    css_text(label, TextLook::new(13.0, 600, rgb(255.0, 255.0, 255.0))).into_element()
+                }
+                None => GlassText::new(label, 13.0).into_element(),
+            };
+            glass
+                .child(rect().width(Size::fill()).height(Size::fill()).center().child(text))
+                .key(label)
+                .into_element()
+        };
+        rect()
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::Center)
+            .spacing(14.0)
+            .child(control("Small", 22.0, 70.0, false, None))
+            .child(control("Medium", 28.0, 86.0, false, None))
+            .child(control("Large", 36.0, 92.0, false, None))
+            .child(control("Cancel", 28.0, 86.0, false, None))
+            .child(control(
+                "Save",
+                28.0,
+                86.0,
+                true,
+                Some(rgb(0.0, 0x88 as f32, 0xff as f32)),
+            ))
     }
 }

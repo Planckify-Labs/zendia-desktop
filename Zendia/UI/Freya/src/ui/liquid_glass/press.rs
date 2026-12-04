@@ -50,6 +50,8 @@ struct Pointer {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Press {
     active: bool,
+    /// Whether it grows, stretches and follows the drag; off with Reduce Motion, when only its light answers.
+    flex: bool,
     size: State<(f32, f32)>,
     springs: [Spring; 4],
     light: Transition,
@@ -59,8 +61,8 @@ pub struct Press {
     pointer: State<Option<Pointer>>,
 }
 
-/// Glass that answers a press when `active`.
-pub fn use_press(active: bool) -> Press {
+/// Glass that answers a press when `active`, flexing as a gel when `flex`.
+pub fn use_press(active: bool, flex: bool) -> Press {
     let (stiffness, damping) = POINTER.release;
     let springs = [
         use_spring(1.0, stiffness, damping),
@@ -75,6 +77,7 @@ pub fn use_press(active: bool) -> Press {
     let pointer = use_state(|| None);
     Press {
         active,
+        flex,
         size,
         springs,
         light,
@@ -126,6 +129,9 @@ impl Press {
         };
         self.at
             .set(((x - pointer.left) / pointer.width, (y - pointer.top) / pointer.height));
+        if !self.flex {
+            return;
+        }
         let Pointer { width, height, .. } = pointer;
         let base = 1.0 + POINTER.grow / width.max(height);
         let aspect = width / height;
@@ -163,20 +169,21 @@ impl Press {
         self.target([1.0, 1.0, 0.0, 0.0], POINTER.release);
     }
 
-    /// Adds the press's handlers to the glass's rect.
+    /// Notes the glass's size, which the stretch is measured against.
+    pub fn note_size(&self, next: (f32, f32)) {
+        let mut size = self.size;
+        if *size.peek() != next {
+            size.set(next);
+        }
+    }
+
+    /// Adds the press's handlers to the glass's rect (which must pass its size to [`Press::note_size`]).
     pub fn attach(self, element: freya::prelude::Rect) -> freya::prelude::Rect {
         if !self.active {
             return element;
         }
         let press = self;
-        let mut size = self.size;
         element
-            .on_sized(move |event: Event<SizedEventData>| {
-                let next = (event.area.width(), event.area.height());
-                if *size.peek() != next {
-                    size.set(next);
-                }
-            })
             .on_pointer_down(move |event: Event<PointerEventData>| {
                 let mut press = press;
                 if press.pointer.peek().is_some() {

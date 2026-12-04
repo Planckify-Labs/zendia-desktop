@@ -136,18 +136,20 @@ the case where Tahoe's glass failed (item 6.2). So:
 9. **Icons follow `IconGuide.md`:** plain one-colour masks that can flip with the glass, heavier on glass, kept off
    the rim, and used sparingly in menus.
 
-### Gap against our module today
+### Gap against our module
 
-| Feature | `ui/liquid_glass` now |
+What `ui/liquid_glass` does about each point (2026-12-05; how to use it is in `LiquidGlassPort.md`):
+
+| Feature | `ui/liquid_glass` |
 | --- | --- |
 | Refraction, frost, dispersion, rim light, press light and flex, lifted slider and tab lens | Done (from glisse) |
-| Regular / Clear / Default variants, tint | Done; Clear has no dimming layer yet |
-| Adaptive light/dark, shadow over text, darkened edge | Missing |
-| Scroll edge effect | Missing |
-| Materialize, merging shapes, light spreading to neighbours | Missing |
-| Transparency setting, Reduce Transparency / Increase Contrast / Reduce Motion | Missing |
-| Concentric radius helper | Missing |
-| Window-unfocused recede | Missing |
+| Regular / Clear / Default variants, tint | Done; Clear brings its 35% dimming layer over bright content (locally around small glass), and what's on it stays light |
+| Adaptive light/dark, shadow over text, darkened edge | Done (`adapt.rs`): each piece of glass reads the pixels behind it; small glass flips with its glyphs, large glass adapts without flipping; busy content raises frost, tint and shadow, a plain light page lowers the shadow; a darkened edge and brighter rim (macOS 27) |
+| Scroll edge effect | Done (`scroll_edge.rs`): soft (decided per pixel: dissolves light content, dims dark content) and hard (uniform band with a hairline) |
+| Materialize, merging shapes, light spreading to neighbours | Done: `Glass::shown` materializes (fades with Reduce Motion); `GlassGroup` merges shapes within its spacing and spreads the press light |
+| Transparency setting, Reduce Transparency / Increase Contrast / Reduce Motion | Done (`appearance.rs`), with the desktop's contrast and motion read from the freedesktop portal, GNOME or KDE. Not yet in Zendia's settings: glass isn't in the browser's chrome yet |
+| Concentric radius helper | Done (`corners.rs`): fixed, capsule and concentric corners nested from the window's; desktop control radii |
+| Window-unfocused recede | Done: rim, saturation and shadow drop and the tint thickens while the window isn't focused |
 
 ## Sources
 

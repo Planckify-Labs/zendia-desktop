@@ -1,0 +1,230 @@
+/*
+ * Copyright (c) 2026-present, the Zendia developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! How glass should look for the person using it: the transparency setting Apple added after iOS and macOS 26
+//! shipped (a slider from clear to fully tinted, with a less transparent default), the three accessibility settings
+//! Apple's material follows on its own (Reduce Transparency, Increase Contrast, Reduce Motion), and whether the window
+//! is focused, since glass recedes in a window that isn't.
+//!
+//! Provide it once near the root with [`use_provide_glass_appearance`]; every piece of glass reads it with
+//! [`use_glass_appearance`], which also folds in the window's real focus. [`GlassAppearance::from_desktop`] reads what
+//! the desktop says about contrast and motion.
+
+use freya::prelude::*;
+
+/// The person's glass settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassAppearance {
+    /// Apple's transparency slider: 0 is the clearest glass (iOS 26's), 1 fully tinted.
+    pub tinting: f32,
+    /// Frostier glass that hides more of what's behind it.
+    pub reduce_transparency: bool,
+    /// Glass turns mostly black or white, with a contrasting border; it also reduces transparency.
+    pub increase_contrast: bool,
+    /// No gel-like flex, overshoot or bending in: glass fades and moves plainly.
+    pub reduce_motion: bool,
+    /// Whether glass adapts to what's behind it: small glass flips light or dark, shadows rise over text. Off only to
+    /// compare against fixed glass.
+    pub adaptive: bool,
+    /// Whether the window is focused. Glass in a window that isn't recedes. Combined with the window's real focus by
+    /// [`use_glass_appearance`].
+    pub window_focused: bool,
+}
+
+/// macOS 27's default: a little less transparent than iOS 26 shipped.
+pub const DEFAULT_TINTING: f32 = 0.25;
+
+impl Default for GlassAppearance {
+    fn default() -> Self {
+        Self {
+            tinting: DEFAULT_TINTING,
+            reduce_transparency: false,
+            increase_contrast: false,
+            reduce_motion: false,
+            adaptive: true,
+            window_focused: true,
+        }
+    }
+}
+
+impl GlassAppearance {
+    /// How tinted glass is once the accessibility settings are applied: Reduce Transparency, and Increase Contrast
+    /// with it (as macOS turns it on), take it all the way.
+    pub fn effective_tinting(&self) -> f32 {
+        if self.reduce_transparency || self.increase_contrast {
+            1.0
+        } else {
+            self.tinting.clamp(0.0, 1.0)
+        }
+    }
+
+    /// Whether transparency is reduced, by its own setting or by Increase Contrast.
+    pub fn reduces_transparency(&self) -> bool {
+        self.reduce_transparency || self.increase_contrast
+    }
+
+    /// The settings the desktop states, over the defaults: high contrast from the freedesktop portal's
+    /// `org.freedesktop.appearance contrast` (or GNOME's `high-contrast`), reduced motion from the portal's
+    /// `reduced-motion` (or GNOME's `enable-animations`, or KDE's animation speed). Blocks for at most about a second;
+    /// call it off the UI thread ([`use_desktop_glass_appearance`] does).
+    pub fn from_desktop() -> Self {
+        let mut appearance = Self::default();
+        if let Some(contrast) = desktop::high_contrast() {
+            appearance.increase_contrast = contrast;
+        }
+        if let Some(reduced) = desktop::reduced_motion() {
+            appearance.reduce_motion = reduced;
+        }
+        appearance
+    }
+}
+
+/// Provides glass settings to everything inside, starting from `initial`; returns the state to change them by.
+pub fn use_provide_glass_appearance(initial: impl FnOnce() -> GlassAppearance) -> State<GlassAppearance> {
+    use_provide_context(|| State::create(initial()))
+}
+
+/// Provides glass settings read from the desktop: the defaults at first, then what the desktop says once it has been
+/// asked (off the UI thread). Settings changed through the returned state before the answer comes are kept.
+pub fn use_desktop_glass_appearance() -> State<GlassAppearance> {
+    let appearance = use_provide_glass_appearance(GlassAppearance::default);
+    use_hook(move || {
+        let mut appearance = appearance;
+        spawn(async move {
+            let read = thread(GlassAppearance::from_desktop).await;
+            let mut now = appearance.write();
+            now.increase_contrast |= read.increase_contrast;
+            now.reduce_motion |= read.reduce_motion;
+        });
+    });
+    appearance
+}
+
+/// The glass settings in force here: the nearest provided ones (or the defaults), with the window's own focus.
+pub fn use_glass_appearance() -> GlassAppearance {
+    let provided = try_consume_context::<State<GlassAppearance>>()
+        .map(|state| *state.read())
+        .unwrap_or_default();
+    let focused = *Platform::get().current_window().is_app_focused.read();
+    GlassAppearance {
+        window_focused: provided.window_focused && focused,
+        ..provided
+    }
+}
+
+/// Asks the desktop, through its own tools, with a deadline: none of this may hang the caller.
+mod desktop {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn run(program: &str, args: &[&str]) -> Option<String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = Instant::now() + Duration::from_millis(400);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) => return None,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
+        Some(out.trim().to_string())
+    }
+
+    /// A setting from the freedesktop settings portal, as `gdbus` prints it: `(<uint32 1>,)`.
+    fn portal(namespace: &str, key: &str) -> Option<u32> {
+        let out = run(
+            "gdbus",
+            &[
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                "org.freedesktop.portal.Settings.ReadOne",
+                namespace,
+                key,
+            ],
+        )?;
+        parse_portal_uint(&out)
+    }
+
+    pub(super) fn parse_portal_uint(out: &str) -> Option<u32> {
+        let at = out.find("uint32")?;
+        out[at + "uint32".len()..]
+            .trim_start()
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    fn gsettings(schema: &str, key: &str) -> Option<bool> {
+        match run("gsettings", &["get", schema, key])?.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether the desktop asks for high contrast.
+    pub fn high_contrast() -> Option<bool> {
+        if let Some(value) = portal("org.freedesktop.appearance", "contrast") {
+            return Some(value == 1);
+        }
+        gsettings("org.gnome.desktop.a11y.interface", "high-contrast")
+    }
+
+    /// Whether the desktop asks for less motion.
+    pub fn reduced_motion() -> Option<bool> {
+        if let Some(value) = portal("org.freedesktop.appearance", "reduced-motion") {
+            return Some(value == 1);
+        }
+        if let Some(enabled) = gsettings("org.gnome.desktop.interface", "enable-animations") {
+            return Some(!enabled);
+        }
+        // KDE: an animation speed of 0 turns animations off.
+        let factor = run("kreadconfig6", &["--group", "KDE", "--key", "AnimationDurationFactor"])?;
+        factor.parse::<f32>().ok().map(|factor| factor == 0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_reduces_transparency() {
+        let appearance = GlassAppearance {
+            increase_contrast: true,
+            ..GlassAppearance::default()
+        };
+        assert!(appearance.reduces_transparency());
+        assert_eq!(appearance.effective_tinting(), 1.0);
+        assert_eq!(GlassAppearance::default().effective_tinting(), DEFAULT_TINTING);
+    }
+
+    #[test]
+    fn portal_answers_parse() {
+        assert_eq!(desktop::parse_portal_uint("(<uint32 1>,)"), Some(1));
+        assert_eq!(desktop::parse_portal_uint("(<<uint32 0>>,)"), Some(0));
+        assert_eq!(desktop::parse_portal_uint("Error: not found"), None);
+    }
+}

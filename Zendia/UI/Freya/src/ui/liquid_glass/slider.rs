@@ -15,6 +15,7 @@ use freya::prelude::*;
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::{BlendMode, Canvas, Paint, RRect, Rect as SkRect, image_filters};
 
+use super::appearance::use_glass_appearance;
 use super::filters;
 use super::geometry::Shape;
 use super::glass::{Visual, density};
@@ -116,14 +117,26 @@ pub fn value_at(x: f32, width: f32, min: f32, max: f32, step: f32) -> f32 {
 
 impl Component for GlassSlider {
     fn render(&self) -> impl IntoElement {
-        let tokens = use_glass_tokens();
+        let appearance = use_glass_appearance();
+        let tokens = if appearance.increase_contrast {
+            use_glass_tokens().contrasted()
+        } else {
+            use_glass_tokens()
+        };
         let backdrop = try_use_glass_backdrop();
         let a11y = use_a11y();
         let focus = use_focus(a11y);
         // A ring round the thumb while it's focused from the keyboard (`:focus-visible`).
         let ring = *focus.read() == Focus::Keyboard;
         let mut width = use_state(|| 0.0f32);
-        let mut lift = use_spring(0.0, 2000.0, 80.0);
+        // The thumb lifts into a lens while held; with Reduce Motion, without overshoot.
+        let damping = if appearance.reduce_motion {
+            2.0 * 2000f32.sqrt()
+        } else {
+            80.0
+        };
+        let mut lift = use_spring(0.0, 2000.0, damping);
+        lift.tune(2000.0, damping);
         // Where the press began (the slider's left edge in the window), and how far from the thumb's middle.
         let mut grab = use_state(|| None::<(f32, f32)>);
 

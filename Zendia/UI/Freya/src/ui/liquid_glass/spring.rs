@@ -95,6 +95,12 @@ impl Spring {
     }
 
     pub fn tune(&mut self, stiffness: f32, damping: f32) {
+        {
+            let state = self.state.peek();
+            if state.stiffness == stiffness && state.damping == damping {
+                return;
+            }
+        }
         let mut state = self.state.write();
         state.stiffness = stiffness;
         state.damping = damping;
@@ -219,13 +225,23 @@ impl Transition {
         self.state.peek().value
     }
 
-    /// Heads for `to` over `seconds` with the given easing; 0 seconds jumps.
+    /// Where it's heading.
+    pub fn target(&self) -> f32 {
+        self.state.peek().to
+    }
+
+    /// Heads for `to` over `seconds` with the given easing; 0 seconds jumps. Setting the target it already has does
+    /// nothing, so a render may call this every time without rendering again.
     pub fn set(&mut self, to: f32, seconds: f32, ease: [f32; 4]) {
         {
-            let mut state = self.state.write();
-            if state.to == to && (state.started.is_some() || state.value == to) {
+            let unchanged = {
+                let state = self.state.peek();
+                state.to == to && (state.started.is_some() || state.value == to)
+            };
+            if unchanged {
                 return;
             }
+            let mut state = self.state.write();
             state.from = state.value;
             state.to = to;
             state.duration = seconds;

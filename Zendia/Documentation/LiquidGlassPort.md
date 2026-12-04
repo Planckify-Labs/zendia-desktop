@@ -19,6 +19,14 @@ target/debug/zendia-gallery --section liquid-glass --state overview   # or tab-b
 | `lens` | The lens and its settings alone |
 | `glass` | The Glass page: Regular / Clear / Default cards, "As a lens" (sliders + 360px lens), tints |
 | `slider` | The Slider page example (260px, over Ventura) |
+| `browser` | "In a browser": a toolbar and find bar over a scrolling page, the scroll edge effect, Clear media controls |
+| `motion` | Materialize (Show/Hide), shapes merging (Together/Apart, spacing), press light spreading |
+| `shapes` | Concentric corners against too round and too square ones; desktop control sizes, one tinted primary action |
+
+Every state starts with an **Appearance** panel: the transparency slider, Adaptive, Reduce Transparency, Increase
+Contrast, Reduce Motion and Window focused, and Reset. Settings carry across states; the desktop's contrast and motion
+settings are read once at start (the panel says what it found). The lens settings (Size, Depth, Bend, Dispersion,
+Zoom, Frost) stay under the Glass page's and Lens's previews.
 
 Each preview has glisse's backdrop swatches (Ventura, Sonoma, iPadOS 26, Sky, plain). The pictures are glisse's own,
 in `UI/Freya/src/gallery/assets/liquid_glass/`. The site's Preview/Code toggle is left out, as asked. Text is set in
@@ -48,6 +56,53 @@ rect().layer(Layer::Relative(GLASS_OVER_BACKDROP)).child(GlassTabBar::new(items,
 - `paint_glass` draws the material into any custom canvas (the tab bar and slider use it).
 - Freya paints by depth, not order: glass must stand at a higher paint layer than its backdrop
   (`GLASS_OVER_BACKDROP`), or it can be drawn under it.
+
+## Practical rules (from `LiquidGlassResearch.md`)
+
+The material is glisse's; on top of it the module applies the rules that keep glass usable. All of them are on by
+default; `Glass::adaptive(false)` or the Appearance panel's Adaptive turns adaptation off to compare.
+
+```rust
+use crate::ui::liquid_glass::{
+    Corners, GlassAppearance, GlassGroup, GlassIcon, GlassText, GroupShape, ScrollEdge, ScrollEdgeSide,
+    ScrollEdgeStyle, use_desktop_glass_appearance, use_provide_glass_corners, ContainerCorner,
+};
+
+// Near the root: the person's settings (desktop contrast and motion read off the UI thread), and the window's corners.
+let appearance = use_desktop_glass_appearance(); // State<GlassAppearance>: tinting, reduce_transparency, ...
+use_provide_glass_corners(ContainerCorner { radius: 26.0, inset: 8.0 });
+
+// Small glass flips light/dark with what's behind it; text and icons on it flip too.
+Glass::new().size(76.0, 36.0).corners(Corners::CONCENTRIC).interactive(true)
+    .child(GlassIcon::new(paths::BACK)).child(GlassText::new("Find", 13.0));
+
+// Glass that comes and goes materializes; a lens stays clear whatever the settings.
+Glass::new().shown(open);
+Glass::new().optical(true);
+
+// Under a bar floating over scrolling content (absolute, under the bar, over the content):
+ScrollEdge::new(ScrollEdgeSide::Top, page_background).style(ScrollEdgeStyle::Soft).amount(scrolled / 24.0);
+
+// Shapes that merge as they approach, sharing their press light:
+GlassGroup::new(340.0, 56.0).spacing(20.0).shape(GroupShape::new("home", x, 6.0, 52.0, 44.0).content(icon));
+```
+
+| Rule | Where |
+| --- | --- |
+| Adapts to what's behind it: a probe reads rows of the pixels behind the glass as it's drawn (at most every 80ms, plus one owed frame); small glass (shorter side ≤ 80px) flips between light and dark with hysteresis (to dark below 0.4 lightness, back above 0.6), large glass never flips | `adapt.rs` |
+| Over busy content (text, detail) the tint and frost rise and the shadow deepens; over a plain light page the shadow falls; larger glass casts a deeper shadow | `glass.rs` `adapted`, `glass_shadow` |
+| A darkened edge just outside the rim, stronger over light content, and a brighter rim (macOS 27), with adaptive glass | `glass.rs` `paint_halo`, `with_appearance` |
+| Clear glass: 35% black dimming over bright content (local around small glass); its content stays light; it never flips | `glass.rs` `clear_dimming` |
+| Transparency slider (0 = iOS 26's clear glass, default 0.25, 1 = fully tinted), Reduce Transparency (frosted, Clear becomes Regular), Increase Contrast (black or white glass, a contrasting border, full-strength text; reduces transparency too), Reduce Motion (no gel flex or overshoot; materialize becomes a fade; the tab lens doesn't lift), window out of focus (rim, saturation and shadow recede) | `appearance.rs`, `GlassMaterial::with_appearance`, `press.rs`, `tab_bar.rs`, `slider.rs` |
+| Desktop settings: `org.freedesktop.appearance` `contrast` / `reduced-motion` through the portal, else GNOME's `high-contrast` / `enable-animations`, else KDE's animation speed | `appearance.rs` `from_desktop` |
+| Scroll edge: soft (per pixel: light content dissolves into the background, dark content dims) or hard (a uniform frosted band with a hairline, for pinned headers) | `scroll_edge.rs` |
+| Fixed, capsule and concentric corners nested from the window's; desktop control radii (rounded rectangles up to 36px, capsules from there or for the action that stands out) | `corners.rs` |
+| Text and icons on glass take the glass's colours and vibrancy levels (100/70/50%), semibold; icons are one-colour strokes a quarter px heavier on glass (`IconGuide.md`) | `content.rs` |
+| Materialize: bevel, bend, frost, tint and rim come in together (the bend a little stronger on the way), content after | `glass.rs` `presence` |
+| Merging shapes: one backdrop shader over the shapes' smooth union, bending, frosting and lighting it; a press lights the shape and spreads to its neighbours | `group.rs` |
+
+Reading pixels back costs nothing on the software renderer and a short stall on the GPU, hence the 80ms limit.
+Nothing animates at rest: the probe's task sleeps until a frame is drawn, and the transitions stop when they arrive.
 
 ## How it's built (and where each part comes from)
 
@@ -86,6 +141,37 @@ liquid_glass`), clippy clean for the module.
 `ZENDIA_GLASS_TRACE=1` logs how long each drawn face takes. Under Xvfb's software renderer a moving 150px lens costs
 ~55ms a frame in a debug build; on the GPU it is negligible.
 
+### QA of the practical rules (2026-12-05)
+
+Driven under Xvfb with XTEST and the software renderer, each checked on screenshots:
+
+- In a browser: at rest the page starts under the toolbar; scrolled, the toolbar groups and the find bar each flip dark
+  over the dark band and back over the white page, independently; the soft edge dissolves text under the bars and dims
+  over the dark band with no grey over the white margins; the hard edge frosts only its band; the Clear controls dim
+  over a bright frame and not over a dark one; Increase Contrast, Reduce Transparency, the slider at 0 and 1, an
+  unfocused window and the dark page all applied.
+- Glass: Regular and Default flip light over the plain light page and over bright parts of Sky; Clear keeps white
+  text, dimmed.
+- Tab bar: flips light over a light page; press, drag and release still pick tabs; with Reduce Motion the lens doesn't
+  lift.
+- Motion: materialize and dematerialize stepped through (slowed down for the screenshots); shapes merge as they gather;
+  a held press lights its neighbours.
+- Idle CPU after settling: 1–2 ticks in 5s in the Glass page, In a browser and Motion (nothing redraws at rest).
+- Every Liquid Glass state in both themes without panics; unit tests and clippy clean.
+
+Fixed along the way: `css_text` measured fractional font sizes at the whole size below (Freya keeps sizes as whole px)
+and wrapped them out of their line, and at a fractional screen scale (1.0667) its text was laid out a hair wider than
+Freya measured it and lost its last word or digit (it's now laid out unlimited, as the single line it is; checked with
+`WINIT_X11_SCALE_FACTOR=1.0666667`); the lens settings' sliders took the dark colours on a light page (their rail was
+invisible); a transition set to the target it already had wrote its state anyway; the lens demo's lift kept rising after
+the press ended until it reached the top; a backdrop filter's layer bounds are only a hint to Skia, so a band's frost
+now clips to the band.
+
+The glisse comparison above was made before these rules. With Adaptive off and the transparency slider at 0, in a
+focused window, the material is glisse's own again (the darkened edge and brighter rim come with adaptive glass;
+the tab bar at rest measured 0.06/255 mean difference from the port as committed before these rules); the
+gallery's card labels now use the glass's text styles, so they are a little bolder than glisse's.
+
 ## Known differences
 
 - glisse's page sits at fractional offsets (its headings above), so a few elements round to a pixel a browser rounds
@@ -93,4 +179,8 @@ liquid_glass`), clippy clean for the module.
 - The text-only tab bar (no icons) follows glisse's CSS but has no example on glisse's site to compare against.
 - glisse's other components (Button, Switch, Segmented Control, Menu, Sheet, ...) are not ported yet; they build on
   this material.
+- Glass isn't in the browser's chrome yet, so the appearance settings live in the gallery's panel; Zendia's settings
+  page gets them when the chrome moves to glass.
+- Merged shapes (`GlassGroup`) frost and bend what's behind them with their own shader; they don't use the picture
+  optics, so over a picture they match single glass closely but not exactly.
 - Rehearsals (glisse's idle-time warm-ups for browsers) have no equivalent need in Freya and are left out.

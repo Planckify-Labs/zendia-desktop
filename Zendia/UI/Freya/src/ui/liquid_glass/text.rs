@@ -166,12 +166,14 @@ pub fn css_text(text: impl Into<String>, look: TextLook) -> freya::prelude::Rect
     let drawn = text.clone();
     let shown = look.clone();
     let callback = RenderCallback::new(move |ctx| {
-        let width = ctx.size.width;
         if let RenderTarget::Background {
             canvas,
             font_collection,
         } = &mut ctx.target
         {
+            // One line, left aligned: laid out without a limit, so a width measured a hair narrower than the text
+            // (Freya lays its label out at the screen's scale, this at 1x and then scales it) can't wrap its last
+            // word or digit out of the line.
             paint_css_text(
                 canvas,
                 font_collection,
@@ -179,16 +181,17 @@ pub fn css_text(text: impl Into<String>, look: TextLook) -> freya::prelude::Rect
                 &shown,
                 0.0,
                 0.0,
-                width + 1.0,
+                1.0e6,
                 TextAlign::Left,
             );
         }
     });
-    // A clear label of the same text gives the box its width.
+    // A clear label of the same text gives the box its width. Freya sizes text in whole px, so a fractional size is
+    // measured at the next whole one: never narrower than the text as painted, which would wrap it out of its line.
     let mut sizer = label()
         .text(text)
         .font_family(look.family)
-        .font_size(look.size)
+        .font_size(look.size.ceil())
         .font_weight(FontWeight::from(look.weight))
         .color(TRANSPARENT.color())
         .max_lines(1);

@@ -139,6 +139,29 @@ pub fn radial(
     skia_safe::shaders::radial_gradient((skia_safe::Point::new(center.0, center.1), radius), &gradient, None)
 }
 
+/// A linear gradient interpolated as CSS interpolates one: in premultiplied sRGB.
+pub fn linear(
+    from: (f32, f32),
+    to: (f32, f32),
+    colours: &[skia_safe::Color4f],
+    stops: &[f32],
+) -> Option<skia_safe::Shader> {
+    use skia_safe::gradient::{Colors, Gradient, Interpolation, interpolation};
+    let colors = Colors::new(colours, Some(stops), skia_safe::TileMode::Clamp, None);
+    let gradient = Gradient::new(
+        colors,
+        Interpolation {
+            in_premul: interpolation::InPremul::Yes,
+            ..Interpolation::default()
+        },
+    );
+    skia_safe::shaders::linear_gradient(
+        (skia_safe::Point::new(from.0, from.1), skia_safe::Point::new(to.0, to.1)),
+        &gradient,
+        None,
+    )
+}
+
 /// A CSS `box-shadow`: offset, blur radius, spread, colour, and whether it's inset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxShadow {
