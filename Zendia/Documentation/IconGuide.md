@@ -1,0 +1,295 @@
+# Icon guide
+
+How Zendia's icons should be designed and used, now that controls are moving to glass (`LiquidGlassResearch.md`).
+The rules come from Apple's guidelines and WWDC25 sessions, from what went wrong with macOS Tahoe's icons and what
+Apple reversed in macOS 27, and from an audit of our current set. Rules marked **(Zendia)** are our own decisions;
+the rest are sourced. Written 2026-12-05, before the icon redesign.
+
+## 1. Where we are
+
+- **138 placeholder icons** from Zen (MPL-2.0, `Base/res/icons/zen/`), embedded through `ui/kit/icons.rs`. They were
+  always meant to be replaced.
+- Drawn on an **18px grid with a 1.5px stroke**, outlined into filled paths, one colour (`currentColor`).
+- Shown at **27 different sizes**, from 8 to 72px, including 10.5, 11.5, 12.5 and 13.5. An 18px drawing scaled to
+  12px has a 1px stroke; at 15px, 1.25px; at 12.5px, 1.04px. So the same set looks thinner or heavier from one place
+  to the next, and fractional sizes blur on 1x screens.
+- Menus give icons to some items and not others (the app menu at 15px, the context menu by item).
+- Pairs such as `camera` / `camera-fill` and `security` / `security-fill` exist, but which one a screen uses is decided
+  case by case, not by rule.
+
+## 2. Principles
+
+### One meaning, one icon
+
+- **Every icon means one thing, and every meaning has one icon,** across the whole app: sidebar, toolbar, menus,
+  settings and library. macOS Tahoe had "over ten" icons for New, and one square-and-pencil meaning both New and Edit
+  (Tonsky). (Zendia: code asks for icons by *meaning*, `Icon::new("new-tab")`, never by drawing; `ICON_TABLE` is the
+  single place that maps meanings to drawings.)
+- **Test the metaphor.** Hide the label: if someone can't guess the action, the icon is wrong. Nouns are easier than
+  verbs, and most commands are verbs (Tonsky).
+- **No good metaphor, no icon.** "Don't display an icon if you can't find one that clearly represents the menu item"
+  (HIG Menus). A label alone beats a confusing picture.
+- **Opposites mirror each other** (back/forward, expand/collapse, pin/unpin, mute/unmute), and things that aren't
+  opposites don't look like they are.
+- **Different meanings must differ in shape,** not only in fill, angle or stroke. Tahoe's info circle vs filled info
+  circle, or a pencil vs a slightly thicker pencil, were unreadable at menu size.
+- **No letters in icons** (`Aa`, `Abc`), and no system marks reused as icons: the ellipsis, arrows that look like
+  shortcut keys, chevrons that look like submenus.
+
+### Drawing
+
+- **Consistent size, detail, stroke and perspective.** Interface icons need "a consistent size, level of detail,
+  stroke thickness (or weight), and perspective" (HIG Icons). Front-on, flat and simple; no 3D, no baked shadows.
+- **Match the text beside them.** "Match the weights of interface icons and adjacent text" (HIG). Apple's symbols come
+  in scales defined by the font's cap height, so an icon next to a label sits with it, not above or below it.
+- **Centre optically,** not geometrically. Asymmetric shapes (play, a speaker, a bell) need a small nudge; build the
+  nudge into the drawing's padding so code can always centre the box.
+- **Design for the size it ships at.** Scaling one drawing to every size gives blurry, uneven strokes (Tonsky on
+  Tahoe's 12×12 menu icons). **(Zendia)** A fixed scale, each size drawn on its own pixel grid:
+
+  | Size | Grid | Stroke | Use |
+  | --- | --- | --- | --- |
+  | Small | 12px | 1.25px | Inline status, tab badges (audio, pinned) |
+  | Regular | 16px | 1.5px | Default: lists, menus, sidebar rows, toolbar buttons |
+  | Large | 20px | 1.75px | Buttons on glass bars, the address bar, primary actions |
+  | Display | 32px and up | Drawn per use | Empty states, onboarding, library headers |
+
+  No other sizes. A control that needs more presence gets the next size up, not 13.5px.
+
+### Variants
+
+Made by rule, the same way for every icon (HIG SF Symbols):
+
+| Variant | Means | Use |
+| --- | --- | --- |
+| Outline | The default | Toolbars, lists, menus, anywhere beside text |
+| Fill | Selected or on | The selected sidebar item, an active toggle. "Provide a selected-state version only if necessary" |
+| Slash | Unavailable or blocked | Microphone or camera blocked, audio muted |
+| Enclosed (circle or square) | Legibility at small size | The 12px size, badges |
+| Duotone | Depth, or the rest of a progress | Large illustrative icons and progress only (section 3) |
+
+Don't invent one-off variants. If an icon needs a badge, it uses the shared badge parts.
+
+### Colour
+
+- **One colour by default** (monochrome, `currentColor`), so icons follow the theme and the glass.
+- **Two opacities only where section 3 allows it.**
+- **Colour only for meaning:** red for destructive actions and data loss, the security states, a recording
+  indicator. "Use variable color to communicate change, not depth" (HIG). Decorative colour belongs in content
+  (favicons, space colours), not in the chrome.
+
+## 3. Mono and duotone
+
+**Duotone in Zendia means one colour at two strengths**: the main shapes at full strength, a secondary area behind
+them fainter. Apple calls this *hierarchical* rendering: "varying the color's opacity according to each layer's
+hierarchical level" (HIG SF Symbols). Two *different* colours (Apple's *palette*) are not used in the chrome: they
+can't follow the theme or flip with the glass.
+
+### Which is better where
+
+**Mono is the default and wins wherever an icon is small, clickable or next to text.** Duotone's faint layer is the
+first thing lost at small sizes: "duotone icons may be harder to read at smaller sizes" (Font Awesome, which suggests
+about twice the text size for them), and design systems that offer duotone keep solid icons "where legibility
+matters" (Telerik). A control is identified by its shape, and a second strength only adds noise there.
+
+**Duotone earns its place where an icon is large and illustrative,** where it gives depth without colour, and where
+the faint part *is* information: the part of a progress that's still to come.
+
+| Mono (always) | Duotone (allowed) |
+| --- | --- |
+| Every icon at 12px and 16px | Icons at 20px and up, on a solid surface |
+| Toolbar, sidebar and tab-strip buttons | Library section headers (downloads, history, media, spaces, space routing) |
+| Every icon on glass | Site panel headers: security, tracking protection, permissions, page info (today's `pageinfo-*.png` bitmaps become duotone drawings) |
+| Menus and list rows | Permission prompts: camera, microphone, location, notifications, storage, pop-ups |
+| Navigation and editing: back, forward, reload, close, add, check, chevrons, arrows, copy, cut, paste, delete | Empty states, onboarding, settings page headers, dialogs' main icon |
+| Media controls, pin, bookmark, search, share, print, zoom, full screen | File types in Downloads at their large size |
+| Small status marks: tab audio, blocked, pinned | **Progress at any size:** download progress, page loading, the spinner (whose 24% ring already works this way) |
+
+The same meaning can have both: `security` is mono at 16px in the address bar and duotone at 32px in the site panel's
+header. Duotone is a variant of an icon, drawn alongside Outline and Fill, not a separate icon.
+
+### Drawing duotone
+
+- **The main layer reads on its own.** Hide the secondary layer: if the icon is no longer clear, it is drawn wrong.
+  This is also what keeps it accessible (below).
+- **The secondary layer is an area, never a line:** the body of a shield, a document's page, a folder's back. A faint
+  thin line just disappears.
+- **One strength for every secondary layer**, a theme token (**(Zendia)** start at 35%; others use 20 to 40%: Telerik
+  20%, Font Awesome 40%), checked in light and dark.
+- **Selected is Fill, not duotone.** Duotone never means "on" or "selected".
+- **On glass, mono,** except progress, whose faint part rises to 50% so it survives the bent backdrop.
+- **Increase Contrast hides the secondary layer** (the main layer already reads alone), so it never becomes a solid
+  blob.
+- **(Zendia)** In the SVG, secondary shapes are marked as such (for example `class="secondary"`), and `ui/kit/icons.rs`
+  gives them the theme's strength when it loads the icon, as it already turns `context-fill` into `currentColor`.
+
+## 4. Icons on glass
+
+Glass changes how an icon reads, so drawings and code both have to allow for it:
+
+1. **Icons are plain masks.** Small glass elements flip between light and dark with what's behind them, and their
+   glyphs flip with them (WWDC25 219). An icon with baked colours, shadows or gradients can't flip. Every icon must
+   be a single shape filled with `currentColor`.
+2. **Heavier on glass.** Thin lines are the first thing lost over a busy, bent backdrop; Apple's own glass guidance
+   avoids "thin lines" and prefers "bolder line weights" (WWDC25 220). **(Zendia)** Glass bars use the Large size,
+   or the Regular size at a heavier stroke, never the Small size.
+3. **Keep icons off the rim.** Glass bends most at its edge. Icons and labels stay in the flat middle, with room to
+   spare: "avoid intersections between content and Liquid Glass" (219). Check each bar in the gallery over the busiest
+   wallpaper.
+4. **Symbols in bars, text where there's no shorthand.** Bars "rely more on symbols than text"; use text "when there's
+   no clear shorthand" (WWDC25 356). Don't put a symbol and a text button in one capsule: it reads as one button.
+   Introduce a group with one symbol and let the text do the rest.
+5. **Selection is carried by the glass.** In our tab bar the lens marks the selected item; the icon may switch to its
+   Fill variant, but never to a different drawing.
+6. **Vibrancy.** On glass, primary, secondary and tertiary icons blend with the material instead of sitting on it as
+   flat grey (HIG Materials: "use vibrant colors on top of it"). Our glass module doesn't blend glyphs yet; until it
+   does, use the theme's text colours at full, 70% and 50%.
+
+## 5. Menus
+
+macOS Tahoe added an icon to almost every menu item. Critics found them illegible at 12×12, inconsistent across apps,
+and harmful to scanning, because text stopped lining up (Tonsky; TidBITS; Rogue Amoeba). Safari's File menu went from
+4 icons to 18. **macOS 27 removed most of them** and restored "a reduced set of menu item images, similar to the
+behavior prior to macOS 26.0" (Apple release notes, via MacRumors and Daring Fireball). The rules, from HIG Menus:
+
+- **Sparingly and with purpose.** Use icons for the most common actions and key features, for places and devices,
+  for visual actions (rotate, flip), and for user content (folders, sites, spaces).
+- **A whole group or none of it.** Within a group separated by dividers, every item has an icon or no item does, so
+  labels stay aligned.
+- **Leave out icons for actions without a clear metaphor.**
+- **(Zendia)** Website items (open in a space, send to a chat site) use the site's own icon. Generic commands (Copy,
+  Paste, Select All, Print) have no icon in menus; the shortcut on the right already identifies them.
+- **(Zendia)** Every toolbar action also exists as a menu command or command palette entry, because a toolbar can be
+  hidden or narrowed (HIG Toolbars).
+
+Today's app menu and context menu should be audited against these rules when the new set lands.
+
+## 6. Animated icons
+
+**Not for the whole UI.** An icon moves only when it tells the user something that a still icon can't: that a state
+changed, how far something has got, that something is still happening, or that an action worked. Everywhere else
+icons are still. Apple: "Make sure that animations serve a clear purpose"; "too many animations can overwhelm an
+interface and distract people" (HIG SF Symbols). NN/g on Liquid Glass's wiggling tabs and pulsing buttons: "Motion
+for motion's sake is not usability"; NN/g treats animation in microinteractions as feedback, not entertainment ("The
+Role of Animation and Motion in UX"). Roughly 15 to 20 of the ~130 meanings need motion.
+
+### Where icons move
+
+| Kind | What it says | Plays | Zendia uses |
+| --- | --- | --- | --- |
+| **State change** | "This is now on / off" | Once, 150–250ms, morphing one drawing into the other (Apple's *Magic Replace*) | Play ↔ pause, mute ↔ unmute, reload ↔ stop, sidebar expand ↔ collapse, pin ↔ unpin, bookmark outline → fill, full screen ↔ exit, light ↔ dark theme, microphone and camera allowed ↔ blocked (the slash draws on) |
+| **Confirmation** | "That worked" | Once, then back after about 1.5s | Copy → check (copy link, copy address), saved, sent to a space |
+| **Progress** | "This far" | Follows the real value, never on a timer (Apple's *variable draw*) | Download progress on the downloads button, page loading, archive extraction, installs and updates (yt-dlp, ffmpeg) |
+| **Activity** | "Still happening" | Loops only while it's true, stops the moment it isn't, slow (a second or more per cycle) | Audio playing in a tab, the spinner, an agent working |
+| **Event** | "Something arrived or finished" | Once, under 500ms | A download added (the arrow drops into the tray), a download finished (a single bounce), a notification badge appearing |
+| **Signature hover** | Character | Forward on hover, back on leave, never loops | Only the library button (its sprite already does this). At most one or two such places in the app |
+
+### Where icons never move
+
+- At rest, and on hover, for ordinary buttons.
+- In menus, list rows, settings rows, tooltips.
+- To attract attention: no pulsing, wiggling or shimmering to make someone click.
+- Privacy indicators (microphone, camera, screen sharing in use) are **steady**, not pulsing: they must be noticed,
+  never mistaken for decoration, and never distract for the whole length of a call.
+- Two animations side by side. If a state change and progress meet in one button (reload ↔ stop while loading), the
+  morph finishes first.
+
+### Timing
+
+- NN/g: most UI animation "in the range of 100–500 ms," the shortest that doesn't feel abrupt (NN/g, "Executing UX
+  Animations: Duration and Motion Characteristics").
+- **(Zendia)** Use the theme's motion tokens (`ui/theme/motion.rs`): state changes around `PICKER_CURSOR` (220ms),
+  confirmations and events within `FLOAT_IN` (300ms), hover follow-ups at `HOVER` (120ms). Loops use the spinner's
+  pace. No new durations without a token.
+- Anything that moves on its own for more than five seconds and isn't essential information must be possible to stop
+  (WCAG 2.2, 2.2.2 Pause, Stop, Hide). Our loops are tied to real activity, and Reduce Motion stops them.
+
+### Reduce Motion
+
+| Kind | With Reduce Motion |
+| --- | --- |
+| State change, confirmation | Switch drawings with a short cross-fade |
+| Progress | Still shown (it's information), with no easing flourish |
+| Activity | A still icon for the state ("playing"), or a static ring for busy |
+| Event, signature hover | Nothing |
+
+### How to build them
+
+- **In Freya, with the Skia it already ships; no new dependency.** An `AnimatedIcon` in `ui/kit` parses each icon's
+  layers once (`Path::from_svg`), and every frame draws them through a `Fill::Callback`, moving each layer by opacity,
+  scale, rotation, or drawing it on and off (`PathEffect::trim`). Timing comes from `freya::animation` or the springs
+  and transitions in `ui/liquid_glass/spring.rs`. This is how the glass module already draws. Plain cases need even
+  less: a cross-fade or rotation is a Freya element's `opacity` or `rotate`, as the spinner does.
+- **Not Lottie.** Freya's engine builds Skia without Skottie (only `textlayout`, `svg` and `webp`), so playing Lottie
+  files means changing how Skia is built. Lottie files are also made in After Effects with colours baked in, so they
+  wouldn't follow the theme or flip with the glass. GIF and APNG are pictures: blurry when scaled, one colour forever.
+- **Animate the drawing in code, from its layers.** Animations stay in `currentColor`, flip with the glass and stay
+  sharp at every size.
+- **Draw animated icons as strokes, not outlines.** Today's icons are filled outlines of their strokes; drawing on
+  and off, and variable draw, need the centre line. **(Zendia)** Keep the master of every icon as strokes with round
+  caps, and export outlines only for still use.
+- **Annotate the layers** an animation moves (the slash, the arrow, the speaker's waves), as Apple annotates symbols
+  for Draw.
+- The library sprite (a strip of 36 frames) stays as the one hand-animated exception.
+- The gallery's Icons section plays every animation, with and without Reduce Motion.
+
+## 7. Accessibility
+
+- Every icon-only control has an accessible name and a tooltip (HIG: "Provide alternative text labels").
+- Icons that carry meaning have at least **3:1 contrast** with what's behind them (WCAG 2.2, 1.4.11). On glass, check
+  against the busiest backdrop, not the average one.
+- Click targets are at least **24×24px**, even when the glyph is 16px (WCAG 2.2, 2.5.8).
+- Increase Contrast turns icons solid black or white. Reduce Transparency puts them on a frosted, near-opaque surface.
+  The glyphs don't change; their background does.
+- Meaning is never carried by colour alone: blocked is a slash, not just red.
+
+## 8. Zendia's own app icon
+
+From WWDC25 220 and 361 (Icon Composer):
+
+- **Flat, opaque, simple source art** in layers: a background and one to four foreground layers, each a step in depth.
+  Separate colours into their own layers so variants only change fills.
+- **No baked effects.** Remove drawn shadows, bevels and highlights; glass, blur, specular light and shadows are
+  applied to the layers, not drawn into them.
+- **Bold shapes, round corners, no thin lines,** little overlap, front-on view.
+- **Six appearances:** default, dark, clear (light and dark) and tinted (light and dark). In mono, one element is
+  white and the rest map to greys. Dark mode often needs changed fills: a dark red mark "gets lost against black".
+- **1024px canvas;** the rounded-rectangle mask is applied by the system and never drawn into the artwork. On Linux
+  there is no system mask, so we ship the masked shape ourselves.
+- **Background:** a soft light-to-dark gradient, not flat white or black.
+
+## 9. How to do the redesign
+
+1. **List meanings, not files.** Turn the 138 drawings into the meanings the UI needs, merge duplicates, and drop the
+   ones that fail the metaphor test. Mark each meaning: mono only or with a duotone variant (section 3), and still or
+   animated, with which kind of motion (section 6).
+2. **Decide where icons go:** bars, sidebar and lists yes; menus by the rules in section 5.
+3. **Draw each meaning** at Small, Regular and Large, with the Outline, Fill, Slash and Duotone variants it needs,
+   as `currentColor` strokes with round caps, optically centred, the animated layers annotated.
+4. **Gallery check:** extend the Icons section to show every icon at every size, beside text, on light, dark and glass
+   backdrops (over the busiest wallpaper), with its label hidden for the metaphor test, its duotone with the secondary
+   layer hidden, and its animation with and without Reduce Motion.
+5. **Replace the Zen placeholders** in one change, together with their MPL notice, and limit `Icon::size` to the fixed
+   scale.
+
+## Sources
+
+- Apple HIG: Icons, SF Symbols, Menus, Toolbars, Materials (read through developer.apple.com's JSON data)
+- Apple WWDC25: "Meet Liquid Glass" (219), "Get to know the new design system" (356), "What's new in SF Symbols 7"
+  (337), "Say hello to the new look of app icons" (220), "Create icons with Icon Composer" (361):
+  https://developer.apple.com/videos/play/wwdc2025/
+- Nikita Prokopov, "It's hard to justify Tahoe icons": https://tonsky.me/blog/tahoe-icons/
+- TidBITS, "How Tahoe's Menu Icons Undermine Usability":
+  https://tidbits.com/2026/01/06/how-tahoes-menu-icons-undermine-usability/
+- Rogue Amoeba, "Removing Tahoe's unwanted menu icons":
+  https://weblog.rogueamoeba.com/2026/01/10/removing-tahoes-unwanted-menu-icons/
+- MacRumors, "macOS 27 Golden Gate reverses a divisive Tahoe design choice":
+  https://macrumors.com/2026/06/11/macos-27-golden-gate-menu-items/
+- Daring Fireball, "macOS 27 Golden Gate removes the dumb icons from menu items":
+  https://daringfireball.net/2026/06/macos_27_golden_gate_removes_the_dumb_icons_from_menu_items
+- Font Awesome, "Duotone Icons": https://docs.fontawesome.com/web/style/duotone
+- Telerik Design System, iconography styles and guidelines:
+  https://www.telerik.com/design-system/docs/foundation/iconography/styles-and-guidelines/
+- NN/g, "Executing UX Animations: Duration and Motion Characteristics": https://www.nngroup.com/articles/animation-duration/
+- NN/g, "The Role of Animation and Motion in UX": https://www.nngroup.com/articles/animation-purpose-ux/
+- WCAG 2.2: 1.4.11 Non-text Contrast, 2.2.2 Pause, Stop, Hide, 2.5.8 Target Size (Minimum)
