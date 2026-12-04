@@ -1,0 +1,60 @@
+/*
+ * Copyright (c) 2026-present, the Zendia developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! Liquid glass: Apple's material, ported from glisse (https://github.com/0kzh/glisse, MIT, by Kelvin Zhang) to Freya.
+//!
+//! This module is the seed of the "Zendia UI" package: it depends on Freya and Skia alone, never on the rest of the
+//! browser, so it can move into a crate of its own. Everything in it follows glisse's code and numbers exactly:
+//!
+//! - [`geometry`] and [`maps`]: shapes, and the lens, rim and selection maps, drawn as glisse draws them.
+//! - [`optics`]: glass over a picture draws its whole face in one shader (glisse's WebGL shader, in SkSL).
+//! - [`filters`]: a lens as a filter graph, over content of its own or over whatever is behind the glass.
+//! - [`glass`]: [`Glass`], the material as a component, and [`paint_glass`] for controls that draw their own.
+//! - [`slider`], [`tab_bar`]: glisse's `Slider` and `TabBar`.
+//! - [`picture`]: a picture to stand glass over ([`GlassBackdrop`]), drawn as `object-fit: cover`.
+//! - [`spring`], [`press`]: the springs glass moves on, and how it answers a press.
+//! - [`tokens`]: the colours for a light and a dark page.
+//!
+//! glisse's site sets everything in Geist; [`with_glass_fonts`] adds it to a window.
+
+#![allow(dead_code)]
+// The maps, springs and shaders here only shape pixels and motion, so a last-digit difference between C libraries'
+// float functions is fine; and the module stays free of the browser's crates (`ak::math`) to become a package of its
+// own.
+#![allow(clippy::disallowed_methods)]
+
+pub mod filters;
+pub mod geometry;
+pub mod glass;
+pub mod maps;
+pub mod optics;
+pub mod picture;
+pub mod press;
+pub mod skia;
+pub mod slider;
+pub mod spring;
+pub mod tab_bar;
+pub mod text;
+pub mod tokens;
+
+pub use glass::{Glass, GlassMaterial, GlassTune, GlassVariant, RimLit, paint_glass};
+pub use picture::{
+    GlassBackdrop, GlassPicture, backdrop_picture, picture, try_use_glass_backdrop, use_provide_glass_backdrop,
+};
+pub use slider::GlassSlider;
+pub use tab_bar::{GlassTabBar, TabItem};
+pub use text::{TextLook, css_text, paint_css_text};
+pub use tokens::{GlassScheme, GlassTokens, Rgba, use_glass_tokens, use_provide_glass_tokens};
+
+/// Geist, the face glisse's site is set in (SIL Open Font License 1.1, see assets/Geist-OFL.txt): variable, 100–900.
+pub const GEIST: &[u8] = include_bytes!("assets/Geist-Variable.ttf");
+/// The family name Geist registers under.
+pub const GEIST_FAMILY: &str = "Geist";
+
+/// Adds the glass's font to a window's launch config.
+pub fn with_glass_fonts(config: freya::prelude::LaunchConfig) -> freya::prelude::LaunchConfig {
+    config.with_font(GEIST_FAMILY, GEIST)
+}

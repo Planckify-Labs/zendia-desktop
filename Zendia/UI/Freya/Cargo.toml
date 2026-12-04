@@ -29,6 +29,8 @@ async-channel = "2.3"
 base64 = "0.22"
 cpal = "0.15"
 freya = { version = "0.5.4", features = ["engine"] }
+# Runtime effects, image filters and child shaders for the liquid glass (same crate freya-engine builds).
+freya-skia-safe = { version = "0.104.0", default-features = false }
 hub-protocol = { workspace = true }
 libc = "0.2"
 libipc_rust = { workspace = true }

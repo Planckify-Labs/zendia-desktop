@@ -18,6 +18,7 @@ pub mod layouts;
 pub mod library_media;
 pub mod library_shell;
 pub mod library_spaces;
+pub mod liquid_glass;
 pub mod manage_fixtures;
 pub mod menus;
 pub mod onboarding;
@@ -52,6 +53,10 @@ use zendia_browser_core::stub::sample_model;
 pub fn render_section(section_id: &str, state_id: &str, gallery_core: &Arc<GalleryCore>) -> Element {
     match section_id {
         "theme" => theme::ThemeSection {
+            state_id: state_id.to_string(),
+        }
+        .into_element(),
+        "liquid-glass" => liquid_glass::LiquidGlassSection {
             state_id: state_id.to_string(),
         }
         .into_element(),

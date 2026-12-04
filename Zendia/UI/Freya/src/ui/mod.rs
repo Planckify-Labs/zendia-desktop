@@ -13,6 +13,7 @@ pub mod downloads;
 pub mod extensions;
 pub mod kit;
 pub mod library;
+pub mod liquid_glass;
 pub mod onboarding;
 pub mod page;
 pub mod page_info;

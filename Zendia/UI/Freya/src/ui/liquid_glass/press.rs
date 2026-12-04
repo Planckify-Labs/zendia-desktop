@@ -1,0 +1,210 @@
+/*
+ * Copyright (c) 2026-present, the Zendia developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! How glass answers a press (glisse's `internal/press.ts`): it lights up under the pointer, grows by a few px, and
+//! while dragged stretches along the drag, squashes across it and follows the pointer a little, on springs.
+
+use freya::prelude::*;
+
+use super::spring::{EASE_IN_OUT, Spring, Transition, use_spring, use_transition};
+
+/// How a press feels (`Feel`): how far the longer side grows, and the springs that press and let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Feel {
+    pub grow: f32,
+    pub press: (f32, f32),
+    pub release: (f32, f32),
+}
+
+/// A mouse's press.
+pub const POINTER: Feel = Feel {
+    grow: 6.0,
+    press: (417.6, 29.2),
+    release: (230.0, 23.7),
+};
+
+/// Where the light under a press is, as shares of the glass's box, and how strongly it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PressState {
+    pub x: f32,
+    pub y: f32,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pointer {
+    /// Where the press began, logical px in the window.
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    /// Where the glass's box began, logical px in the window.
+    left: f32,
+    top: f32,
+}
+
+/// A press on a piece of glass.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Press {
+    active: bool,
+    size: State<(f32, f32)>,
+    springs: [Spring; 4],
+    light: Transition,
+    /// The active glass's share of the background: in at once, out over 200ms.
+    tint: Transition,
+    at: State<(f32, f32)>,
+    pointer: State<Option<Pointer>>,
+}
+
+/// Glass that answers a press when `active`.
+pub fn use_press(active: bool) -> Press {
+    let (stiffness, damping) = POINTER.release;
+    let springs = [
+        use_spring(1.0, stiffness, damping),
+        use_spring(1.0, stiffness, damping),
+        use_spring(0.0, stiffness, damping),
+        use_spring(0.0, stiffness, damping),
+    ];
+    let light = use_transition(0.0);
+    let tint = use_transition(0.0);
+    let size = use_state(|| (0.0f32, 0.0f32));
+    let at = use_state(|| (0.5, 0.5));
+    let pointer = use_state(|| None);
+    Press {
+        active,
+        size,
+        springs,
+        light,
+        tint,
+        at,
+        pointer,
+    }
+}
+
+impl Press {
+    pub fn pressed(&self) -> bool {
+        self.pointer.read().is_some()
+    }
+
+    /// How far the background has gone to the active glass's, 0 to 1.
+    pub fn active(&self) -> f32 {
+        self.tint.value()
+    }
+
+    /// The light under the press (`.lg-glass::after` at `--lg-x`, `--lg-y`).
+    pub fn highlight(&self) -> PressState {
+        let (x, y) = *self.at.read();
+        PressState {
+            x,
+            y,
+            opacity: self.light.value(),
+        }
+    }
+
+    /// The glass's scale: `base` times the press's.
+    pub fn scale(&self, base: (f32, f32)) -> (f32, f32) {
+        (base.0 * self.springs[0].value(), base.1 * self.springs[1].value())
+    }
+
+    pub fn translate(&self) -> (f32, f32) {
+        (self.springs[2].value(), self.springs[3].value())
+    }
+
+    fn target(mut self, next: [f32; 4], (stiffness, damping): (f32, f32)) {
+        for (spring, value) in self.springs.iter_mut().zip(next) {
+            spring.tune(stiffness, damping);
+            spring.set(value, false, None);
+        }
+    }
+
+    fn track(mut self, x: f32, y: f32) {
+        let Some(pointer) = *self.pointer.peek() else {
+            return;
+        };
+        self.at
+            .set(((x - pointer.left) / pointer.width, (y - pointer.top) / pointer.height));
+        let Pointer { width, height, .. } = pointer;
+        let base = 1.0 + POINTER.grow / width.max(height);
+        let aspect = width / height;
+        let dx = (x - pointer.x) / aspect;
+        let dy = y - pointer.y;
+        let length = dx.hypot(dy);
+        if length == 0.0 {
+            self.target([base, base, 0.0, 0.0], POINTER.press);
+            return;
+        }
+        let nx = dx / length;
+        let ny = dy / length;
+        let rubber = 1.0 - 1.0 / (1.0 + length / height / (5.0 * aspect));
+        let stretch = 1.0 + (6.0 / height) * rubber * (nx.abs() - ny.abs()).abs();
+        let horizontal = nx.abs() > ny.abs();
+        self.target(
+            [
+                base * if horizontal { stretch } else { 1.0 / stretch },
+                base * if horizontal { 1.0 / stretch } else { stretch },
+                nx * 8.0 * rubber,
+                ny * 8.0 * rubber,
+            ],
+            POINTER.press,
+        );
+    }
+
+    fn end(mut self) {
+        if self.pointer.peek().is_none() {
+            return;
+        }
+        self.pointer.set(None);
+        // Fades out over 220ms; it came in at once.
+        self.light.set(0.0, 0.22, EASE_IN_OUT);
+        self.tint.set(0.0, 0.2, super::spring::EASE);
+        self.target([1.0, 1.0, 0.0, 0.0], POINTER.release);
+    }
+
+    /// Adds the press's handlers to the glass's rect.
+    pub fn attach(self, element: freya::prelude::Rect) -> freya::prelude::Rect {
+        if !self.active {
+            return element;
+        }
+        let press = self;
+        let mut size = self.size;
+        element
+            .on_sized(move |event: Event<SizedEventData>| {
+                let next = (event.area.width(), event.area.height());
+                if *size.peek() != next {
+                    size.set(next);
+                }
+            })
+            .on_pointer_down(move |event: Event<PointerEventData>| {
+                let mut press = press;
+                if press.pointer.peek().is_some() {
+                    return;
+                }
+                let global = event.global_location();
+                let local = event.element_location();
+                let (gx, gy) = (global.x as f32, global.y as f32);
+                let (width, height) = *press.size.peek();
+                press.pointer.set(Some(Pointer {
+                    x: gx,
+                    y: gy,
+                    width: width.max(1.0),
+                    height: height.max(1.0),
+                    left: gx - local.x as f32,
+                    top: gy - local.y as f32,
+                }));
+                press.light.set(1.0, 0.0, EASE_IN_OUT);
+                press.tint.set(1.0, 0.0, EASE_IN_OUT);
+                press.track(gx, gy);
+            })
+            .on_global_pointer_move(move |event: Event<PointerEventData>| {
+                if press.pointer.peek().is_none() {
+                    return;
+                }
+                let global = event.global_location();
+                press.track(global.x as f32, global.y as f32);
+            })
+            .on_global_pointer_up(move |_: Event<PointerEventData>| press.end())
+    }
+}

@@ -70,6 +70,40 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         ],
     },
     GallerySectionSpec {
+        id: "liquid-glass",
+        title: "Liquid Glass",
+        phase: 0,
+        icon: "sparkles",
+        summary: "glisse's Liquid Glass ported to Freya: glass over pictures, a lens, a tab bar and sliders.",
+        states: &[
+            GalleryStateSpec {
+                id: "overview",
+                label: "Glass page",
+                description: "glisse's Glass page: the tab bar over Ventura, the lens sliders, and a lens to drag.",
+            },
+            GalleryStateSpec {
+                id: "tab-bar",
+                label: "Tab bar",
+                description: "A row of tabs on glass: the selection springs between them, follows a drag, and lifts into a lens while held.",
+            },
+            GalleryStateSpec {
+                id: "lens",
+                label: "Lens",
+                description: "A circle of glass bent all the way to its middle: drag it, and set what it's made of.",
+            },
+            GalleryStateSpec {
+                id: "glass",
+                label: "Glass",
+                description: "Regular frosts what's behind it, Clear lets it through, Default is the glass controls are made of. Press one, and drag.",
+            },
+            GalleryStateSpec {
+                id: "slider",
+                label: "Slider",
+                description: "A slider whose thumb, held, lifts into a lens over its track.",
+            },
+        ],
+    },
+    GallerySectionSpec {
         id: "kit",
         title: "Component Kit",
         phase: 0,
