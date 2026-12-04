@@ -399,6 +399,7 @@ pub fn paint_slider(
             tint: [0.0, 0.0, 0.0, 0.0],
             layers: vec![layer(magnified, tokens.rail), layer(magnified_fill, tokens.fill)],
             density: density(scale_factor),
+            field: None,
         };
         let behind = backdrop.and_then(|backdrop| super::glass::backdrop_under(Some(backdrop), &visual));
         draw_optics(

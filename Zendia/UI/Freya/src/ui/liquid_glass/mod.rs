@@ -27,6 +27,7 @@
 //! - [`content`]: text and icons on glass that flip with it.
 //! - [`scroll_edge`]: the soft and hard scroll edge effects under floating bars.
 //! - [`group`]: shapes that merge as they approach, and a press light that spreads to its neighbours.
+//! - [`field`]: glass in any shape, such as a glyph, its bevel following the outline ([`paint_shaped_glass`]).
 //!
 //! glisse's site sets everything in Geist; [`with_glass_fonts`] adds it to a window.
 
@@ -40,6 +41,7 @@ pub mod adapt;
 pub mod appearance;
 pub mod content;
 pub mod corners;
+pub mod field;
 pub mod filters;
 pub mod geometry;
 pub mod glass;
@@ -62,7 +64,8 @@ pub use appearance::{
 };
 pub use content::{Emphasis, GlassIcon, GlassText, IconSize};
 pub use corners::{ContainerCorner, Corners, concentric, control_radius, use_provide_glass_corners};
-pub use glass::{Glass, GlassMaterial, GlassTune, GlassVariant, RimLit, paint_glass};
+pub use field::ShapeField;
+pub use glass::{Glass, GlassMaterial, GlassTune, GlassVariant, RimLit, paint_glass, paint_shaped_glass};
 pub use group::{GlassGroup, GroupShape};
 pub use picture::{
     GlassBackdrop, GlassPicture, backdrop_picture, picture, try_use_glass_backdrop, use_provide_glass_backdrop,

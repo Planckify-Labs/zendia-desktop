@@ -112,6 +112,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Glass that materializes instead of fading, shapes that merge as they come together, and a press light that spreads to its neighbours.",
             },
             GalleryStateSpec {
+                id: "icons",
+                label: "Icon test",
+                description: "One filled, rounded icon at every size: solid, duotone, on a glass button, made of glass, and with a glass back, over pages and wallpapers, with the glass's settings to tune.",
+            },
+            GalleryStateSpec {
                 id: "shapes",
                 label: "Shapes",
                 description: "Concentric corners nested from the window's, what pinched and flared corners look like, and the desktop's control sizes.",

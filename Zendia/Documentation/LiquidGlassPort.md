@@ -22,6 +22,7 @@ target/debug/zendia-gallery --section liquid-glass --state overview   # or tab-b
 | `browser` | "In a browser": a toolbar and find bar over a scrolling page, the scroll edge effect, Clear media controls |
 | `motion` | Materialize (Show/Hide), shapes merging (Together/Apart, spacing), press light spreading |
 | `shapes` | Concentric corners against too round and too square ones; desktop control sizes, one tinted primary action |
+| `icons` ("Icon test") | One filled, rounded icon (download, security, folder, bookmark) at 12–64px: solid, duotone, on a glass button, made of glass, and duotone with a glass back, over a white page, a dark page, Ventura and Sky; the glass's settings (variant, depth, bend, dispersion, zoom, frost, rim, tint, saturate, duotone strength) to tune (`IconGuide.md`) |
 
 Every state starts with an **Appearance** panel: the transparency slider, Adaptive, Reduce Transparency, Increase
 Contrast, Reduce Motion and Window focused, and Reset. Settings carry across states; the desktop's contrast and motion
@@ -100,6 +101,7 @@ GlassGroup::new(340.0, 56.0).spacing(20.0).shape(GroupShape::new("home", x, 6.0,
 | Text and icons on glass take the glass's colours and vibrancy levels (100/70/50%), semibold; icons are one-colour strokes a quarter px heavier on glass (`IconGuide.md`) | `content.rs` |
 | Materialize: bevel, bend, frost, tint and rim come in together (the bend a little stronger on the way), content after | `glass.rs` `presence` |
 | Merging shapes: one backdrop shader over the shapes' smooth union, bending, frosting and lighting it; a press lights the shape and spreads to its neighbours | `group.rs` |
+| Glass in any shape (a glyph): the optics read the shape's signed distance field (exact distance transform of the shape drawn four times finer) instead of a rounded box, so the bevel and rim follow the outline; over anything but a picture the shape is only tinted | `field.rs`, `glass.rs` `paint_shaped_glass` |
 
 Reading pixels back costs nothing on the software renderer and a short stall on the GPU, hence the 80ms limit.
 Nothing animates at rest: the probe's task sleeps until a frame is drawn, and the transitions stop when they arrive.

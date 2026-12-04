@@ -35,6 +35,8 @@ use crate::ui::liquid_glass::{GEIST_FAMILY, GlassSlider, GlassVariant, TextLook,
 use crate::ui::theme::{ResolvedScheme, use_theme};
 use freya::prelude::*;
 
+mod icon_test;
+
 #[derive(Clone, PartialEq)]
 pub struct LiquidGlassSection {
     pub state_id: String,
@@ -252,6 +254,8 @@ impl Component for LiquidGlassSection {
         let body: Element = match self.state_id.as_str() {
             // A browser's chrome over a page: where glass goes, and how it stays legible.
             "browser" => BrowserDemo { site }.into_element(),
+            // One icon at every size: solid, duotone, on a glass button, made of glass, and with a glass back.
+            "icons" => icon_test::IconTest { site }.into_element(),
             // Glass that comes and goes, merges and spreads its light.
             "motion" => rect()
                 .width(Size::fill())

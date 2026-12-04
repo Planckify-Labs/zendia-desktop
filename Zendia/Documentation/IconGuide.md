@@ -3,7 +3,12 @@
 How Zendia's icons should be designed and used, now that controls are moving to glass (`LiquidGlassResearch.md`).
 The rules come from Apple's guidelines and WWDC25 sessions, from what went wrong with macOS Tahoe's icons and what
 Apple reversed in macOS 27, and from an audit of our current set. Rules marked **(Zendia)** are our own decisions;
-the rest are sourced. Written 2026-12-05, before the icon redesign.
+the rest are sourced. Written 2026-12-05, before the icon redesign. **The style is filled and rounded** (section 2),
+and the glass rules in section 4 were checked in the gallery's Icon test:
+
+```sh
+Meta/zendia.py gallery -- --section liquid-glass --state icons
+```
 
 ## 1. Where we are
 
@@ -44,6 +49,17 @@ the rest are sourced. Written 2026-12-05, before the icon redesign.
 
 ### Drawing
 
+- **(Zendia) Filled and rounded, every icon.** Solid shapes, round corners, round line ends and joins. Viget's test
+  of over 25,000 icon recognitions found solid icons generally recognised a little faster than outline ones (about
+  0.1s), outline winning only for a few shapes whose cues sit on their outer edge (a speech bubble, a trash can, a
+  key). Solid shapes also survive glass better than thin lines (section 4). What follows from it:
+  - **Details are cut out** of the solid shape (a check in a shield, a star in a bookmark), and a shape in front is
+    parted from the one behind it by a gap. Gaps have a minimum per size (table below), so they don't close up.
+  - **Some meanings are lines by nature:** arrows, chevrons, ×, +, ✓, the menu bars. They are thick lines with round
+    ends, which is still the filled family.
+  - **Solid icons look heavier than the text beside them.** In menus and list rows, draw them at the size that sits on
+    the text's cap height and in the secondary text colour where the label is the main thing.
+  - **"Selected" can't be "filled"** any more, so selection is shown by what's behind the icon (Variants, below).
 - **Consistent size, detail, stroke and perspective.** Interface icons need "a consistent size, level of detail,
   stroke thickness (or weight), and perspective" (HIG Icons). Front-on, flat and simple; no 3D, no baked shadows.
 - **Match the text beside them.** "Match the weights of interface icons and adjacent text" (HIG). Apple's symbols come
@@ -53,12 +69,14 @@ the rest are sourced. Written 2026-12-05, before the icon redesign.
 - **Design for the size it ships at.** Scaling one drawing to every size gives blurry, uneven strokes (Tonsky on
   Tahoe's 12×12 menu icons). **(Zendia)** A fixed scale, each size drawn on its own pixel grid:
 
-  | Size | Grid | Stroke | Use |
-  | --- | --- | --- | --- |
-  | Small | 12px | 1.25px | Inline status, tab badges (audio, pinned) |
-  | Regular | 16px | 1.5px | Default: lists, menus, sidebar rows, toolbar buttons |
-  | Large | 20px | 1.75px | Buttons on glass bars, the address bar, primary actions |
-  | Display | 32px and up | Drawn per use | Empty states, onboarding, library headers |
+  | Size | Grid | Lines | Smallest gap or cut-out | Use |
+  | --- | --- | --- | --- | --- |
+  | Small | 12px | 1.25px | 1px | Inline status, tab badges (audio, pinned) |
+  | Regular | 16px | 1.5px | 1px | Default: lists, menus, sidebar rows, toolbar buttons |
+  | Large | 20px | 1.75px | 1.25px | Buttons on glass bars, the address bar, primary actions |
+  | Display | 32px and up | Drawn per use | 2px | Empty states, onboarding, library headers |
+
+  On glass, lines are a quarter pixel heavier (`IconSize::stroke` in `ui/liquid_glass/content.rs`).
 
   No other sizes. A control that needs more presence gets the next size up, not 13.5px.
 
@@ -68,8 +86,8 @@ Made by rule, the same way for every icon (HIG SF Symbols):
 
 | Variant | Means | Use |
 | --- | --- | --- |
-| Outline | The default | Toolbars, lists, menus, anywhere beside text |
-| Fill | Selected or on | The selected sidebar item, an active toggle. "Provide a selected-state version only if necessary" |
+| Solid | The default | Everywhere: filled and rounded |
+| *(none)* | Selected or on | Not a variant: the icon stays the same, and what's behind it shows the state (the glass lens in a tab bar, a tint, a plate behind the selected sidebar row). Apple: "Provide a selected-state version only if necessary" |
 | Slash | Unavailable or blocked | Microphone or camera blocked, audio muted |
 | Enclosed (circle or square) | Legibility at small size | The 12px size, badges |
 | Duotone | Depth, or the rest of a progress | Large illustrative icons and progress only (section 3) |
@@ -112,7 +130,7 @@ the faint part *is* information: the part of a progress that's still to come.
 | Small status marks: tab audio, blocked, pinned | **Progress at any size:** download progress, page loading, the spinner (whose 24% ring already works this way) |
 
 The same meaning can have both: `security` is mono at 16px in the address bar and duotone at 32px in the site panel's
-header. Duotone is a variant of an icon, drawn alongside Outline and Fill, not a separate icon.
+header. Duotone is a variant of an icon, drawn alongside its solid form, not a separate icon.
 
 ### Drawing duotone
 
@@ -122,7 +140,7 @@ header. Duotone is a variant of an icon, drawn alongside Outline and Fill, not a
   thin line just disappears.
 - **One strength for every secondary layer**, a theme token (**(Zendia)** start at 35%; others use 20 to 40%: Telerik
   20%, Font Awesome 40%), checked in light and dark.
-- **Selected is Fill, not duotone.** Duotone never means "on" or "selected".
+- **Duotone never means "on" or "selected".** Selection is shown behind the icon (section 2, Variants).
 - **On glass, mono,** except progress, whose faint part rises to 50% so it survives the bent backdrop.
 - **Increase Contrast hides the secondary layer** (the main layer already reads alone), so it never becomes a solid
   blob.
@@ -145,11 +163,22 @@ Glass changes how an icon reads, so drawings and code both have to allow for it:
 4. **Symbols in bars, text where there's no shorthand.** Bars "rely more on symbols than text"; use text "when there's
    no clear shorthand" (WWDC25 356). Don't put a symbol and a text button in one capsule: it reads as one button.
    Introduce a group with one symbol and let the text do the rest.
-5. **Selection is carried by the glass.** In our tab bar the lens marks the selected item; the icon may switch to its
-   Fill variant, but never to a different drawing.
+5. **Selection is carried by the glass.** In our tab bar the lens marks the selected item; the icon itself doesn't
+   change.
 6. **Vibrancy.** On glass, primary, secondary and tertiary icons blend with the material instead of sitting on it as
    flat grey (HIG Materials: "use vibrant colors on top of it"). Our glass module doesn't blend glyphs yet; until it
    does, use the theme's text colours at full, 70% and 50%.
+7. **The glass goes behind the icon, not into it,** except at large sizes. Our glass can take an icon's own shape
+   (`paint_shaped_glass`), its bevel and rim following the outline. The Icon test shows each test icon five ways at
+   12–64px over a white page, a dark page and two wallpapers, with every glass setting to try:
+
+   | Size | Rule | What the test showed |
+   | --- | --- | --- |
+   | 12–20px | **A solid icon on a glass button.** Never an icon made of glass | Made of glass, the icon is a faint smudge over wallpapers and disappears over a white page. On a glass button it is clear on every backdrop |
+   | 32px and up | **Duotone with a glass back** is allowed over pictures and colour (onboarding, empty states over a wallpaper, headers over a space's colour). Not over pages | The solid front carries the meaning; over a white page the glass back vanishes and only the front is left |
+   | 48px and up | **An icon made of glass** is allowed as illustration only, over a picture or wallpaper, with the rim and bend turned up (the app icon, onboarding). Never as a control, never over pages | At default settings it reads as a tinted shape; with a strong rim and full depth the bevel and rim light show along the outline |
+
+   Glass in an icon's shape bends only over a picture's pixels; over other content it is just tinted.
 
 ## 5. Menus
 
@@ -183,7 +212,7 @@ Role of Animation and Motion in UX"). Roughly 15 to 20 of the ~130 meanings need
 
 | Kind | What it says | Plays | Zendia uses |
 | --- | --- | --- | --- |
-| **State change** | "This is now on / off" | Once, 150–250ms, morphing one drawing into the other (Apple's *Magic Replace*) | Play ↔ pause, mute ↔ unmute, reload ↔ stop, sidebar expand ↔ collapse, pin ↔ unpin, bookmark outline → fill, full screen ↔ exit, light ↔ dark theme, microphone and camera allowed ↔ blocked (the slash draws on) |
+| **State change** | "This is now on / off" | Once, 150–250ms, morphing one drawing into the other (Apple's *Magic Replace*) | Play ↔ pause, mute ↔ unmute, reload ↔ stop, sidebar expand ↔ collapse, pin ↔ unpin, bookmark ↔ bookmarked (its star draws in), full screen ↔ exit, light ↔ dark theme, microphone and camera allowed ↔ blocked (the slash draws on) |
 | **Confirmation** | "That worked" | Once, then back after about 1.5s | Copy → check (copy link, copy address), saved, sent to a space |
 | **Progress** | "This far" | Follows the real value, never on a timer (Apple's *variable draw*) | Download progress on the downloads button, page loading, archive extraction, installs and updates (yt-dlp, ffmpeg) |
 | **Activity** | "Still happening" | Loops only while it's true, stops the moment it isn't, slow (a second or more per cycle) | Audio playing in a tab, the spinner, an agent working |
@@ -231,9 +260,9 @@ Role of Animation and Motion in UX"). Roughly 15 to 20 of the ~130 meanings need
   wouldn't follow the theme or flip with the glass. GIF and APNG are pictures: blurry when scaled, one colour forever.
 - **Animate the drawing in code, from its layers.** Animations stay in `currentColor`, flip with the glass and stay
   sharp at every size.
-- **Draw animated icons as strokes, not outlines.** Today's icons are filled outlines of their strokes; drawing on
-  and off, and variable draw, need the centre line. **(Zendia)** Keep the master of every icon as strokes with round
-  caps, and export outlines only for still use.
+- **Keep each icon's parts as they're drawn.** Filled icons are areas and thick round lines. **(Zendia)** The master
+  keeps areas as shapes and lines as centre lines with round caps, so lines can draw on and off and show progress
+  (variable draw); areas reveal with scale or a wipe. Outlines are exported only for still use.
 - **Annotate the layers** an animation moves (the slash, the arrow, the speaker's waves), as Apple annotates symbols
   for Draw.
 - The library sprite (a strip of 36 frames) stays as the one hand-animated exception.
@@ -337,11 +366,13 @@ Zendia, sparkles must not decorate features; they mark content an AI produced.
    test. Mark each meaning: mono only or with a duotone variant (section 3), and still or
    animated, with which kind of motion (section 6).
 2. **Decide where icons go:** bars, sidebar and lists yes; menus by the rules in section 5.
-3. **Draw each meaning** at Small, Regular and Large, with the Outline, Fill, Slash and Duotone variants it needs,
-   as `currentColor` strokes with round caps, optically centred, the animated layers annotated.
+3. **Draw each meaning** filled and rounded at Small, Regular and Large, with the Slash and Duotone variants it needs:
+   areas as shapes, lines as round-capped centre lines, cut-outs and gaps at their minimum, in `currentColor`,
+   optically centred, the animated layers annotated.
 4. **Gallery check:** extend the Icons section to show every icon at every size, beside text, on light, dark and glass
    backdrops (over the busiest wallpaper), with its label hidden for the metaphor test, its duotone with the secondary
-   layer hidden, and its animation with and without Reduce Motion.
+   layer hidden, and its animation with and without Reduce Motion. The Liquid Glass section's Icon test already does
+   the glass part for four test icons; new icons can be dropped into it.
 5. **Replace the Zen placeholders** in one change, together with their MPL notice, and limit `Icon::size` to the fixed
    scale.
 

@@ -10,7 +10,8 @@
 //! Apple's shader bends it (a point `x` of the way in from the rim shows what's `bend * (1 - sqrt((2 - x) x))` further
 //! in), each colour a little further than the last, softened as far as the glass frosts (read from the picture's mip
 //! levels), then saturated and tinted. Up to four rounded boxes of one colour can lie over the picture, as a slider's
-//! track under its thumb.
+//! track under its thumb. The glass is a rounded box, or any shape given as a field of distances from its edge
+//! ([`super::field`]), so a glyph can be made of glass.
 
 use std::cell::OnceCell;
 
@@ -19,6 +20,9 @@ use skia_safe::{
     runtime_effect::ChildPtr,
 };
 
+use std::rc::Rc;
+
+use super::field::ShapeField;
 use super::geometry::Shape;
 use super::picture::{GlassPicture, MAX_LEVELS};
 use super::skia::Uniforms;
@@ -27,6 +31,9 @@ use super::skia::Uniforms;
 // edge, and `lod` blends two as a trilinear `textureLod` does.
 const SKSL: &str = r#"
 uniform shader atlas;
+uniform shader field;
+uniform float fielded;
+uniform float range;
 uniform float2 pixel;
 uniform float2 size;
 uniform float radius;
@@ -125,6 +132,13 @@ float outside(float2 corner, float r, float e) {
   return sign(dot(at - near, facing(near, e))) * distance(at, near) * r;
 }
 
+// How far a face pixel is from the shape's edge (negative inside), when the shape is given as a field.
+float fieldAt(float2 p) {
+  float4 t = float4(field.eval(p));
+  float value = floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5);
+  return (value / 65535.0 * 2.0 - 1.0) * range;
+}
+
 float4 seen(float2 point, float level, Lod lod) {
   float4 shown = backed > 0.5 ? float4(media(point, level, lod), 1.0) : float4(0.0);
   float feather = max(1.0, exp2(soft) * 0.5);
@@ -140,12 +154,20 @@ float4 seen(float2 point, float level, Lod lod) {
 half4 main(float2 coord) {
   float2 point = coord * pixel;
   float2 from = point - size * 0.5;
-  float edge = outside(abs(from) - size * 0.5 + radius, radius, curve);
-
-  float2 corner = abs(from) - size * 0.5 + turn;
-  float2 outward = corner.x > 0.0 && corner.y > 0.0
-    ? sign(from) * (curve == 2.0 ? normalize(corner) : facing(corner, curve))
-    : (corner.x > corner.y ? float2(sign(from.x), 0.0) : float2(0.0, sign(from.y)));
+  float edge;
+  float2 outward;
+  if (fielded > 0.5) {
+    edge = fieldAt(coord);
+    float2 slope = float2(fieldAt(coord + float2(1.0, 0.0)) - fieldAt(coord - float2(1.0, 0.0)),
+                          fieldAt(coord + float2(0.0, 1.0)) - fieldAt(coord - float2(0.0, 1.0)));
+    outward = length(slope) > 1e-4 ? normalize(slope) : float2(0.0, -1.0);
+  } else {
+    edge = outside(abs(from) - size * 0.5 + radius, radius, curve);
+    float2 corner = abs(from) - size * 0.5 + turn;
+    outward = corner.x > 0.0 && corner.y > 0.0
+      ? sign(from) * (curve == 2.0 ? normalize(corner) : facing(corner, curve))
+      : (corner.x > corner.y ? float2(sign(from.x), 0.0) : float2(0.0, sign(from.y)));
+  }
 
   float x = clamp(-edge / max(depth, 0.001), 0.0, 1.0);
   float pull = bend * (1.0 - sqrt((2.0 - x) * x));
@@ -247,6 +269,8 @@ pub struct Optics {
     pub layers: Vec<OpticLayer>,
     /// Drawing pixels to the logical px: glisse's `min(devicePixelRatio, 2)`.
     pub density: f32,
+    /// The glass's shape as distances from its edge, at the face's own pixels; `None` is the rounded box `shape`.
+    pub field: Option<Rc<ShapeField>>,
 }
 
 /// Draws the glass's face at the canvas's origin, `optics.drawn` in size: from `picture`, which lies at `placed`
@@ -326,6 +350,22 @@ pub fn draw_optics(canvas: &Canvas, optics: &Optics, picture: Option<(&GlassPict
             }
         };
 
+        let field = match &optics.field {
+            Some(field) if field.width == width as u32 && field.height == height as u32 => {
+                uniforms.float("fielded", 1.0).float("range", field.range);
+                Some(field.image.clone())
+            }
+            _ => {
+                uniforms.float("fielded", 0.0).float("range", 1.0);
+                None
+            }
+        };
+        let field_shader = field.clone().or_else(blank)?.to_shader(
+            (TileMode::Clamp, TileMode::Clamp),
+            SamplingOptions::new(FilterMode::Nearest, MipmapMode::None),
+            None,
+        )?;
+
         let count = optics.layers.len().min(4);
         let mut boxes = [0f32; 16];
         let mut rounds = [0f32; 4];
@@ -356,6 +396,7 @@ pub fn draw_optics(canvas: &Canvas, optics: &Optics, picture: Option<(&GlassPict
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             data.as_bytes().hash(&mut hasher);
             picture.map(|(picture, _)| picture.atlas.unique_id()).hash(&mut hasher);
+            field.as_ref().map(|field| field.unique_id()).hash(&mut hasher);
             (width as u32, height as u32).hash(&mut hasher);
             hasher.finish()
         };
@@ -363,7 +404,8 @@ pub fn draw_optics(canvas: &Canvas, optics: &Optics, picture: Option<(&GlassPict
             Some(face) => face,
             None => {
                 let started = std::time::Instant::now();
-                let shader = effect.make_shader(data, &[ChildPtr::Shader(child)], None)?;
+                let shader =
+                    effect.make_shader(data, &[ChildPtr::Shader(child), ChildPtr::Shader(field_shader)], None)?;
                 let mut paint = Paint::default();
                 paint.set_shader(shader);
                 let info = skia_safe::ImageInfo::new_n32_premul((width as i32, height as i32), None);

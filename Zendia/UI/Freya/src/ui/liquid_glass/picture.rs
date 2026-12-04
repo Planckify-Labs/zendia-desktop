@@ -59,6 +59,26 @@ impl GlassPicture {
         Self::from_pixels(image, width, height, pixels)
     }
 
+    /// A picture drawn in code (a page, a pattern), ready to stand glass over.
+    pub fn from_image(image: &Image) -> Option<Self> {
+        let width = image.width() as usize;
+        let height = image.height() as usize;
+        let info = ImageInfo::new(
+            ISize::new(width as i32, height as i32),
+            ColorType::RGBA8888,
+            AlphaType::Premul,
+            None,
+        );
+        let mut pixels = vec![0u8; width * height * 4];
+        if !image.read_pixels(&info, &mut pixels, width * 4, IPoint::new(0, 0), CachingHint::Allow) {
+            return None;
+        }
+        let image = image
+            .make_raster_image(None, CachingHint::Allow)
+            .unwrap_or_else(|| image.clone());
+        Self::from_pixels(image, width, height, pixels)
+    }
+
     fn from_pixels(image: Image, width: usize, height: usize, pixels: Vec<u8>) -> Option<Self> {
         // Each level a 2x2 box of the last, as `generateMipmap` makes them.
         let mut chain: Vec<(usize, usize, Vec<u8>)> = vec![(width, height, pixels)];

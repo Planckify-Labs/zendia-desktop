@@ -300,6 +300,7 @@ pub fn optics_for(shape: &Shape, drawn: (f32, f32), material: &GlassMaterial, de
         tint: material.tint.fade(presence).unit(),
         layers: Vec::new(),
         density,
+        field: None,
     }
 }
 
@@ -362,6 +363,68 @@ pub fn paint_glass(
             SkRect::from_wh(drawn.0, drawn.1),
             material.presence.min(1.0),
         );
+    }
+    canvas.restore_to_count(restore);
+    visual
+}
+
+/// Draws glass in any shape: what `draw` paints (in any colour, on a canvas set to the shape's own `size`, logical
+/// px), at the canvas's origin, as it stands on screen. `key` names the shape and its size, to keep its field.
+///
+/// Over a picture the bevel follows the shape's outline, as a rounded box's follows its corners: it's `depth` (a
+/// share of half the shape's thickest stroke, 0.6 by default as for a box) wide, and the rim catches the light at
+/// `rim`. Over anything else the shape is only tinted: bending through an outline needs the picture's pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_shaped_glass(
+    canvas: &Canvas,
+    scale_factor: f64,
+    key: &str,
+    size: (f32, f32),
+    draw: &dyn Fn(&Canvas),
+    material: &GlassMaterial,
+    backdrop: Option<&GlassBackdrop>,
+    rim: f32,
+) -> Visual {
+    let visual = Visual::of(canvas, size.0, size.1, scale_factor);
+    if material.presence <= 0.0 || size.0 <= 0.0 || size.1 <= 0.0 {
+        return visual;
+    }
+    let restore = visual.enter(canvas);
+    let drawn = visual.size();
+    let density = density(scale_factor);
+    let face = (
+        (drawn.0 * density).round().max(1.0) as u32,
+        (drawn.1 * density).round().max(1.0) as u32,
+    );
+    let mut whole = false;
+    if let Some((picture, placed)) = backdrop_under(backdrop, &visual)
+        && let Some(field) = super::field::shape_field(key, size, face, |canvas| draw(canvas))
+    {
+        let shape = Shape::new(size.0, size.1, 0.0);
+        let mut optics = optics_for(&shape, drawn, material, density);
+        // Face pixels to the shape's own px.
+        let scale = (drawn.0.min(drawn.1) / size.0.min(size.1)) * density;
+        let deepest = field.deepest / scale.max(1e-3);
+        let presence = material.presence.clamp(0.0, 1.0);
+        let share = material.depth.unwrap_or(2.0 * GLASS.depth as f32).clamp(0.0, 1.0);
+        let depth = share * deepest * presence;
+        let strength = material.bend.unwrap_or(GLASS.strength as f32);
+        optics.depth = depth;
+        optics.bend = strength * 0.5 * depth * bending_in(presence);
+        optics.rim = rim * presence;
+        optics.field = Some(field);
+        whole = draw_optics(canvas, &optics, Some((&picture, placed)));
+    }
+    if !whole {
+        // The shape, filled with the glass's tint.
+        canvas.save_layer(&SaveLayerRec::default());
+        canvas.scale((drawn.0 / size.0, drawn.1 / size.1));
+        draw(canvas);
+        let mut tint = Paint::default();
+        tint.set_color(material.tint.fade(material.presence).sk());
+        tint.set_blend_mode(skia_safe::BlendMode::SrcIn);
+        canvas.draw_rect(SkRect::from_wh(size.0, size.1), &tint);
+        canvas.restore();
     }
     canvas.restore_to_count(restore);
     visual
