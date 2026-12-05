@@ -46,11 +46,11 @@ const BLINK_RANGE_MS: u64 = 3400;
 /// Bright dark-variant Tokyonight mode colors (the mascot stays equally vivid in both light and dark themes).
 pub fn mascot_mode_color(mode: InputMode) -> Rgba {
     match mode {
-        InputMode::Normal => Rgba::rgb(0xfc, 0xa7, 0xea),
-        InputMode::Insert => Rgba::rgb(0xc3, 0xe8, 0x8d),
+        InputMode::Normal => Rgba::rgb(0xc3, 0xe8, 0x8d),
+        InputMode::Insert => Rgba::rgb(0xfc, 0xa7, 0xea),
         InputMode::Visual => Rgba::rgb(0xc0, 0x99, 0xff),
-        InputMode::Explorer => Rgba::rgb(0x82, 0xaa, 0xff),
-        InputMode::Toolbar => Rgba::rgb(0xff, 0xc7, 0x77),
+        InputMode::Explorer => Rgba::rgb(0xff, 0xc7, 0x77),
+        InputMode::Toolbar => Rgba::rgb(0x82, 0xaa, 0xff),
         InputMode::Library => Rgba::rgb(0x4f, 0xd6, 0xbe),
         InputMode::Window => Rgba::rgb(0xff, 0x96, 0x6c),
     }
@@ -58,11 +58,11 @@ pub fn mascot_mode_color(mode: InputMode) -> Rgba {
 
 /// Six ring cell colors in order (`n`, `i`, `v`, `e`, `t`, `l`).
 const RING_CELL_COLORS: [Rgba; 6] = [
-    Rgba::rgb(0xfc, 0xa7, 0xea),
     Rgba::rgb(0xc3, 0xe8, 0x8d),
+    Rgba::rgb(0xfc, 0xa7, 0xea),
     Rgba::rgb(0xc0, 0x99, 0xff),
-    Rgba::rgb(0x82, 0xaa, 0xff),
     Rgba::rgb(0xff, 0xc7, 0x77),
+    Rgba::rgb(0x82, 0xaa, 0xff),
     Rgba::rgb(0x4f, 0xd6, 0xbe),
 ];
 
