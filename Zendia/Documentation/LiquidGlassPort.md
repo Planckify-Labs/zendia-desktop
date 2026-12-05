@@ -107,7 +107,30 @@ GlassGroup::new(340.0, 56.0).spacing(20.0).shape(GroupShape::new("home", x, 6.0,
 Reading pixels back costs nothing on the software renderer and a short stall on the GPU, hence the 80ms limit.
 Nothing animates at rest: the probe's task sleeps until a frame is drawn, and the transitions stop when they arrive.
 
-## How it's built (and where each part comes from)
+## In the browser: the main window (2026-12-06)
+
+The main window is glass over the desktop (`window.rs`, used by `ui/chrome/window.rs`). An app can't
+read the pixels under its window, so the window opens see-through (`main.rs`) and the compositor's blur (Hyprland's,
+KDE's) does the frost. Over that:
+
+- The space's backdrop gradient is the glass's tint: a light wash, as macOS's sidebars, so the desktop's colours carry
+  instead of greying (`window_glass_alpha`: 0.30 at the clearest, 0.46 at the default transparency, near opaque with
+  Reduce Transparency or Increase Contrast, +0.08 out of focus). Glass this large
+  never bends (glisse's VAST), so nothing is lost by the compositor frosting.
+- `WindowGlass` lays the rim along the window's edge (the module's rim map, lit from the top left) and a faint sheen
+  under the top edge. Its corners are the compositor's: Hyprland's `decoration:rounding` and `rounding_power`, read
+  once through `hyprctl`; square elsewhere. Increase Contrast swaps the rim for a contrasting border.
+- An empty tab (`about:newtab`, `about:blank`, no URL yet) and an empty space draw nothing, and the card loses its
+  shadow, and the card is a whiter frost over the window's glass (`window_pane_alpha`, 0.61 by default): a
+  material, not glass, as content never is glass and glass never sits on glass (`LiquidGlassResearch.md` section 1) (`page_shows_window_glass`; upstream's `newtab.html` is left
+  as it is).
+- With vim mode on the tint is the mode's colour, the one its indicator (the statusline mascot) shows: Normal green,
+  Insert pink, Explorer orange, Toolbar blue, as a pastel. A mode change crossfades the glass's colour.
+- An unfocused window with "grey out inactive windows" tints more instead of going solid.
+- `ZENDIA_GLASS_TINTING=0..1` sets the transparency slider until the settings offer it; `ZENDIA_WINDOW_GLASS=0` keeps
+  the old opaque window (for a compositor that doesn't blur, where the desktop would show through sharp).
+
+
 
 | File | glisse source | What |
 | --- | --- | --- |

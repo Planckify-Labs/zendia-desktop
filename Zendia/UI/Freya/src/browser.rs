@@ -2376,10 +2376,16 @@ pub fn app() -> impl IntoElement {
     let page_content: Element = if active_tab_id.is_some() {
         PageArea::new(PaneMode::Live).into_element()
     } else {
+        // An empty space is glass too, as an empty tab is (`page_shows_window_glass`).
+        let glass = crate::ui::chrome::page_shows_window_glass("");
         rect()
             .width(Size::fill())
             .height(Size::fill())
-            .background(theme.color(ThemeRole::Surface))
+            .background(if glass {
+                Color::TRANSPARENT
+            } else {
+                theme.color(ThemeRole::Surface)
+            })
             .main_align(Alignment::center())
             .cross_align(Alignment::center())
             .child(

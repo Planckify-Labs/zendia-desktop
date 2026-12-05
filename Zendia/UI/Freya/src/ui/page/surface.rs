@@ -400,6 +400,23 @@ impl Component for PageSurface {
             ((*width as f64 / dpr) as f32, (*height as f64 / dpr) as f32)
         });
 
+        // An empty tab draws nothing: the window's glass shows through it (`page_shows_window_glass`).
+        let see_through = match self.target {
+            SurfaceTarget::Tab(tab_id) => {
+                let model = core.model().read();
+                model
+                    .tab(tab_id)
+                    .is_some_and(|tab| crate::ui::chrome::page_shows_window_glass(&tab.url))
+            }
+            SurfaceTarget::View(_) => false,
+        };
+        let background = if see_through {
+            Color::TRANSPARENT
+        } else {
+            Color::from_rgb(background.0, background.1, background.2)
+        };
+        let frame = frame.filter(|_| !see_through);
+
         let panel_resizing = dock_state.is_some_and(|ds| !ds.slide_resizing.read().is_empty());
         let effective_cursor = if panel_resizing { CursorIcon::ColResize } else { cursor };
 

@@ -27,6 +27,7 @@ use crate::ui::chrome::toolbar::{CompactTopBar, TopToolbar, WindowControls};
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::ExtensionInstallCard;
 use crate::ui::library::{LIBRARY_SLIDE_DURATION, Library, try_use_library_state};
+use crate::ui::liquid_glass::{GlassTokens, WindowGlass, use_glass_appearance, window_glass_alpha, window_pane_alpha};
 use crate::ui::panels::{
     DockClosedPill, DockFrame, SPLIT_GAP, active_agent_accent, build_dock_slide_handles, resolve_open_dock_panels,
     try_use_dock_state,
@@ -285,23 +286,56 @@ impl Component for WindowShell {
             .or_else(|| active_space.as_ref().map(|s| s.gradient.opacity))
             .unwrap_or(zendia_browser_core::space_appearance::DEFAULT_GRADIENT_OPACITY);
 
-        let base_target_endpoints = if vim_mode_enabled {
+        // The window is glass over the desktop (`liquid_glass::window`): its backdrop gradient becomes the glass's
+        // tint, at the alpha the person's transparency setting gives it, over the compositor's blur. The gradient is
+        // the space's with vim mode off, and with vim mode on the mode's colour, the one its indicator (the statusline
+        // mascot) shows, so a mode change recolours the glass.
+        let window_glass = window_glass_enabled();
+        let glass_tokens = match theme.scheme {
+            ResolvedScheme::Dark => GlassTokens::DARK,
+            ResolvedScheme::Light => GlassTokens::LIGHT,
+        };
+        let glass_appearance = use_glass_appearance();
+        let glass_alpha = window_glass_alpha(&glass_tokens, &glass_appearance);
+        let pane_alpha = window_pane_alpha(&glass_appearance);
+        let glassy = |endpoints: BackdropEndpoints| {
+            if window_glass {
+                BackdropEndpoints {
+                    start: endpoints.start.with_alpha(glass_alpha),
+                    end: endpoints.end.with_alpha(glass_alpha),
+                    ..endpoints
+                }
+            } else {
+                endpoints
+            }
+        };
+
+        let base_target_endpoints = if vim_mode_enabled && window_glass {
+            glassy(crate::ui::vim::statusline::vim_mode_glass_endpoints(
+                input_mode,
+                theme.scheme,
+            ))
+        } else if vim_mode_enabled {
             crate::ui::vim::statusline::vim_mode_backdrop_endpoints_with_opacity(
                 input_mode,
                 theme.scheme,
                 space_opacity,
             )
         } else {
-            window_backdrop_endpoints_for_appearance(active_space.as_ref(), effective_appearance, theme.scheme)
+            glassy(window_backdrop_endpoints_for_appearance(
+                active_space.as_ref(),
+                effective_appearance,
+                theme.scheme,
+            ))
         };
         let target_endpoints = if let (Some(se), Some(target_sp)) = (space_editing, swipe_target_space.as_ref()) {
             let sw = se.swipe.read();
             let blend = (sw.offset_x.abs() / layout.effective_sidebar_width().max(120.0)).clamp(0.0, 1.0);
-            let neighbor = window_backdrop_endpoints_for_appearance(
+            let neighbor = glassy(window_backdrop_endpoints_for_appearance(
                 Some(target_sp),
                 swipe_target_appearance.as_ref(),
                 theme.scheme,
-            );
+            ));
             base_target_endpoints.lerp(&neighbor, blend)
         } else {
             base_target_endpoints
@@ -491,7 +525,11 @@ impl Component for WindowShell {
         let (mid_stop, overlay_stop) = if vim_mode_enabled {
             (None, None)
         } else {
-            window_backdrop_extra_stops(effective_appearance, theme.scheme)
+            let (mid, overlay) = window_backdrop_extra_stops(effective_appearance, theme.scheme);
+            (
+                mid.map(|m| if window_glass { m.with_alpha(glass_alpha) } else { m }),
+                overlay,
+            )
         };
         let window_focused =
             !self.interactive_window_controls || *Platform::get().current_window().is_app_focused.read();
@@ -500,6 +538,12 @@ impl Component for WindowShell {
             let grey = match theme.scheme {
                 ResolvedScheme::Dark => Rgba::rgb(34, 34, 38),
                 ResolvedScheme::Light => Rgba::rgb(228, 228, 232),
+            };
+            // Glass greys out by tinting more, staying glass.
+            let grey = if window_glass {
+                grey.with_alpha((glass_alpha + 0.2).min(0.94))
+            } else {
+                grey
             };
             BackdropEndpoints {
                 start: grey,
@@ -683,12 +727,20 @@ impl Component for WindowShell {
             .interactive(Interactive::No)
             .border(page_border);
 
+        // An empty tab shows the glass through its card; a shadow under a see-through card would show through too.
+        let glass_page = !active_in_split && {
+            let model = core.model().read();
+            model
+                .active_tab
+                .and_then(|tab| model.tab(tab))
+                .is_some_and(|tab| page_shows_window_glass(&tab.url))
+        };
         let page_card_inner = rect()
             .width(Size::flex(1.0))
             .height(Size::fill())
             .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
             .overflow(if glance_open { Overflow::None } else { Overflow::Clip })
-            .shadow(if glance_open {
+            .shadow(if glance_open || glass_page {
                 Shadow::new().color(Color::TRANSPARENT)
             } else {
                 card_shadow
@@ -727,6 +779,19 @@ impl Component for WindowShell {
                         }
                     }
                 }
+            })
+            // On an empty tab the card is a whiter frost over the window's glass: a material, not glass of its own, as
+            // content never is glass and glass never sits on glass (LiquidGlassResearch.md section 1).
+            .background(if glass_page {
+                // Whiter than the chrome, but carrying its tint (the space's, or the vim mode's).
+                let tint = BackdropEndpoints::lerp(&from_endpoints.read(), &to_endpoints.read(), t).start;
+                let base = match theme.scheme {
+                    ResolvedScheme::Dark => Rgba::rgb(40, 40, 44),
+                    ResolvedScheme::Light => Rgba::rgb(255, 255, 255),
+                };
+                base.mix(tint.with_alpha(1.0), 0.3).with_alpha(pane_alpha).to_color()
+            } else {
+                Color::TRANSPARENT
             })
             .child(self.page.clone())
             .maybe_child(agent_driving_active.then_some(AgentDrivingPageGlow {
@@ -1225,11 +1290,26 @@ impl Component for WindowShell {
             .child(toasts)
             .maybe_child(floating_sidebar)
             .maybe_child(floating_window_controls)
+            // Shallow, so it paints under the chrome; last, so mounting it never shifts its siblings.
+            .maybe_child(window_glass.then(|| WindowGlass::new(glass_tokens)))
     }
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
     }
+}
+
+/// Whether the main window is glass over the desktop. `ZENDIA_WINDOW_GLASS=0` keeps the old
+/// opaque backdrop (for desktops whose compositor doesn't blur what's behind a see-through window).
+pub fn window_glass_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("ZENDIA_WINDOW_GLASS").map_or(true, |value| value != "0"))
+}
+
+/// Whether a page shows the window's glass instead of itself: an empty tab (`about:newtab`, `about:blank`, no URL yet)
+/// draws nothing, so the glass shows through its card rather than a sheet of white.
+pub fn page_shows_window_glass(url: &str) -> bool {
+    window_glass_enabled() && (url.is_empty() || url == "about:blank" || url == "about:newtab")
 }
 
 /// Breathing accent glow overlay drawn around the page card while an AI agent is actively driving the tab (`DF-15`).

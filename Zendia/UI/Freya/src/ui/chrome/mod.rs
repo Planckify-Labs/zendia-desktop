@@ -25,4 +25,4 @@ pub use sidebar::{SidebarFrame, SidebarResizeHandle};
 #[allow(unused_imports)]
 pub use toolbar::{LocationBar, ToolbarItemView, TopToolbar, WindowControls};
 #[allow(unused_imports)]
-pub use window::WindowShell;
+pub use window::{WindowShell, page_shows_window_glass, window_glass_enabled};

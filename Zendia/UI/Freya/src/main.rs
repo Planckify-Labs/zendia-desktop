@@ -188,7 +188,10 @@ fn main() {
         LaunchConfig::new().with_window(
             WindowConfig::new(browser::app)
                 .with_title("Ladybird")
-                .with_size(1280., 860.),
+                .with_size(1280., 860.)
+                // See-through, so the window is glass over the desktop (`ui::liquid_glass::window`).
+                .with_transparency(zendia::ui::chrome::window_glass_enabled())
+                .with_background(Color::TRANSPARENT),
         ),
     );
 

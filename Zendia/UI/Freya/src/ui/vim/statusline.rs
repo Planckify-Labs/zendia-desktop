@@ -226,6 +226,22 @@ pub fn vim_mode_backdrop_endpoints_with_opacity(
     }
 }
 
+/// The window's glass tint for a vim mode: the mode indicator's own colour (the statusline mascot's), washed with
+/// white on a light page and with near-black on a dark one, a little stronger at the start than at the end. Glass needs
+/// the colour itself: the space gradient's pastel would vanish under the glass's wash.
+pub fn vim_mode_glass_endpoints(mode: InputMode, scheme: ResolvedScheme) -> BackdropEndpoints {
+    let indicator = mascot_mode_color(mode);
+    let (base, weight) = match scheme {
+        ResolvedScheme::Light => (Rgba::rgb(252, 252, 253), 0.55),
+        ResolvedScheme::Dark => (Rgba::rgb(22, 22, 28), 0.38),
+    };
+    BackdropEndpoints {
+        start: base.mix(indicator, weight),
+        end: base.mix(indicator, weight * 0.75),
+        angle_deg: 135.0,
+    }
+}
+
 /// Computes the per-mode window frame backdrop gradient when vim mode is enabled (`SL-04`).
 pub fn vim_mode_backdrop_endpoints(
     mode: InputMode,

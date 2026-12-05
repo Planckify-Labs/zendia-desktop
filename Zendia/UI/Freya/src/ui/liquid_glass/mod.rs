@@ -32,6 +32,7 @@
 //!   press light that spreads to its neighbours.
 //! - [`sheet`]: a sheet dragged between heights, its glass turning opaque as it rises.
 //! - [`field`]: glass in any shape, such as a glyph, its bevel following the outline ([`paint_shaped_glass`]).
+//! - [`window`]: glass as a window's own background, over the desktop the compositor frosts ([`WindowGlass`]).
 //!
 //! glisse's site sets everything in Geist; [`with_glass_fonts`] adds it to a window.
 
@@ -63,6 +64,7 @@ pub mod spring;
 pub mod tab_bar;
 pub mod text;
 pub mod tokens;
+pub mod window;
 
 pub use adapt::{Adaptation, Probe, Underneath};
 pub use appearance::{
@@ -83,6 +85,7 @@ pub use slider::GlassSlider;
 pub use tab_bar::{GlassTabBar, TabItem};
 pub use text::{TextLook, css_text, paint_css_text};
 pub use tokens::{GlassScheme, GlassTokens, Rgba, use_glass_tokens, use_provide_glass_tokens};
+pub use window::{WindowCorner, WindowGlass, window_glass_alpha, window_pane_alpha};
 
 /// Geist, the face glisse's site is set in (SIL Open Font License 1.1, see assets/Geist-OFL.txt): variable, 100–900.
 pub const GEIST: &[u8] = include_bytes!("assets/Geist-Variable.ttf");

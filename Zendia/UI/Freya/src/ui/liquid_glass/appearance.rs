@@ -90,7 +90,14 @@ pub fn use_provide_glass_appearance(initial: impl FnOnce() -> GlassAppearance) -
 /// Provides glass settings read from the desktop: the defaults at first, then what the desktop says once it has been
 /// asked (off the UI thread). Settings changed through the returned state before the answer comes are kept.
 pub fn use_desktop_glass_appearance() -> State<GlassAppearance> {
-    let appearance = use_provide_glass_appearance(GlassAppearance::default);
+    let appearance = use_provide_glass_appearance(|| GlassAppearance {
+        // `ZENDIA_GLASS_TINTING=0.6`: the transparency slider until the browser's settings offer it.
+        tinting: std::env::var("ZENDIA_GLASS_TINTING")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .map_or(DEFAULT_TINTING, |value| value.clamp(0.0, 1.0)),
+        ..GlassAppearance::default()
+    });
     use_hook(move || {
         let mut appearance = appearance;
         spawn(async move {
@@ -101,6 +108,16 @@ pub fn use_desktop_glass_appearance() -> State<GlassAppearance> {
         });
     });
     appearance
+}
+
+/// The corners the desktop rounds windows to, if it says (Hyprland). Blocks for up to about a second; call it off
+/// the UI thread.
+pub fn desktop_window_corner() -> Option<super::window::WindowCorner> {
+    let (radius, exponent) = desktop::window_corner()?;
+    Some(super::window::WindowCorner {
+        radius: radius.max(0.0),
+        exponent: exponent.clamp(2.0, 10.0),
+    })
 }
 
 /// The glass settings in force here: the nearest provided ones (or the defaults), with the window's own focus.
@@ -192,6 +209,28 @@ mod desktop {
         gsettings("org.gnome.desktop.a11y.interface", "high-contrast")
     }
 
+    /// The corners the compositor rounds windows to: Hyprland's `decoration:rounding` (logical px) and
+    /// `decoration:rounding_power` (the curve's exponent).
+    pub fn window_corner() -> Option<(f32, f32)> {
+        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+        let radius = json_number(&run("hyprctl", &["getoption", "decoration:rounding", "-j"])?, "int")?;
+        let exponent = run("hyprctl", &["getoption", "decoration:rounding_power", "-j"])
+            .and_then(|out| json_number(&out, "float"))
+            .unwrap_or(2.0);
+        Some((radius, exponent))
+    }
+
+    /// A number from hyprctl's JSON answer: `{"option": "decoration:rounding", "int": 15, "set": true }`.
+    pub(super) fn json_number(out: &str, key: &str) -> Option<f32> {
+        let quoted = format!("\"{key}\"");
+        let at = out.find(&quoted)? + quoted.len();
+        let rest = out[at..].trim_start().strip_prefix(':')?.trim_start();
+        let end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    }
+
     /// Whether the desktop asks for less motion.
     pub fn reduced_motion() -> Option<bool> {
         if let Some(value) = portal("org.freedesktop.appearance", "reduced-motion") {
@@ -226,5 +265,14 @@ mod tests {
         assert_eq!(desktop::parse_portal_uint("(<uint32 1>,)"), Some(1));
         assert_eq!(desktop::parse_portal_uint("(<<uint32 0>>,)"), Some(0));
         assert_eq!(desktop::parse_portal_uint("Error: not found"), None);
+    }
+
+    #[test]
+    fn hyprctl_answers_parse() {
+        let rounding = r#"{"option": "decoration:rounding", "int": 15, "set": true }"#;
+        let power = r#"{"option": "decoration:rounding_power", "float": 2.000000, "set": true }"#;
+        assert_eq!(desktop::json_number(rounding, "int"), Some(15.0));
+        assert_eq!(desktop::json_number(power, "float"), Some(2.0));
+        assert_eq!(desktop::json_number("no such option", "int"), None);
     }
 }
