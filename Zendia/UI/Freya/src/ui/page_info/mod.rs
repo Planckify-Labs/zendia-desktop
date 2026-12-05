@@ -17,7 +17,7 @@ pub mod facts;
 use crate::hub_adapter::HubTabAdapter;
 use crate::ui::chrome::address_bar::clear_data_dialog::ClearSiteDataPrompt;
 use crate::ui::core_view::{CoreView, use_core, use_provide_core_with_observer};
-use crate::ui::kit::use_provide_text_focus;
+use crate::ui::kit::{Icon, IconSize, use_provide_text_focus};
 use crate::ui::theme::{use_provide_theme, use_theme};
 use facts::{MediaItem, PageFacts};
 use freya::prelude::*;
@@ -135,6 +135,8 @@ impl App for PageInfoApp {
     fn render(&self) -> impl IntoElement {
         let core = use_provide_core_with_observer(Arc::clone(&self.core), |_| {});
         let _theme = use_provide_theme(&core);
+        // The desktop's Increase Contrast and Reduce Motion, for icons and glass (IconGuide.md, sections 3 and 6).
+        let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
         let _text_focus = use_provide_text_focus();
         let section = use_state(|| self.initial);
         let facts = use_state(|| None::<Result<PageFacts, String>>);
@@ -484,33 +486,29 @@ impl Component for PageInfoView {
         };
         let mut section_state = self.section;
 
-        let tab =
-            |section: PageInfoSection, text: &'static str, key: char, icon: &'static [u8], cache: &'static str| {
-                let selected = section == shown;
-                let mut section_state = section_state;
-                rect()
-                    .a11y_role(AccessibilityRole::Tab)
-                    .a11y_alt(text)
-                    .height(Size::px(56.0))
-                    .padding(Gaps::new(2.0, 6.0, 0.0, 6.0))
-                    .background(if selected { p.selected_bg } else { Color::TRANSPARENT })
-                    .cross_align(Alignment::Center)
-                    .cursor(CursorIcon::Pointer)
-                    .on_press(move |_| section_state.set(section))
-                    .child(
-                        ImageViewer::new((cache, icon))
-                            .width(Size::px(32.0))
-                            .height(Size::px(32.0)),
-                    )
-                    .child(rect().height(Size::px(3.0)))
-                    .child(mnemonic(
-                        text,
-                        Some(key),
-                        if selected { p.selected_text } else { p.text },
-                        false,
-                    ))
-                    .into_element()
-            };
+        let tab = |section: PageInfoSection, text: &'static str, key: char, icon: &'static str| {
+            let selected = section == shown;
+            let mut section_state = section_state;
+            rect()
+                .a11y_role(AccessibilityRole::Tab)
+                .a11y_alt(text)
+                .height(Size::px(56.0))
+                .padding(Gaps::new(2.0, 6.0, 0.0, 6.0))
+                .background(if selected { p.selected_bg } else { Color::TRANSPARENT })
+                .cross_align(Alignment::Center)
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |_| section_state.set(section))
+                // A page info header: the icon's duotone variant at the display size (IconGuide.md, section 3).
+                .child(Icon::new(icon).size(IconSize::Display(32)).duotone(true).color(p.text))
+                .child(rect().height(Size::px(3.0)))
+                .child(mnemonic(
+                    text,
+                    Some(key),
+                    if selected { p.selected_text } else { p.text },
+                    false,
+                ))
+                .into_element()
+        };
         let mut strip = rect()
             .width(Size::fill())
             .height(Size::px(57.0))
@@ -527,34 +525,10 @@ impl Component for PageInfoView {
             .spacing(2.0);
         for section in &sections {
             strip = strip.child(match section {
-                PageInfoSection::General => tab(
-                    *section,
-                    "General",
-                    'G',
-                    include_bytes!("../../../../../Base/res/icons/zen/pageinfo-general.png"),
-                    "pageinfo-general",
-                ),
-                PageInfoSection::Media => tab(
-                    *section,
-                    "Media",
-                    'M',
-                    include_bytes!("../../../../../Base/res/icons/zen/pageinfo-media.png"),
-                    "pageinfo-media",
-                ),
-                PageInfoSection::Permissions => tab(
-                    *section,
-                    "Permissions",
-                    'P',
-                    include_bytes!("../../../../../Base/res/icons/zen/pageinfo-permissions.png"),
-                    "pageinfo-permissions",
-                ),
-                PageInfoSection::Security => tab(
-                    *section,
-                    "Security",
-                    'S',
-                    include_bytes!("../../../../../Base/res/icons/zen/pageinfo-security.png"),
-                    "pageinfo-security",
-                ),
+                PageInfoSection::General => tab(*section, "General", 'G', "info"),
+                PageInfoSection::Media => tab(*section, "Media", 'M', "media"),
+                PageInfoSection::Permissions => tab(*section, "Permissions", 'P', "permissions"),
+                PageInfoSection::Security => tab(*section, "Security", 'S', "lock"),
             });
         }
 

@@ -10,7 +10,7 @@
 
 use crate::ui::chrome::menus::state::clamp_popup_origin;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, TextField};
+use crate::ui::kit::{Icon, IconSize, TextField};
 use crate::ui::spaces::state::{SpaceEditingState, try_use_space_editing_state};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -267,9 +267,9 @@ impl Component for GradientGeneratorCard {
             .spacing(6.0)
             .children(SpaceColorScheme::ALL.into_iter().map(|scheme_opt| {
                 let icon = match scheme_opt {
-                    SpaceColorScheme::Auto => "sparkles",
-                    SpaceColorScheme::Light => "sun",
-                    SpaceColorScheme::Dark => "moon",
+                    SpaceColorScheme::Auto => "auto-appearance",
+                    SpaceColorScheme::Light => "light",
+                    SpaceColorScheme::Dark => "dark",
                 };
                 let scheme_core = core.clone();
                 let scheme_app = appearance.clone();
@@ -318,7 +318,7 @@ impl Component for GradientGeneratorCard {
             .main_align(Alignment::center())
             .spacing(6.0)
             .child(PadActionButton {
-                icon: "plus".to_string(),
+                icon: "add".to_string(),
                 alt: "Add color dot".to_string(),
                 active: false,
                 disabled: dot_count == 0 || dot_count >= MAX_GRADIENT_DOTS,
@@ -972,7 +972,7 @@ impl Component for GradientGeneratorCard {
                                 e.stop_propagation();
                                 add_on_press();
                             })
-                            .child(Icon::new("plus").size(12.0).role(ThemeRole::Text)),
+                            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text)),
                     ),
             )
             .maybe_child((!custom_chips.is_empty()).then(|| {
@@ -1025,7 +1025,7 @@ impl Component for GradientGeneratorCard {
                                         next_list.retain(|c| *c != rgb);
                                         custom_colors.set(next_list);
                                     })
-                                    .child(Icon::new("close").size(9.0).role(ThemeRole::TextMuted)),
+                                    .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted)),
                             )
                             .into_element()
                     }))
@@ -1164,7 +1164,7 @@ impl Component for PadActionButton {
                 .into_element()
         } else {
             Icon::new(self.icon.clone())
-                .size(15.0)
+                .size(IconSize::Regular)
                 .role(ThemeRole::Text)
                 .into_element()
         };

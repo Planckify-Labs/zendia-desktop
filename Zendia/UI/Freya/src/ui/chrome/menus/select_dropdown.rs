@@ -12,7 +12,7 @@ use crate::ui::chrome::menus::context_menu::{
 use crate::ui::chrome::menus::state::{clamp_popup_origin, use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, compute_scroll_into_view_y,
+    Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, compute_scroll_into_view_y,
     max_popup_height, moved_index, scroll_item_into_view,
 };
 use crate::ui::theme::POPUP_OVERLAY_LEVEL;
@@ -396,7 +396,7 @@ impl Component for SelectDropdownCard {
                             .height(Size::px(14.0))
                             .center()
                             .maybe_child(option.selected.then(|| {
-                                Icon::new("check").size(13.0).role(if disabled {
+                                Icon::new("check").size(IconSize::Regular).role(if disabled {
                                     ThemeRole::TextMuted
                                 } else {
                                     ThemeRole::Text

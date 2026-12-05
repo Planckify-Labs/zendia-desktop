@@ -55,8 +55,8 @@ The Zen and Zendia sources of the fork are in `/home/cstralpt/zendia/src/`. The 
 - Every surface gets the fork's motion: open and close, hover and press scales, cross-fades. Use the helpers in
   `UI/Freya/src/ui/kit` (`PopupPresence`, `use_interactive_feedback`, `StaggeredRow`) and the fixed overlay levels in
   `ui/theme/mod.rs`. Hover uses `on_pointer_over`/`on_pointer_out`.
-- Icons come from the fork's `src/browser/themes/shared/zen-icons/nucleo/`, copied unmodified into
-  `Zendia/Base/res/icons/zen/` and registered in `UI/Freya/src/ui/kit/icons.rs` (keep the table's order).
+- Icons come from Zendia's own set (`Documentation/IconGuide.md`): ask for a meaning, and draw a missing one in
+  `Meta/icons/interface.py`. The Zen placeholders this brief once copied were replaced on 2026-12-05.
 - Text is the fork's, word for word, including capitalisation and ellipses. The parity doc quotes it; the ftl files
   in the fork and in `omni.ja` have the rest.
 - The panel's vim navigation (`on_global_key_down` in `site_panel.rs`) lists the panel's controls as slots. Keep it in

@@ -393,7 +393,7 @@ impl Component for LibrarySpacesSection {
             .child(Pill::new(status_label).tone(UiTone::Accent))
             .child(
                 KitChip::new("Spaces")
-                    .icon("layers")
+                    .icon("spaces")
                     .selected(active_section == LibrarySection::Spaces)
                     .on_press(move |_| {
                         spaces_core.invoke_or_log(Command::LibraryOpen {
@@ -411,7 +411,7 @@ impl Component for LibrarySpacesSection {
                         });
                     }),
             )
-            .child(KitChip::new("New Space").icon("plus").on_press(move |_| {
+            .child(KitChip::new("New Space").icon("add").on_press(move |_| {
                 create_core.invoke_or_log(Command::SpaceCreate { name: None, icon: None });
             }));
 

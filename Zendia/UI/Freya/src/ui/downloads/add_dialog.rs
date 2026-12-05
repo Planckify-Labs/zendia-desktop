@@ -8,7 +8,8 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Flag, GlassPanel, IconButton, KitChip, Pill, PopupPresence, Spinner, StaggeredRow, TextField, use_last_some,
+    Flag, GlassPanel, IconButton, IconSize, KitChip, Pill, PopupPresence, Spinner, StaggeredRow, TextField,
+    use_last_some,
 };
 use crate::ui::settings::controls::{SettingsButton, SettingsDropdownRow};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
@@ -172,7 +173,7 @@ impl Component for AddDownloadLayer {
             .child(
                 IconButton::new("close", "Close")
                     .size(26.0)
-                    .icon_size(12.0)
+                    .icon_size(IconSize::Regular)
                     .on_press(move |_| {
                         close_core.invoke_or_log(Command::DownloadAddDialogClose);
                     }),

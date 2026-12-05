@@ -11,7 +11,7 @@ use crate::ui::chrome::WindowShell;
 use crate::ui::chrome::menus::try_use_menu_state;
 use crate::ui::chrome::sidebar::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitChip, Pill};
+use crate::ui::kit::{Icon, IconSize, KitChip, Pill};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -67,7 +67,7 @@ fn gray_page_placeholder(title: &str, url: &str) -> Element {
                         .alignment(BorderAlignment::Inner)
                         .fill(theme.color(ThemeRole::BorderSubtle)),
                 )
-                .child(Icon::new("page-portrait").size(22.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("document").size(IconSize::Large).role(ThemeRole::TextMuted))
                 .child(
                     label()
                         .text(title.to_string())

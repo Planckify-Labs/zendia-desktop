@@ -13,7 +13,9 @@
 
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::extensions::prompt::{DialogButton, ExtensionTile};
-use crate::ui::kit::{GlassPanel, Icon, IndeterminateBar, PopupContent, use_interactive_feedback, use_last_some};
+use crate::ui::kit::{
+    GlassPanel, Icon, IconSize, IndeterminateBar, PopupContent, use_interactive_feedback, use_last_some,
+};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -158,7 +160,7 @@ impl Component for InstallCardBody {
                 // Closing a running install only hides the card; it goes on in the background.
                 close_core.invoke_or_log(Command::ExtensionInstallDismiss { install_id });
             })
-            .child(Icon::new("close").size(11.0).role(ThemeRole::TextMuted));
+            .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted));
 
         let leave_core = core.clone();
         let accent = if failed { ThemeRole::Danger } else { ThemeRole::Accent };

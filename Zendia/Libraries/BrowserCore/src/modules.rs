@@ -365,7 +365,7 @@ pub fn sample_plugin_declared_ui() -> UiNode {
                 children: vec![
                     UiNode::Pill {
                         label: "Sandboxed · PluginHost".to_string(),
-                        icon: Some("sparkles".to_string()),
+                        icon: Some("plugin".to_string()),
                         tone: UiTone::Accent,
                         action: None,
                     },
@@ -386,7 +386,7 @@ pub fn sample_plugin_declared_ui() -> UiNode {
             UiNode::ListRow {
                 label: "Review Freya multi-window API".to_string(),
                 detail: Some("zendia.local/docs · 2m ago".to_string()),
-                icon: Some("book".to_string()),
+                icon: Some("document".to_string()),
                 key_hint: Some("1".to_string()),
                 cursor: false,
                 selected: true,
@@ -405,7 +405,7 @@ pub fn sample_plugin_declared_ui() -> UiNode {
             },
             UiNode::Chip {
                 label: "Copy notes summary".to_string(),
-                icon: Some("edit-copy".to_string()),
+                icon: Some("copy".to_string()),
                 selected: false,
                 disabled: false,
                 tone: UiTone::Accent,
@@ -424,7 +424,7 @@ pub fn sample_plugins() -> Vec<PluginInfo> {
         author: "Zendia Examples".to_string(),
         description: "Keep per-origin notes in a native declared UI side panel without injecting page scripts."
             .to_string(),
-        icon: "book".to_string(),
+        icon: "edit".to_string(),
         enabled: true,
         status: PluginStatus::Running,
         capabilities: vec![
@@ -457,7 +457,7 @@ pub fn sample_stopped_plugin() -> PluginInfo {
         version: "0.9.4".to_string(),
         author: "Community".to_string(),
         description: "Subscribe to RSS and Atom feeds and surface unread badges in a side panel.".to_string(),
-        icon: "rss".to_string(),
+        icon: "feed".to_string(),
         enabled: true,
         status: PluginStatus::Stopped {
             reason: Some("PluginHost sandbox terminated after memory limit exceeded".to_string()),
@@ -481,7 +481,7 @@ pub fn sample_extensions() -> Vec<ExtensionInfo> {
         version: "1.61.2".to_string(),
         description: "Efficient wide-spectrum content blocker running through ExtensionServer (cgx-webext)."
             .to_string(),
-        icon: "tracking-protection-fill".to_string(),
+        icon: "tracking-protection".to_string(),
         icon_data: None,
         enabled: true,
         pinned_to_toolbar: false,
@@ -625,7 +625,7 @@ pub fn build_extension_context_menu(ext: &ExtensionInfo) -> Vec<crate::menus::Re
         "Remove Extension",
         "extension.remove",
     );
-    remove.icon = Some("trash".to_string());
+    remove.icon = Some("delete".to_string());
     remove.command_args = vec![("extension_id".to_string(), ext_id.clone())];
 
     let mut items = vec![pin];
@@ -635,7 +635,7 @@ pub fn build_extension_context_menu(ext: &ExtensionInfo) -> Vec<crate::menus::Re
             "Extension Options",
             "extension.open_options",
         );
-        options.icon = Some("sliders".to_string());
+        options.icon = Some("extension-options".to_string());
         options.command_args = vec![("extension_id".to_string(), ext_id.clone())];
         items.push(options);
     }

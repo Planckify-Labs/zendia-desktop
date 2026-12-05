@@ -17,7 +17,7 @@
 use crate::hub_adapter::HubTabAdapter;
 use crate::ui::agent::markdown::copy_to_clipboard;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{DeclaredUi, Icon, TextField, focus_ring_border, mix_color, use_interactive_feedback};
+use crate::ui::kit::{DeclaredUi, Icon, IconSize, TextField, focus_ring_border, mix_color, use_interactive_feedback};
 use crate::ui::page::PageSurface;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, ThemeRole, motion, use_theme};
 use base64::Engine as _;
@@ -683,7 +683,7 @@ impl Component for AgentDeclaredPageCard {
                             .content(Content::Flex)
                             .cross_align(Alignment::center())
                             .spacing(6.0)
-                            .child(Icon::new("sparkles").size(12.0).role(ThemeRole::Accent))
+                            .child(Icon::new("sparkles").size(IconSize::Regular).role(ThemeRole::Accent))
                             .child(
                                 rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                                     label()
@@ -1327,7 +1327,7 @@ impl Component for AgentHtmlPageCard {
                             .content(Content::Flex)
                             .cross_align(Alignment::center())
                             .spacing(6.0)
-                            .child(Icon::new("sparkles").size(12.0).role(ThemeRole::Accent))
+                            .child(Icon::new("sparkles").size(IconSize::Regular).role(ThemeRole::Accent))
                             .child(
                                 rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                                     label()

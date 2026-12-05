@@ -55,6 +55,8 @@ def command_gallery(args: argparse.Namespace) -> None:
 
 
 def command_check(args: argparse.Namespace) -> None:
+    # The icons written from their drawings are up to date, and the code asks only for icons that exist.
+    run([sys.executable, str(ZENDIA_ROOT / "Meta" / "icons" / "build.py"), "--check"], ZENDIA_ROOT)
     run(["cargo", "fmt", "--all", "--check"], ZENDIA_ROOT)
     run(["cargo", "clippy", "--workspace", "--all-targets"], ZENDIA_ROOT)
     run(["cargo", "test", "--workspace"], ZENDIA_ROOT)

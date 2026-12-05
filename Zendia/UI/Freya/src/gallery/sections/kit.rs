@@ -9,8 +9,8 @@
 use crate::gallery::sections::{demo_card, glass_backdrop, state_caption};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    AnchoredPopover, ConfirmationCard, FadeTransition, GlassPanel, Icon, IconButton, KeyLabel, KitCheckbox, KitChip,
-    KitSlider, KitSwitch, ListRow, Pill, SlideDirection, SlideTransition, Toast,
+    AnchoredPopover, ConfirmationCard, FadeTransition, GlassPanel, Icon, IconButton, IconSize, KeyLabel, KitCheckbox,
+    KitChip, KitSlider, KitSwitch, ListRow, Pill, SlideDirection, SlideTransition, Toast,
 };
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -89,11 +89,7 @@ fn surfaces_cards() -> Element {
                         )
                         .child(Pill::new("Connected").icon("check").tone(UiTone::Success))
                         .child(Pill::new("Waiting on user").icon("warning").tone(UiTone::Warning))
-                        .child(
-                            Pill::new("Service stopped")
-                                .icon("security-warning")
-                                .tone(UiTone::Danger),
-                        ),
+                        .child(Pill::new("Service stopped").icon("lock-warning").tone(UiTone::Danger)),
                 ),
         ))
         .child(demo_card(
@@ -215,7 +211,7 @@ fn controls_card() -> Element {
                                     .cross_align(Alignment::center())
                                     .corner_radius(CornerRadius::new_all(theme.radii.sm))
                                     .background(theme.color(ThemeRole::Hover))
-                                    .child(Icon::new("search").size(14.0).role(ThemeRole::Text)),
+                                    .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::Text)),
                             )
                             .child(
                                 label()
@@ -412,7 +408,7 @@ fn lists_and_prompts_cards() -> Element {
 
     let sample_rows: &[(&str, &str, &str, &str, bool)] = &[
         ("ladybird.org", "Standard row", "globe", "<C-1>", false),
-        ("Architecture.md", "Active cursor row", "book", "<C-j>", false),
+        ("Architecture.md", "Active cursor row", "document", "<C-j>", false),
         ("Zendia Agent Chat", "Selected row", "chat", "<leader>a", false),
         ("Closed archive tab", "Disabled row", "folder", "<C-4>", true),
     ];
@@ -561,7 +557,7 @@ impl Component for OverlaysAndMotionCard {
         } else {
             "Open Anchored Popover"
         })
-        .icon("popup")
+        .icon("float")
         .selected(popover_open())
         .on_press(move |_| {
             let next = !*popover_open.peek();
@@ -633,7 +629,7 @@ impl Component for OverlaysAndMotionCard {
                                             )
                                             .child(
                                                 ListRow::new("Invoke sample action")
-                                                    .icon("bolt")
+                                                    .icon("run")
                                                     .key_hint("<CR>")
                                                     .on_press(move |_| {
                                                         popover_open.set(false);
@@ -680,7 +676,7 @@ impl Component for OverlaysAndMotionCard {
                             )
                             .child(
                                 KitChip::new(if motion_visible() { "Hide" } else { "Show" })
-                                    .icon("eye")
+                                    .icon("glance")
                                     .on_press(move |_| {
                                         let next = !*motion_visible.peek();
                                         motion_visible.set(next);

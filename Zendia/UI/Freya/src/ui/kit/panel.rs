@@ -6,6 +6,7 @@
 
 //! Glass surface container ([`GlassPanel`]) and rounded status/action capsule ([`Pill`]).
 
+use crate::ui::kit::IconSize;
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::use_interactive_feedback;
@@ -317,7 +318,7 @@ impl Component for Pill {
             }))
             .maybe_child(self.icon.as_ref().map(|name| {
                 Icon::new(name.clone())
-                    .size(14.0)
+                    .size(IconSize::Regular)
                     .role(if self.tone == UiTone::Neutral {
                         ThemeRole::Text
                     } else {

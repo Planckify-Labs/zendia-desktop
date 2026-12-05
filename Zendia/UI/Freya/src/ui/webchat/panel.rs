@@ -14,8 +14,8 @@
 use crate::ui::agent::{agent_input_colors, dashed_rounded_box_fill};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, IndeterminateBar, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField, classify_list_key,
-    focus_ring_border, mix_color, use_interactive_feedback,
+    Icon, IconSize, IndeterminateBar, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField,
+    classify_list_key, focus_ring_border, mix_color, use_interactive_feedback,
 };
 use crate::ui::page::{PageSurface, PageSurfaceContext};
 use crate::ui::panels::{DockLayoutControls, ResolvedDockPanel, try_use_dock_state};
@@ -28,23 +28,6 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout};
 use zendia_browser_core::model::ChatSite;
 use zendia_browser_core::webchat::{WEBCHAT_PANEL_ID, normalize_https_chat_site_url};
-
-const NEW_TAB_POPOUT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8.5 7.5L13 3M9.8 3H13v3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
-
-const ACCOUNTS_SOLID_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="5.8" cy="5.2" r="2.3" fill="currentColor"/><path d="M1.8 13.2c.3-2.5 1.9-3.9 4-3.9s3.7 1.4 4 3.9H1.8z" fill="currentColor"/><circle cx="11.1" cy="6.1" r="1.8" fill="currentColor"/><path d="M9.9 9.7c1.8.2 3.4 1.3 3.9 3.5h-2.9c-.2-1.4-.7-2.5-1-3.5z" fill="currentColor"/></svg>"#;
-
-const RELOAD_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.45-3.6M13.2 3v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
-
-const PUT_BACK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.5 3.5v4.8a2 2 0 0 0 2 2h7M9.8 7.5l2.7 2.8-2.7 2.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
-
-fn header_svg(key: &'static str, bytes: &'static [u8], size: f32, color: Color) -> Element {
-    SvgViewer::new((key, Bytes::from_static(bytes)))
-        .width(Size::px(size))
-        .height(Size::px(size))
-        .color(color)
-        .show_loader(false)
-        .into_element()
-}
 
 /// Native Web chat side panel rendered inside [`crate::ui::panels::DockFrame`].
 #[derive(Clone, PartialEq)]
@@ -161,7 +144,7 @@ impl Component for WebChatPanel {
                     .cross_align(Alignment::center())
                     .spacing(2.0)
                     .child(WebChatHeaderButton {
-                        icon: WebChatHeaderIcon::Named("plus", 14.0),
+                        icon: WebChatHeaderIcon::Named("add", IconSize::Regular),
                         tooltip: "New chat on every site",
                         shortcut: None,
                         enabled: has_sites,
@@ -174,7 +157,7 @@ impl Component for WebChatPanel {
                         key: DiffKey::from(&"wc-hdr-new"),
                     })
                     .child(WebChatHeaderButton {
-                        icon: WebChatHeaderIcon::Svg("zendia-webchat-reload", RELOAD_SVG, 14.0),
+                        icon: WebChatHeaderIcon::Named("reload", IconSize::Regular),
                         tooltip: "Reload",
                         shortcut: None,
                         enabled: has_sites,
@@ -187,7 +170,7 @@ impl Component for WebChatPanel {
                         key: DiffKey::from(&"wc-hdr-reload"),
                     })
                     .child(WebChatHeaderButton {
-                        icon: WebChatHeaderIcon::Svg("zendia-webchat-popout", NEW_TAB_POPOUT_SVG, 14.5),
+                        icon: WebChatHeaderIcon::Named("pop-out", IconSize::Regular),
                         tooltip: "Open in a tab",
                         shortcut: None,
                         enabled: has_sites,
@@ -200,7 +183,7 @@ impl Component for WebChatPanel {
                         key: DiffKey::from(&"wc-hdr-popout"),
                     })
                     .child(WebChatHeaderButton {
-                        icon: WebChatHeaderIcon::Svg("zendia-webchat-accounts", ACCOUNTS_SOLID_SVG, 15.0),
+                        icon: WebChatHeaderIcon::Named("account", IconSize::Regular),
                         tooltip: "Accounts",
                         shortcut: None,
                         enabled: has_sites,
@@ -222,7 +205,7 @@ impl Component for WebChatPanel {
                         key: DiffKey::from(&"wc-hdr-accounts"),
                     })
                     .maybe_child(pending_prompt.is_some().then(|| WebChatHeaderButton {
-                        icon: WebChatHeaderIcon::Svg("zendia-webchat-putback", PUT_BACK_SVG, 14.0),
+                        icon: WebChatHeaderIcon::Named("put-back", IconSize::Regular),
                         tooltip: "Put the reply back in the page",
                         shortcut: None,
                         enabled: has_sites,
@@ -235,7 +218,7 @@ impl Component for WebChatPanel {
                         key: DiffKey::from(&"wc-hdr-putback"),
                     }))
                     .child(WebChatHeaderButton {
-                        icon: WebChatHeaderIcon::Named("sparkles", 14.5),
+                        icon: WebChatHeaderIcon::Named("agent", IconSize::Regular),
                         tooltip: "Your agent",
                         shortcut: None,
                         enabled: true,
@@ -260,7 +243,7 @@ impl Component for WebChatPanel {
                         accent: theme_accent,
                     })
                     .child(WebChatHeaderButton {
-                        icon: WebChatHeaderIcon::Named("close", 14.0),
+                        icon: WebChatHeaderIcon::Named("close", IconSize::Regular),
                         tooltip: "Close",
                         shortcut: Some("Esc"),
                         enabled: true,
@@ -560,7 +543,7 @@ impl Component for WebChatPanel {
                                 e.stop_propagation();
                                 core_clear.invoke_or_log(Command::WebChatNewChat { site_id: None });
                             })
-                            .child(Icon::new("close").size(10.5).role(ThemeRole::TextMuted)),
+                            .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted)),
                     )
             })
         });
@@ -779,8 +762,7 @@ impl Component for WebChatPanel {
 
 #[derive(Clone, PartialEq)]
 enum WebChatHeaderIcon {
-    Named(&'static str, f32),
-    Svg(&'static str, &'static [u8], f32),
+    Named(&'static str, IconSize),
 }
 
 #[derive(Clone, PartialEq)]
@@ -825,7 +807,6 @@ impl Component for WebChatHeaderButton {
         } else {
             ThemeRole::TextMuted
         };
-        let icon_col = theme.color(icon_role);
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let enabled = self.enabled;
         let on_press = self.on_press.clone();
@@ -833,7 +814,6 @@ impl Component for WebChatHeaderButton {
 
         let glyph: Element = match self.icon {
             WebChatHeaderIcon::Named(name, sz) => Icon::new(name).size(sz).role(icon_role).into_element(),
-            WebChatHeaderIcon::Svg(key, bytes, sz) => header_svg(key, bytes, sz, icon_col),
         };
 
         let mut tip = KitTooltip::new(self.tooltip);
@@ -1048,7 +1028,7 @@ impl Component for WebChatSiteTab {
                 .cursor(CursorIcon::Pointer)
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                 .on_press(move |e: Event<PressEventData>| on_remove.call(e))
-                .child(Icon::new("close").size(8.0).role(ThemeRole::Text))
+                .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::Text))
         });
 
         KitTooltip::new(self.site.name.clone()).enabled(!self.active).child(
@@ -1118,7 +1098,7 @@ impl Component for WebChatAddSiteButton {
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(Icon::new("plus").size(14.0).role(icon_role)),
+                .child(Icon::new("add").size(IconSize::Regular).role(icon_role)),
         )
     }
 
@@ -1216,7 +1196,9 @@ impl Component for WebChatAccountsMenu {
                             .width(Size::px(14.0))
                             .height(Size::px(14.0))
                             .center()
-                            .maybe_child(is_checked.then(|| Icon::new("check").size(12.0).role(ThemeRole::Text))),
+                            .maybe_child(
+                                is_checked.then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)),
+                            ),
                     )
                     .child(
                         label()
@@ -1373,7 +1355,7 @@ impl Component for WebChatAccountsMenu {
                         selected_account.set(new_idx);
                         active_idx.set(new_idx);
                     })
-                    .child(Icon::new("plus").size(14.0).role(ThemeRole::Text))
+                    .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
                     .child(label().text("Add new account").font_size(12.0).color(text_col)),
             )
             .child(
@@ -1404,7 +1386,8 @@ impl Component for WebChatAccountsMenu {
                             .height(Size::px(14.0))
                             .center()
                             .maybe_child(
-                                (!self.same_as_browser).then(|| Icon::new("check").size(12.0).role(ThemeRole::Text)),
+                                (!self.same_as_browser)
+                                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)),
                             ),
                     )
                     .child(label().text("Same as regular browsing").font_size(12.0).color(text_col)),
@@ -1431,7 +1414,7 @@ impl Component for WebChatAccountsMenu {
                         e.stop_propagation();
                         on_refresh.call(());
                     })
-                    .child(header_svg("zendia-webchat-refresh-logins", RELOAD_SVG, 14.0, text_col))
+                    .child(Icon::new("update").size(IconSize::Regular).color(text_col))
                     .child(
                         label()
                             .text("Refresh logins from browser")

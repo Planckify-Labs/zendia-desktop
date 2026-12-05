@@ -25,12 +25,12 @@ use crate::ui::agent::motion::{RollingText, WorkingRing, WorkingRow};
 use crate::ui::agent::ui_view::{AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard};
 use crate::ui::agent::{
     agent_badge_emblem, agent_badge_emblem_with_glow, agent_input_colors, agent_logo_element, chevron_down_icon,
-    chevron_right_icon, colored_zen_icon, dashed_rounded_box_fill, paperclip_icon, try_use_agent_ui_views,
+    chevron_right_icon, colored_icon, dashed_rounded_box_fill, paperclip_icon, try_use_agent_ui_views,
 };
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, IconButton, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField, classify_list_key,
-    focus_ring_border, mix_color, use_interactive_feedback,
+    AnimatedIcon, Icon, IconButton, IconSize, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField,
+    classify_list_key, focus_ring_border, mix_color, use_interactive_feedback,
 };
 use crate::ui::panels::{
     DictationState, DockLayoutControls, ResolvedDockPanel, active_agent_accent, try_use_dock_state,
@@ -602,20 +602,20 @@ impl Component for AgentPanel {
                     .cross_align(Alignment::center())
                     .spacing(2.0)
                     .child(
-                        IconButton::new("layers", "All agents")
+                        IconButton::new("agents", "All agents")
                             .tooltip("All agents")
                             .size(24.0)
-                            .icon_size(14.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 core_all_agents.invoke_or_log(Command::AgentList);
                             }),
                     )
                     .child(
-                        IconButton::new("plus", "New chat")
+                        IconButton::new("add", "New chat")
                             .tooltip("New chat")
                             .size(24.0)
-                            .icon_size(14.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 core_new.invoke_or_log(Command::AgentNew { tab_id: active_tab_id });
@@ -626,7 +626,7 @@ impl Component for AgentPanel {
                         IconButton::new("captcha", "Summarize CAPTCHA on this page")
                             .tooltip("Summarize CAPTCHA on this page")
                             .size(24.0)
-                            .icon_size(14.0)
+                            .icon_size(IconSize::Regular)
                             .role(ThemeRole::Warning)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
@@ -637,7 +637,7 @@ impl Component for AgentPanel {
                         IconButton::new("webchat", "Web chat")
                             .tooltip("Web chat")
                             .size(24.0)
-                            .icon_size(14.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 core_webchat.invoke_or_log(Command::PanelToggle {
@@ -656,7 +656,7 @@ impl Component for AgentPanel {
                             .tooltip("Close")
                             .shortcut("Esc")
                             .size(24.0)
-                            .icon_size(14.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 core_close.invoke_or_log(Command::PanelClose {
@@ -693,7 +693,7 @@ impl Component for AgentPanel {
                         .content(Content::Flex)
                         .cross_align(Alignment::center())
                         .spacing(8.0)
-                        .child(Icon::new("warning").size(15.0).role(ThemeRole::Danger))
+                        .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Danger))
                         .child(
                             rect()
                                 .width(Size::flex(1.0))
@@ -2173,7 +2173,7 @@ fn render_conversation_steps(
                         .content(Content::Flex)
                         .cross_align(Alignment::center())
                         .spacing(8.0)
-                        .child(Icon::new("warning").size(14.0).role(ThemeRole::Danger))
+                        .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Danger))
                         .child(
                             rect().width(Size::flex(1.0)).child(
                                 label()
@@ -2414,7 +2414,7 @@ impl Component for StepGroupView {
                         rect()
                             .opacity(0.55)
                             .rotate(chevron_rot)
-                            .child(chevron_right_icon(10.0, head_col)),
+                            .child(chevron_right_icon(IconSize::Small, head_col)),
                     ),
             )
             .maybe_child(fold_section)
@@ -2713,7 +2713,7 @@ impl Component for UserMessageBubble {
                                                 })
                                                 .child(
                                                     Icon::new(if is_copied { "check" } else { "copy" })
-                                                        .size(13.0)
+                                                        .size(IconSize::Regular)
                                                         .role(if is_copied {
                                                             ThemeRole::Success
                                                         } else if copy_fb.is_hovered() {
@@ -2827,7 +2827,7 @@ impl Component for AnswerMessageView {
                             })
                             .child(
                                 Icon::new(if is_copied { "check" } else { "copy" })
-                                    .size(13.0)
+                                    .size(IconSize::Regular)
                                     .role(btn_role),
                             )
                             .child(
@@ -2917,7 +2917,7 @@ impl Component for AgentChipButton {
                 .child(
                     rect()
                         .opacity(0.55)
-                        .child(chevron_down_icon(10.0, theme.color(ThemeRole::Text))),
+                        .child(chevron_down_icon(IconSize::Small, theme.color(ThemeRole::Text))),
                 ),
         )
     }
@@ -3316,7 +3316,7 @@ impl Component for AgentSwitcherRow {
                                 .font_size(10.5)
                                 .color(theme.color(ThemeRole::TextMuted)),
                         )
-                        .child(Icon::new("check").size(12.0).role(ThemeRole::Accent))
+                        .child(Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent))
                         .into_element(),
                 )
             } else if !enabled {
@@ -3646,13 +3646,13 @@ impl Component for OtherChatRow {
             )
             .maybe_child(
                 self.is_current
-                    .then(|| Icon::new("check").size(12.0).role(ThemeRole::Accent)),
+                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
             )
             .maybe_child(show_dismiss.then(|| {
                 IconButton::new("close", "Remove chat")
                     .tooltip("Remove chat")
                     .size(20.0)
-                    .icon_size(11.0)
+                    .icon_size(IconSize::Small)
                     .on_press(move |e: Event<PressEventData>| on_dismiss.call(e))
             }))
     }
@@ -3707,7 +3707,7 @@ impl Component for StagedMediaTile {
                 .height(Size::fill())
                 .center()
                 .spacing(3.0)
-                .child(Icon::new("new-tab-image").size(22.0).role(ThemeRole::Accent))
+                .child(Icon::new("document").size(IconSize::Large).role(ThemeRole::Accent))
                 .child(
                     rect().width(Size::fill()).padding(Gaps::new(0.0, 5.0, 0.0, 5.0)).child(
                         label()
@@ -3745,7 +3745,7 @@ impl Component for StagedMediaTile {
                         .corner_radius(CornerRadius::new_all(999.0))
                         .background(Color::from_argb(140, 0, 0, 0))
                         .center()
-                        .child(colored_zen_icon("media-play", 12.0, Color::WHITE))
+                        .child(colored_icon("play", IconSize::Small, Color::WHITE))
                 }))
                 .child(
                     rect()
@@ -3765,7 +3765,7 @@ impl Component for StagedMediaTile {
                                     .on_pointer_over(remove_fb.on_pointer_over())
                                     .on_pointer_out(remove_fb.on_pointer_out())
                                     .on_press(move |e: Event<PressEventData>| on_remove.call(e))
-                                    .child(colored_zen_icon("close", 10.0, Color::WHITE)),
+                                    .child(colored_icon("close", IconSize::Small, Color::WHITE)),
                             ),
                         ),
                 ),
@@ -3846,11 +3846,15 @@ impl Component for StagedFileChip {
                             .on_pointer_over(remove_fb.on_pointer_over())
                             .on_pointer_out(remove_fb.on_pointer_out())
                             .on_press(move |e: Event<PressEventData>| on_remove.call(e))
-                            .child(Icon::new("close").size(10.0).role(if remove_fb.is_hovered() {
-                                ThemeRole::Text
-                            } else {
-                                ThemeRole::TextMuted
-                            })),
+                            .child(
+                                Icon::new("close")
+                                    .size(IconSize::Small)
+                                    .role(if remove_fb.is_hovered() {
+                                        ThemeRole::Text
+                                    } else {
+                                        ThemeRole::TextMuted
+                                    }),
+                            ),
                     ),
                 ),
         )
@@ -4213,7 +4217,7 @@ impl Component for ComposerAttachButton {
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(paperclip_icon(18.0, icon_col)),
+                .child(paperclip_icon(IconSize::Large, icon_col)),
         )
     }
 
@@ -4396,7 +4400,7 @@ impl Component for ComposerInstructionsButton {
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(Icon::new("sparkles").size(16.0).role(icon_role)),
+                .child(Icon::new("sparkles").size(IconSize::Regular).role(icon_role)),
         )
     }
 
@@ -4522,8 +4526,6 @@ impl Component for ComposerMicButton {
                 .background(Fill::Callback(ring_cb))
         });
 
-        const MIC_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>"#;
-
         KitTooltip::new(tip.clone()).child(
             rect()
                 .width(Size::px(32.0))
@@ -4549,11 +4551,12 @@ impl Component for ComposerMicButton {
                         .on_pointer_down(fb.on_pointer_down())
                         .on_global_pointer_up(fb.on_pointer_up())
                         .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                        // Dictation's bars move while it listens (IconGuide.md, section 6: activity).
                         .child(
-                            SvgViewer::new(("zendia-agent-mic", Bytes::from_static(MIC_SVG)))
-                                .width(Size::px(18.0))
-                                .height(Size::px(18.0))
-                                .color(icon_col),
+                            AnimatedIcon::new("dictation")
+                                .size(IconSize::Large)
+                                .color(icon_col)
+                                .active(is_listening),
                         ),
                 ),
         )
@@ -4627,7 +4630,7 @@ impl Component for ComposerSendButton {
                 .into_element()
         } else {
             Icon::new("arrow-up")
-                .size(16.0)
+                .size(IconSize::Regular)
                 .role(if self.enabled {
                     ThemeRole::TextOnAccent
                 } else {

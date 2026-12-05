@@ -12,7 +12,7 @@
 use crate::ui::chrome::address_bar::site_panel::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::{IdentityView, use_address_bar_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, PopupContent, PopupPresence};
+use crate::ui::kit::{Icon, IconSize, PopupContent, PopupPresence};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use std::sync::Arc;
@@ -71,9 +71,9 @@ impl Connection {
 
     fn icon(self) -> &'static str {
         match self {
-            Self::Secure => "security",
-            Self::NotSecure => "security-broken",
-            Self::File | Self::Associated => "page-portrait",
+            Self::Secure => "lock",
+            Self::NotSecure => "not-secure",
+            Self::File | Self::Associated => "document",
             Self::Extension => "extension",
             Self::Internal => "sparkles",
         }
@@ -263,7 +263,7 @@ fn subview_button(
             }
         });
     if let Some(icon) = icon {
-        row = row.child(Icon::new(icon).size(14.0).role(ThemeRole::Text));
+        row = row.child(Icon::new(icon).size(IconSize::Regular).role(ThemeRole::Text));
     }
     row = row.child(
         label()
@@ -275,7 +275,7 @@ fn subview_button(
             .text_overflow(TextOverflow::Ellipsis),
     );
     if arrow {
-        row = row.child(Icon::new("arrow-right").size(14.0).role(ThemeRole::Text));
+        row = row.child(Icon::new("chevron-right").size(IconSize::Regular).role(ThemeRole::Text));
     }
     rect()
         .width(Size::fill())
@@ -371,7 +371,7 @@ impl Component for IdentityPopupCard {
                                     e.stop_propagation();
                                     state.show_identity_view(IdentityView::Main);
                                 })
-                                .child(Icon::new("arrow-left").size(14.0).role(ThemeRole::Text)),
+                                .child(Icon::new("chevron-left").size(IconSize::Regular).role(ThemeRole::Text)),
                         )
                         .child(
                             label()
@@ -388,7 +388,11 @@ impl Component for IdentityPopupCard {
                         .direction(Direction::Horizontal)
                         .cross_align(Alignment::Center)
                         .spacing(8.0)
-                        .child(Icon::new(connection.icon()).size(14.0).role(ThemeRole::Text))
+                        .child(
+                            Icon::new(connection.icon())
+                                .size(IconSize::Regular)
+                                .role(ThemeRole::Text),
+                        )
                         .child(
                             label()
                                 .text(if secure {

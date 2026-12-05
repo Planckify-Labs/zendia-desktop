@@ -7,7 +7,7 @@
 //! Sidebar notification card at the foot of the expanded sidebar (Zen's `ZenSidebarNotification`).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::engine::prelude as sk;
@@ -246,7 +246,7 @@ impl Component for SidebarNotificationCard {
                             .on_pointer_over(move |_| close_hovered.set_if_modified(true))
                             .on_pointer_out(move |_| close_hovered.set_if_modified(false))
                             .on_press(on_dismiss)
-                            .child(Icon::new("close").size(11.0).role(ThemeRole::Text)),
+                            .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::Text)),
                     ),
             )
             .child(
@@ -368,7 +368,11 @@ impl Component for NotificationLinkRow {
             .on_pointer_over(move |_| hovered.set_if_modified(true))
             .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(on_press)
-            .child(Icon::new(self.link.icon.clone()).size(13.0).role(icon_role))
+            .child(
+                Icon::new(self.link.icon.clone())
+                    .size(IconSize::Regular)
+                    .role(icon_role),
+            )
             .child(label_el)
     }
 

@@ -42,7 +42,7 @@ use crate::ui::chrome::toolbar::{
     COMPACT_WINDOW_CONTROLS_WIDTH, OverflowMenuRow, ToolbarItemView, WindowControls, partition_sidebar_top_row,
 };
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip, scroll_item_into_view, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, scroll_item_into_view, use_interactive_feedback};
 use crate::ui::spaces::{
     SpaceAddSwipeOverlay, SpaceCreationForm, SpaceLibrarySwipeOverlay, SpaceSwipeMode, handle_sidebar_wheel,
     try_use_space_editing_state,
@@ -868,7 +868,7 @@ impl Component for SidebarFrame {
                         let next = !*bottom_overflow_open.peek();
                         bottom_overflow_open.set(next);
                     })
-                    .child(Icon::new("chevron").size(12.0).role(ThemeRole::TextMuted));
+                    .child(Icon::new("more").size(IconSize::Regular).role(ThemeRole::TextMuted));
                 KitTooltip::new("More sidebar tools").enabled(!open_now).child(btn)
             });
 
@@ -1095,12 +1095,12 @@ impl Component for SidebarFrame {
                                 })
                                 .child(
                                     Icon::new(active_tab_favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                                        .size(13.0)
+                                        .size(IconSize::Regular)
                                         .role(ThemeRole::Text),
                                 )
                                 .child(
                                     Icon::new(if dir_up { "chevron-up" } else { "chevron-down" })
-                                        .size(12.0)
+                                        .size(IconSize::Regular)
                                         .role(ThemeRole::Text),
                                 ),
                         ),
@@ -1169,7 +1169,7 @@ impl Component for SidebarFrame {
                     .cross_align(Alignment::center())
                     .child(
                         Icon::new(t.favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                            .size(13.0)
+                            .size(IconSize::Regular)
                             .role(ThemeRole::TextMuted),
                     )
                     .child(

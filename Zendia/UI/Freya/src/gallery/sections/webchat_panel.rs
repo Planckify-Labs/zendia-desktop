@@ -149,7 +149,7 @@ impl Component for WebChatSection {
             .child(Pill::new(status_label).tone(UiTone::Accent))
             .child(
                 KitChip::new(if is_open { "Close Web Chat" } else { "Open Web Chat" })
-                    .icon("webchat")
+                    .icon("web-chat")
                     .selected(is_open)
                     .on_press(move |_| {
                         core_toggle.invoke_or_log(Command::WebChatToggle);
@@ -167,7 +167,7 @@ impl Component for WebChatSection {
                 } else {
                     "Toggle Dictation"
                 })
-                .icon("mic")
+                .icon("microphone")
                 .selected(is_dictating)
                 .on_press(move |_| {
                     core_dict.invoke_or_log(Command::WebChatSetDictating {

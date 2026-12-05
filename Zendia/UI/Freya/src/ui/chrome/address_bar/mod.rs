@@ -15,7 +15,7 @@ pub mod site_panel;
 pub mod state;
 
 #[allow(unused_imports)]
-pub use floating_bar::{FloatingAddressBarCard, FloatingAddressBarOverlay, zendia_mascot_mini_svg};
+pub use floating_bar::{FloatingAddressBarCard, FloatingAddressBarOverlay};
 #[allow(unused_imports)]
 pub use site_panel::{SiteDataPanelCard, SiteDataPanelOverlay, compute_site_panel_origin};
 #[allow(unused_imports)]

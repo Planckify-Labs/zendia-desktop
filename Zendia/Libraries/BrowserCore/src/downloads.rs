@@ -704,7 +704,7 @@ pub fn build_download_context_menu_with_queues(
             "download.ctx.stop_keep",
             "Stop and Keep".to_string(),
             "download.stop_keep",
-            "check",
+            "stop",
             true,
             true,
         ));
@@ -714,7 +714,7 @@ pub fn build_download_context_menu_with_queues(
             "download.ctx.pause",
             "Pause".to_string(),
             "download.pause",
-            "media-pause",
+            "pause",
             true,
             true,
         ));
@@ -724,7 +724,7 @@ pub fn build_download_context_menu_with_queues(
             "download.ctx.resume",
             "Resume".to_string(),
             "download.resume",
-            "media-play",
+            "play",
             true,
             true,
         ));
@@ -734,7 +734,7 @@ pub fn build_download_context_menu_with_queues(
             "download.ctx.start_over",
             "Start Over".to_string(),
             "download.start_over",
-            "reload",
+            "reset",
             true,
             true,
         ));
@@ -743,7 +743,7 @@ pub fn build_download_context_menu_with_queues(
             "download.ctx.retry",
             "Retry Download".to_string(),
             "download.retry",
-            "reload",
+            "retry",
             true,
             true,
         ));
@@ -764,7 +764,7 @@ pub fn build_download_context_menu_with_queues(
         "download.ctx.open",
         format!("Open {}", download.filename),
         "download.open",
-        "open",
+        "open-app",
         file_available,
         true,
     ));
@@ -794,7 +794,7 @@ pub fn build_download_context_menu_with_queues(
                 "download.ctx.extract",
                 "Extract".to_string(),
                 "download.archive.extract",
-                "folder",
+                "extract",
                 true,
                 true,
             ));
@@ -812,7 +812,7 @@ pub fn build_download_context_menu_with_queues(
                 "download.ctx.archive_repair",
                 "Fetch Damaged Parts Again".to_string(),
                 "download.archive.repair",
-                "reload",
+                "tool",
                 matches!(download.kind, crate::model::DownloadKind::Http),
                 true,
             ));
@@ -822,7 +822,7 @@ pub fn build_download_context_menu_with_queues(
                 "download.ctx.archive_password",
                 "Enter Archive Password…".to_string(),
                 "download.archive.ask_password",
-                "passwords",
+                "key",
                 true,
                 true,
             ));
@@ -851,7 +851,7 @@ pub fn build_download_context_menu_with_queues(
             .unwrap_or_else(|| queues::MAIN_QUEUE.to_string());
         let mut submenu = ResolvedMenuItem::action("download.ctx.queue", "Move to Queue", "")
             .with_kind(zendia_module_api::contributions::MenuEntryKind::Submenu);
-        submenu.icon = Some("arrow-right".to_string());
+        submenu.icon = Some("queue".to_string());
         submenu.children = queues
             .iter()
             .map(|(qid, qname)| {
@@ -877,7 +877,7 @@ pub fn build_download_context_menu_with_queues(
             "download.ctx.redownload",
             "Download Again".to_string(),
             "download.redownload",
-            "reload",
+            "downloads",
             true,
             true,
         ));
@@ -896,7 +896,7 @@ pub fn build_download_context_menu_with_queues(
         "download.ctx.remove",
         "Remove from List".to_string(),
         "download.remove",
-        "trash",
+        "remove",
         true,
         true,
     ));
@@ -905,7 +905,7 @@ pub fn build_download_context_menu_with_queues(
             "download.ctx.trash",
             "Delete File…".to_string(),
             "download.delete",
-            "edit-delete",
+            "delete",
             file_available,
             true,
         )
@@ -915,7 +915,7 @@ pub fn build_download_context_menu_with_queues(
         "download.ctx.clear_finished",
         "Clear Finished Downloads".to_string(),
         "download.clear_finished",
-        "edit-delete",
+        "remove",
         true,
         false,
     ));
@@ -930,7 +930,7 @@ pub fn build_downloads_tab_context_menu() -> Vec<ResolvedMenuItem> {
         "Clear All Downloads",
         "download.clear_finished",
     );
-    clear_all.icon = Some("edit-delete".to_string());
+    clear_all.icon = Some("delete".to_string());
     vec![clear_all]
 }
 

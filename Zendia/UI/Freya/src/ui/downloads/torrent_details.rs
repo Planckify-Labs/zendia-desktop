@@ -6,7 +6,7 @@
 //! it is open the core asks TorrentServer for live peers, trackers and pieces; the pieces map fills as they arrive.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{GlassPanel, IconButton, KitCheckbox, KitChip, Pill, StaggeredRow};
+use crate::ui::kit::{GlassPanel, IconButton, IconSize, KitCheckbox, KitChip, Pill, StaggeredRow};
 use crate::ui::settings::controls::SettingsButton;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -156,7 +156,7 @@ impl Component for TorrentDetailsCard {
                     .child(
                         IconButton::new("close", "Close details")
                             .size(26.0)
-                            .icon_size(12.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |_| on_close.call(())),
                     ),
             )

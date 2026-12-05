@@ -173,7 +173,8 @@ pub fn build_sidebar_context_menu(model: &BrowserModel, key_table: Option<&KeyTa
         items.push(ResolvedMenuItem {
             id: ContributionId::new("zendia.sidebar_ctx.compact_menu"),
             label: "Compact Mode".to_string(),
-            icon: Some("sidebar".to_string()),
+            // Its group ("Tabs on Right" is a toggle) has no icons: a group has icons for every item or none.
+            icon: None,
             command: String::new(),
             command_args: Vec::new(),
             shortcut_hint: None,
@@ -204,17 +205,17 @@ pub fn build_sidebar_context_menu(model: &BrowserModel, key_table: Option<&KeyTa
     items.push(ResolvedMenuItem::separator("zendia.sidebar_ctx.sep_actions"));
 
     let mut new_tab = ResolvedMenuItem::action("zendia.sidebar_ctx.new_tab", "New Tab", "tab.new");
-    new_tab.icon = Some("plus".to_string());
+    new_tab.icon = Some("new-tab".to_string());
     new_tab.shortcut_hint = shortcut_for("address_bar.open");
     items.push(new_tab);
 
     let mut new_folder = ResolvedMenuItem::action("zendia.sidebar_ctx.new_folder", "New Folder", "folder.create");
-    new_folder.icon = Some("folder".to_string());
+    new_folder.icon = Some("new-folder".to_string());
     items.push(new_folder);
 
     let mut new_space =
         ResolvedMenuItem::action("zendia.sidebar_ctx.new_space", "New Space…", "space.create_form.open");
-    new_space.icon = Some("sparkles".to_string());
+    new_space.icon = Some("new-space".to_string());
     items.push(new_space);
 
     items.push(ResolvedMenuItem::separator("zendia.sidebar_ctx.sep_settings"));

@@ -11,7 +11,8 @@
 use crate::ui::chrome::menus::state::use_menu_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, KitTooltip, PopupPresence, Spinner, focus_ring_border, handle_modal_tab_key, use_interactive_feedback,
+    Icon, IconSize, KitTooltip, PopupPresence, Spinner, focus_ring_border, handle_modal_tab_key,
+    use_interactive_feedback,
 };
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::mascot::compute_mascot_frame;
@@ -634,12 +635,22 @@ impl Component for AboutUpdateSection {
                 None,
             ),
             AboutUpdateStatus::UpToDate => (
-                Some(Icon::new("check").size(14.0).role(ThemeRole::Success).into_element()),
+                Some(
+                    Icon::new("check")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::Success)
+                        .into_element(),
+                ),
                 Some("Zendia is up to date".to_string()),
                 None,
             ),
             AboutUpdateStatus::Available { version } => (
-                Some(Icon::new("sparkles").size(14.0).role(ThemeRole::Text).into_element()),
+                Some(
+                    Icon::new("sparkles")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::Text)
+                        .into_element(),
+                ),
                 Some(format!("Zendia {version} is available")),
                 Some(("Download and install", true, UpdateAction::Download)),
             ),
@@ -654,7 +665,12 @@ impl Component for AboutUpdateSection {
                 None,
             ),
             AboutUpdateStatus::ReadyForRestart => (
-                Some(Icon::new("reload").size(14.0).role(ThemeRole::Text).into_element()),
+                Some(
+                    Icon::new("reload")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::Text)
+                        .into_element(),
+                ),
                 Some("The update is ready to install".to_string()),
                 Some(("Restart to update", true, UpdateAction::Restart)),
             ),
@@ -664,7 +680,12 @@ impl Component for AboutUpdateSection {
                 None,
             ),
             AboutUpdateStatus::Failed { message, retryable } => (
-                Some(Icon::new("warning").size(14.0).role(ThemeRole::Warning).into_element()),
+                Some(
+                    Icon::new("warning")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::Warning)
+                        .into_element(),
+                ),
                 Some(message.clone()),
                 Some(if *retryable {
                     ("Try again", false, UpdateAction::Check)
@@ -680,7 +701,12 @@ impl Component for AboutUpdateSection {
                 message,
                 learn_more_url,
             } => (
-                Some(Icon::new("warning").size(14.0).role(ThemeRole::Warning).into_element()),
+                Some(
+                    Icon::new("warning")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::Warning)
+                        .into_element(),
+                ),
                 Some(message.clone()),
                 learn_more_url
                     .clone()

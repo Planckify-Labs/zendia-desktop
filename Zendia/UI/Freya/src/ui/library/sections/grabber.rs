@@ -7,7 +7,7 @@
 
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{IconButton, KitCheckbox, KitChip, Spinner, TextField};
+use crate::ui::kit::{IconButton, IconSize, KitCheckbox, KitChip, Spinner, TextField};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -133,7 +133,7 @@ impl Component for GrabberPanel {
                             .on_submit(move |_: String| add_enter()),
                     ),
             )
-            .child(KitChip::new("Add").icon("plus").on_press(move |_| add()))
+            .child(KitChip::new("Add").icon("add").on_press(move |_| add()))
             .child(
                 rect()
                     .on_mouse_up(from_page)
@@ -338,7 +338,7 @@ impl Component for PackageCard {
             .child(
                 rect().rotation(90.0 * t).child(
                     IconButton::new(
-                        "chevron",
+                        "chevron-right",
                         if expanded {
                             "Close the package"
                         } else {
@@ -346,7 +346,7 @@ impl Component for PackageCard {
                         },
                     )
                     .size(22.0)
-                    .icon_size(10.0)
+                    .icon_size(IconSize::Small)
                     .on_press(move |_| {
                         open_core.invoke_or_log(Command::DownloadGrabberExpandPackage {
                             id,
@@ -401,7 +401,7 @@ impl Component for PackageCard {
             .child(
                 IconButton::new("close", "Remove the package")
                     .size(22.0)
-                    .icon_size(10.0)
+                    .icon_size(IconSize::Small)
                     .on_press(move |_| {
                         remove_core.invoke_or_log(Command::DownloadGrabberRemove { id });
                     }),
@@ -602,7 +602,7 @@ impl Component for ZipPickCard {
                     .child(
                         IconButton::new("close", "Close")
                             .size(22.0)
-                            .icon_size(10.0)
+                            .icon_size(IconSize::Small)
                             .on_press(move |_| {
                                 close_core.invoke_or_log(Command::DownloadGrabberZipClose);
                             }),

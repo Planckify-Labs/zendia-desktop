@@ -1,0 +1,408 @@
+/*
+ * Copyright (c) 2026-present, the Zendia developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! Icons that move, only when moving tells the user something a still icon can't (`IconGuide.md`, section 6).
+//!
+//! An [`AnimatedIcon`] draws the same layered drawings as [`Icon`](super::Icon), moving each layer by opacity, scale,
+//! offset, rotation, or by drawing a line on and off (Skia's trim). Nothing is a picture: animations stay in the
+//! theme's colour, flip with glass and stay sharp at every size.
+//!
+//! - **State change**: give it a new name and it morphs, once (play to pause, mute to unmute, a slash drawing on, a
+//!   bookmark's star drawing in).
+//! - **Confirmation**: bump the trigger and it shows another drawing (copy to check) for about 1.5s, then goes back.
+//! - **Progress**: [`AnimatedIcon::progress`] follows a real value, never a timer.
+//! - **Activity**: loops slowly while it is true, and stops the moment it isn't.
+//! - **Event**: bump the trigger and it plays once (a download dropping in, a single bounce).
+//! - **Signature hover**: the library button only.
+//!
+//! With Reduce Motion, state changes and confirmations cross-fade, progress is still shown, activity is a still icon,
+//! and events and hovers do nothing.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use freya::animation::*;
+use freya::prelude::*;
+
+use super::icon_set::{IconLayer, IconSize, LayerFx, drawing, entry_in};
+use super::icons::{Icon, Painted, icon_element, use_reduce_motion};
+use crate::ui::theme::{ThemeRole, motion};
+
+/// How long a confirmation stays before the icon goes back.
+pub const CONFIRMATION_HOLD: Duration = Duration::from_millis(1500);
+/// One cycle of an activity loop: slow, a second or more.
+pub const ACTIVITY_CYCLE: Duration = Duration::from_millis(1400);
+
+/// What plays once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconEvent {
+    /// Something arrived: the layer named `arrow` drops into place (a download added).
+    Drop,
+    /// Something finished: one bounce.
+    Bounce,
+}
+
+/// Besides a state change (which plays whenever the name changes), what the icon does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IconAnimation {
+    Still,
+    /// Shows `with` for [`CONFIRMATION_HOLD`] each time `trigger` changes (not on its first value).
+    Confirm {
+        trigger: u64,
+        with: &'static str,
+    },
+    /// Loops while true.
+    Activity(bool),
+    /// Plays `event` each time `trigger` changes (not on its first value).
+    Event {
+        trigger: u64,
+        event: IconEvent,
+    },
+    /// The library button's signature: forward while hovered, back on leave.
+    Hover(bool),
+}
+
+/// An icon that animates (see the module's documentation).
+#[derive(Clone, PartialEq)]
+pub struct AnimatedIcon {
+    icon: Icon,
+    name: String,
+    animation: IconAnimation,
+    key: DiffKey,
+}
+
+impl KeyExt for AnimatedIcon {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl AnimatedIcon {
+    pub fn new(name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            icon: Icon::new(name.clone()),
+            name,
+            animation: IconAnimation::Still,
+            key: DiffKey::None,
+        }
+    }
+
+    pub fn size(mut self, size: IconSize) -> Self {
+        self.icon = self.icon.size(size);
+        self
+    }
+
+    pub fn role(mut self, role: ThemeRole) -> Self {
+        self.icon = self.icon.role(role);
+        self
+    }
+
+    pub fn color(mut self, color: Color) -> Self {
+        self.icon = self.icon.color(color);
+        self
+    }
+
+    pub fn on_glass(mut self, on_glass: bool) -> Self {
+        self.icon = self.icon.on_glass(on_glass);
+        self
+    }
+
+    pub fn duotone(mut self, duotone: bool) -> Self {
+        self.icon = self.icon.duotone(duotone);
+        self
+    }
+
+    pub fn progress(mut self, progress: Option<f32>) -> Self {
+        self.icon = self.icon.progress(progress);
+        self
+    }
+
+    pub fn animation(mut self, animation: IconAnimation) -> Self {
+        self.animation = animation;
+        self
+    }
+
+    /// Shorthand for a confirmation: `with` (usually `check`) for a moment each time `trigger` changes.
+    pub fn confirm(self, trigger: u64, with: &'static str) -> Self {
+        self.animation(IconAnimation::Confirm { trigger, with })
+    }
+
+    /// Shorthand for an activity loop.
+    pub fn active(self, active: bool) -> Self {
+        self.animation(IconAnimation::Activity(active))
+    }
+}
+
+/// How a state change from `from` to `to` moves, at `t` (0 to 1), for a layer of the drawing being shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Morph {
+    /// The new drawing gains a layer (a slash, a star): only that layer moves in.
+    Adds,
+    /// The new drawing loses one: the old one is shown while that layer moves out.
+    Removes,
+    /// Anything else: the old drawing shrinks and fades as the new one grows in.
+    Swap,
+}
+
+/// The layer two drawings differ by, if one is the other plus a named layer.
+fn added_layer(base: &str, with: &str, size: IconSize) -> Option<String> {
+    let (Some(base_entry), Some(with_entry)) = (
+        entry_in(super::icon_set::IconSet::Interface, base),
+        entry_in(super::icon_set::IconSet::Interface, with),
+    ) else {
+        return None;
+    };
+    let (base_drawing, with_drawing) = (drawing(base_entry, size)?, drawing(with_entry, size)?);
+    for name in ["slash", "star"] {
+        if with_drawing.has_layer(name) && !base_drawing.has_layer(name) {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+impl Component for AnimatedIcon {
+    fn render(&self) -> impl IntoElement {
+        let reduce = use_reduce_motion();
+        let base = self.icon.resolve();
+        let size = base.size;
+
+        // Confirmation: one animation goes to the other drawing, holds, and comes back.
+        let (confirm_trigger, confirm_with) = match &self.animation {
+            IconAnimation::Confirm { trigger, with } => (Some(*trigger), Some(*with)),
+            _ => (None, None),
+        };
+        let confirm = use_animation_with_dependencies(&confirm_trigger, move |conf, _| {
+            conf.on_creation(OnCreation::Nothing);
+            conf.on_change(OnChange::Rerun);
+            conf.on_finish(OnFinish::reverse_with_delay(CONFIRMATION_HOLD));
+            AnimNum::new(0.0, 1.0)
+                .duration(if reduce { motion::HOVER } else { motion::PICKER_CURSOR })
+                .ease(Ease::Out)
+                .function(Function::Cubic)
+        });
+
+        // State change: the name shown before, and how far the morph to the current one has got.
+        let mut names = use_state(|| (self.name.clone(), self.name.clone()));
+        if names.peek().1 != self.name {
+            let previous = names.peek().1.clone();
+            names.set((previous, self.name.clone()));
+        }
+        let state = use_animation_with_dependencies(&self.name, move |conf, _| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            AnimNum::new(0.0, 1.0)
+                .duration(if reduce { motion::HOVER } else { motion::PICKER_CURSOR })
+                .ease(Ease::Out)
+                .function(Function::Cubic)
+        });
+
+        // Activity loops while true; it stops the moment it isn't.
+        let active = matches!(self.animation, IconAnimation::Activity(true)) && !reduce;
+        let activity = use_animation_with_dependencies(&active, move |conf, active| {
+            if *active {
+                conf.on_creation(OnCreation::Run);
+                conf.on_change(OnChange::Rerun);
+                conf.on_finish(OnFinish::restart());
+            } else {
+                conf.on_change(OnChange::Reset);
+            }
+            AnimNum::new(0.0, 1.0)
+                .duration(ACTIVITY_CYCLE)
+                .function(Function::Linear)
+        });
+
+        // Events play once on each new trigger.
+        let (event_trigger, event_kind) = match &self.animation {
+            IconAnimation::Event { trigger, event } => (Some(*trigger), Some(*event)),
+            _ => (None, None),
+        };
+        let event = use_animation_with_dependencies(&event_trigger, move |conf, _| {
+            conf.on_creation(OnCreation::Finish);
+            if reduce {
+                conf.on_change(OnChange::Finish);
+            } else {
+                conf.on_change(OnChange::Rerun);
+            }
+            AnimNum::new(0.0, 1.0)
+                .duration(motion::FLOAT_IN)
+                .function(Function::Linear)
+        });
+
+        // The signature hover: forward while hovered, back on leave.
+        let hovered = matches!(self.animation, IconAnimation::Hover(true)) && !reduce;
+        let hover = use_animation_with_dependencies(&hovered, move |conf, hovered| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let (from, to) = if *hovered { (0.0, 1.0) } else { (1.0, 0.0) };
+            AnimNum::new(from, to)
+                .duration(motion::FLOAT_IN)
+                .ease(Ease::Out)
+                .function(Function::Cubic)
+        });
+
+        let t_state = state.get().value();
+        let t_confirm = confirm.get().value();
+        let t_activity = activity.get().value();
+        let t_event = event.get().value();
+        let t_hover = hover.get().value();
+        let (from, to) = names.read().clone();
+        let morphing = from != to && t_state < 1.0;
+
+        // What is shown, and what it is morphing from.
+        let (shown, previous, t) = if let Some(with) = confirm_with.filter(|_| t_confirm > 0.0) {
+            (with.to_string(), to.clone(), t_confirm)
+        } else if morphing {
+            (to.clone(), from.clone(), t_state)
+        } else {
+            (to.clone(), to.clone(), 1.0)
+        };
+
+        let morph = if shown == previous {
+            None
+        } else if let Some(layer) = added_layer(&previous, &shown, size) {
+            Some((Morph::Adds, layer))
+        } else if let Some(layer) = added_layer(&shown, &previous, size) {
+            Some((Morph::Removes, layer))
+        } else {
+            Some((Morph::Swap, String::new()))
+        };
+
+        let ongoing = Ongoing {
+            activity: active.then_some(t_activity),
+            event: event_kind
+                .filter(|_| t_event > 0.0 && t_event < 1.0)
+                .map(|kind| (kind, t_event)),
+            hover: (t_hover > 0.0).then_some(t_hover),
+        };
+
+        let painted = |name: &str| Painted {
+            name: name.to_string(),
+            ..base.clone()
+        };
+        let layered = |fx: Rc<dyn Fn(&IconLayer) -> LayerFx>, name: &str| icon_element(painted(name), Some(fx));
+
+        let content: Element = match morph {
+            None => layered(ongoing.fx(None, reduce), &shown),
+            Some((Morph::Adds, layer)) => layered(ongoing.fx(Some((layer, t)), reduce), &shown),
+            Some((Morph::Removes, layer)) => {
+                if t < 1.0 {
+                    layered(ongoing.fx(Some((layer, 1.0 - t)), reduce), &previous)
+                } else {
+                    layered(ongoing.fx(None, reduce), &shown)
+                }
+            }
+            Some((Morph::Swap, _)) => {
+                let px = size.px();
+                let swap = |alpha: f32, scale: f32| -> Rc<dyn Fn(&IconLayer) -> LayerFx> {
+                    Rc::new(move |_| LayerFx {
+                        alpha,
+                        scale,
+                        ..LayerFx::default()
+                    })
+                };
+                let (out_scale, in_scale) = if reduce {
+                    (1.0, 1.0)
+                } else {
+                    (1.0 - 0.3 * t, 0.7 + 0.3 * t)
+                };
+                rect()
+                    .width(Size::px(px))
+                    .height(Size::px(px))
+                    .child(
+                        rect()
+                            .position(Position::new_absolute())
+                            .child(layered(swap(1.0 - t, out_scale), &previous)),
+                    )
+                    .child(
+                        rect()
+                            .position(Position::new_absolute())
+                            .child(layered(swap(t, in_scale), &shown)),
+                    )
+                    .into_element()
+            }
+        };
+
+        rect()
+            .width(Size::px(size.px()))
+            .height(Size::px(size.px()))
+            .child(content)
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+/// The loops and one-off motions playing at the moment.
+#[derive(Clone, Copy)]
+struct Ongoing {
+    activity: Option<f32>,
+    event: Option<(IconEvent, f32)>,
+    hover: Option<f32>,
+}
+
+impl Ongoing {
+    /// How each layer moves now; `morph` is a named layer moving in (its share drawn or shown).
+    // A drawing's motion, not page content: the platform's own float functions are fine (as in `ui/liquid_glass`).
+    #[allow(clippy::disallowed_methods)]
+    fn fx(self, morph: Option<(String, f32)>, reduce: bool) -> Rc<dyn Fn(&IconLayer) -> LayerFx> {
+        Rc::new(move |layer: &IconLayer| {
+            let mut fx = LayerFx::default();
+            let name = layer.name.as_deref();
+            if let Some((morphing, t)) = &morph
+                && name == Some(morphing.as_str())
+            {
+                if reduce {
+                    fx.alpha = *t;
+                } else if layer.line {
+                    // A slash draws on.
+                    fx.drawn = *t;
+                } else {
+                    // A star grows in.
+                    fx.scale = 0.4 + 0.6 * t;
+                    fx.alpha = *t;
+                }
+            }
+            if let Some(t) = self.activity {
+                match name {
+                    // Sound waves spread out from the speaker, then rest.
+                    Some("waves") => fx.drawn = (t / 0.7).min(1.0),
+                    // Dictation's level bars rise and fall, each at its own phase, as a voice would move them.
+                    Some(bar) if bar.starts_with("bar") => {
+                        let index = bar[3..].parse::<f32>().unwrap_or(0.0);
+                        let wave = (t * std::f32::consts::TAU * 2.0 + index * 1.3).sin().abs();
+                        fx.stretch = 0.35 + 0.65 * wave;
+                    }
+                    // An agent at work looks from side to side.
+                    Some("eyes") => fx.offset.0 = 0.05 * (t * std::f32::consts::TAU).sin(),
+                    _ => {}
+                }
+            }
+            if let Some((event, t)) = self.event {
+                match event {
+                    IconEvent::Drop if name == Some("arrow") => {
+                        let eased = 1.0 - (1.0 - t).powi(3);
+                        fx.offset.1 = -0.35 * (1.0 - eased);
+                        fx.alpha = (t * 3.0).min(1.0);
+                    }
+                    IconEvent::Bounce => fx.scale = 1.0 + 0.16 * (t * std::f32::consts::PI).sin(),
+                    _ => {}
+                }
+            }
+            if let Some(t) = self.hover {
+                // The library's books lean on hover.
+                match name {
+                    Some("book2") => fx.rotate = 4.0 * t,
+                    Some("book3") => fx.rotate = 9.0 * t,
+                    _ => {}
+                }
+            }
+            fx
+        })
+    }
+}

@@ -355,7 +355,8 @@ An item is done when, on the port in a virtual display, the same steps as the fo
   (the 20 rows in the fork's order with "Use Default", shared with the site panel both ways), Security (identity,
   visits before today from history, site data with "Clear Cookies and Site Data" through the same prompt, Technical
   Details with Firefox's strings, "View Certificate" as a page of the chain), Help. Page facts come from the automation
-  world's `page_info` request; tab icons are cut from Firefox's `pageInfo.png` (`icons/zen/pageinfo-*.png`).
+  world's `page_info` request; tab icons were cut from Firefox's `pageInfo.png`; since the icon redesign (2026-12-05) they are the set's duotone
+  `info`, `media`, `permissions` and `lock` at 32px.
 - **S7 done, checked live** (`address_bar/identity_popup.rs`): the pill (and its vim slot) runs `site.identity.open`,
   which closes the panel and opens the popup where the panel sits; the identity icon takes the site button's place
   while it is open. Main view with every mode the port can reach (secure, not secure, file, extension, internal,

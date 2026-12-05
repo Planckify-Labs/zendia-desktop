@@ -435,19 +435,19 @@ impl Component for LibraryMediaSection {
                     })
             }))
             .maybe_child(is_downloads.then(|| {
-                KitChip::new("Clear Finished").icon("trash").on_press(move |_| {
+                KitChip::new("Clear Finished").icon("delete").on_press(move |_| {
                     clear_dl_core.invoke_or_log(Command::DownloadClearFinished);
                 })
             }))
             .maybe_child((!is_downloads).then(|| {
-                KitChip::new("Open Preview").icon("new-tab-image").on_press(move |_| {
+                KitChip::new("Open Preview").icon("image").on_press(move |_| {
                     preview_open_core.invoke_or_log(Command::LibraryMediaPreviewOpen {
                         media_id: first_media_id,
                     });
                 })
             }))
             .maybe_child((!is_downloads).then(|| {
-                KitChip::new("Next Media →").icon("arrow-right").on_press(move |_| {
+                KitChip::new("Next Media →").icon("forward").on_press(move |_| {
                     preview_step_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: 1 });
                 })
             }));

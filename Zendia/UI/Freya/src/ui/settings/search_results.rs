@@ -7,7 +7,7 @@
 //! Live settings search results view (searching by title, description, section, and keywords).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, Pill};
+use crate::ui::kit::{Icon, IconSize, Pill};
 use crate::ui::settings::controls::{
     SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, section_heading,
 };
@@ -53,7 +53,7 @@ impl Component for SettingsSearchResults {
                         )
                         .center()
                         .spacing(10.0)
-                        .child(Icon::new("search-glass").size(28.0).role(ThemeRole::TextMuted))
+                        .child(Icon::new("search").size(IconSize::Display(32)).role(ThemeRole::TextMuted))
                         .child(
                             label()
                                 .text(format!("No settings match \"{}\"", self.query.trim()))

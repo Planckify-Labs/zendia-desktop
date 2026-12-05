@@ -12,8 +12,7 @@ use crate::ui::chrome::menus::{OpenContextMenu, open_tab_context_menu, try_use_m
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::chrome::sidebar::tab_row::DropIndicatorBar;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
-use crate::ui::kit::icons::prepared_icon_bytes;
+use crate::ui::kit::{Icon, IconSize, SpaceIcon};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -22,7 +21,7 @@ use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::library::LibrarySection;
 use zendia_browser_core::model::{Folder, FolderId, Space, SpaceId, Tab, TabId, TabKind, TabMoveTarget};
-use zendia_browser_core::space_routing::{SELECTABLE_SPACE_ICONS, build_library_space_menu};
+use zendia_browser_core::space_routing::build_library_space_menu;
 use zendia_keymap::KeyTable;
 
 /// Fallback width of this section's body next to the rail when viewport width is unknown.
@@ -859,7 +858,11 @@ impl Component for SpaceCardHeader {
                 .on_pointer_over(move |_| icon_hovered.set_if_modified(true))
                 .on_pointer_out(move |_| icon_hovered.set_if_modified(false))
                 .on_press(on_icon_press)
-                .maybe_child(has_icon.then(|| Icon::new(self.space.icon.clone()).size(15.0).role(ThemeRole::TextMuted)))
+                .maybe_child(has_icon.then(|| {
+                    SpaceIcon::new(self.space.icon.clone())
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::TextMuted)
+                }))
         });
 
         let name_el: Element = if is_renaming {
@@ -921,11 +924,15 @@ impl Component for SpaceCardHeader {
             .on_pointer_over(move |_| theme_hovered.set_if_modified(true))
             .on_pointer_out(move |_| theme_hovered.set_if_modified(false))
             .on_press(on_theme_press)
-            .child(Icon::new("paintbrush-fill").size(14.0).role(if theme_hovered() {
-                ThemeRole::Text
-            } else {
-                ThemeRole::TextMuted
-            }));
+            .child(
+                Icon::new("appearance")
+                    .size(IconSize::Regular)
+                    .role(if theme_hovered() {
+                        ThemeRole::Text
+                    } else {
+                        ThemeRole::TextMuted
+                    }),
+            );
 
         // When renaming, draw the crisp teal ring around the header box as in the reference shot.
         let header_border = if is_renaming {
@@ -1122,7 +1129,7 @@ impl Component for SpaceFolderGroup {
             .on_pointer_over(on_enter)
             .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(on_toggle)
-            .child(Icon::new("folder").size(15.0).role(ThemeRole::TextMuted))
+            .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::TextMuted))
             .child(
                 label()
                     .text(self.folder.name.clone())
@@ -1135,7 +1142,7 @@ impl Component for SpaceFolderGroup {
             )
             .child(
                 Icon::new(if collapsed { "arrow-right" } else { "arrow-down" })
-                    .size(11.0)
+                    .size(IconSize::Small)
                     .role(ThemeRole::TextMuted),
             );
 
@@ -1344,21 +1351,12 @@ impl Component for SpaceTabRow {
                         force: false,
                     });
                 })
-                .child(Icon::new("close").size(11.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted))
         });
 
         let (badge_bg, badge_fg) = favicon_badge_colors(self.tab.favicon.as_deref(), &theme);
         let icon_name = self.tab.favicon.as_deref().unwrap_or("globe");
-        let svg_el: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(11.5))
-                .height(Size::px(11.5))
-                .color(badge_fg)
-                .show_loader(false)
-                .into_element()
-        } else {
-            Icon::new("globe").size(11.5).role(ThemeRole::TextMuted).into_element()
-        };
+        let svg_el: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);
         let favicon = rect()
             .width(Size::px(18.0))
             .height(Size::px(18.0))
@@ -1562,7 +1560,7 @@ impl Component for SpaceCardFooter {
                     .on_pointer_down(on_handle_down)
                     .on_global_pointer_move(on_global_move)
                     .on_global_pointer_up(on_global_up)
-                    .child(Icon::new("move-cursor").size(14.0).role(if handle_hovered() {
+                    .child(Icon::new("drag").size(IconSize::Regular).role(if handle_hovered() {
                         ThemeRole::Text
                     } else {
                         ThemeRole::TextMuted
@@ -1681,7 +1679,7 @@ impl Component for AddSpaceButton {
             .on_press(move |_| {
                 core.invoke_or_log(Command::SpaceCreate { name: None, icon: None });
             })
-            .child(Icon::new("plus").size(14.0).role(match theme.scheme {
+            .child(Icon::new("add").size(IconSize::Regular).role(match theme.scheme {
                 ResolvedScheme::Dark => ThemeRole::Text,
                 ResolvedScheme::Light => ThemeRole::Surface,
             }));
@@ -1711,16 +1709,7 @@ impl Component for LibraryTabDragGhost {
         let palette = ChromePalette::for_scheme(theme.scheme);
         let (badge_bg, badge_fg) = favicon_badge_colors(self.drag.tab_favicon.as_deref(), &theme);
         let icon_name = self.drag.tab_favicon.as_deref().unwrap_or("globe");
-        let svg_el: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(11.5))
-                .height(Size::px(11.5))
-                .color(badge_fg)
-                .show_loader(false)
-                .into_element()
-        } else {
-            Icon::new("globe").size(11.5).role(ThemeRole::Text).into_element()
-        };
+        let svg_el: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);
 
         let bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(32, 36, 52, 0.94).to_color(),
@@ -1835,18 +1824,18 @@ impl Component for SpaceIconPickerPopover {
             );
 
         let mut rows: Vec<Element> = Vec::new();
-        for chunk in SELECTABLE_SPACE_ICONS.chunks(6) {
+        for chunk in crate::ui::kit::SPACE_ICON_TABLE.chunks(6) {
             rows.push(
                 rect()
                     .direction(Direction::Horizontal)
                     .spacing(4.0)
-                    .children(chunk.iter().map(|icon_name| {
+                    .children(chunk.iter().map(|entry| {
                         SpaceIconTile {
                             space_id,
-                            icon_name: (*icon_name).to_string(),
-                            selected: self.current_icon == *icon_name,
+                            icon_name: entry.name.to_string(),
+                            selected: self.current_icon == entry.name,
                             spaces_state,
-                            key: DiffKey::from(icon_name),
+                            key: DiffKey::from(&entry.name),
                         }
                         .into_element()
                     }))
@@ -1976,8 +1965,8 @@ impl Component for SpaceIconTile {
                 spaces_state.close_icon_picker();
             })
             .child(
-                Icon::new(self.icon_name.clone())
-                    .size(16.0)
+                SpaceIcon::new(self.icon_name.clone())
+                    .size(IconSize::Regular)
                     .role(if self.selected || hovered() {
                         ThemeRole::Text
                     } else {

@@ -21,14 +21,13 @@ pub mod sections;
 
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::icons::{Icon, icon_raw_bytes};
+use crate::ui::kit::IconSize;
+use crate::ui::kit::icons::Icon;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::engine::prelude::{Canvas, Color as SkColor, Paint, PaintCap, PaintStyle, PathBuilder, Point as SkPoint};
 use freya::prelude::*;
-use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::sync::Mutex;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::downloads::{aggregate_active_progress, build_downloads_tab_context_menu};
@@ -268,58 +267,15 @@ pub fn try_use_library_state() -> Option<LibraryViewState> {
     try_consume_context::<LibraryViewState>()
 }
 
-/// Canonical Zen icon name for a library rail section.
+/// The meaning of a library rail section's icon.
 pub fn section_icon_name(section: LibrarySection) -> &'static str {
     match section {
-        LibrarySection::SpaceRouting => "library-space-routing",
-        LibrarySection::Media => "library-media",
-        LibrarySection::Downloads => "library-downloads",
-        LibrarySection::Spaces => "library-spaces",
-        LibrarySection::History => "library-history",
+        LibrarySection::SpaceRouting => "space-routing",
+        LibrarySection::Media => "media",
+        LibrarySection::Downloads => "downloads",
+        LibrarySection::Spaces => "spaces",
+        LibrarySection::History => "history",
     }
-}
-
-type LibraryIconCache = HashMap<(LibrarySection, bool, bool), Bytes>;
-
-/// Prepares a Zen library icon with distinct stroke and fill paints: inactive tabs are outlined (`fill="none"`),
-/// active tabs carry a softly tinted fill matching Zen's `color-mix(in srgb, var(--stroke), light-dark(white, black) 60%)`.
-fn prepared_library_icon(section: LibrarySection, active: bool, scheme: ResolvedScheme) -> Option<(String, Bytes)> {
-    static CACHE: std::sync::LazyLock<Mutex<LibraryIconCache>> =
-        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-    let is_dark = scheme.is_dark();
-    let cache_key = (section, active, is_dark);
-    let viewer_key = format!(
-        "zendia-lib-icon-{}-{}-{}",
-        section.id(),
-        if active { "active" } else { "idle" },
-        if is_dark { "dark" } else { "light" }
-    );
-
-    if let Ok(guard) = CACHE.lock()
-        && let Some(bytes) = guard.get(&cache_key)
-    {
-        return Some((viewer_key, bytes.clone()));
-    }
-
-    let raw = icon_raw_bytes(section_icon_name(section))?;
-    let text = String::from_utf8_lossy(raw);
-    let (stroke_hex, fill_paint) = match (scheme, active) {
-        (ResolvedScheme::Dark, false) => ("#d4d8e8", "none"),
-        (ResolvedScheme::Dark, true) => ("#e4e7f7", "#6f6c88"),
-        (ResolvedScheme::Light, false) => ("#493e9c", "none"),
-        (ResolvedScheme::Light, true) => ("#493e9c", "#b8b2de"),
-    };
-    let prepared = text
-        .replace("context-fill-opacity", "1")
-        .replace("context-stroke-opacity", "1")
-        .replace("context-fill", fill_paint)
-        .replace("context-stroke", stroke_hex);
-    let bytes = Bytes::from(prepared.into_bytes());
-    if let Ok(mut guard) = CACHE.lock() {
-        guard.insert(cache_key, bytes.clone());
-    }
-    Some((viewer_key, bytes))
 }
 
 /// The library as it stands in the window: the rail and the active section's body. The window shell draws it in the
@@ -407,7 +363,7 @@ impl Component for Library {
         let footer_buttons = {
             let close_core = core.clone();
             let donate_core = core.clone();
-            let close_icon = if is_right { "forward" } else { "back" };
+            let close_icon = if is_right { "chevron-right" } else { "chevron-left" };
 
             let close_btn = FooterIconButton {
                 icon: close_icon,
@@ -419,7 +375,7 @@ impl Component for Library {
                 key: DiffKey::from(&"footer-close"),
             };
             let customize_btn = FooterIconButton {
-                icon: "paintbrush-fill",
+                icon: "appearance",
                 alt: "Choose tabs",
                 active: customizing,
                 on_press: EventHandler::new(move |_| {
@@ -430,7 +386,7 @@ impl Component for Library {
                 key: DiffKey::from(&"footer-customize"),
             };
             let donate_btn = FooterIconButton {
-                icon: "heart-circle-fill",
+                icon: "donate",
                 alt: "Donate to Zen",
                 active: false,
                 on_press: EventHandler::new(move |_| {
@@ -571,20 +527,11 @@ impl Component for RailTabButton {
             Color::TRANSPARENT
         };
 
-        let icon_filled = self.selected || self.download_progress.is_some();
-        let raw_icon_el: Element =
-            if let Some((cache_key, bytes)) = prepared_library_icon(self.section, icon_filled, theme.scheme) {
-                SvgViewer::new((cache_key, bytes))
-                    .width(Size::px(28.0))
-                    .height(Size::px(28.0))
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new(section_icon_name(self.section))
-                    .size(28.0)
-                    .role(ThemeRole::Text)
-                    .into_element()
-            };
+        // The rail is a row of buttons: mono, and the plate behind a section shows it is selected, not a fill.
+        let raw_icon_el: Element = Icon::new(section_icon_name(self.section))
+            .size(IconSize::Large)
+            .role(ThemeRole::Text)
+            .into_element();
 
         let icon_el: Element = if let Some(progress) = self.download_progress {
             let accent = theme.color(ThemeRole::Accent);
@@ -657,7 +604,7 @@ impl Component for RailTabButton {
                 })
                 .child(
                     Icon::new(if hidden_tab { "plus" } else { "close" })
-                        .size(9.0)
+                        .size(IconSize::Small)
                         .role(ThemeRole::Text),
                 )
         });
@@ -770,7 +717,7 @@ impl Component for FooterIconButton {
             .on_pointer_over(move |_| hovered.set_if_modified(true))
             .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_press(move |_| on_press.call(()))
-            .child(Icon::new(self.icon).size(15.0).role(ThemeRole::Text))
+            .child(Icon::new(self.icon).size(IconSize::Regular).role(ThemeRole::Text))
     }
 
     fn render_key(&self) -> DiffKey {

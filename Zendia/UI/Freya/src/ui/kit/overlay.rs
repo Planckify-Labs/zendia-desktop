@@ -7,6 +7,7 @@
 //! Overlay and prompt components: [`Toast`], [`AnchoredPopover`] (through Freya's [`Portal`]), and
 //! [`ConfirmationCard`].
 
+use crate::ui::kit::IconSize;
 use crate::ui::kit::controls::IconButton;
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icons::Icon;
@@ -70,7 +71,7 @@ impl Component for Toast {
         let icon_name = match self.tone {
             UiTone::Success => "check",
             UiTone::Warning => "warning",
-            UiTone::Danger => "security-warning",
+            UiTone::Danger => "lock-warning",
             UiTone::Neutral | UiTone::Accent => "info",
         };
         let accent = theme.rgba(accent_role);
@@ -96,7 +97,7 @@ impl Component for Toast {
                     .fill(accent.with_alpha(0.45).to_color()),
             )
             .shadow(theme.shadows.card.to_shadow())
-            .child(Icon::new(icon_name).size(16.0).role(accent_role))
+            .child(Icon::new(icon_name).size(IconSize::Regular).role(accent_role))
             .child(
                 rect()
                     .spacing(theme.spacing.xxs)
@@ -117,7 +118,7 @@ impl Component for Toast {
             .maybe_child(self.on_dismiss.as_ref().map(|handler| {
                 IconButton::new("close", "Dismiss notification")
                     .size(24.0)
-                    .icon_size(12.0)
+                    .icon_size(IconSize::Regular)
                     .on_press(handler.clone())
             }));
 
@@ -464,8 +465,8 @@ impl Component for ConfirmationCard {
                     .cross_align(Alignment::center())
                     .spacing(theme.spacing.md)
                     .child(
-                        Icon::new(if self.danger { "security-warning" } else { "warning" })
-                            .size(16.0)
+                        Icon::new(if self.danger { "lock-warning" } else { "warning" })
+                            .size(IconSize::Regular)
                             .role(accent_role),
                     )
                     .child(

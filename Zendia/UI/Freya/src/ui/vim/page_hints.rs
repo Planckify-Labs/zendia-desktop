@@ -14,6 +14,7 @@
 //! - Visual mode's cursor (`2 px` `#fca7ea` bar) and yank/put flashes.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::panels::{DockHostState, try_use_dock_state};
 use crate::ui::theme::CHROME_OVERLAY_LEVEL;
 use freya::prelude::*;
@@ -52,8 +53,11 @@ const PAD_SLIDER_GUIDE: Color = Color::from_argb(235, 0x86, 0xe1, 0xfc);
 /// Numbered click-order pin colors (`#ffc777` fill, `#232136` ink).
 const PAD_PIN_FILL: Color = Color::from_rgb(0xff, 0xc7, 0x77);
 const PAD_PIN_INK: Color = Color::from_rgb(0x23, 0x21, 0x36);
-/// Exact SVG arrow cursor from `ZendiaPointerContent.arrowCursor` (`18x24`, tip at `(0, 0)`).
-const ARROW_CURSOR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="24" viewBox="0 0 18 24"><path d="M0 0 L0 17 L4.5 13 L7.5 20 L10.5 18.6 L7.6 12 L13 12 Z" fill="#232136" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/></svg>"##;
+/// The hint pointer: the set's `pointer`, dark with a light outline so it shows over any page.
+const POINTER_FILL: Color = Color::from_rgb(0x23, 0x21, 0x36);
+const POINTER_OUTLINE: Color = Color::WHITE;
+/// Where the pointer's tip sits in its drawing, as a share of the icon's size (`Meta/icons/interface.py`).
+const POINTER_TIP: (f32, f32) = (5.0 / 24.0, 2.5 / 24.0);
 
 /// The cursor has the pink of NORMAL (`#fca7ea`).
 const CURSOR_COLOR: Color = Color::from_rgb(0xfc, 0xa7, 0xea);
@@ -516,16 +520,19 @@ fn draw_cursor_pad(
         ring = ring.background(PAD_HELD_FILL);
     }
     layer = layer.child(ring);
+    let pointer = IconSize::display((32.0 * zoom).round() as u16);
     layer = layer.child(
         rect()
-            .position(Position::new_absolute().left(cx).top(cy))
-            .width(Size::px(18.0 * zoom))
-            .height(Size::px(24.0 * zoom))
+            .position(
+                Position::new_absolute()
+                    .left(cx - POINTER_TIP.0 * pointer.px())
+                    .top(cy - POINTER_TIP.1 * pointer.px()),
+            )
             .child(
-                SvgViewer::new((("zendia-cursor-arrow", "default"), ARROW_CURSOR_SVG))
-                    .width(Size::px(18.0 * zoom))
-                    .height(Size::px(24.0 * zoom))
-                    .show_loader(false),
+                Icon::new("pointer")
+                    .size(pointer)
+                    .color(POINTER_FILL)
+                    .halo(POINTER_OUTLINE, 1.4 * zoom),
             ),
     );
 
@@ -814,7 +821,6 @@ fn tag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freya::engine::prelude::{FontMgr, svg};
 
     #[test]
     fn label_metrics_origins_and_cursor_arrow_svg_match_fork() {
@@ -852,8 +858,7 @@ mod tests {
         assert_eq!(prompt_bottom_and_band(1.0, false), (16.0, 52.0));
         assert_eq!(prompt_bottom_and_band(1.0, true), (56.0, 92.0));
 
-        // Verify the SVG arrow cursor parses cleanly in Skia!
-        let parsed = svg::Dom::from_bytes(ARROW_CURSOR_SVG, FontMgr::default());
-        assert!(parsed.is_ok(), "cursor arrow SVG must parse cleanly in Skia");
+        // The hint pointer is the set's own.
+        assert!(crate::ui::kit::icon_entry("pointer").is_some());
     }
 }

@@ -15,8 +15,8 @@ use crate::ui::chrome::menus::state::{
 };
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, first_selectable, max_popup_height,
-    moved_index, scroll_item_into_view,
+    Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, first_selectable,
+    max_popup_height, moved_index, scroll_item_into_view,
 };
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, motion, use_theme};
@@ -959,7 +959,7 @@ fn context_menu_row(
         let inner: Option<Element> = match &item.kind {
             MenuEntryKind::Checkable { checked: true } => Some(
                 Icon::new("check")
-                    .size(13.0)
+                    .size(IconSize::Regular)
                     .role(if item.enabled {
                         ThemeRole::Text
                     } else {
@@ -971,13 +971,10 @@ fn context_menu_row(
                 if let Some(site_icon) = icon.strip_prefix("chat-site:") {
                     chat_site_logo(site_icon, 15.0, text_color)
                 } else {
+                    // The label is the main thing: the icon takes the secondary text colour (IconGuide.md).
                     Icon::new(icon.clone())
-                        .size(14.0)
-                        .role(if item.enabled {
-                            ThemeRole::Text
-                        } else {
-                            ThemeRole::TextMuted
-                        })
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::TextMuted)
                         .into_element()
                 }
             }),
@@ -1019,9 +1016,11 @@ fn context_menu_row(
             .color(theme.color(ThemeRole::TextMuted))
     });
 
-    let submenu_arrow = item
-        .is_submenu()
-        .then(|| Icon::new("arrow-right").size(11.0).role(ThemeRole::TextMuted));
+    let submenu_arrow = item.is_submenu().then(|| {
+        Icon::new("chevron-right")
+            .size(IconSize::Small)
+            .role(ThemeRole::TextMuted)
+    });
 
     rect()
         .key(key)

@@ -14,10 +14,9 @@ use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::chrome::menus::state::clamp_popup_origin;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::{
-    Icon, KitTooltip, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow, anchor_popup_origin,
-    focus_ring_border, use_last_some,
+    AnimatedIcon, Icon, IconSize, KitTooltip, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
+    anchor_popup_origin, focus_ring_border, use_last_some,
 };
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -334,10 +333,11 @@ impl Component for SiteDataPanelCard {
             }
             .into_element(),
             SiteActionTile {
+                // Bookmarked: the ribbon's star draws in (IconGuide.md, section 6).
                 icon: if self.site_info.bookmarked {
-                    "bookmark"
+                    "bookmarked"
                 } else {
-                    "bookmark-hollow"
+                    "bookmark"
                 },
                 label: "Bookmark This Page",
                 active: self.site_info.bookmarked,
@@ -573,7 +573,7 @@ impl Component for SiteDataPanelCard {
             let enabled = self.site_info.tracking_protection_enabled;
             SiteSettingRow {
                 // The fork keeps the filled shield whatever the state; only the circle's opacity changes.
-                icon: "tracking-protection-fill",
+                icon: "tracking-protection",
                 title: "Tracking Protection".to_string(),
                 subtitle: if enabled {
                     "Enabled".to_string()
@@ -601,7 +601,7 @@ impl Component for SiteDataPanelCard {
                 let current = perm.state;
                 let next_state = current.toggled();
                 SiteSettingRow {
-                    icon: kind.icon(),
+                    icon: kind.icon_for(current),
                     title: kind.label().to_string(),
                     subtitle: current.label().to_string(),
                     active: current.is_allowing(),
@@ -707,19 +707,10 @@ impl Component for SiteDataPanelCard {
             }
         };
 
-        let sec_icon: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(pill_state.icon()) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(15.0))
-                .height(Size::px(15.0))
-                .color(sec_fg)
-                .show_loader(false)
-                .into_element()
-        } else {
-            Icon::new(pill_state.icon())
-                .size(15.0)
-                .role(if is_warning { ThemeRole::Danger } else { ThemeRole::Text })
-                .into_element()
-        };
+        let sec_icon: Element = Icon::new(pill_state.icon())
+            .size(IconSize::Regular)
+            .color(sec_fg)
+            .into_element();
 
         let pill_core = core.clone();
         let pill_key_core = core.clone();
@@ -822,7 +813,7 @@ impl Component for SiteDataPanelCard {
                                 close.call(());
                             }
                         })
-                        .child(Icon::new("reader-mode").size(16.0).role(if reader_active {
+                        .child(Icon::new("reader-mode").size(IconSize::Regular).role(if reader_active {
                             ThemeRole::Accent
                         } else {
                             ThemeRole::Text
@@ -883,7 +874,7 @@ impl Component for SiteDataPanelCard {
                     }
                 }
             })
-            .child(Icon::new("menu").size(15.0).role(ThemeRole::Text));
+            .child(Icon::new("menu").size(IconSize::Regular).role(ThemeRole::Text));
 
         let footer = rect()
             .width(Size::fill())
@@ -1658,7 +1649,8 @@ impl Component for RemoveExtensionDialog {
                                     })
                                     .center()
                                     .maybe_child(
-                                        self.report.then(|| Icon::new("check").size(10.0).color(primary_text)),
+                                        self.report
+                                            .then(|| Icon::new("check").size(IconSize::Small).color(primary_text)),
                                     ),
                             )
                             .child(
@@ -1953,16 +1945,10 @@ impl Component for SiteActionTile {
             Color::from_argb(204, 0, 0, 0)
         };
 
-        let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(self.icon) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(18.0))
-                .height(Size::px(18.0))
-                .color(icon_color)
-                .show_loader(false)
-                .into_element()
-        } else {
-            Icon::new(self.icon).size(18.0).role(ThemeRole::Text).into_element()
-        };
+        let glyph: Element = AnimatedIcon::new(self.icon)
+            .size(IconSize::Large)
+            .color(icon_color)
+            .into_element();
 
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
         let enabled = self.enabled;
@@ -2102,17 +2088,10 @@ impl Component for SiteExtensionTile {
                 ThemeRole::Text,
             )
             .into_element()
-        } else if let Some((canonical, bytes)) = prepared_icon_bytes(&self.extension.icon) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(16.0))
-                .height(Size::px(16.0))
-                .color(icon_color)
-                .show_loader(false)
-                .into_element()
         } else {
-            Icon::new(self.extension.icon.clone())
-                .size(16.0)
-                .role(ThemeRole::Text)
+            Icon::new(&self.extension.icon)
+                .size(IconSize::Regular)
+                .color(icon_color)
                 .into_element()
         };
 
@@ -2327,7 +2306,7 @@ impl Component for SiteAddExtensionTile {
                 e.stop_propagation();
                 on_press.call(());
             })
-            .child(Icon::new("plus").size(16.0).role(ThemeRole::Text))
+            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
     }
 }
 
@@ -2394,16 +2373,11 @@ impl Component for SiteSettingRow {
             ResolvedScheme::Light => Color::from_argb(153, 22, 24, 34),
         };
 
-        let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(self.icon) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(16.0))
-                .height(Size::px(16.0))
-                .color(glyph_color)
-                .show_loader(false)
-                .into_element()
-        } else {
-            Icon::new(self.icon).size(16.0).role(ThemeRole::Text).into_element()
-        };
+        // A permission changing to blocked draws its slash on (IconGuide.md, section 6).
+        let glyph: Element = AnimatedIcon::new(self.icon)
+            .size(IconSize::Regular)
+            .color(glyph_color)
+            .into_element();
 
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
         let on_press = self.on_press.clone();

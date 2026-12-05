@@ -210,7 +210,7 @@ impl Component for VimStatuslineSection {
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(theme.spacing.xs)
-                    .child(KitChip::new("Cycle (Ctrl+Alt+M)").icon("bolt").on_press(move |_| {
+                    .child(KitChip::new("Cycle (Ctrl+Alt+M)").icon("run").on_press(move |_| {
                         cycle_core.invoke_or_log(Command::DebugCycleInputState);
                     }))
                     .child(KitChip::new("All Keymaps").on_press(move |_| {

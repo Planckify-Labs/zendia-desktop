@@ -477,7 +477,7 @@ impl Component for AgentsSettingsGroup {
                         SettingsButton::new(format!("Manage Instructions ({instruction_count} active)"), move |_| {
                             core_instr.invoke_or_log(Command::AgentOpenInstructions);
                         })
-                        .icon("book")
+                        .icon("instructions")
                         .key("agent-instructions-btn"),
                     )
                     .into_element(),
@@ -789,7 +789,7 @@ impl Component for WebChatSettingsGroup {
                                         }
                                     }
                                 })
-                                .icon("plus")
+                                .icon("add")
                                 .primary(true)
                                 .key("add-webchat-btn"),
                             ),

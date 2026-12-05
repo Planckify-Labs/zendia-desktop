@@ -22,7 +22,8 @@ use crate::ui::agent::motion::RollingText;
 use crate::ui::agent::{agent_input_colors, chevron_left_icon, chevron_right_icon};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, KitTooltip, TextField, focus_ring_border, mix_color, scroll_item_into_view, use_interactive_feedback,
+    Icon, IconSize, KitTooltip, TextField, focus_ring_border, mix_color, scroll_item_into_view,
+    use_interactive_feedback,
 };
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
@@ -1809,7 +1810,7 @@ impl Component for ModelTitleRow {
                             .text_overflow(TextOverflow::Ellipsis),
                     )
                     .child(rect().offset_x(chev_x).opacity(chev_opacity).child(chevron_right_icon(
-                        10.0,
+                        IconSize::Small,
                         if single {
                             theme.color(ThemeRole::Text)
                         } else {
@@ -1937,7 +1938,7 @@ impl Component for ContextOptionRow {
                 rect()
                     .offset_x(chev_x)
                     .opacity(chev_opacity)
-                    .child(chevron_right_icon(10.0, theme.color(ThemeRole::TextMuted)))
+                    .child(chevron_right_icon(IconSize::Small, theme.color(ThemeRole::TextMuted)))
             }));
 
         KitTooltip::new("Compacts the conversation when it reaches this size")
@@ -2018,7 +2019,7 @@ impl Component for ContextChoiceRow {
             }))
             .maybe_child(
                 self.is_selected
-                    .then(|| Icon::new("check").size(12.0).role(ThemeRole::Accent)),
+                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
             )
     }
 
@@ -2059,7 +2060,7 @@ impl Component for ModelBackButton {
                     e.stop_propagation();
                     on_back.call(());
                 })
-                .child(chevron_left_icon(12.0, theme.color(ThemeRole::Text))),
+                .child(chevron_left_icon(IconSize::Small, theme.color(ThemeRole::Text))),
         )
     }
 }
@@ -2142,7 +2143,7 @@ impl Component for ModelListRow {
             }))
             .maybe_child(
                 self.is_selected
-                    .then(|| Icon::new("check").size(12.0).role(ThemeRole::Accent)),
+                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
             )
     }
 

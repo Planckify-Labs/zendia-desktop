@@ -15,7 +15,7 @@
 //! (`MD-04`), horizontally scrolling Markdown tables (`MD-05`), and exact fork heading/blockquote styling (`MD-06`).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip, focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
 use crate::ui::theme::{ResolvedTheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -580,7 +580,7 @@ impl Component for MarkdownLinkChip {
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(Icon::new("link").size(10.5).role(ThemeRole::MdLink))
+                .child(Icon::new("link").size(IconSize::Small).role(ThemeRole::MdLink))
                 .child(
                     label()
                         .text(self.label.clone())
@@ -879,15 +879,17 @@ impl Component for MarkdownCodeBlock {
                                         copied.set(false);
                                     });
                                 })
-                                .child(Icon::new(if is_copied { "check" } else { "copy" }).size(13.0).role(
-                                    if is_copied {
-                                        ThemeRole::Success
-                                    } else if copy_fb.is_hovered() {
-                                        ThemeRole::Text
-                                    } else {
-                                        ThemeRole::TextMuted
-                                    },
-                                )),
+                                .child(
+                                    AnimatedIcon::new(if is_copied { "check" } else { "copy" })
+                                        .size(IconSize::Regular)
+                                        .role(if is_copied {
+                                            ThemeRole::Success
+                                        } else if copy_fb.is_hovered() {
+                                            ThemeRole::Text
+                                        } else {
+                                            ThemeRole::TextMuted
+                                        }),
+                                ),
                         ),
                     )
             }))

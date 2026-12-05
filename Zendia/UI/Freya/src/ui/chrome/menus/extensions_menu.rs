@@ -11,7 +11,7 @@
 use crate::ui::chrome::menus::state::{AnchorRect, compute_popup_origin_above_or_below, use_menu_state};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::{
-    Icon, ListNavAction, ListNavConfig, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
+    Icon, IconSize, ListNavAction, ListNavConfig, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
     TypeaheadState, anchor_popup_origin, classify_list_key, focus_ring_border, max_popup_height, moved_index,
     scroll_item_into_view, use_interactive_feedback, use_last_some,
 };
@@ -324,7 +324,7 @@ impl Component for ExtensionsMenuPanel {
                 .height(Size::px(EMPTY_HEIGHT))
                 .center()
                 .spacing(6.0)
-                .child(Icon::new("extension").size(22.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("extension").size(IconSize::Large).role(ThemeRole::TextMuted))
                 .child(label().text("No extensions installed").font_size(13.0).color(muted))
                 .into_element()
         } else if scrolls {
@@ -556,7 +556,7 @@ impl Component for ExtensionMenuRow {
             )
             .maybe_child(
                 ext.pinned_to_toolbar
-                    .then(|| Icon::new("pin").size(11.0).role(ThemeRole::TextMuted)),
+                    .then(|| Icon::new("pin").size(IconSize::Small).role(ThemeRole::TextMuted)),
             );
         let status_role = if self.paused && ext.enabled {
             ThemeRole::Warning
@@ -725,7 +725,7 @@ impl Component for ExtensionRowOptions {
         let remove = {
             let core = core.clone();
             MenuItemRow {
-                icon: "trash",
+                icon: "delete",
                 title: "Remove Extension",
                 role: ThemeRole::Danger,
                 height: 30.0,
@@ -808,7 +808,7 @@ impl Component for MenuItemRow {
                 e.stop_propagation();
                 on_press.call(());
             })
-            .child(Icon::new(self.icon).size(14.0).role(self.role))
+            .child(Icon::new(self.icon).size(IconSize::Regular).role(self.role))
             .child(label().text(self.title).font_size(13.0).color(theme.color(self.role)))
     }
 

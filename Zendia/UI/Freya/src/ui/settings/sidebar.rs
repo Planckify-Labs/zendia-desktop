@@ -7,7 +7,7 @@
 //! Left navigation sidebar of Zendia's native settings window.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, focus_ring_border, use_interactive_feedback};
 use crate::ui::settings::controls::SettingsPalette;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -75,7 +75,7 @@ impl Component for SettingsSidebar {
                             .corner_radius(CornerRadius::new_all(8.0))
                             .background(theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color())
                             .center()
-                            .child(Icon::new("settings").size(15.0).role(ThemeRole::Accent)),
+                            .child(Icon::new("settings").size(IconSize::Regular).role(ThemeRole::Accent)),
                     )
                     .child(
                         label()
@@ -98,9 +98,9 @@ impl Component for SettingsSidebar {
                         .child(divider())
                         .child(SettingsNavRow {
                             label: "Ladybird Settings".to_string(),
-                            icon: "sliders".to_string(),
+                            icon: "engine-settings".to_string(),
                             active: false,
-                            trailing_icon: Some("open".to_string()),
+                            trailing_icon: Some("pop-out".to_string()),
                             hint_badge: crate::ui::settings::settings_vim_hint_for_link("ladybird"),
                             on_press: EventHandler::new(move |_| {
                                 open_ladybird_core.invoke_or_log(Command::TabNew {
@@ -214,7 +214,7 @@ impl Component for SettingsNavRow {
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .spacing(10.0)
-                    .child(Icon::new(self.icon.clone()).size(16.0).role(icon_role))
+                    .child(Icon::new(self.icon.clone()).size(IconSize::Regular).role(icon_role))
                     .child(
                         label()
                             .width(Size::flex(1.0))
@@ -234,11 +234,11 @@ impl Component for SettingsNavRow {
                             .text_overflow(TextOverflow::Ellipsis),
                     ),
             )
-            .maybe_child(
-                self.trailing_icon
-                    .as_ref()
-                    .map(|ico| Icon::new(ico.clone()).size(12.5).role(ThemeRole::TextMuted)),
-            )
+            .maybe_child(self.trailing_icon.as_ref().map(|ico| {
+                Icon::new(ico.clone())
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::TextMuted)
+            }))
             .maybe_child(self.hint_badge.as_ref().map(|badge| {
                 rect()
                     .height(Size::px(16.0))

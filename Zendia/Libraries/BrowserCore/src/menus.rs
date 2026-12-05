@@ -205,12 +205,12 @@ pub fn builtin_create_new_menu_items(key_table: Option<&KeyTable>) -> Vec<Resolv
     let hint = |cmd: &str| key_table.and_then(|t| shortcut_hint_from_table(t, cmd, &[]));
     vec![
         ResolvedMenuItem {
-            icon: Some("duplicate-tab".to_string()),
+            icon: Some("new-space".to_string()),
             shortcut_hint: hint("space.create_form.open"),
             ..ResolvedMenuItem::action("zendia.create.space", "New Space", "space.create_form.open")
         },
         ResolvedMenuItem {
-            icon: Some("folder".to_string()),
+            icon: Some("new-folder".to_string()),
             shortcut_hint: hint("folder.create"),
             ..ResolvedMenuItem::action("zendia.create.folder", "New Folder", "folder.create")
         },
@@ -221,7 +221,7 @@ pub fn builtin_create_new_menu_items(key_table: Option<&KeyTable>) -> Vec<Resolv
             ..ResolvedMenuItem::action("zendia.create.split", "New Empty Split", "split.new_empty")
         },
         ResolvedMenuItem {
-            icon: Some("plus".to_string()),
+            icon: Some("new-tab".to_string()),
             shortcut_hint: hint("tab.new"),
             ..ResolvedMenuItem::action("zendia.create.tab", "New Tab", "tab.new")
         },
@@ -543,19 +543,23 @@ fn child_entry(
 }
 
 /// Built-in application menu contributions matching Zendia's menu layout (without Firefox account sync).
+///
+/// Icons follow IconGuide.md section 5 (macOS 27 took back Tahoe's icon on every item): only the library group
+/// (places: history, bookmarks, downloads, passwords, extensions) and the settings group carry icons, a whole group
+/// or none of it; the new-window group, generic page commands, More Tools, Help, Quit and the submenus have none.
 pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
     let loc = MenuLocation::AppMenu;
     let mut entries = vec![
         // Group: new
         MenuEntry {
             shortcut_hint: Some("Ctrl+T".to_string()),
-            ..menu_entry("zendia.app.new_tab", loc, "New Tab", Some("tab"), "tab.new", "new", 10)
+            ..menu_entry("zendia.app.new_tab", loc, "New Tab", None, "tab.new", "new", 10)
         },
         menu_entry(
             "zendia.app.new_window",
             loc,
             "New Window",
-            Some("window"),
+            None,
             "window.new",
             "new",
             20,
@@ -564,7 +568,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.new_blank_window",
             loc,
             "New Blank Window",
-            Some("window"),
+            None,
             "window.new_blank",
             "new",
             30,
@@ -573,7 +577,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.new_private_window",
             loc,
             "New Private Window",
-            Some("private-window"),
+            None,
             "window.new_private",
             "new",
             40,
@@ -584,7 +588,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.bookmarks",
             loc,
             "Bookmarks",
-            Some("bookmark-hollow"),
+            Some("bookmark"),
             "library",
             20,
         ),
@@ -604,7 +608,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.passwords",
             loc,
             "Passwords",
-            Some("passwords"),
+            Some("key"),
             "passwords.open",
             "library",
             40,
@@ -619,33 +623,17 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             50,
         ),
         // Group: page
-        menu_entry(
-            "zendia.app.print",
-            loc,
-            "Print...",
-            Some("print"),
-            "page.print",
-            "page",
-            10,
-        ),
+        menu_entry("zendia.app.print", loc, "Print...", None, "page.print", "page", 10),
         menu_entry(
             "zendia.app.save_page",
             loc,
             "Save Page As...",
-            Some("save"),
+            None,
             "page.save",
             "page",
             20,
         ),
-        menu_entry(
-            "zendia.app.find",
-            loc,
-            "Find in Page...",
-            Some("search-page"),
-            "page.find",
-            "page",
-            30,
-        ),
+        menu_entry("zendia.app.find", loc, "Find in Page...", None, "page.find", "page", 30),
         // Group: zoom
         MenuEntry {
             kind: MenuEntryKind::Widget {
@@ -665,7 +653,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
                 APP_MENU_VIM_MODE_ID,
                 loc,
                 "Vim mode",
-                Some("vim"),
+                Some("keyboard"),
                 "vim.set_enabled",
                 "tools",
                 10,
@@ -680,10 +668,10 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "tools",
             20,
         ),
-        submenu_entry("zendia.app.more_tools", loc, "More Tools", Some("menu"), "tools", 30),
-        submenu_entry("zendia.app.help", loc, "Help and Report", Some("help"), "tools", 40),
+        submenu_entry("zendia.app.more_tools", loc, "More Tools", None, "tools", 30),
+        submenu_entry("zendia.app.help", loc, "Help and Report", None, "tools", 40),
         // Group: quit
-        menu_entry("zendia.app.quit", loc, "Quit", Some("close"), "app.quit", "quit", 10),
+        menu_entry("zendia.app.quit", loc, "Quit", None, "app.quit", "quit", 10),
     ];
 
     // History submenu sample items
@@ -693,7 +681,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.history",
             loc,
             "Reopen Closed Tab",
-            Some("u-turn-to-left"),
+            None,
             "tab.reopen_closed",
             "actions",
             10,
@@ -705,7 +693,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
                 "zendia.app.history",
                 loc,
                 "Show All History",
-                Some("history"),
+                None,
                 "library.open",
                 "actions",
                 20,
@@ -716,7 +704,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.history",
             loc,
             "Clear Recent History...",
-            Some("trash"),
+            None,
             "history.clear",
             "danger",
             30,
@@ -730,7 +718,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.bookmarks",
             loc,
             "Bookmark Current Tab",
-            Some("bookmark"),
+            None,
             "bookmark.toggle",
             "actions",
             10,
@@ -742,7 +730,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
                 "zendia.app.bookmarks",
                 loc,
                 "Manage Bookmarks",
-                Some("bookmark-star-on-tray"),
+                None,
                 "library.open",
                 "actions",
                 20,
@@ -757,7 +745,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.more_tools",
             loc,
             "Developer Tools",
-            Some("code"),
+            None,
             "devtools.toggle",
             "dev",
             10,
@@ -767,7 +755,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.more_tools",
             loc,
             "View Page Source",
-            Some("brackets-curly"),
+            None,
             "page.view_source",
             "dev",
             20,
@@ -777,7 +765,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.more_tools",
             loc,
             "Task Manager",
-            Some("sliders"),
+            None,
             "task_manager.open",
             "dev",
             30,
@@ -787,7 +775,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.more_tools",
             loc,
             "Customize Toolbar...",
-            Some("paintbrush"),
+            None,
             "toolbar.customize",
             "ui",
             40,
@@ -801,7 +789,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.help",
             loc,
             "About Zendia",
-            Some("info"),
+            None,
             "app.about",
             "about",
             10,
@@ -811,7 +799,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.help",
             loc,
             "Report Website Issue...",
-            Some("warning"),
+            None,
             "page.report_issue",
             "support",
             20,
@@ -821,7 +809,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.help",
             loc,
             "Keyboard Shortcuts",
-            Some("vim"),
+            None,
             "help.shortcuts",
             "support",
             30,
@@ -831,7 +819,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.help",
             loc,
             "Release Notes",
-            Some("sparkles"),
+            None,
             "help.release_notes",
             "support",
             40,
@@ -1563,7 +1551,7 @@ pub fn builtin_space_context_entries() -> Vec<MenuEntry> {
             "zendia.space.theme",
             loc,
             "Theme…",
-            Some("edit-theme"),
+            Some("palette"),
             "theme.picker.open",
             "manage",
             10,
@@ -1572,7 +1560,7 @@ pub fn builtin_space_context_entries() -> Vec<MenuEntry> {
             "zendia.space.create",
             loc,
             "New Space…",
-            Some("plus"),
+            Some("new-space"),
             "space.create_form.open",
             "manage",
             20,
@@ -3302,7 +3290,7 @@ mod tests {
             id: ContributionId::new("plugin.demo.item"),
             location: MenuLocation::AppMenu,
             label: "Plugin Action".to_string(),
-            icon: Some("sparkles".to_string()),
+            icon: Some("run".to_string()),
             command: "plugin.demo.run".to_string(),
             command_args: Vec::new(),
             shortcut_hint: None,

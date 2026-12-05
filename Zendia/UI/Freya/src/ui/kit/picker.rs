@@ -7,7 +7,8 @@
 //! Generic selectable picker list component shared by the floating address bar, command palette,
 //! future Vim pickers, and declarative plugin UI.
 
-use crate::ui::kit::icons::{Icon, prepared_icon_bytes};
+use crate::ui::kit::IconSize;
+use crate::ui::kit::icons::Icon;
 use crate::ui::kit::key_label::KeyLabel;
 use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::popup_presence::StaggeredRow;
@@ -361,7 +362,7 @@ impl Component for PickerList {
                 .main_align(Alignment::center())
                 .cross_align(Alignment::center())
                 .spacing(6.0)
-                .child(Icon::new("search-glass").size(18.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("search").size(IconSize::Large).role(ThemeRole::TextMuted))
                 .child(
                     label()
                         .text(message.clone())
@@ -706,16 +707,7 @@ impl Component for PickerRow {
 
         let leading_icon: Element = if let Some((badge_bg, badge_fg)) = self.item.icon_badge {
             let icon_name = self.item.icon.as_deref().unwrap_or("globe");
-            let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(12.0))
-                    .height(Size::px(12.0))
-                    .color(badge_fg)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new("globe").size(12.0).role(ThemeRole::Text).into_element()
-            };
+            let glyph: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);
             rect()
                 .width(Size::px(20.0))
                 .height(Size::px(20.0))
@@ -725,19 +717,10 @@ impl Component for PickerRow {
                 .child(glyph)
                 .into_element()
         } else if let Some(icon_name) = &self.item.icon {
-            let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(15.0))
-                    .height(Size::px(15.0))
-                    .color(icon_color)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new(icon_name.clone())
-                    .size(15.0)
-                    .role(ThemeRole::TextMuted)
-                    .into_element()
-            };
+            let glyph: Element = Icon::new(icon_name)
+                .size(IconSize::Regular)
+                .color(icon_color)
+                .into_element();
             rect()
                 .width(Size::px(20.0))
                 .height(Size::px(20.0))
@@ -788,16 +771,7 @@ impl Component for PickerRow {
             } else {
                 Color::WHITE
             };
-            let arrow_el: Element = if let Some((canonical, bytes)) = prepared_icon_bytes("urlbar-arrow") {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(14.0))
-                    .height(Size::px(14.0))
-                    .color(chip_fg)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                label().text("→").font_size(11.0).color(chip_fg).into_element()
-            };
+            let arrow_el: Element = Icon::new("go").size(IconSize::Regular).color(chip_fg).into_element();
             let chip_opacity = if is_accent { 1.0 } else { 0.7 };
             Some(
                 rect()
@@ -974,16 +948,7 @@ impl Component for VimPickerRow {
             )
         } else if let Some((badge_bg, badge_fg)) = self.item.icon_badge {
             let icon_name = self.item.icon.as_deref().unwrap_or("globe");
-            let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(11.0))
-                    .height(Size::px(11.0))
-                    .color(badge_fg)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new("globe").size(11.0).role(ThemeRole::Text).into_element()
-            };
+            let glyph: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);
             Some(
                 rect()
                     .width(Size::px(16.0))
@@ -995,19 +960,7 @@ impl Component for VimPickerRow {
                     .into_element(),
             )
         } else if let Some(icon_name) = &self.item.icon {
-            let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(16.0))
-                    .height(Size::px(16.0))
-                    .color(fg)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new(icon_name.clone())
-                    .size(16.0)
-                    .role(ThemeRole::Text)
-                    .into_element()
-            };
+            let glyph: Element = Icon::new(icon_name).size(IconSize::Regular).color(fg).into_element();
             Some(glyph)
         } else {
             None
@@ -1262,7 +1215,7 @@ impl Component for PickerGrid {
                 .main_align(Alignment::center())
                 .cross_align(Alignment::center())
                 .spacing(6.0)
-                .child(Icon::new("search-glass").size(18.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("search").size(IconSize::Large).role(ThemeRole::TextMuted))
                 .child(
                     label()
                         .text(message.clone())
@@ -1535,25 +1488,21 @@ impl Component for PickerGridTile {
                 .into_element()
         } else if let Some(icon_name) = &self.item.icon {
             let glyph_dim = if self.item.icon_fill { 60.0 } else { 34.0 };
-            if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-                SvgViewer::new((("zendia-icon", canonical), bytes))
-                    .width(Size::px(glyph_dim))
-                    .height(Size::px(glyph_dim))
+            {
+                Icon::new(icon_name)
+                    .size(IconSize::fit(glyph_dim))
                     .color(if is_dimmed {
                         Color::from_rgb(90, 92, 102)
                     } else {
                         Color::from_rgb(28, 30, 40)
                     })
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new(icon_name.clone())
-                    .size(glyph_dim)
-                    .role(ThemeRole::Ink)
                     .into_element()
             }
         } else {
-            Icon::new("sparkles").size(30.0).role(ThemeRole::Ink).into_element()
+            Icon::new("sparkles")
+                .size(IconSize::Display(32))
+                .role(ThemeRole::Ink)
+                .into_element()
         };
 
         let plate_scale = 1.0 + 0.08 * lift_t;

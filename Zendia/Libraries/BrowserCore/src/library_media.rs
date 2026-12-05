@@ -411,7 +411,7 @@ pub fn build_media_context_menu(item: &LibraryMediaItem) -> Vec<ResolvedMenuItem
         item
     };
     vec![
-        entry("media.ctx.open", "Open", "library.media.open", "open"),
+        entry("media.ctx.open", "Open", "library.media.open", "open-app"),
         entry(
             "media.ctx.show",
             "Show in Folder",
@@ -419,7 +419,8 @@ pub fn build_media_context_menu(item: &LibraryMediaItem) -> Vec<ResolvedMenuItem
             "folder",
         ),
         ResolvedMenuItem::separator("media.ctx.sep.1"),
-        entry("media.ctx.copy", "Copy", "library.media.copy", "copy"),
+        // Copy is a generic command: no icon (IconGuide.md, section 5).
+        ResolvedMenuItem::action("media.ctx.copy", "Copy", "library.media.copy").with_arg("media_id", id.clone()),
     ]
 }
 
@@ -429,10 +430,8 @@ pub fn build_media_tab_context_menu(enabled: bool) -> Vec<ResolvedMenuItem> {
     if !enabled {
         return Vec::new();
     }
-    let mut turn_off =
-        ResolvedMenuItem::action("library.media.turn_off", "Turn Off Media", "library.media.set_enabled")
-            .with_arg("enabled", "false");
-    turn_off.icon = Some("close".to_string());
+    let turn_off = ResolvedMenuItem::action("library.media.turn_off", "Turn Off Media", "library.media.set_enabled")
+        .with_arg("enabled", "false");
     vec![turn_off]
 }
 

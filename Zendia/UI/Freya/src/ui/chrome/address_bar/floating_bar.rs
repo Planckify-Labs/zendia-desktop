@@ -12,7 +12,7 @@ use crate::ui::chrome::address_bar::state::{
 };
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::{Icon, PickerItem, PickerList, PopupPresence, TextField, page_step_selectable};
+use crate::ui::kit::{Icon, IconSize, PickerItem, PickerList, PopupPresence, TextField, page_step_selectable};
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -26,29 +26,6 @@ use zendia_keymap::KeyTable;
 
 const MAX_ADDRESS_BAR_RESULTS: usize = 6;
 const MAX_EMPTY_SUGGESTIONS: usize = 5;
-
-fn hex_rgb(c: Rgba) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
-}
-
-/// Compact Zendia mascot/identity emblem SVG shown at the leading edge of the floating address bar.
-pub fn zendia_mascot_mini_svg(theme: &ResolvedTheme) -> Bytes {
-    let accent = hex_rgb(theme.rgba(ThemeRole::Accent));
-    let pink = hex_rgb(theme.palette.pink);
-    let ink = hex_rgb(theme.palette.ink);
-    let face = if theme.scheme.is_dark() { "#eef1f8" } else { "#ffffff" };
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24">
-  <rect x="4" y="5" width="16" height="14" rx="4.5" fill="{face}" stroke="{ink}" stroke-width="1.7"/>
-  <circle cx="12" cy="2.6" r="1.7" fill="{pink}"/>
-  <path d="M12 4.3V5.2" stroke="{ink}" stroke-width="1.5" stroke-linecap="round"/>
-  <circle cx="9.2" cy="11.2" r="1.6" fill="{ink}"/>
-  <circle cx="14.8" cy="11.2" r="1.6" fill="{ink}"/>
-  <rect x="8.2" y="14.5" width="7.6" height="2" rx="1" fill="{accent}"/>
-</svg>"##
-    );
-    Bytes::from(svg.into_bytes())
-}
 
 fn address_bar_result_to_picker_item(
     result: &AddressBarResult,
@@ -655,13 +632,6 @@ impl Component for FloatingAddressBarCard {
                 .color(accent.with_alpha((1.0 - glow_t) * 0.45).to_color())
         });
 
-        let mascot_bytes = zendia_mascot_mini_svg(&theme);
-        let mascot_key = if theme.scheme.is_dark() {
-            "zendia-urlbar-mascot-dark"
-        } else {
-            "zendia-urlbar-mascot-light"
-        };
-
         let actions_chip_bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(78, 82, 114, 0.96).to_color(),
             ResolvedScheme::Light => Rgba::from_rgb_alpha(82, 108, 178, 0.96).to_color(),
@@ -771,13 +741,9 @@ impl Component for FloatingAddressBarCard {
             .direction(Direction::Horizontal)
             .content(Content::Flex)
             .cross_align(Alignment::center())
-            .child(
-                SvgViewer::new((mascot_key, mascot_bytes))
-                    .width(Size::px(18.0))
-                    .height(Size::px(18.0))
-                    .show_loader(false),
-            )
-            .child(Icon::new("search-glass").size(15.0).role(ThemeRole::TextMuted))
+            // Zendia's agent: the bar answers questions as well as searching.
+            .child(Icon::new("agent").size(IconSize::Regular).role(ThemeRole::Accent))
+            .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
             .maybe_child(mode_chip)
             .child(
                 rect().width(Size::flex(1.0)).font_size(17.0).child(

@@ -106,15 +106,15 @@ impl SettingsGroupId {
 
     pub fn icon(self) -> &'static str {
         match self {
-            Self::LookAndFeel => "paintbrush",
+            Self::LookAndFeel => "appearance",
             Self::TabManagement => "tab",
-            Self::Spaces => "library-spaces",
-            Self::Glance => "eye",
-            Self::Vim => "vim",
-            Self::Agents => "chat",
-            Self::WebChat => "webchat",
+            Self::Spaces => "spaces",
+            Self::Glance => "glance",
+            Self::Vim => "keyboard",
+            Self::Agents => "agent",
+            Self::WebChat => "web-chat",
             Self::Downloads => "downloads",
-            Self::Plugins => "sparkles",
+            Self::Plugins => "plugin",
             Self::Extensions => "extension",
         }
     }

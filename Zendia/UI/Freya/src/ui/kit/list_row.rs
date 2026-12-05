@@ -6,6 +6,7 @@
 
 //! List row component with keyboard cursor highlight, selection marker, key hint, icon, and muted detail.
 
+use crate::ui::kit::IconSize;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::use_interactive_feedback;
 use crate::ui::kit::key_label::KeyLabel;
@@ -175,7 +176,7 @@ impl Component for ListRow {
             .maybe_child(
                 self.icon
                     .as_ref()
-                    .map(|name| Icon::new(name.clone()).size(16.0).role(text_role)),
+                    .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(text_role)),
             )
             .child(
                 label()
@@ -201,7 +202,7 @@ impl Component for ListRow {
             }))
             .maybe_child(
                 self.selected
-                    .then(|| Icon::new("check").size(14.0).role(ThemeRole::Accent)),
+                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
             )
     }
 

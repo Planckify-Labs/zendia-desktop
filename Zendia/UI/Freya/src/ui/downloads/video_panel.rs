@@ -6,7 +6,9 @@
 //! post-processing, the file name it gets, and for a playlist its entries with ticks.
 
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::{GlassPanel, IconButton, KitCheckbox, KitChip, PopupPresence, Spinner, TextField, use_last_some};
+use crate::ui::kit::{
+    GlassPanel, IconButton, IconSize, KitCheckbox, KitChip, PopupPresence, Spinner, TextField, use_last_some,
+};
 use crate::ui::settings::controls::{SettingsButton, SettingsToggleRow};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -142,7 +144,7 @@ impl Component for VideoPanelLayer {
             .child(
                 IconButton::new("close", "Close")
                     .size(26.0)
-                    .icon_size(12.0)
+                    .icon_size(IconSize::Regular)
                     .on_press(move |_| close()),
             );
         let body: Element = match &p.phase {

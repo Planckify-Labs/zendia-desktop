@@ -19,7 +19,7 @@ use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{FolderDrag, FolderDrop, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::{InlineRenameField, VerticalTabRow};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip, TextField};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, TextField};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
 use crate::ui::vim::hints::hint_badge_for_row;
@@ -580,7 +580,7 @@ impl Component for FolderDragGhost {
             .opacity(if self.can_drop { 1.0 } else { 0.7 })
             .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(80, 0, 0, 0)))
             .interactive(Interactive::No)
-            .child(Icon::new("folder").size(13.0).role(ThemeRole::Text))
+            .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::Text))
             .child(
                 label()
                     .text(self.name.clone())
@@ -1133,7 +1133,7 @@ impl Component for AnimatedFolderIcon {
                     .into_element()
             } else {
                 Icon::new(self.custom_icon.clone())
-                    .size(14.0)
+                    .size(IconSize::Regular)
                     .role(ThemeRole::Text)
                     .into_element()
             };
@@ -1403,7 +1403,7 @@ impl Component for FolderTabsPopup {
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
-                    .child(Icon::new("search").size(13.0).role(ThemeRole::TextMuted))
+                    .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
                     .child(
                         TextField::new(self.query)
                             .a11y_id(search_a11y)

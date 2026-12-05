@@ -20,12 +20,10 @@
 //! On a light page the lens drops under the labels as it lifts and bends the bar's glass and the page behind it, and
 //! the grey selection over the label at rest fades out first (`--lg-rest`, `--lg-under`).
 
-use std::cell::RefCell;
-
 use freya::prelude::*;
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::textlayout::{FontCollection, TextAlign};
-use skia_safe::{BlendMode, Canvas, Paint, PaintCap, PaintJoin, PaintStyle, Path, RRect, Rect as SkRect};
+use skia_safe::{BlendMode, Canvas, Color4f, Paint, PaintStyle, Path, RRect, Rect as SkRect};
 
 use super::adapt::{Probe, use_adaptation};
 use super::appearance::use_glass_appearance;
@@ -39,8 +37,9 @@ use super::skia::{BoxShadow, cached_image, draw_stretched, image_from_rgba, pain
 use super::spring::{EASE, use_spring, use_transition};
 use super::text::{TextLook, paint_cap_centred_text, paint_css_text};
 use super::tokens::{GlassTokens, Rgba, TRANSPARENT, rgba, use_glass_tokens};
+use crate::ui::kit::icon_set::{GLASS_EXTRA_WEIGHT, IconSize, IconStyle, drawing, icon_entry, paint_icon};
 
-/// A tab: its value, its label, and its icon as an SVG path in a 24px box, stroked 2px wide.
+/// A tab: its value, its label, and its icon: a meaning from Zendia's icon set (`IconGuide.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabItem {
     pub value: String,
@@ -485,21 +484,6 @@ impl Component for GlassTabBar {
     }
 }
 
-thread_local! {
-    static ICONS: RefCell<std::collections::HashMap<String, Path>> = RefCell::new(std::collections::HashMap::new());
-}
-
-fn icon_path(d: &str) -> Option<Path> {
-    ICONS.with(|icons| {
-        if let Some(path) = icons.borrow().get(d) {
-            return Some(path.clone());
-        }
-        let path = Path::from_svg(d)?;
-        icons.borrow_mut().insert(d.to_string(), path.clone());
-        Some(path)
-    })
-}
-
 /// Draws the tabs' contents, each in its slot from `(left, top)`: an icon over a small label, or a label alone.
 fn paint_contents(
     canvas: &Canvas,
@@ -524,20 +508,18 @@ fn paint_contents(
             line
         };
         let mut y = top + (metrics.tab_height - column) / 2.0;
-        if let (Some(d), true) = (&item.icon, metrics.icons) {
-            if let Some(path) = icon_path(d) {
+        if let (Some(name), true) = (&item.icon, metrics.icons) {
+            // The Large size on glass, a quarter px heavier, centred in glisse's 26px slot.
+            let size = IconSize::Large;
+            if let Some(found) = icon_entry(name).and_then(|entry| drawing(entry, size)) {
+                let inset = (26.0 - size.px()) / 2.0;
                 let count = canvas.save();
-                canvas.translate((slot_left + (metrics.tab_width - 26.0) / 2.0, y));
+                canvas.translate((slot_left + (metrics.tab_width - 26.0) / 2.0 + inset, y + inset));
                 snap(canvas);
-                canvas.scale((26.0 / 24.0, 26.0 / 24.0));
-                let mut paint = Paint::default();
-                paint.set_anti_alias(true);
-                paint.set_style(PaintStyle::Stroke);
-                paint.set_stroke_width(2.0);
-                paint.set_stroke_cap(PaintCap::Round);
-                paint.set_stroke_join(PaintJoin::Round);
-                paint.set_color(colour.sk());
-                canvas.draw_path(&path, &paint);
+                let [r, g, b, a] = colour.unit();
+                let mut style = IconStyle::mono(Color4f::new(r, g, b, a));
+                style.extra_weight = GLASS_EXTRA_WEIGHT;
+                paint_icon(canvas, &found, size.px(), &style, None);
                 canvas.restore_to_count(count);
             }
             y += 27.0;

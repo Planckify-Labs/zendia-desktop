@@ -12,7 +12,7 @@
 //! collapse to a single quiet trace row (`✓ Allowed · ...` in success green or `✕ Declined · ...` in danger red).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{KeyLabel, focus_ring_border, mix_color, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KeyLabel, focus_ring_border, mix_color, use_interactive_feedback};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -159,9 +159,6 @@ impl Component for AgentConfirmCard {
         let core_allow = core.clone();
         let action_text = self.prompt.trim_end_matches('?').to_string();
 
-        // Shield SVG matching `zendia.css:3576`.
-        const CONFIRM_SHIELD_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V5l-8-3Zm-1 6h2v6h-2V8Zm0 8h2v2h-2v-2Z" fill="currentColor"/></svg>"#;
-
         rect()
             .width(Size::fill())
             .offset_y((1.0 - rise_t) * 10.0)
@@ -184,12 +181,9 @@ impl Component for AgentConfirmCard {
                     .cross_align(Alignment::center())
                     .spacing(7.0)
                     .child(
-                        rect().opacity(shield_opacity).child(
-                            SvgViewer::new(("zendia-confirm-shield", Bytes::from_static(CONFIRM_SHIELD_SVG)))
-                                .width(Size::px(14.0))
-                                .height(Size::px(14.0))
-                                .color(amber.to_color()),
-                        ),
+                        rect()
+                            .opacity(shield_opacity)
+                            .child(Icon::new("approval").size(IconSize::Regular).color(amber.to_color())),
                     )
                     .child(
                         label()

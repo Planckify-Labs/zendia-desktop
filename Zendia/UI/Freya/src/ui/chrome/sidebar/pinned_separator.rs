@@ -9,7 +9,7 @@
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -134,7 +134,7 @@ impl Component for PinnedSeparator {
                     rect()
                         .offset_y(icon_y)
                         .center()
-                        .child(Icon::new("dart-down").size(10.0).role(if clear_hovered() {
+                        .child(Icon::new("close").size(IconSize::Small).role(if clear_hovered() {
                             ThemeRole::Text
                         } else {
                             ThemeRole::TextMuted

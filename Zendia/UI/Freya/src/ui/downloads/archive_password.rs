@@ -5,7 +5,7 @@
 //! The sheet that asks for an archive's password, opened from the row or its menu.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{GlassPanel, IconButton, PopupPresence, TextField, use_last_some};
+use crate::ui::kit::{GlassPanel, IconButton, IconSize, PopupPresence, TextField, use_last_some};
 use crate::ui::settings::controls::{SettingsButton, SettingsToggleRow};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -93,7 +93,7 @@ impl Component for ArchivePasswordLayer {
             .child(
                 IconButton::new("close", "Close")
                     .size(26.0)
-                    .icon_size(12.0)
+                    .icon_size(IconSize::Regular)
                     .on_press(move |_| close()),
             );
         let explain = label()

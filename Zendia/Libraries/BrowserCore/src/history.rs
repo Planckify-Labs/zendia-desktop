@@ -560,22 +560,22 @@ pub fn sample_closed_tabs(now_unix: u64) -> Vec<HistoryEntry> {
 }
 
 /// Builds the context menu for a single history row, matching Zen's history menu plus open-in-tab and copy actions.
+/// No item has an icon (IconGuide.md, section 5): the three ways to open don't have three clear metaphors, Copy URL is
+/// a generic command, and a group either has icons for every item or for none.
 pub fn build_history_row_context_menu(entry: &HistoryEntry) -> Vec<ResolvedMenuItem> {
     let id_str = entry.id.0.to_string();
     let host = extract_host(&entry.url);
 
-    let mut open_current = ResolvedMenuItem::action("library.history.open_current", "Reopen Page", "history.open")
+    let open_current = ResolvedMenuItem::action("library.history.open_current", "Reopen Page", "history.open")
         .with_arg("entry_id", id_str.clone())
         .with_arg("new_tab", "false");
-    open_current.icon = Some("u-turn-to-left".to_string());
 
-    let mut open_new_tab = ResolvedMenuItem::action("library.history.open_new_tab", "Open in New Tab", "history.open")
+    let open_new_tab = ResolvedMenuItem::action("library.history.open_new_tab", "Open in New Tab", "history.open")
         .with_arg("entry_id", id_str.clone())
         .with_arg("new_tab", "true")
         .with_arg("in_background", "false");
-    open_new_tab.icon = Some("new-tab".to_string());
 
-    let mut open_background = ResolvedMenuItem::action(
+    let open_background = ResolvedMenuItem::action(
         "library.history.open_background",
         "Open in Background Tab",
         "history.open",
@@ -583,15 +583,12 @@ pub fn build_history_row_context_menu(entry: &HistoryEntry) -> Vec<ResolvedMenuI
     .with_arg("entry_id", id_str.clone())
     .with_arg("new_tab", "true")
     .with_arg("in_background", "true");
-    open_background.icon = Some("open".to_string());
 
-    let mut copy_url = ResolvedMenuItem::action("library.history.copy_url", "Copy URL", "history.copy_url")
+    let copy_url = ResolvedMenuItem::action("library.history.copy_url", "Copy URL", "history.copy_url")
         .with_arg("entry_id", id_str.clone());
-    copy_url.icon = Some("copy".to_string());
 
-    let mut forget_page = ResolvedMenuItem::action("library.history.forget", "Forget This Page", "history.delete")
+    let forget_page = ResolvedMenuItem::action("library.history.forget", "Forget This Page", "history.delete")
         .with_arg("entry_id", id_str);
-    forget_page.icon = Some("trash".to_string());
 
     let mut forget_site = ResolvedMenuItem::action(
         "library.history.forget_site",
@@ -599,7 +596,6 @@ pub fn build_history_row_context_menu(entry: &HistoryEntry) -> Vec<ResolvedMenuI
         "history.forget_site",
     )
     .with_enabled(host.is_some());
-    forget_site.icon = Some("trash".to_string());
     if let Some(h) = host {
         forget_site = forget_site.with_arg("host", h);
     }
@@ -647,7 +643,7 @@ pub fn build_history_tab_context_menu() -> Vec<ResolvedMenuItem> {
 
     let mut clear_menu =
         ResolvedMenuItem::action("library.history.clear_menu", "Clear history", "").with_kind(MenuEntryKind::Submenu);
-    clear_menu.icon = Some("trash".to_string());
+    clear_menu.icon = Some("delete".to_string());
     clear_menu.children = clear_children;
     vec![clear_menu]
 }

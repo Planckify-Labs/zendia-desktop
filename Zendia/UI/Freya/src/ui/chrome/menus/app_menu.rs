@@ -10,7 +10,7 @@
 use crate::ui::chrome::menus::state::{AnchorRect, compute_app_menu_origin, invoke_menu_command, use_menu_state};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::{
-    Icon, KitSwitch, KitTooltip, ListNavAction, ListNavConfig, PopupContent, PopupPresence, StaggeredRow,
+    Icon, IconSize, KitSwitch, KitTooltip, ListNavAction, ListNavConfig, PopupContent, PopupPresence, StaggeredRow,
     TypeaheadState, classify_list_key, first_selectable, last_selectable, max_popup_height, page_step_selectable,
     scroll_item_into_view, step_selectable, use_interactive_feedback,
 };
@@ -629,7 +629,7 @@ impl Component for AppMenuInteractive {
                     open_submenu_index.set(None);
                     submenu_active_index.set(None);
                 })
-                .child(Icon::new("back").size(14.0).role(ThemeRole::Text));
+                .child(Icon::new("chevron-left").size(IconSize::Regular).role(ThemeRole::Text));
 
             let sub_header = rect()
                 .width(Size::fill())
@@ -824,8 +824,8 @@ fn app_menu_row(
 
     let trailing: Option<Element> = match &item.kind {
         MenuEntryKind::Submenu => Some(
-            Icon::new("arrow-right")
-                .size(12.0)
+            Icon::new("chevron-right")
+                .size(IconSize::Regular)
                 .role(ThemeRole::TextMuted)
                 .into_element(),
         ),
@@ -850,7 +850,12 @@ fn app_menu_row(
         }
         MenuEntryKind::Checkable { checked } => {
             if *checked {
-                Some(Icon::new("check").size(13.0).role(ThemeRole::Accent).into_element())
+                Some(
+                    Icon::new("check")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::Accent)
+                        .into_element(),
+                )
             } else {
                 None
             }
@@ -911,7 +916,14 @@ fn app_menu_row(
                 .maybe_child(
                     item.icon
                         .as_ref()
-                        .map(|icon| Icon::new(icon.clone()).size(15.0).role(text_role)),
+                        // Icons in menus take the secondary text colour: the label is the main thing (IconGuide.md).
+                        .map(|icon| {
+                            Icon::new(icon.clone()).size(IconSize::Regular).role(if item.enabled {
+                                ThemeRole::TextMuted
+                            } else {
+                                text_role
+                            })
+                        }),
                 ),
         )
         .child(
@@ -1046,7 +1058,7 @@ fn app_menu_zoom_row(theme: &ResolvedTheme, core: &CoreView, zoom_level: f32, ke
                     rect()
                         .a11y_alt("Toggle fullscreen")
                         .center()
-                        .child(Icon::new("fullscreen").size(14.0).role(ThemeRole::Text)),
+                        .child(Icon::new("fullscreen").size(IconSize::Regular).role(ThemeRole::Text)),
                 ),
         )
         .into_element()

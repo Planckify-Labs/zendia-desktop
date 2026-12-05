@@ -11,7 +11,7 @@ use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, use_interactive_feedback};
 use crate::ui::theme::{ThemeRole, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
 use crate::ui::vim::hints::hint_badge_for_row;
@@ -281,7 +281,7 @@ impl Component for SplitGroupChip {
                         force: false,
                     });
                 })
-                .child(Icon::new("close").size(10.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted))
         });
 
         let chip = rect()
@@ -339,7 +339,7 @@ impl Component for SplitGroupChip {
                     .tile(16.0, 14.0, 4.0)
                     .into_element(),
                 None => Icon::new(self.tab.favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                    .size(14.0)
+                    .size(IconSize::Regular)
                     .role(ThemeRole::Text)
                     .into_element(),
             });

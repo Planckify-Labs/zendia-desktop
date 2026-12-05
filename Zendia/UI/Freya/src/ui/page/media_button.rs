@@ -9,7 +9,7 @@
 //! the page's look (dark over a dark page).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -132,7 +132,7 @@ impl Component for MediaButton {
             })
             .child(
                 Icon::new(if protected { "lock" } else { "downloads" })
-                    .size(13.0)
+                    .size(IconSize::Regular)
                     .color(accent),
             )
             .maybe_child((!compact).then(|| {

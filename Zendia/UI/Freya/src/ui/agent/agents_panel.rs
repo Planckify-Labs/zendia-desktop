@@ -15,8 +15,8 @@
 use crate::ui::agent::{agent_logo_element, chevron_down_icon};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, classify_list_key, focus_ring_border, mix_color,
-    scroll_item_into_view, use_interactive_feedback,
+    Icon, IconSize, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, classify_list_key, focus_ring_border,
+    mix_color, scroll_item_into_view, use_interactive_feedback,
 };
 use crate::ui::panels::{DockLayoutControls, ResolvedDockPanel, try_use_dock_state};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
@@ -326,8 +326,8 @@ impl Component for AgentsPanel {
                     .cross_align(Alignment::center())
                     .spacing(4.0)
                     .child(AgentsHeaderButton {
-                        icon: "plus",
-                        icon_size: 14.0,
+                        icon: "add",
+                        icon_size: IconSize::Regular,
                         tooltip: "New agent (a)",
                         active: is_picker_open,
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
@@ -345,7 +345,7 @@ impl Component for AgentsPanel {
                     })
                     .child(AgentsHeaderButton {
                         icon: "close",
-                        icon_size: 13.5,
+                        icon_size: IconSize::Regular,
                         tooltip: "Close (Esc)",
                         active: false,
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
@@ -826,7 +826,7 @@ impl Component for AgentsPanel {
 #[derive(Clone, PartialEq)]
 struct AgentsHeaderButton {
     icon: &'static str,
-    icon_size: f32,
+    icon_size: IconSize,
     tooltip: &'static str,
     active: bool,
     on_press: EventHandler<Event<PressEventData>>,
@@ -1294,7 +1294,7 @@ impl Component for RosterRow {
             self.row
                 .tab_favicon
                 .as_deref()
-                .filter(|name| crate::ui::kit::icon_raw_bytes(name).is_some())
+                .filter(|name| crate::ui::kit::icon_entry(name).is_some())
                 .unwrap_or("globe")
                 .to_string()
         };
@@ -1548,7 +1548,11 @@ impl Component for RosterRow {
                                             .content(Content::Flex)
                                             .cross_align(Alignment::center())
                                             .spacing(5.0)
-                                            .child(Icon::new(favicon_name).size(12.0).role(ThemeRole::TextMuted))
+                                            .child(
+                                                Icon::new(favicon_name)
+                                                    .size(IconSize::Regular)
+                                                    .role(ThemeRole::TextMuted),
+                                            )
                                             .child(
                                                 rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                                                     label()
@@ -1870,7 +1874,7 @@ impl Component for RosterPeekButton {
                     rect()
                         .rotate(rot.get().value())
                         .center()
-                        .child(chevron_down_icon(10.5, icon_col)),
+                        .child(chevron_down_icon(IconSize::Small, icon_col)),
                 ),
         )
     }
@@ -1938,11 +1942,15 @@ impl Component for RosterDismissButton {
                         e.stop_propagation();
                     }
                 })
-                .child(Icon::new("trash").size(11.5).role(if fb.is_hovered() && !disabled {
-                    ThemeRole::Text
-                } else {
-                    ThemeRole::TextMuted
-                })),
+                .child(
+                    Icon::new("delete")
+                        .size(IconSize::Small)
+                        .role(if fb.is_hovered() && !disabled {
+                            ThemeRole::Text
+                        } else {
+                            ThemeRole::TextMuted
+                        }),
+                ),
         )
     }
 

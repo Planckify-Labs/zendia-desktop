@@ -14,7 +14,7 @@
 
 use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::page::glance_motion::{
     self as gm, ArcSequence, Box2, CardFrame, Direction as ArcDirection, Spring, ease, ease_in_out,
 };
@@ -507,7 +507,6 @@ impl Component for GlanceButton {
         let run = move || core.invoke_or_log(action.command());
         let run_key = run.clone();
 
-        let icon_size = BUTTON_SIZE - 2.0 * BUTTON_PADDING;
         let label_width = CONFIRM_LABEL_WIDTH.min(CONFIRM_LABEL_MAX) * label_t;
         let label = (action == GlanceAction::Close && label_t > 0.0).then(|| {
             rect()
@@ -567,7 +566,7 @@ impl Component for GlanceButton {
                     run_key();
                 }
             })
-            .child(Icon::new(action.icon()).size(icon_size).color(foreground))
+            .child(Icon::new(action.icon()).size(IconSize::Regular).color(foreground))
             .maybe_child(label);
         if focus() != Focus::Not {
             button = button.border(

@@ -601,7 +601,13 @@ pub struct ResolvedTheme {
     pub font_sizes: FontSizes,
     pub shadows: Shadows,
     pub agents: BTreeMap<String, Rgba>,
+    /// How strongly a duotone icon draws its secondary layer (IconGuide.md, section 3): one strength for every
+    /// secondary layer, the same in light and dark.
+    pub icon_secondary: f32,
 }
+
+/// The default strength of a duotone icon's secondary layer.
+pub const ICON_SECONDARY: f32 = crate::ui::kit::icon_set::DEFAULT_SECONDARY;
 
 impl Default for ResolvedTheme {
     fn default() -> Self {
@@ -889,6 +895,7 @@ impl ResolvedTheme {
             font_sizes: FontSizes::default(),
             shadows,
             agents,
+            icon_secondary: ICON_SECONDARY,
         }
     }
 

@@ -7,7 +7,7 @@
 //! Tab Management, Spaces, and Glance settings groups.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, Pill, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, Pill, SpaceIcon, use_interactive_feedback};
 use crate::ui::settings::controls::{
     SettingsButton, SettingsCheckboxRow, SettingsDropdownRow, SettingsPalette, section_heading,
     section_heading_with_action, settings_card, settings_group_section, subsection_heading,
@@ -111,7 +111,7 @@ impl Component for TabManagementGroup {
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .spacing(8.0)
-                    .child(Icon::new("warning").size(14.0).role(ThemeRole::Warning))
+                    .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Warning))
                     .child(
                         label()
                             .width(Size::flex(1.0))
@@ -259,7 +259,7 @@ impl Component for SpacesGroup {
                         SettingsButton::new("Create New Space…", move |_| {
                             core_create.invoke_or_log(Command::SpaceCreateFormOpen);
                         })
-                        .icon("plus")
+                        .icon("add")
                         .primary(true)
                         .key("create-space-btn"),
                     )
@@ -269,7 +269,7 @@ impl Component for SpacesGroup {
                                 section: Some(LibrarySection::SpaceRouting),
                             });
                         })
-                        .icon("library-space-routing")
+                        .icon("space-routing")
                         .key("space-routing-btn"),
                     )
                     .into_element(),
@@ -341,12 +341,12 @@ impl Component for SpaceSummaryRow {
                             .background(dot_color),
                     )
                     .child(
-                        Icon::new(if self.space.icon.is_empty() {
-                            "library-spaces".to_string()
+                        SpaceIcon::new(if self.space.icon.is_empty() {
+                            "layers".to_string()
                         } else {
                             self.space.icon.clone()
                         })
-                        .size(15.0)
+                        .size(IconSize::Regular)
                         .role(ThemeRole::Text),
                     )
                     .child(

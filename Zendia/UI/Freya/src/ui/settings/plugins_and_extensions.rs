@@ -7,7 +7,7 @@
 //! Plugins (replacing Zen Mods), WebExtensions, and Background Service health settings groups.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitSwitch, Pill, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KitSwitch, Pill, use_interactive_feedback};
 use crate::ui::settings::controls::{
     ServiceStatusBanner, SettingsButton, SettingsCheckboxRow, SettingsPalette, SettingsToggleRow, section_heading,
     settings_card,
@@ -315,7 +315,11 @@ impl Component for PluginCard {
                                     .corner_radius(CornerRadius::new_all(8.0))
                                     .background(theme.rgba(ThemeRole::Accent).with_alpha(0.14).to_color())
                                     .center()
-                                    .child(Icon::new(self.plugin.icon.clone()).size(16.0).role(ThemeRole::Accent)),
+                                    .child(
+                                        Icon::new(self.plugin.icon.clone())
+                                            .size(IconSize::Regular)
+                                            .role(ThemeRole::Accent),
+                                    ),
                             )
                             .child(
                                 rect()
@@ -374,7 +378,7 @@ impl Component for PluginCard {
                             .content(Content::Flex)
                             .cross_align(Alignment::center())
                             .spacing(8.0)
-                            .child(Icon::new("warning").size(14.0).role(ThemeRole::Danger))
+                            .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Danger))
                             .child(
                                 label()
                                     .width(Size::flex(1.0))
@@ -432,7 +436,7 @@ impl Component for PluginCard {
                                 plugin_id: pid_panel.clone(),
                             });
                         })
-                        .icon("sidebar-right")
+                        .icon("panel-right")
                         .disabled(panel_disabled)
                         .key("open-plugin-panel")
                     }))
@@ -455,7 +459,7 @@ impl Component for PluginCard {
                         SettingsButton::new("Remove", move |_| {
                             confirm_remove.set(true);
                         })
-                        .icon("trash")
+                        .icon("delete")
                         .danger(true)
                         .key("remove-plugin")
                     }))
@@ -471,7 +475,7 @@ impl Component for PluginCard {
                                         plugin_id: pid_remove.clone(),
                                     });
                                 })
-                                .icon("trash")
+                                .icon("delete")
                                 .danger(true)
                                 .key("confirm-remove-plugin"),
                             )
@@ -570,7 +574,7 @@ impl Component for ExtensionsAndServicesGroup {
                         install_path.set(String::new());
                     }
                 })
-                .icon("plus")
+                .icon("add")
                 .disabled(ext_down)
                 .key("load-extension-path"),
             );
@@ -786,7 +790,7 @@ impl Component for ExtensionCard {
                                 extension_id: eid_act.clone(),
                             });
                         })
-                        .icon("bolt")
+                        .icon("run")
                         .disabled(!self.extension.enabled || paused)
                         .key("ext-trigger-action"),
                     )
@@ -816,7 +820,7 @@ impl Component for ExtensionCard {
                                 extension_id: eid_remove.clone(),
                             });
                         })
-                        .icon("trash")
+                        .icon("delete")
                         .danger(true)
                         .key("ext-remove"),
                     ),

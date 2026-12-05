@@ -9,8 +9,8 @@
 
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
 use crate::ui::kit::list_nav::scroll_item_into_view;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::LibrarySearchBar;
 use crate::ui::library::try_use_library_state;
@@ -374,7 +374,7 @@ impl Component for SpaceRoutingSection {
                     .padding(Gaps::new(36.0, 20.0, 24.0, 20.0))
                     .cross_align(Alignment::Center)
                     .spacing(10.0)
-                    .child(Icon::new("link").size(22.0).role(ThemeRole::TextMuted))
+                    .child(Icon::new("link").size(IconSize::Large).role(ThemeRole::TextMuted))
                     .child(
                         label()
                             .text(empty_text)
@@ -525,7 +525,7 @@ impl Component for NewRouteButton {
             .on_press(move |_| {
                 routing_state.start_new();
             })
-            .child(Icon::new("plus").size(14.0).role(ThemeRole::Text))
+            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
             .child(
                 label()
                     .text("New")
@@ -609,7 +609,7 @@ impl Component for SpaceRouteRow {
                         index: idx.saturating_sub(1),
                     });
                 })
-                .child(Icon::new("arrow-up").size(13.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("arrow-up").size(IconSize::Regular).role(ThemeRole::TextMuted))
         });
 
         let down_core = core.clone();
@@ -636,7 +636,11 @@ impl Component for SpaceRouteRow {
                         index: idx + 1,
                     });
                 })
-                .child(Icon::new("arrow-down").size(13.0).role(ThemeRole::TextMuted))
+                .child(
+                    Icon::new("arrow-down")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::TextMuted),
+                )
         });
 
         let del_core = core.clone();
@@ -660,7 +664,7 @@ impl Component for SpaceRouteRow {
                     e.stop_propagation();
                     del_core.invoke_or_log(Command::SpaceRoutingDelete { rule_id });
                 })
-                .child(Icon::new("trash").size(14.0).role(if del_hovered() {
+                .child(Icon::new("delete").size(IconSize::Regular).role(if del_hovered() {
                     ThemeRole::Danger
                 } else {
                     ThemeRole::TextMuted
@@ -702,7 +706,7 @@ impl Component for SpaceRouteRow {
                             .content(Content::Flex)
                             .cross_align(Alignment::Center)
                             .spacing(6.0)
-                            .child(Icon::new("link").size(15.0).role(ThemeRole::TextMuted))
+                            .child(Icon::new("link").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(
                                 label()
                                     .text(rule.match_type.label())
@@ -730,11 +734,14 @@ impl Component for SpaceRouteRow {
                             .cross_align(Alignment::Center)
                             .spacing(6.0)
                             .child(
-                                Icon::new("arrow-corner-down-right")
-                                    .size(14.0)
+                                Icon::new("routes-to")
+                                    .size(IconSize::Regular)
                                     .role(ThemeRole::TextMuted),
                             )
-                            .maybe_child(target_icon.map(|name| Icon::new(name).size(13.0).role(ThemeRole::TextMuted)))
+                            .maybe_child(
+                                target_icon
+                                    .map(|name| Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                            )
                             .child(
                                 label()
                                     .text(target_name)
@@ -979,7 +986,7 @@ impl Component for SpaceRouteForm {
                             .cross_align(Alignment::Center)
                             .spacing(6.0)
                             .padding(Gaps::new(0.0, 4.0, 0.0, 4.0))
-                            .child(Icon::new("warning").size(13.0).role(ThemeRole::Danger))
+                            .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Danger))
                             .child(
                                 label()
                                     .text(format!("Invalid regex: {}", msg.trim()))
@@ -1244,7 +1251,7 @@ impl Component for SpaceTargetPickerButton {
                     }));
                 }
             })
-            .maybe_child(icon_name.map(|name| Icon::new(name).size(14.0).role(ThemeRole::TextMuted)))
+            .maybe_child(icon_name.map(|name| Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)))
             .child(
                 label()
                     .text(label_text)
@@ -1254,7 +1261,11 @@ impl Component for SpaceTargetPickerButton {
                     .max_lines(1)
                     .text_overflow(TextOverflow::Ellipsis),
             )
-            .child(Icon::new("arrow-down").size(12.0).role(ThemeRole::TextMuted));
+            .child(
+                Icon::new("arrow-down")
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::TextMuted),
+            );
 
         LibraryCursorRing::new(self.focused, btn)
             .corner_radius(PILL_RADIUS)
@@ -1426,11 +1437,11 @@ impl Component for SpaceTargetDropdownRow {
                 }
                 routing_state.close_picker();
             })
-            .maybe_child(
-                self.icon
-                    .as_ref()
-                    .map(|name| Icon::new(name.clone()).size(14.0).role(ThemeRole::TextMuted)),
-            )
+            .maybe_child(self.icon.as_ref().map(|name| {
+                Icon::new(name.clone())
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::TextMuted)
+            }))
             .child(
                 label()
                     .text(self.label.clone())
@@ -1447,7 +1458,7 @@ impl Component for SpaceTargetDropdownRow {
             )
             .maybe_child(
                 self.selected
-                    .then(|| Icon::new("check").size(13.0).role(ThemeRole::Accent)),
+                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
             );
 
         LibraryCursorRing::new(self.focused, row)

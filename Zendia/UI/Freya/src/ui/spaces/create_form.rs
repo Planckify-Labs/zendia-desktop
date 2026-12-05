@@ -10,7 +10,7 @@
 
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip, StaggeredRow, TextField};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField};
 use crate::ui::spaces::icon_catalog::{filter_emojis, filter_svg_icons};
 use crate::ui::spaces::state::SpaceEditingState;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
@@ -136,8 +136,8 @@ impl Component for SpaceCreationForm {
             )
         } else if !current_icon.is_empty() {
             Some(
-                Icon::new(current_icon.clone())
-                    .size(14.0)
+                SpaceIcon::new(current_icon.clone())
+                    .size(IconSize::Regular)
                     .role(ThemeRole::Text)
                     .into_element(),
             )
@@ -626,7 +626,7 @@ impl Component for ProfileOptionRow {
             )
             .maybe_child(
                 self.selected
-                    .then(|| Icon::new("check").size(12.0).role(ThemeRole::Accent)),
+                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
             )
     }
 
@@ -725,11 +725,11 @@ impl Component for DraftIconPickerPopover {
                         .spacing(4.0)
                         .children(chunk.iter().map(|entry| {
                             DraftIconTile {
-                                value: entry.icon_name.to_string(),
+                                value: entry.name.to_string(),
                                 is_emoji: false,
-                                selected: self.current_icon == entry.icon_name,
+                                selected: self.current_icon == entry.name,
                                 state: editing,
-                                key: DiffKey::from(&entry.icon_name),
+                                key: DiffKey::from(&entry.name),
                             }
                             .into_element()
                         }))
@@ -858,7 +858,7 @@ impl Component for DraftIconPickerPopover {
                             .cross_align(Alignment::center())
                             .corner_radius(CornerRadius::new_all(7.0))
                             .background(input_bg)
-                            .child(Icon::new("search").size(12.5).role(ThemeRole::TextMuted))
+                            .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(
                                 TextField::new(search_query)
                                     .a11y_id(search_a11y)
@@ -916,8 +916,8 @@ impl Component for DraftIconTile {
                 .color(palette.text)
                 .into_element()
         } else {
-            Icon::new(self.value.clone())
-                .size(15.5)
+            SpaceIcon::new(self.value.clone())
+                .size(IconSize::Regular)
                 .role(if self.selected || hovered() {
                     ThemeRole::Text
                 } else {
@@ -1062,8 +1062,8 @@ impl Component for SpaceIconPickerOverlay {
                     .color(palette.text)
                     .into_element()
             } else {
-                Icon::new(val.clone())
-                    .size(15.5)
+                SpaceIcon::new(val.clone())
+                    .size(IconSize::Regular)
                     .role(if selected {
                         ThemeRole::Text
                     } else {
@@ -1112,7 +1112,7 @@ impl Component for SpaceIconPickerOverlay {
                         .key(format!("live-svg-{r_idx}"))
                         .direction(Direction::Horizontal)
                         .spacing(4.0)
-                        .children(chunk.iter().map(|entry| make_tile(entry.icon_name.to_string(), false)))
+                        .children(chunk.iter().map(|entry| make_tile(entry.name.to_string(), false)))
                         .into_element(),
                 );
             }
@@ -1202,7 +1202,7 @@ impl Component for SpaceIconPickerOverlay {
                             .cross_align(Alignment::center())
                             .corner_radius(CornerRadius::new_all(7.0))
                             .background(input_bg)
-                            .child(Icon::new("search").size(12.5).role(ThemeRole::TextMuted))
+                            .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(
                                 TextField::new(search_query)
                                     .a11y_id(search_a11y)

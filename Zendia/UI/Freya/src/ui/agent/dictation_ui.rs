@@ -13,7 +13,7 @@ use crate::dictation::{
 };
 use crate::hub_adapter::{HubTabAdapter, PendingPermissionPrompt};
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::{Icon, IconButton, mix_color, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconButton, IconSize, mix_color, use_interactive_feedback};
 use crate::ui::page::PageSurface;
 use crate::ui::panels::{DictationState, DockHostState};
 use crate::ui::theme::{CONSENT_OVERLAY_LEVEL, POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, use_theme};
@@ -734,7 +734,7 @@ impl Component for PermissionPromptOverlay {
                             .corner_radius(CornerRadius::new_all(999.0))
                             .background(theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color())
                             .center()
-                            .child(Icon::new(icon_name).size(15.0).role(ThemeRole::Accent)),
+                            .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Accent)),
                     )
                     .child(
                         rect()
@@ -756,16 +756,19 @@ impl Component for PermissionPromptOverlay {
                                     .color(theme.color(ThemeRole::TextMuted)),
                             ),
                     )
-                    .child(IconButton::new("close", "Dismiss").size(22.0).icon_size(12.0).on_press(
-                        move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            dict_ctx.answer_permission_prompt(
-                                view_id,
-                                answer_id,
-                                Web_Permissions_PromptOutcome::Dismissed,
-                            );
-                        },
-                    )),
+                    .child(
+                        IconButton::new("close", "Dismiss")
+                            .size(22.0)
+                            .icon_size(IconSize::Regular)
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                dict_ctx.answer_permission_prompt(
+                                    view_id,
+                                    answer_id,
+                                    Web_Permissions_PromptOutcome::Dismissed,
+                                );
+                            }),
+                    ),
             )
             .child(actions)
             .into_element()

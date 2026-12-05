@@ -7,7 +7,9 @@
 //! Share link confirmation modal dialog (`zen-share-confirm.inc.xhtml`).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, PopupPresence, TextField, focus_ring_border, handle_modal_tab_key, use_last_some};
+use crate::ui::kit::{
+    Icon, IconSize, PopupPresence, TextField, focus_ring_border, handle_modal_tab_key, use_last_some,
+};
 use crate::ui::share::state::try_use_share_state;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -352,7 +354,7 @@ impl Component for ShareConfirmDialog {
                                     }),
                             )
                             .center()
-                            .maybe_child(checked.then(|| Icon::new("check").size(12.5).role(ThemeRole::TextOnAccent))),
+                            .maybe_child(checked.then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::TextOnAccent))),
                     )
                     .child(
                         label()

@@ -6,7 +6,7 @@
 //! running download is moved and renamed once it finishes; the sheet says so.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Flag, GlassPanel, IconButton, Pill, PopupPresence, TextField, use_last_some};
+use crate::ui::kit::{Flag, GlassPanel, IconButton, IconSize, Pill, PopupPresence, TextField, use_last_some};
 use crate::ui::settings::controls::{SettingsButton, SettingsDropdownRow, SettingsToggleRow};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -201,7 +201,7 @@ impl Component for DownloadPropertiesLayer {
                     .child(
                         IconButton::new("close", "Close")
                             .size(26.0)
-                            .icon_size(12.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |_| close()),
                     ),
             )

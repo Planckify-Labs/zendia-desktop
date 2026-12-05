@@ -12,7 +12,7 @@ use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, favicon_badge_colors, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::VerticalDropIndicatorBar;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip, Spinner};
+use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, Spinner};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
 use crate::ui::vim::hints::hint_badge_for_corner;
@@ -335,11 +335,7 @@ impl Component for EssentialTile {
         // ESS-04: Clickable audio/mute corner badge when audible or muted.
         let mute_core = core.clone();
         let audio_badge = (self.tab.is_audible || self.tab.is_muted).then(|| {
-            let icon = if self.tab.is_muted {
-                "audio-muted"
-            } else {
-                "audio-playing"
-            };
+            let icon = if self.tab.is_muted { "sound-off" } else { "sound" };
             rect()
                 .position(Position::new_absolute().top(3.0).right(3.0))
                 .width(Size::px(16.0))
@@ -357,11 +353,16 @@ impl Component for EssentialTile {
                     e.stop_propagation();
                     mute_core.invoke_or_log(Command::TabToggleMute { tab_id: Some(tab_id) });
                 })
-                .child(Icon::new(icon).size(10.0).role(if self.tab.is_muted {
-                    ThemeRole::TextMuted
-                } else {
-                    ThemeRole::Accent
-                }))
+                .child(
+                    AnimatedIcon::new(icon)
+                        .size(IconSize::Small)
+                        .role(if self.tab.is_muted {
+                            ThemeRole::TextMuted
+                        } else {
+                            ThemeRole::Accent
+                        })
+                        .active(!self.tab.is_muted),
+                )
         });
 
         // ESS-04: Active essential blurred radial favicon glow aura behind a 2px-inset inner plate.
@@ -593,7 +594,11 @@ impl Component for EssentialsPromoCard {
             .main_align(Alignment::center())
             .corner_radius(CornerRadius::new_all(ESSENTIAL_TILE_RADIUS))
             .background(Fill::Callback(promo_cb))
-            .child(Icon::new("heart").size(16.0).role(ThemeRole::Text))
+            .child(
+                Icon::new("add-to-essentials")
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::Text),
+            )
             .child(
                 label()
                     .width(Size::fill())

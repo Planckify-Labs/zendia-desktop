@@ -12,7 +12,7 @@ use crate::gallery::sections::{demo_card, state_caption};
 use crate::ui::chrome::about::AboutDialogCard;
 use crate::ui::chrome::menus::{AnchorRect, AppMenuInteractive, ContextMenuCard, SelectDropdownCard, use_menu_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitChip};
+use crate::ui::kit::{Icon, IconSize, KitChip};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -113,12 +113,12 @@ fn sample_app_toolbar_bar(
                     let anchor = (*trigger_area.peek()).map(AnchorRect::from_area);
                     menu_state.toggle_app_menu(anchor);
                 })
-                .child(Icon::new("menu").size(14.0).role(ThemeRole::Text)),
+                .child(Icon::new("menu").size(IconSize::Regular).role(ThemeRole::Text)),
         )
-        .child(Icon::new("sidebar").size(14.0).role(ThemeRole::TextMuted))
-        .child(Icon::new("back").size(14.0).role(ThemeRole::TextMuted))
-        .child(Icon::new("forward").size(14.0).role(ThemeRole::TextMuted))
-        .child(Icon::new("reload").size(14.0).role(ThemeRole::TextMuted))
+        .child(Icon::new("sidebar").size(IconSize::Regular).role(ThemeRole::TextMuted))
+        .child(Icon::new("back").size(IconSize::Regular).role(ThemeRole::TextMuted))
+        .child(Icon::new("forward").size(IconSize::Regular).role(ThemeRole::TextMuted))
+        .child(Icon::new("reload").size(IconSize::Regular).role(ThemeRole::TextMuted))
         .child(
             label()
                 .text("Sample toolbar anchor (click ⋯ or press Alt+F / F10 for live anchored overlay)")

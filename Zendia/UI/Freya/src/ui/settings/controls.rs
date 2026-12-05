@@ -9,8 +9,9 @@
 
 use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::kit::{
-    GlassPanel, Icon, KitCheckbox, KitChip, KitSwitch, ListNavAction, ListNavConfig, Pill, PopupHorizontalAlign,
-    PopupPresence, TypeaheadState, anchor_popup_origin, classify_list_key, focus_ring_border, use_interactive_feedback,
+    GlassPanel, Icon, IconSize, KitCheckbox, KitChip, KitSwitch, ListNavAction, ListNavConfig, Pill,
+    PopupHorizontalAlign, PopupPresence, TypeaheadState, anchor_popup_origin, classify_list_key, focus_ring_border,
+    use_interactive_feedback,
 };
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -653,7 +654,11 @@ impl Component for SettingsDropdownRow {
                                     .max_lines(1)
                                     .text_overflow(TextOverflow::Ellipsis),
                             )
-                            .child(Icon::new("dart-down").size(12.0).role(ThemeRole::TextMuted)),
+                            .child(
+                                Icon::new("chevron-down")
+                                    .size(IconSize::Regular)
+                                    .role(ThemeRole::TextMuted),
+                            ),
                     ),
             )
             .child(
@@ -745,7 +750,7 @@ impl Component for SettingsDropdownOptionRow {
             )
             .maybe_child(
                 self.selected
-                    .then(|| Icon::new("check").size(12.0).role(ThemeRole::Accent)),
+                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
             )
     }
 
@@ -994,7 +999,7 @@ impl Component for SettingsButton {
             .maybe_child(
                 self.icon
                     .as_ref()
-                    .map(|icon_name| Icon::new(icon_name.clone()).size(13.5).role(icon_role)),
+                    .map(|icon_name| Icon::new(icon_name.clone()).size(IconSize::Regular).role(icon_role)),
             )
             .child(
                 label()
@@ -1063,7 +1068,7 @@ impl Component for ServiceStatusBanner {
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .spacing(10.0)
-                    .child(Icon::new("warning").size(16.0).role(role))
+                    .child(Icon::new("warning").size(IconSize::Regular).role(role))
                     .child(
                         rect()
                             .width(Size::flex(1.0))

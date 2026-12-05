@@ -12,7 +12,7 @@
 
 use crate::hub_adapter::HubTabAdapter;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::page::surface_store::use_page_surfaces;
 use crate::ui::theme::POPUP_OVERLAY_LEVEL;
 use freya::prelude::*;
@@ -529,7 +529,7 @@ impl Component for ScreenshotOverlay {
                         e.stop_propagation();
                         on.call(());
                     })
-                    .maybe_child(icon.map(|name| Icon::new(name).size(16.0).color(ink)))
+                    .maybe_child(icon.map(|name| Icon::new(name).size(IconSize::Regular).color(ink)))
                     .maybe_child(text.map(|t| {
                         label()
                             .text(t)
@@ -599,7 +599,7 @@ impl Component for ScreenshotOverlay {
                             .width(Size::fill())
                             .height(Size::fill())
                             .center()
-                            .child(Icon::new("screenshot").size(64.0).color(white))
+                            .child(Icon::new("screenshot").size(IconSize::Display(64)).color(white))
                             .child(
                                 rect().width(Size::px(440.0)).padding(Gaps::new_all(20.0)).child(
                                     label()
@@ -650,7 +650,7 @@ impl Component for ScreenshotOverlay {
                                 e.stop_propagation();
                                 handler.call(());
                             })
-                            .child(Icon::new(icon).size(46.0).color(canvas_text))
+                            .child(Icon::new(icon).size(IconSize::Display(46)).color(canvas_text))
                             .child(label().text(text_label).font_size(13.333).color(canvas_text))
                     };
                     layer = layer.child(
@@ -662,12 +662,12 @@ impl Component for ScreenshotOverlay {
                             .direction(Direction::Horizontal)
                             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                             .child(big_button(
-                                "screenshots-visible",
+                                "capture-visible",
                                 "Save visible",
                                 EventHandler::new(move |_| visible_capture(false, AfterCapture::Preview)),
                             ))
                             .child(big_button(
-                                "screenshots-fullpage",
+                                "capture-full-page",
                                 "Save full page",
                                 EventHandler::new(move |_| full_capture(true, AfterCapture::Preview)),
                             )),
@@ -758,7 +758,7 @@ impl Component for ScreenshotOverlay {
                             EventHandler::new(move |_| close()),
                         ))
                         .child(shot_button(
-                            Some("edit-copy"),
+                            Some("copy"),
                             Some("Copy"),
                             Color::from_argb(26, 255, 255, 255),
                             canvas_text,
@@ -854,7 +854,7 @@ impl Component for ScreenshotOverlay {
                                                 EventHandler::new(move |_| close()),
                                             ))
                                             .child(shot_button(
-                                                Some("edit-copy"),
+                                                Some("copy"),
                                                 Some("Copy"),
                                                 Color::from_argb(26, 255, 255, 255),
                                                 canvas_text,

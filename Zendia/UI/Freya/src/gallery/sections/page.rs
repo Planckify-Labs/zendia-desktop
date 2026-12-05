@@ -9,7 +9,7 @@
 
 use crate::gallery::registry::GalleryCore;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{GlassPanel, Icon, IconButton, KeyLabel, KitChip, Pill};
+use crate::ui::kit::{GlassPanel, Icon, IconButton, IconSize, KeyLabel, KitChip, Pill};
 use crate::ui::page::{PageStage, VimOverlayLayer};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -147,7 +147,7 @@ fn placeholder_page(
                         .alignment(BorderAlignment::Inner)
                         .fill(theme.color(ThemeRole::BorderSubtle)),
                 )
-                .child(Icon::new("page-portrait").size(24.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("document").size(IconSize::Large).role(ThemeRole::TextMuted))
                 .child(
                     label()
                         .text(title.to_string())
@@ -201,7 +201,7 @@ fn glance_card_overlay(on_close: impl FnMut(Event<PressEventData>) + 'static) ->
                                 .direction(Direction::Horizontal)
                                 .cross_align(Alignment::center())
                                 .spacing(8.0)
-                                .child(Icon::new("popup").size(14.0).role(ThemeRole::Accent))
+                                .child(Icon::new("popups").size(IconSize::Regular).role(ThemeRole::Accent))
                                 .child(
                                     label()
                                         .text("Glance Overlay Surface — https://ladybird.org/posts/architecture")
@@ -309,7 +309,7 @@ impl Component for PageSection {
             )
             .child(
                 KitChip::new("Cycle (Ctrl+Alt+M)")
-                    .icon("bolt")
+                    .icon("run")
                     .selected(true)
                     .on_press(move |_| {
                         cycle_core.invoke_or_log(Command::DebugCycleInputState);

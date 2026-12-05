@@ -1851,6 +1851,8 @@ pub fn app() -> impl IntoElement {
     });
     *core_slot.borrow_mut() = Some(core.clone());
     let _theme = use_provide_theme(&core);
+    // The desktop's Increase Contrast and Reduce Motion, for icons and glass (IconGuide.md, sections 3 and 6).
+    let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
     let theme = use_theme();
 
     // NB: What the Hub sends arrives on the IPC reader thread, which hands it to this task on the UI thread.

@@ -8,9 +8,8 @@
 //! built-in icon.
 
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
-use crate::ui::kit::Icon;
-use crate::ui::kit::icons::prepared_icon_bytes;
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::kit::{IconSize, favicon_glyph};
+use crate::ui::theme::use_theme;
 use freya::elements::image::{ImageHandle, image};
 use freya::engine::prelude::{AlphaType, ColorType, ISize, ImageInfo, SkData, raster_from_data};
 use freya::prelude::*;
@@ -80,19 +79,13 @@ impl Component for TabFavicon {
 
         let (badge_bg, badge_fg) = favicon_badge_colors(self.icon.as_deref(), &theme);
         let icon_name = self.icon.as_deref().unwrap_or("globe");
-        let glyph: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(self.glyph))
-                .height(Size::px(self.glyph))
-                .color(badge_fg)
-                .show_loader(false)
-                .into_element()
+        // A badge on an 18px tile takes the Small size; larger tiles the Regular one.
+        let size = if self.glyph <= 12.5 {
+            IconSize::Small
         } else {
-            Icon::new("globe")
-                .size(self.glyph)
-                .role(ThemeRole::TextMuted)
-                .into_element()
+            IconSize::Regular
         };
+        let glyph = favicon_glyph(icon_name, size, badge_fg);
         tile.background(badge_bg).child(glyph).into_element()
     }
 }

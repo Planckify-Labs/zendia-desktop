@@ -13,7 +13,7 @@ use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip, Spinner, TextField, use_interactive_feedback};
+use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, Spinner, TextField, use_interactive_feedback};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
 use crate::ui::vim::hints::hint_badge_for_row;
@@ -544,11 +544,7 @@ impl Component for VerticalTabRow {
 
         let mute_core = core.clone();
         let audio_button = show_audio.then(|| {
-            let icon = if self.tab.is_muted {
-                "audio-muted"
-            } else {
-                "audio-playing"
-            };
+            let icon = if self.tab.is_muted { "sound-off" } else { "sound" };
             let alt = if self.tab.is_muted { "Unmute Tab" } else { "Mute Tab" };
             rect()
                 .a11y_role(AccessibilityRole::Button)
@@ -570,11 +566,17 @@ impl Component for VerticalTabRow {
                     e.stop_propagation();
                     mute_core.invoke_or_log(Command::TabToggleMute { tab_id: Some(tab_id) });
                 })
-                .child(Icon::new(icon).size(12.0).role(if self.tab.is_muted {
-                    ThemeRole::TextMuted
-                } else {
-                    ThemeRole::Accent
-                }))
+                // Sound playing: its waves spread while it plays; muting morphs to the slash (IconGuide.md, section 6).
+                .child(
+                    AnimatedIcon::new(icon)
+                        .size(IconSize::Regular)
+                        .role(if self.tab.is_muted {
+                            ThemeRole::TextMuted
+                        } else {
+                            ThemeRole::Accent
+                        })
+                        .active(!self.tab.is_muted),
+                )
         });
 
         // PIN-01: Pinned tabs show Zen's morphing `—` <-> `×` reset/unload button; normal tabs show `×` close.
@@ -621,7 +623,7 @@ impl Component for VerticalTabRow {
                             force,
                         });
                     })
-                    .child(Icon::new("close").size(11.0).role(if close_hovered() {
+                    .child(Icon::new("close").size(IconSize::Small).role(if close_hovered() {
                         ThemeRole::Text
                     } else {
                         ThemeRole::TextMuted
@@ -730,7 +732,13 @@ impl Component for VerticalTabRow {
                 .background(Color::from_argb(48, accent.r(), accent.g(), accent.b()))
                 .border(Border::new().width(1.2).alignment(BorderAlignment::Inner).fill(accent))
                 .center()
-                .child(Icon::new("sparkles").size(8.5).role(ThemeRole::Accent))
+                // An agent is working in this tab: the agent icon's activity, not sparkles (those mark what an AI made).
+                .child(
+                    AnimatedIcon::new("agent")
+                        .size(IconSize::Small)
+                        .role(ThemeRole::Accent)
+                        .active(true),
+                )
         });
 
         let row = rect()
@@ -1060,7 +1068,7 @@ impl Component for ResetPinButton {
                     canvas.draw_rrect(rr, &paint);
                     canvas.restore();
                 })))
-                .child(Icon::new("reload").size(11.0).role(if is_hovered {
+                .child(Icon::new("reload").size(IconSize::Small).role(if is_hovered {
                     ThemeRole::Text
                 } else {
                     ThemeRole::TextMuted
@@ -1455,7 +1463,7 @@ impl Component for NewTabRow {
                         .on_pointer_over(move |_| hovered.set_if_modified(true))
                         .on_pointer_out(move |_| hovered.set_if_modified(false))
                         .on_press(on_press)
-                        .child(Icon::new("plus").size(15.0).role(fg_role)),
+                        .child(Icon::new("add").size(IconSize::Regular).role(fg_role)),
                 )
         } else {
             rect()
@@ -1476,7 +1484,7 @@ impl Component for NewTabRow {
                 .on_pointer_over(move |_| hovered.set_if_modified(true))
                 .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .on_press(on_press)
-                .child(Icon::new("plus").size(14.0).role(fg_role))
+                .child(Icon::new("add").size(IconSize::Regular).role(fg_role))
                 .child(
                     label()
                         .text("New Tab")

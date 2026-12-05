@@ -8,14 +8,16 @@
 
 #![allow(dead_code, unused_imports)]
 
+pub mod animated_icon;
 pub mod controls;
 pub mod declared;
 pub mod flags;
 pub mod focus_trap;
+pub mod icon_set;
+pub mod icon_table;
 pub mod icons;
 pub mod interactive;
 pub mod key_label;
-pub mod library_sprite;
 pub mod list_nav;
 pub mod list_row;
 pub mod loading;
@@ -27,14 +29,15 @@ pub mod text_field;
 pub mod tooltip;
 pub mod transitions;
 
+pub use animated_icon::{AnimatedIcon, IconAnimation};
 pub use controls::{IconButton, KitCheckbox, KitChip, KitSlider, KitSwitch};
 pub use declared::{DeclaredUi, command_from_action, render_ui_node};
 pub use flags::Flag;
 pub use focus_trap::{focus_ring_border, handle_modal_tab_key, next_focus_trap_index};
-pub use icons::{ICON_TABLE, Icon, canonical_icon_name, icon_raw_bytes, prepare_svg_for_rendering};
+pub use icon_set::{IconSize, SPACE_ICON_TABLE};
+pub use icons::{ICON_TABLE, Icon, SpaceIcon, canonical_icon_name, favicon_glyph, icon_entry, space_icon_entry};
 pub use interactive::{InteractiveFeedback, mix_color, press_scale_for, use_interactive_feedback};
 pub use key_label::{KeyCap, KeyLabel, parse_key_notation};
-pub use library_sprite::LibrarySprite;
 pub use list_nav::{
     ListNavAction, ListNavConfig, TYPEAHEAD_TIMEOUT, TypeaheadState, classify_list_key, compute_scroll_into_view_y,
     first_selectable, last_selectable, moved_index, page_step_selectable, scroll_item_into_view, step_selectable,

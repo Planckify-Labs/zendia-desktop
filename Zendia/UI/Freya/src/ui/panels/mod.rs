@@ -28,7 +28,7 @@ pub mod state;
 pub use state::{DictationState, DockHostState, try_use_dock_state, use_provide_dock_state};
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{DeclaredUi, Icon, KitTooltip, focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::{DeclaredUi, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -318,7 +318,7 @@ impl Component for DockControlButton {
                     on_key_cb.call(());
                 }
             })
-            .child(Icon::new(self.icon_name).size(14.0).role(self.icon_role))
+            .child(Icon::new(self.icon_name).size(IconSize::Regular).role(self.icon_role))
     }
 
     fn render_key(&self) -> DiffKey {
@@ -362,19 +362,14 @@ impl Component for DockLayoutControls {
         };
 
         let layouts = [
-            (
-                "float",
-                SidePanelLayout::Float,
-                "layout-float",
-                "Floating over the page",
-            ),
+            ("float", SidePanelLayout::Float, "float", "Floating over the page"),
             (
                 "slide",
                 SidePanelLayout::Slide,
-                "layout-slide",
+                "panel-right",
                 "Slide in from the side, hide when the mouse leaves",
             ),
-            ("split", SidePanelLayout::Split, "layout-split", split_tooltip),
+            ("split", SidePanelLayout::Split, "split", split_tooltip),
         ];
 
         // DF-10: Borderless 8px-radius group with 2px padding/gap and 24x24px buttons (14px icons).
@@ -1098,7 +1093,11 @@ impl Component for GenericSidePanel {
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .spacing(7.0)
-                    .child(Icon::new(icon_name.clone()).size(14.0).role(ThemeRole::Accent))
+                    .child(
+                        Icon::new(icon_name.clone())
+                            .size(IconSize::Regular)
+                            .role(ThemeRole::Accent),
+                    )
                     .child(
                         rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                             label()
@@ -1138,7 +1137,7 @@ impl Component for GenericSidePanel {
                                     panel_id: pid_close.clone(),
                                 });
                             })
-                            .child(Icon::new("close").size(12.0).role(ThemeRole::TextMuted)),
+                            .child(Icon::new("close").size(IconSize::Regular).role(ThemeRole::TextMuted)),
                     ),
             );
 
@@ -1208,7 +1207,7 @@ impl Component for GenericSidePanel {
                                     .fill(theme.rgba(role).with_alpha(0.40).to_color()),
                             )
                             .center()
-                            .child(Icon::new("warning").size(22.0).role(role)),
+                            .child(Icon::new("warning").size(IconSize::Large).role(role)),
                     )
                     .child(
                         label()
@@ -1281,7 +1280,7 @@ impl Component for GenericSidePanel {
                                 .fill(border_col),
                         )
                         .center()
-                        .child(Icon::new(icon_name).size(22.0).role(ThemeRole::Accent)),
+                        .child(Icon::new(icon_name).size(IconSize::Large).role(ThemeRole::Accent)),
                 )
                 .child(
                     label()
@@ -1342,7 +1341,7 @@ impl Component for GenericSidePanel {
                                 focus: true,
                             });
                         })
-                        .child(Icon::new("chat").size(12.5).role(ThemeRole::Surface))
+                        .child(Icon::new("agent").size(IconSize::Regular).role(ThemeRole::Surface))
                         .child(
                             label()
                                 .text("Open Agent Chat")
@@ -2042,7 +2041,11 @@ impl Component for PluginRestartButton {
                     e.stop_propagation();
                 }
             })
-            .child(Icon::new("reload").size(12.5).role(ThemeRole::TextOnAccent))
+            .child(
+                Icon::new("reload")
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::TextOnAccent),
+            )
             .child(
                 label()
                     .text("Restart Plugin")

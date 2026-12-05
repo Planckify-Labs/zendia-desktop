@@ -18,7 +18,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ui::liquid_glass::appearance::{GlassAppearance, use_provide_glass_appearance};
-use crate::ui::liquid_glass::content::paths;
 use crate::ui::liquid_glass::corners::{ContainerCorner, Corners, control_radius, use_provide_glass_corners};
 use crate::ui::liquid_glass::glass::{Glass, GlassTune};
 use crate::ui::liquid_glass::group::{GlassGroup, GroupShape};
@@ -640,13 +639,9 @@ impl Component for TabBarDemo {
     fn render(&self) -> impl IntoElement {
         let mut tab = use_state(|| "home".to_string());
         let items = vec![
-            TabItem::new(
-                "home",
-                "Home",
-                "M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z",
-            ),
-            TabItem::new("search", "Search", "M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zm5-2 4 4"),
-            TabItem::new("library", "Library", "m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"),
+            TabItem::new("home", "Home", "home"),
+            TabItem::new("search", "Search", "search"),
+            TabItem::new("library", "Library", "library"),
         ];
         GlassTabBar::new(items, Some(tab.read().clone())).on_change(move |value: String| tab.set(value))
     }
@@ -1367,8 +1362,8 @@ impl Component for BrowserDemo {
                 rect()
                     .direction(Direction::Horizontal)
                     .spacing(8.0)
-                    .child(icon_glass("sidebar", &[paths::SIDEBAR]))
-                    .child(icon_glass("history", &[paths::BACK, paths::FORWARD])),
+                    .child(icon_glass("sidebar", &["sidebar"]))
+                    .child(icon_glass("history", &["back", "forward"])),
             )
             .child(
                 Glass::new()
@@ -1383,11 +1378,11 @@ impl Component for BrowserDemo {
                             .main_align(Alignment::SpaceBetween)
                             .cross_align(Alignment::Center)
                             .child(GlassText::new("glisse.kelvinzhang.ca/glass", 13.0).weight(500))
-                            .child(GlassIcon::new(paths::RELOAD).size(IconSize::Regular)),
+                            .child(GlassIcon::new("reload").size(IconSize::Regular)),
                     )
                     .key("address"),
             )
-            .child(icon_glass("actions", &[paths::SHARE, paths::MORE]));
+            .child(icon_glass("actions", &["share", "more"]));
 
         let find_bar = finding_now.then(|| {
             rect()
@@ -1404,7 +1399,7 @@ impl Component for BrowserDemo {
                                 .direction(Direction::Horizontal)
                                 .cross_align(Alignment::Center)
                                 .spacing(8.0)
-                                .child(GlassIcon::new(paths::SEARCH).size(IconSize::Regular))
+                                .child(GlassIcon::new("search").size(IconSize::Regular))
                                 .child(
                                     rect()
                                         .width(Size::px(150.0))
@@ -1416,9 +1411,9 @@ impl Component for BrowserDemo {
                                         .emphasis(Emphasis::Secondary)
                                         .features(vec!["tnum"]),
                                 )
-                                .child(icon_button(paths::UP))
-                                .child(icon_button(paths::DOWN))
-                                .child(icon_button(paths::CLOSE)),
+                                .child(icon_button("chevron-up"))
+                                .child(icon_button("chevron-down"))
+                                .child(icon_button("close")),
                         )
                         .key("find"),
                 )
@@ -1546,7 +1541,7 @@ impl Component for VideoBlock {
         use_provide_glass_backdrop(backdrop.clone());
         use_provide_glass_tokens(GlassTokens::DARK);
         let mut playing = use_state(|| false);
-        let play = if *playing.read() { paths::PAUSE } else { paths::PLAY };
+        let play = if *playing.read() { "pause" } else { "play" };
         rect()
             .width(Size::fill())
             .height(Size::px(300.0))
@@ -1586,7 +1581,7 @@ impl Component for VideoBlock {
                                                 let next = !*playing.peek();
                                                 playing.set(next)
                                             })
-                                            .child(GlassIcon::new(play).filled(true)),
+                                            .child(GlassIcon::new(play)),
                                     )
                                     .key("play"),
                             )
@@ -1649,10 +1644,10 @@ impl Component for MaterializeDemo {
                             .margin(Gaps::new(14.0, 0.0, 0.0, 0.0))
                             .direction(Direction::Horizontal)
                             .spacing(18.0)
-                            .child(GlassIcon::new(paths::HOME))
-                            .child(GlassIcon::new(paths::SEARCH))
-                            .child(GlassIcon::new(paths::LIBRARY))
-                            .child(GlassIcon::new(paths::STAR)),
+                            .child(GlassIcon::new("home"))
+                            .child(GlassIcon::new("search"))
+                            .child(GlassIcon::new("library"))
+                            .child(GlassIcon::new("bookmark")),
                     )
                     .key("panel"),
             )
@@ -1674,7 +1669,7 @@ impl Component for MergeDemo {
         }
         let t = gather.value();
         let (width, height) = (340.0f32, 56.0f32);
-        let icons = [paths::HOME, paths::SEARCH, paths::LIBRARY, paths::STAR];
+        let icons = ["home", "search", "library", "bookmark"];
         let size = 52.0;
         let gap = 34.0 + (2.0 - 34.0) * t;
         let across = size * 4.0 + gap * 3.0;

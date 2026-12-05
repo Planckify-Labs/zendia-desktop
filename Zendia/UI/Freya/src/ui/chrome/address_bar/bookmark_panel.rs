@@ -12,7 +12,7 @@
 use crate::ui::chrome::address_bar::site_panel::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, PopupContent, PopupPresence};
+use crate::ui::kit::{Icon, IconSize, PopupContent, PopupPresence};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -30,7 +30,7 @@ const TREE_ROW_HEIGHT: f32 = 24.0;
 /// The icon Firefox shows for a folder in the location menu and the tree.
 fn folder_icon(id: u64) -> &'static str {
     match id {
-        BOOKMARKS_TOOLBAR => "bookmark-star-on-tray",
+        BOOKMARKS_TOOLBAR => "bookmarks-toolbar",
         BOOKMARKS_MENU => "bookmarks-menu",
         _ => "folder",
     }
@@ -243,7 +243,7 @@ impl Component for BookmarkPanelCard {
                 .child(
                     rect()
                         .rotate(if open { 180.0 } else { 0.0 })
-                        .child(Icon::new("arrow-down").size(16.0).role(ThemeRole::Text)),
+                        .child(Icon::new("arrow-down").size(IconSize::Regular).role(ThemeRole::Text)),
                 )
         };
 
@@ -286,7 +286,11 @@ impl Component for BookmarkPanelCard {
                         let next = !*location_menu_open.peek();
                         location_menu_open.set(next);
                     })
-                    .child(Icon::new(folder_icon(current_folder)).size(16.0).role(ThemeRole::Text))
+                    .child(
+                        Icon::new(folder_icon(current_folder))
+                            .size(IconSize::Regular)
+                            .role(ThemeRole::Text),
+                    )
                     .child(
                         rect().width(Size::flex(1.0)).child(
                             label()
@@ -298,7 +302,7 @@ impl Component for BookmarkPanelCard {
                                 .text_overflow(TextOverflow::Ellipsis),
                         ),
                     )
-                    .child(Icon::new("arrow-down").size(12.0).role(ThemeRole::Text)),
+                    .child(Icon::new("arrow-down").size(IconSize::Regular).role(ThemeRole::Text)),
             )
             .child(rect().width(Size::px(4.0)))
             .child(chevron_button(*tree_open.read(), FIELD_HEIGHT, tree_open));
@@ -449,10 +453,10 @@ impl Component for BookmarkPanelCard {
                                 .maybe_child(has_children.then(|| {
                                     rect()
                                         .rotate(if is_open { 90.0 } else { 0.0 })
-                                        .child(Icon::new("chevron").size(12.0).role(ThemeRole::Text))
+                                        .child(Icon::new("chevron-right").size(IconSize::Regular).role(ThemeRole::Text))
                                 })),
                         )
-                        .child(Icon::new(folder_icon(id)).size(16.0).role(ThemeRole::Text))
+                        .child(Icon::new(folder_icon(id)).size(IconSize::Regular).role(ThemeRole::Text))
                         .child(
                             label()
                                 .text(folder.title.clone())
@@ -545,7 +549,7 @@ impl Component for BookmarkPanelCard {
                     })
                     .child(match id {
                         Some(id) => Icon::new(folder_icon(id))
-                            .size(16.0)
+                            .size(IconSize::Regular)
                             .role(ThemeRole::Text)
                             .into_element(),
                         None => rect().width(Size::px(16.0)).into_element(),
@@ -613,7 +617,10 @@ impl Component for BookmarkPanelCard {
             .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
             .center()
             .child(match favicon {
-                Some(icon) => Icon::new(icon).size(16.0).role(ThemeRole::Text).into_element(),
+                Some(icon) => Icon::new(icon)
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::Text)
+                    .into_element(),
                 None => rect()
                     .width(Size::px(16.0))
                     .height(Size::px(16.0))

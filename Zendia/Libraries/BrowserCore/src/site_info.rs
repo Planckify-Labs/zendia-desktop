@@ -35,9 +35,9 @@ impl SiteSecurityState {
     /// The site panel's security pill icon.
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Secure => "security-fill",
-            Self::NotSecure | Self::File | Self::Local => "security-broken-fill",
-            Self::Internal => "sparkles",
+            Self::Secure => "lock",
+            Self::NotSecure | Self::File | Self::Local => "not-secure",
+            Self::Internal => "window",
             Self::Extension => "extension",
         }
     }
@@ -45,10 +45,10 @@ impl SiteSecurityState {
     /// Toolbar identity icon name shown inside the location bar.
     pub fn toolbar_icon(self) -> &'static str {
         match self {
-            Self::Secure => "security",
-            Self::NotSecure => "security-broken",
-            Self::Internal => "sparkles",
-            Self::File => "page-portrait",
+            Self::Secure => "lock",
+            Self::NotSecure => "not-secure",
+            Self::Internal => "window",
+            Self::File => "document",
             Self::Local => "globe",
             Self::Extension => "extension",
         }
@@ -205,27 +205,39 @@ impl SitePermissionKind {
     /// The icon of the permission's row in the site panel.
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Camera => "camera-fill",
-            Self::Microphone => "microphone-fill",
-            Self::Location => "geo-fill",
-            Self::Notifications => "desktop-notification-fill",
-            Self::Autoplay => "autoplay-media-fill",
-            Self::Popups => "popup-fill",
-            Self::ScreenShare => "screen",
-            Self::Xr => "xr-fill",
-            Self::PersistentStorage => "persistent-storage-fill",
-            Self::Install => "extension-fill",
-            Self::Cookies
-            | Self::Shortcuts
-            | Self::FocusTabByPrompt
-            | Self::OpenProtocolHandler
-            | Self::RegisterProtocolHandler
-            | Self::Midi
-            | Self::MidiSysex
-            | Self::Serial
-            | Self::LocalNetwork
-            | Self::LoopbackNetwork
-            | Self::Speaker => "settings-fill",
+            Self::Camera => "camera",
+            Self::Microphone => "microphone",
+            Self::Location => "location",
+            Self::Notifications => "notifications",
+            Self::Autoplay => "autoplay",
+            Self::Popups => "popups",
+            Self::ScreenShare => "screen-share",
+            Self::Xr => "xr",
+            Self::PersistentStorage => "storage",
+            Self::Install => "extension",
+            Self::Cookies => "cookies",
+            Self::Shortcuts => "keyboard",
+            Self::FocusTabByPrompt => "tab",
+            Self::OpenProtocolHandler | Self::RegisterProtocolHandler => "open-app",
+            Self::Midi | Self::MidiSysex => "midi",
+            Self::Serial => "serial-port",
+            Self::LocalNetwork => "local-network",
+            Self::LoopbackNetwork => "this-device",
+            Self::Speaker => "speaker",
+        }
+    }
+
+    /// The row's icon in `state`: blocked kinds that have one show the Slash variant (IconGuide.md, section 2), and
+    /// the slash draws on when the state changes (section 6).
+    pub fn icon_for(self, state: PermissionState) -> &'static str {
+        let blocked = matches!(state, PermissionState::Block | PermissionState::BlockAll);
+        match (self, blocked) {
+            (Self::Camera, true) => "camera-blocked",
+            (Self::Microphone, true) => "microphone-blocked",
+            (Self::Notifications, true) => "notifications-blocked",
+            (Self::Popups, true) => "popups-blocked",
+            (Self::Autoplay, true) => "autoplay-blocked",
+            _ => self.icon(),
         }
     }
 

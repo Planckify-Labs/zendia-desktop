@@ -4,19 +4,14 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Searchable Emoji & SVG icon catalog for the Space Icon Picker (`ICO-01`).
+//! Searchable emoji and space icons for the Space Icon Picker (`ICO-01`).
+
+use crate::ui::kit::icon_set::{IconEntry, SPACE_ICON_TABLE};
 
 /// A searchable emoji entry with display glyph and lowercase search keywords.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmojiEntry {
     pub glyph: &'static str,
-    pub keywords: &'static str,
-}
-
-/// A searchable SVG icon entry backed by Zendia's bundled icon table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SvgIconEntry {
-    pub icon_name: &'static str,
     pub keywords: &'static str,
 }
 
@@ -409,353 +404,6 @@ pub const EMOJI_CATALOG: &[EmojiEntry] = &[
 ];
 
 /// Full bundled SVG icon catalog (86 selectable icons matching Zen's `SVG_ICONS` density and backed by Zendia's icon table).
-pub const SVG_ICON_CATALOG: &[SvgIconEntry] = &[
-    SvgIconEntry {
-        icon_name: "briefcase",
-        keywords: "briefcase work business office",
-    },
-    SvgIconEntry {
-        icon_name: "book",
-        keywords: "book read docs study",
-    },
-    SvgIconEntry {
-        icon_name: "code",
-        keywords: "code brackets dev programming",
-    },
-    SvgIconEntry {
-        icon_name: "compass",
-        keywords: "compass explore navigate",
-    },
-    SvgIconEntry {
-        icon_name: "flame",
-        keywords: "flame fire hot",
-    },
-    SvgIconEntry {
-        icon_name: "heart",
-        keywords: "heart love favorite",
-    },
-    SvgIconEntry {
-        icon_name: "star",
-        keywords: "star favorite bookmark",
-    },
-    SvgIconEntry {
-        icon_name: "rocket",
-        keywords: "rocket launch space",
-    },
-    SvgIconEntry {
-        icon_name: "terminal",
-        keywords: "terminal shell console cli",
-    },
-    SvgIconEntry {
-        icon_name: "music",
-        keywords: "music audio song",
-    },
-    SvgIconEntry {
-        icon_name: "globe",
-        keywords: "globe web internet world",
-    },
-    SvgIconEntry {
-        icon_name: "home",
-        keywords: "home house personal",
-    },
-    SvgIconEntry {
-        icon_name: "mail",
-        keywords: "mail email inbox",
-    },
-    SvgIconEntry {
-        icon_name: "palette",
-        keywords: "palette art color theme",
-    },
-    SvgIconEntry {
-        icon_name: "sparkles",
-        keywords: "sparkles magic ai",
-    },
-    SvgIconEntry {
-        icon_name: "camera",
-        keywords: "camera photo media",
-    },
-    SvgIconEntry {
-        icon_name: "bolt",
-        keywords: "bolt lightning fast",
-    },
-    SvgIconEntry {
-        icon_name: "bookmark",
-        keywords: "bookmark save",
-    },
-    SvgIconEntry {
-        icon_name: "bookmark-hollow",
-        keywords: "bookmark hollow outline",
-    },
-    SvgIconEntry {
-        icon_name: "bookmark-star-on-tray",
-        keywords: "bookmark tray star",
-    },
-    SvgIconEntry {
-        icon_name: "brackets-curly",
-        keywords: "brackets curly code json",
-    },
-    SvgIconEntry {
-        icon_name: "check",
-        keywords: "check done ok",
-    },
-    SvgIconEntry {
-        icon_name: "circle-bars-filter",
-        keywords: "filter sort bars",
-    },
-    SvgIconEntry {
-        icon_name: "container-tab",
-        keywords: "container profile tab",
-    },
-    SvgIconEntry {
-        icon_name: "cookies-fill",
-        keywords: "cookies site data",
-    },
-    SvgIconEntry {
-        icon_name: "downloads",
-        keywords: "downloads files save",
-    },
-    SvgIconEntry {
-        icon_name: "duplicate-tab",
-        keywords: "duplicate copy tab",
-    },
-    SvgIconEntry {
-        icon_name: "edit-copy",
-        keywords: "copy clipboard",
-    },
-    SvgIconEntry {
-        icon_name: "edit-cut",
-        keywords: "cut scissors",
-    },
-    SvgIconEntry {
-        icon_name: "edit-delete",
-        keywords: "delete remove",
-    },
-    SvgIconEntry {
-        icon_name: "edit-paste",
-        keywords: "paste clipboard",
-    },
-    SvgIconEntry {
-        icon_name: "edit-theme",
-        keywords: "theme edit brush",
-    },
-    SvgIconEntry {
-        icon_name: "essential-add",
-        keywords: "essential add star",
-    },
-    SvgIconEntry {
-        icon_name: "essential-remove",
-        keywords: "essential remove",
-    },
-    SvgIconEntry {
-        icon_name: "expand-sidebar",
-        keywords: "sidebar expand",
-    },
-    SvgIconEntry {
-        icon_name: "extension",
-        keywords: "extension puzzle plugin",
-    },
-    SvgIconEntry {
-        icon_name: "extension-fill",
-        keywords: "extension filled puzzle",
-    },
-    SvgIconEntry {
-        icon_name: "eyedropper",
-        keywords: "eyedropper color pick",
-    },
-    SvgIconEntry {
-        icon_name: "face-sun",
-        keywords: "sun light day bright",
-    },
-    SvgIconEntry {
-        icon_name: "folder",
-        keywords: "folder directory group",
-    },
-    SvgIconEntry {
-        icon_name: "fullscreen",
-        keywords: "fullscreen expand screen",
-    },
-    SvgIconEntry {
-        icon_name: "hammer",
-        keywords: "hammer build tool construct",
-    },
-    SvgIconEntry {
-        icon_name: "heart-circle-fill",
-        keywords: "heart circle favorite",
-    },
-    SvgIconEntry {
-        icon_name: "help",
-        keywords: "help question info",
-    },
-    SvgIconEntry {
-        icon_name: "history",
-        keywords: "history clock recent time",
-    },
-    SvgIconEntry {
-        icon_name: "info",
-        keywords: "info about details",
-    },
-    SvgIconEntry {
-        icon_name: "library",
-        keywords: "library archive books",
-    },
-    SvgIconEntry {
-        icon_name: "library-downloads",
-        keywords: "library downloads",
-    },
-    SvgIconEntry {
-        icon_name: "library-history",
-        keywords: "library history",
-    },
-    SvgIconEntry {
-        icon_name: "library-media",
-        keywords: "library media video",
-    },
-    SvgIconEntry {
-        icon_name: "library-space-routing",
-        keywords: "routing rules space",
-    },
-    SvgIconEntry {
-        icon_name: "library-spaces",
-        keywords: "spaces workspaces grid",
-    },
-    SvgIconEntry {
-        icon_name: "lightbulb",
-        keywords: "lightbulb idea lamp",
-    },
-    SvgIconEntry {
-        icon_name: "link",
-        keywords: "link chain url",
-    },
-    SvgIconEntry {
-        icon_name: "manage",
-        keywords: "manage config sliders",
-    },
-    SvgIconEntry {
-        icon_name: "media-play",
-        keywords: "play media video",
-    },
-    SvgIconEntry {
-        icon_name: "media-pause",
-        keywords: "pause media",
-    },
-    SvgIconEntry {
-        icon_name: "media-unmute",
-        keywords: "volume audio sound",
-    },
-    SvgIconEntry {
-        icon_name: "media-mute",
-        keywords: "mute silent audio",
-    },
-    SvgIconEntry {
-        icon_name: "microphone",
-        keywords: "microphone voice audio",
-    },
-    SvgIconEntry {
-        icon_name: "microphone-fill",
-        keywords: "microphone active voice",
-    },
-    SvgIconEntry {
-        icon_name: "moon-stars",
-        keywords: "moon night dark stars",
-    },
-    SvgIconEntry {
-        icon_name: "move-cursor",
-        keywords: "cursor move pointer",
-    },
-    SvgIconEntry {
-        icon_name: "new-tab-image",
-        keywords: "image picture photo",
-    },
-    SvgIconEntry {
-        icon_name: "open",
-        keywords: "open external window",
-    },
-    SvgIconEntry {
-        icon_name: "page-portrait",
-        keywords: "page document file",
-    },
-    SvgIconEntry {
-        icon_name: "paintbrush",
-        keywords: "paintbrush paint art",
-    },
-    SvgIconEntry {
-        icon_name: "paintbrush-fill",
-        keywords: "paintbrush filled art",
-    },
-    SvgIconEntry {
-        icon_name: "passwords",
-        keywords: "passwords key lock",
-    },
-    SvgIconEntry {
-        icon_name: "permissions",
-        keywords: "permissions shield",
-    },
-    SvgIconEntry {
-        icon_name: "permissions-fill",
-        keywords: "permissions filled",
-    },
-    SvgIconEntry {
-        icon_name: "pin",
-        keywords: "pin pinned tack",
-    },
-    SvgIconEntry {
-        icon_name: "popup",
-        keywords: "popup window",
-    },
-    SvgIconEntry {
-        icon_name: "print",
-        keywords: "print paper",
-    },
-    SvgIconEntry {
-        icon_name: "private-window",
-        keywords: "private incognito mask",
-    },
-    SvgIconEntry {
-        icon_name: "reader-mode",
-        keywords: "reader article text",
-    },
-    SvgIconEntry {
-        icon_name: "save",
-        keywords: "save disk download",
-    },
-    SvgIconEntry {
-        icon_name: "screen",
-        keywords: "screen monitor display",
-    },
-    SvgIconEntry {
-        icon_name: "screenshot",
-        keywords: "screenshot capture",
-    },
-    SvgIconEntry {
-        icon_name: "search-glass",
-        keywords: "search find glass",
-    },
-    SvgIconEntry {
-        icon_name: "security",
-        keywords: "security lock safe",
-    },
-    SvgIconEntry {
-        icon_name: "settings",
-        keywords: "settings gear preferences",
-    },
-    SvgIconEntry {
-        icon_name: "share",
-        keywords: "share send export",
-    },
-    SvgIconEntry {
-        icon_name: "sliders",
-        keywords: "sliders controls tune",
-    },
-    SvgIconEntry {
-        icon_name: "split",
-        keywords: "split layout panes",
-    },
-    SvgIconEntry {
-        icon_name: "translations",
-        keywords: "translations language globe",
-    },
-];
-
 /// Filters emojis by case-insensitive substring match against keywords or glyph.
 pub fn filter_emojis(query: &str) -> Vec<&'static EmojiEntry> {
     let q = query.trim().to_ascii_lowercase();
@@ -768,15 +416,12 @@ pub fn filter_emojis(query: &str) -> Vec<&'static EmojiEntry> {
         .collect()
 }
 
-/// Filters SVG icons by case-insensitive substring match against icon name or keywords.
-pub fn filter_svg_icons(query: &str) -> Vec<&'static SvgIconEntry> {
+/// Filters the space icons (`SPACE_ICON_TABLE`, IconGuide.md section 9) by name or keyword, case-insensitively.
+pub fn filter_svg_icons(query: &str) -> Vec<&'static IconEntry> {
     let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return SVG_ICON_CATALOG.iter().collect();
-    }
-    SVG_ICON_CATALOG
+    SPACE_ICON_TABLE
         .iter()
-        .filter(|e| e.icon_name.contains(&q) || e.keywords.contains(&q))
+        .filter(|entry| q.is_empty() || entry.name.contains(&q) || entry.meaning.contains(&q))
         .collect()
 }
 
@@ -785,11 +430,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_catalog_has_86_svgs_and_searchable_emojis() {
-        assert_eq!(SVG_ICON_CATALOG.len(), 86);
+    fn space_icons_and_emojis_are_searchable() {
         assert!(EMOJI_CATALOG.len() >= 90);
         assert!(filter_emojis("rocket").iter().any(|e| e.glyph == "🚀"));
-        assert!(filter_svg_icons("hammer").iter().any(|e| e.icon_name == "hammer"));
-        assert!(filter_svg_icons("").len() == 86);
+        assert!(filter_svg_icons("hammer").iter().any(|e| e.name == "hammer"));
+        assert!(filter_svg_icons("travel").iter().any(|e| e.name == "airplane"));
+        assert_eq!(filter_svg_icons("").len(), SPACE_ICON_TABLE.len());
     }
 }

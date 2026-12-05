@@ -16,10 +16,11 @@
 use crate::ui::agent::attachments::{
     AttachmentImagePreview, is_previewable_local_image, pick_files_async, validate_file_path,
 };
-use crate::ui::agent::{agent_input_colors, colored_zen_icon, dashed_rounded_box_fill, try_use_agent_ui_views};
+use crate::ui::agent::{agent_input_colors, colored_icon, dashed_rounded_box_fill, try_use_agent_ui_views};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, IconButton, KitSwitch, KitTooltip, TextField, focus_ring_border, mix_color, use_interactive_feedback,
+    Icon, IconButton, IconSize, KitSwitch, KitTooltip, TextField, focus_ring_border, mix_color,
+    use_interactive_feedback,
 };
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
@@ -216,7 +217,7 @@ impl Component for AgentInstructionsPage {
                 IconButton::new("arrow-left", "Back")
                     .tooltip("Back")
                     .size(24.0)
-                    .icon_size(14.0)
+                    .icon_size(IconSize::Regular)
                     .on_press({
                         let close = close_action;
                         move |e: Event<PressEventData>| {
@@ -242,7 +243,7 @@ impl Component for AgentInstructionsPage {
                     .tooltip("Close")
                     .shortcut("Esc")
                     .size(24.0)
-                    .icon_size(14.0)
+                    .icon_size(IconSize::Regular)
                     .on_press({
                         let close = close_action;
                         move |e: Event<PressEventData>| {
@@ -442,7 +443,7 @@ impl Component for InstructionAddButton {
             .on_pointer_down(fb.on_pointer_down())
             .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(Icon::new("plus").size(14.0).role(ThemeRole::Text))
+            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
             .child(
                 label()
                     .text("Add instruction")
@@ -577,7 +578,7 @@ impl Component for InstructionFileAddSlot {
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(Icon::new("plus").size(18.0).role(icon_role)),
+                .child(Icon::new("add").size(IconSize::Large).role(icon_role)),
         )
     }
 
@@ -625,7 +626,7 @@ impl Component for TileRemoveButton {
                 .on_pointer_down(fb.on_pointer_down())
                 .on_global_pointer_up(fb.on_pointer_up())
                 .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(colored_zen_icon("close", 10.0, Color::WHITE)),
+                .child(colored_icon("close", IconSize::Small, Color::WHITE)),
         )
     }
 
@@ -795,7 +796,11 @@ impl Component for InstructionCard {
                     .padding(Gaps::new(0.0, 5.0, 0.0, 5.0))
                     .center()
                     .spacing(3.0)
-                    .child(Icon::new("new-tab-image").size(22.0).role(ThemeRole::TextMuted))
+                    .child(
+                        Icon::new(if is_video { "video" } else { "document" })
+                            .size(IconSize::Large)
+                            .role(ThemeRole::TextMuted),
+                    )
                     .child(
                         label()
                             .width(Size::fill())
@@ -814,7 +819,7 @@ impl Component for InstructionCard {
                             .corner_radius(CornerRadius::new_all(999.0))
                             .background(Color::from_argb(140, 0, 0, 0))
                             .center()
-                            .child(colored_zen_icon("media-play", 12.0, Color::WHITE))
+                            .child(colored_icon("play", IconSize::Small, Color::WHITE))
                     }))
                     .into_element()
             } else {
@@ -1037,7 +1042,7 @@ impl Component for InstructionCard {
                         IconButton::new("trash", "Delete this instruction")
                             .tooltip("Delete this instruction")
                             .size(24.0)
-                            .icon_size(14.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 core_delete.invoke_or_log(Command::AgentInstructionRemove { id });

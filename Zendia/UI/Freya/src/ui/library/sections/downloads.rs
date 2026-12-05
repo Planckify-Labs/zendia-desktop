@@ -12,7 +12,7 @@ use crate::ui::chrome::menus::{AnchorRect, OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::downloads::try_use_download_details_state;
 use crate::ui::kit::list_nav::scroll_item_into_view;
-use crate::ui::kit::{Flag, Icon, IconButton, KitChip};
+use crate::ui::kit::{Flag, Icon, IconButton, IconSize, KitChip};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
@@ -505,7 +505,11 @@ impl Component for DownloadsSection {
                 .cross_align(Alignment::center())
                 .spacing(10.0)
                 .padding(Gaps::new_all(24.0))
-                .child(Icon::new("downloads").size(28.0).role(ThemeRole::TextMuted))
+                .child(
+                    Icon::new("downloads")
+                        .size(IconSize::Display(32))
+                        .role(ThemeRole::TextMuted),
+                )
                 .child(
                     label()
                         .text("No downloads found")
@@ -521,7 +525,7 @@ impl Component for DownloadsSection {
                 .cross_align(Alignment::center())
                 .spacing(10.0)
                 .padding(Gaps::new_all(24.0))
-                .child(Icon::new("search-glass").size(24.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("search").size(IconSize::Large).role(ThemeRole::TextMuted))
                 .child(
                     label()
                         .text("No matching downloads")
@@ -821,10 +825,10 @@ impl Component for BulkBar {
                                     .font_weight(FontWeight::SEMI_BOLD)
                                     .color(theme.color(ThemeRole::Text)),
                             )
-                            .child(IconButton::new("media-pause", "Pause").size(26.0).on_press(move |_| {
+                            .child(IconButton::new("pause", "Pause").size(26.0).on_press(move |_| {
                                 each(&c1, &i1, |download_id| Command::DownloadPause { download_id })
                             }))
-                            .child(IconButton::new("media-play", "Resume").size(26.0).on_press(move |_| {
+                            .child(IconButton::new("play", "Resume").size(26.0).on_press(move |_| {
                                 each(&c2, &i2, |download_id| Command::DownloadResume { download_id })
                             }))
                             .child(queue_picker)
@@ -836,19 +840,15 @@ impl Component for BulkBar {
                                         sel.set(HashSet::new());
                                     }),
                             )
-                            .child(
-                                IconButton::new("edit-delete", "Delete files")
-                                    .size(26.0)
-                                    .on_press(move |_| {
-                                        for download_id in &i4 {
-                                            c4.invoke_or_log(Command::DownloadDelete {
-                                                download_id: *download_id,
-                                                with_file: true,
-                                            });
-                                        }
-                                        sel2.set(HashSet::new());
-                                    }),
-                            )
+                            .child(IconButton::new("delete", "Delete files").size(26.0).on_press(move |_| {
+                                for download_id in &i4 {
+                                    c4.invoke_or_log(Command::DownloadDelete {
+                                        download_id: *download_id,
+                                        with_file: true,
+                                    });
+                                }
+                                sel2.set(HashSet::new());
+                            }))
                             .child(
                                 IconButton::new("close", "Clear selection")
                                     .size(26.0)
@@ -1181,7 +1181,7 @@ fn build_row_actions(
         actions = actions.child(
             IconButton::new("check", "Stop and keep")
                 .size(26.0)
-                .icon_size(13.0)
+                .icon_size(IconSize::Regular)
                 .role(ThemeRole::Accent)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -1193,9 +1193,9 @@ fn build_row_actions(
     if can_pause(download) {
         let pause_core = core.clone();
         actions = actions.child(
-            IconButton::new("media-pause", "Pause download")
+            IconButton::new("pause", "Pause download")
                 .size(26.0)
-                .icon_size(13.0)
+                .icon_size(IconSize::Regular)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     pause_core.invoke_or_log(Command::DownloadPause { download_id });
@@ -1206,9 +1206,9 @@ fn build_row_actions(
     if can_resume(download) {
         let resume_core = core.clone();
         actions = actions.child(
-            IconButton::new("media-play", "Resume download")
+            IconButton::new("play", "Resume download")
                 .size(26.0)
-                .icon_size(13.0)
+                .icon_size(IconSize::Regular)
                 .role(ThemeRole::Accent)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -1222,7 +1222,7 @@ fn build_row_actions(
         actions = actions.child(
             IconButton::new("close", "Cancel download")
                 .size(26.0)
-                .icon_size(13.0)
+                .icon_size(IconSize::Regular)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     cancel_core.invoke_or_log(Command::DownloadCancel { download_id });
@@ -1235,7 +1235,7 @@ fn build_row_actions(
         actions = actions.child(
             IconButton::new("reload", "Start over")
                 .size(26.0)
-                .icon_size(13.0)
+                .icon_size(IconSize::Regular)
                 .role(ThemeRole::Danger)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -1247,7 +1247,7 @@ fn build_row_actions(
         actions = actions.child(
             IconButton::new("reload", "Retry download")
                 .size(26.0)
-                .icon_size(13.0)
+                .icon_size(IconSize::Regular)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     retry_core.invoke_or_log(Command::DownloadRetry { download_id });
@@ -1260,7 +1260,7 @@ fn build_row_actions(
         actions = actions.child(
             IconButton::new("folder", "Show in folder")
                 .size(26.0)
-                .icon_size(14.0)
+                .icon_size(IconSize::Regular)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     show_core.invoke_or_log(Command::DownloadShowInFolder { download_id });
@@ -1272,7 +1272,7 @@ fn build_row_actions(
     actions = actions.child(
         IconButton::new("info", "Download details")
             .size(26.0)
-            .icon_size(14.0)
+            .icon_size(IconSize::Regular)
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 details_core.invoke_or_log(Command::DownloadOpenDetails { download_id });
@@ -1286,7 +1286,7 @@ fn build_row_actions(
     actions = actions.child(
         IconButton::new("menu", "More options")
             .size(26.0)
-            .icon_size(14.0)
+            .icon_size(IconSize::Regular)
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if let Some(ms) = menu_state {
@@ -1335,13 +1335,13 @@ fn build_download_icon_box(
             }
         });
 
-        let inner_icon = if paused { "media-pause" } else { "arrow-down" };
+        let inner_icon = if paused { "pause" } else { "arrow-down" };
         return rect()
             .width(Size::px(34.0))
             .height(Size::px(34.0))
             .center()
             .background(Fill::Callback(ring))
-            .child(Icon::new(inner_icon).size(13.0).role(ThemeRole::Accent))
+            .child(Icon::new(inner_icon).size(IconSize::Regular).role(ThemeRole::Accent))
             .into_element();
     }
 
@@ -1370,9 +1370,9 @@ fn build_download_icon_box(
         DownloadStatus::Cancelled => ("close", ThemeRole::TextMuted),
         _ => match file_group_of(&download.filename) {
             Some(DownloadFileGroup::Images) => ("camera", ThemeRole::Accent),
-            Some(DownloadFileGroup::Video) => ("media-play", ThemeRole::Accent),
+            Some(DownloadFileGroup::Video) => ("play", ThemeRole::Accent),
             Some(DownloadFileGroup::Audio) => ("music", ThemeRole::Accent),
-            Some(DownloadFileGroup::Documents) => ("page-portrait", ThemeRole::Text),
+            Some(DownloadFileGroup::Documents) => ("document", ThemeRole::Text),
             Some(DownloadFileGroup::Archives) => ("folder", ThemeRole::Text),
             Some(DownloadFileGroup::Apps) => ("bolt", ThemeRole::Text),
             None => ("downloads", ThemeRole::TextMuted),
@@ -1390,7 +1390,7 @@ fn build_download_icon_box(
         .corner_radius(CornerRadius::new_all(8.0))
         .background(tile_bg)
         .center()
-        .child(Icon::new(icon_name).size(17.0).role(role))
+        .child(Icon::new(icon_name).size(IconSize::Regular).role(role))
         .into_element()
 }
 

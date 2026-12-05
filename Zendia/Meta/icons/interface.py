@@ -1,0 +1,1310 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+"""Zendia's interface icons: one drawing per meaning (Documentation/IconGuide.md, sections 2 and 9).
+
+Each entry names a meaning, not a picture. Drawings are filled and rounded, in a 24-unit design space; `Grid` writes
+them at 12, 16, 20 and 32px with each size's own line weight and gap.
+"""
+
+from __future__ import annotations
+
+from iconkit import C, F, H, Icon, L, P, S, polar
+from shapes import (
+    arc_arrow,
+    arrow,
+    badge,
+    badged,
+    bot,
+    bubble,
+    frame,
+    gear,
+    head,
+    page_shape,
+    play_shape,
+    slash,
+    slashed,
+    solid_head,
+    speaker,
+)
+
+ICONS: list[Icon] = []
+
+
+def icon(name: str, meaning: str, duotone: bool = False, motion: str = "", aliases: tuple = ()):
+    def register(draw):
+        ICONS.append(Icon(name, draw, duotone=duotone, meaning=meaning, motion=motion, aliases=aliases))
+        return draw
+
+    return register
+
+
+# =====================================================================================================================
+# Navigation
+
+
+@icon("back", "Go back a page", aliases=("arrow-left",))
+def back(g):
+    return [L(g.line((19.5, 12), (5, 12)) + head(g, (4.5, 12), 270, 6.5))]
+
+
+@icon("forward", "Go forward a page", aliases=("arrow-right",))
+def forward(g):
+    return [L(g.line((4.5, 12), (19, 12)) + head(g, (19.5, 12), 90, 6.5))]
+
+
+@icon("arrow-up", "Move up, or to the top")
+def arrow_up(g):
+    return [L(g.line((12, 19.5), (12, 5)) + head(g, (12, 4.5), 0, 6.5))]
+
+
+@icon("arrow-down", "Move down, or to the bottom")
+def arrow_down(g):
+    return [L(g.line((12, 4.5), (12, 19)) + head(g, (12, 19.5), 180, 6.5))]
+
+
+@icon("reload", "Reload the page", motion="StateChange")
+def reload(g):
+    return arc_arrow(g, 12, 12.4, 7.6, 115, 400, size=6.6)
+
+
+@icon("stop", "Stop: loading, generating or playing")
+def stop(g):
+    return [P(g.rect(5.5, 5.5, 13, 13, 3))]
+
+
+@icon("home", "Go to the home page")
+def home(g):
+    body = g.poly([(12, 3), (21, 10.4), (21, 20.5), (3, 20.5), (3, 10.4)], [1.6, 1.8, 2.6, 2.6, 1.8])
+    door_w = 5 if not g.small else 6
+    return [P(body), H(g.rect(12 - door_w / 2, 14, door_w, 9, (2, 2, 0, 0)))]
+
+
+@icon("chevron-down", "Show more; open a list", aliases=("expand",))
+def chevron_down(g):
+    return [L(g.line((6, 9.5), (12, 15.5), (18, 9.5)))]
+
+
+@icon("chevron-up", "Show less; close a list", aliases=("collapse",))
+def chevron_up(g):
+    return [L(g.line((6, 14.5), (12, 8.5), (18, 14.5)))]
+
+
+@icon("chevron-left", "Previous item")
+def chevron_left(g):
+    return [L(g.line((14.5, 6), (8.5, 12), (14.5, 18)))]
+
+
+@icon("chevron-right", "Next item; go into")
+def chevron_right(g):
+    return [L(g.line((9.5, 6), (15.5, 12), (9.5, 18)))]
+
+
+@icon("pop-out", "Move into its own tab or window")
+def pop_out(g):
+    box = g.rect(3, 7, 14, 14, 3.5)
+    return [P(box), L(g.line((11, 13), (19.5, 4.5)) + g.line((13.5, 4.5), (19.5, 4.5), (19.5, 10.5)), "front")]
+
+
+@icon("put-back", "Put it back where it came from")
+def put_back(g):
+    box = g.rect(3, 7, 14, 14, 3.5)
+    tip = (10.5, 13.5)
+    return [P(box), L(g.line((19.5, 4.5), tip) + g.line((10.5, 7.5), tip, (16.5, 13.5)), "front")]
+
+
+# =====================================================================================================================
+# Common actions
+
+
+@icon("close", "Close or dismiss", aliases=("dismiss",))
+def close(g):
+    return [L(g.line((6, 6), (18, 18)) + g.line((18, 6), (6, 18)))]
+
+
+@icon("add", "Add or create", aliases=("plus",))
+def add(g):
+    return [L(g.line((12, 4.5), (12, 19.5)) + g.line((4.5, 12), (19.5, 12)))]
+
+
+@icon("remove", "Remove from a list")
+def remove(g):
+    return [L(g.line((4.5, 12), (19.5, 12)))]
+
+
+@icon("check", "Done, chosen, or approve", aliases=("approve", "confirm"))
+def check(g):
+    return [L(g.line((4.5, 12.5), (9.5, 17.5), (19.5, 6.5)))]
+
+
+@icon("more", "More actions", aliases=("more-horizontal",))
+def more(g):
+    r = max(1.9, g.w * 0.95)
+    return [P(g.circle(5, 12, r) + g.circle(12, 12, r) + g.circle(19, 12, r))]
+
+
+@icon("menu", "The application menu")
+def menu(g):
+    return [L(g.line((4, 6.5), (20, 6.5)) + g.line((4, 12), (20, 12)) + g.line((4, 17.5), (20, 17.5)))]
+
+
+# =====================================================================================================================
+# Windows, layouts and tabs
+
+
+def _window_frame(g, x=2.5, y=4, w=19, h=16, r=3.5):
+    return frame(g, x, y, w, h, r)
+
+
+@icon("sidebar", "Show or hide the sidebar", motion="StateChange")
+def sidebar(g):
+    x0, y0, x1, y1 = g.snap(2.5), g.snap(4), g.snap(21.5), g.snap(20)
+    t = g.w
+    return [
+        P(g.rect(x0, y0, x1 - x0, y1 - y0, 3.5, snap=False)),
+        H(g.rect(10, y0 + t, x1 - t - 10, y1 - y0 - 2 * t, (1, 2, 2, 1), snap=False)),
+    ]
+
+
+@icon("panel-right", "A side panel on the right", aliases=("layout-slide", "sidebar-right"))
+def panel_right(g):
+    x0, y0, x1, y1 = g.snap(2.5), g.snap(4), g.snap(21.5), g.snap(20)
+    t = g.w
+    return [
+        P(g.rect(x0, y0, x1 - x0, y1 - y0, 3.5, snap=False)),
+        H(g.rect(x0 + t, y0 + t, 14 - x0 - t, y1 - y0 - 2 * t, (2, 1, 1, 2), snap=False)),
+    ]
+
+
+@icon("float", "A panel floating over the page", aliases=("layout-float",))
+def float_(g):
+    return [*_window_frame(g), P(g.rect(10.5, 8.5, 7.5, 8, 2, snap=False))]
+
+
+@icon("split", "Split view: pages side by side", aliases=("layout-split",))
+def split(g):
+    return [
+        P(g.rect(2.5, 4, 8.6, 16, (3.5, 1.4, 1.4, 3.5))),
+        P(g.rect(12.9, 4, 8.6, 16, (1.4, 3.5, 3.5, 1.4))),
+    ]
+
+
+@icon("unsplit", "Undo a split view")
+def unsplit(g):
+    return [
+        P(g.rect(2.5, 4, 19, 16, 3.5)),
+        L(g.line((5.6, 9), (9, 12), (5.6, 15)) + g.line((18.4, 9), (15, 12), (18.4, 15)), "hole"),
+    ]
+
+
+@icon("fullscreen", "Enter full screen", motion="StateChange")
+def fullscreen(g):
+    return [
+        L(
+            g.line((4, 9.5), (4, 4), (9.5, 4))
+            + g.line((14.5, 4), (20, 4), (20, 9.5))
+            + g.line((20, 14.5), (20, 20), (14.5, 20))
+            + g.line((9.5, 20), (4, 20), (4, 14.5))
+        )
+    ]
+
+
+@icon("fullscreen-exit", "Leave full screen", motion="StateChange")
+def fullscreen_exit(g):
+    return [
+        L(
+            g.line((4, 9), (9, 9), (9, 4))
+            + g.line((15, 4), (15, 9), (20, 9))
+            + g.line((20, 15), (15, 15), (15, 20))
+            + g.line((9, 20), (9, 15), (4, 15))
+        )
+    ]
+
+
+@icon("window", "A new window")
+def window(g):
+    x0, y0, x1, y1 = g.snap(2.5), g.snap(4), g.snap(21.5), g.snap(20)
+    t = g.w
+    return [
+        P(g.rect(x0, y0, x1 - x0, y1 - y0, 3.5, snap=False)),
+        H(g.rect(x0 + t, g.snap(9), x1 - x0 - 2 * t, y1 - t - g.snap(9), (1, 1, 2, 2), snap=False)),
+    ]
+
+
+@icon("private-window", "A private window")
+def private_window(g):
+    # A mask: two lenses joined over the nose.
+    mask = g.path(
+        "M2.5 10.2C2.5 8.4 3.9 7 5.7 7h12.6c1.8 0 3.2 1.4 3.2 3.2v1.1c0 3.4-2.4 5.9-5.4 5.9-1.7 0-2.7-.8-3.4-2"
+        "-.3-.6-.6-.9-.7-.9s-.4.3-.7.9c-.7 1.2-1.7 2-3.4 2-3 0-5.4-2.5-5.4-5.9z"
+    )
+    eye_w = 3.6 if not g.small else 4.2
+    return [P(mask), H(g.ellipse(7.6, 11.4, eye_w / 2, 1.5) + g.ellipse(16.4, 11.4, eye_w / 2, 1.5))]
+
+
+@icon("minimize", "Minimise the window")
+def minimize(g):
+    return [L(g.line((6, 12.5), (18, 12.5)))]
+
+
+@icon("maximize", "Maximise the window")
+def maximize(g):
+    return [L(g.rect(6, 6, 12, 12, 2))]
+
+
+@icon("restore", "Restore the window's size")
+def restore(g):
+    return [L(g.rect(5, 9, 10, 10, 2) + g.line((9, 5.8), (16, 5.8)) + g.arc(16, 8.8, 3, 0, 90) + g.line((19, 8.8), (19, 15)))]
+
+
+def _tab_shape(g, x=4.5, y=5.0, w=15.0, h=11.5):
+    # A browser tab: rounded on top, standing on the tab strip.
+    return g.rect(x, y, w, h, (4, 4, 0.6, 0.6))
+
+
+def _strip(g, x0=2.5, x1=21.5, y=19.5):
+    return g.line((x0, y), (x1, y))
+
+
+@icon("tab", "A tab")
+def tab(g):
+    return [P(_tab_shape(g)), L(_strip(g))]
+
+
+@icon("new-tab", "Open a new tab")
+def new_tab(g):
+    return [
+        P(_tab_shape(g)),
+        L(_strip(g)),
+        L(g.line((12, 7.8), (12, 13.6)) + g.line((9.1, 10.7), (14.9, 10.7)), "hole"),
+    ]
+
+
+@icon("duplicate-tab", "Duplicate a tab")
+def duplicate_tab(g):
+    return [
+        S(_tab_shape(g, 2.5, 3.0, 12.5, 10.0)),
+        F(_tab_shape(g, 8.5, 7.5, 13.0, 9.0)),
+        L(_strip(g)),
+    ]
+
+
+@icon("pin", "Pin", motion="StateChange")
+def pin(g):
+    body = g.path(
+        "M8.6 3.2c0-.6.5-1.1 1.1-1.1h4.6c.6 0 1.1.5 1.1 1.1 0 .5-.3.9-.8 1.1l-.6.2.6 5.4c2.5 1 4 2.8 4.1 4.4 "
+        "0 .6-.5 1.1-1.1 1.1H6.4c-.6 0-1.1-.5-1.1-1.1.1-1.6 1.6-3.4 4.1-4.4l.6-5.4-.6-.2c-.5-.2-.8-.6-.8-1.1z"
+    )
+    return [P(body), L(g.line((12, 16.5), (12, 21.5)))]
+
+
+@icon("unpin", "Unpin", motion="StateChange")
+def unpin(g):
+    return [*pin(g), slash(g)]
+
+
+@icon("essentials", "Essentials: the sites kept at the top of every space")
+def essentials(g):
+    return [
+        P(g.rect(3, 3, 8, 8, 2.5) + g.rect(13, 3, 8, 8, 2.5) + g.rect(3, 13, 8, 8, 2.5) + g.rect(13, 13, 8, 8, 2.5))
+    ]
+
+
+@icon("add-to-essentials", "Add to Essentials", aliases=("essential-add",))
+def add_to_essentials(g):
+    return [P(g.rect(3, 3, 8, 8, 2.5) + g.rect(13, 3, 8, 8, 2.5) + g.rect(3, 13, 8, 8, 2.5)), *badge(g, "plus", 17, 17, 5.2)]
+
+
+@icon("remove-from-essentials", "Remove from Essentials", aliases=("essential-remove",))
+def remove_from_essentials(g):
+    return [P(g.rect(3, 3, 8, 8, 2.5) + g.rect(13, 3, 8, 8, 2.5) + g.rect(3, 13, 8, 8, 2.5)), *badge(g, "minus", 17, 17, 5.2)]
+
+
+@icon("drag", "Drag to rearrange", aliases=("drag-indicator",))
+def drag(g):
+    r = max(1.6, g.w * 0.8)
+    dots = "".join(g.circle(x, y, r) for x in (9, 15) for y in (6, 12, 18))
+    return [P(dots)]
+
+
+@icon("move", "Move to another place")
+def move(g):
+    return [
+        L(
+            g.line((12, 4), (12, 20))
+            + g.line((4, 12), (20, 12))
+            + head(g, (12, 3.5), 0, 3.6)
+            + head(g, (12, 20.5), 180, 3.6)
+            + head(g, (3.5, 12), 270, 3.6)
+            + head(g, (20.5, 12), 90, 3.6)
+        )
+    ]
+
+
+# =====================================================================================================================
+# Editing
+
+
+@icon("copy", "Copy", motion="Confirmation", aliases=("edit-copy",))
+def copy(g):
+    return [P(g.rect(3, 3, 12, 13, 3)), F(g.rect(9, 8, 12, 13, 3))]
+
+
+@icon("cut", "Cut", aliases=("edit-cut",))
+def cut(g):
+    r = 3.0
+    return [
+        L(g.line((8.6, 13.8), (18, 3.2)) + g.line((15.4, 13.8), (6, 3.2))),
+        F(g.circle(6.5, 17.5, r) + g.circle(17.5, 17.5, r)),
+        H(g.circle(6.5, 17.5, r - g.w) + g.circle(17.5, 17.5, r - g.w)),
+    ]
+
+
+@icon("paste", "Paste", aliases=("edit-paste",))
+def paste(g):
+    return [
+        P(g.rect(4, 4.5, 16, 17.5, 3.5)),
+        H(g.rect(8, 2.2, 8, 4.8, 2.4, snap=False)),
+        P(g.rect(9.4, 3, 5.2, 2.6, 1.3, snap=False)),
+        L(g.line((8.5, 12), (15.5, 12)) + g.line((8.5, 16.5), (13, 16.5)), "hole"),
+    ]
+
+
+@icon("delete", "Delete", aliases=("trash", "edit-delete"))
+def delete(g):
+    return [
+        P(g.path("M5.2 8h13.6l-1 11.3a2.6 2.6 0 0 1-2.6 2.4H8.8a2.6 2.6 0 0 1-2.6-2.4z")),
+        L(g.line((3.5, 5.4), (20.5, 5.4)) + g.line((9.5, 2.8), (14.5, 2.8))),
+        L(g.line((10, 11.5), (10, 17.8)) + g.line((14, 11.5), (14, 17.8)), "hole"),
+    ]
+
+
+@icon("edit", "Edit or rename")
+def edit(g):
+    pencil = g.path("M15.6 3.6a2.4 2.4 0 0 1 3.4 0l1.4 1.4a2.4 2.4 0 0 1 0 3.4L9.2 19.6 3.6 20.4l.8-5.6z")
+    return [P(pencil), L(g.line((13.4, 5.8), (18.2, 10.6)), "hole")]
+
+
+@icon("save", "Save to disk")
+def save(g):
+    body = g.poly([(3, 3), (16.5, 3), (21, 7.5), (21, 21), (3, 21)], [3, 1.2, 1.2, 3, 3])
+    return [P(body), H(g.rect(7.5, 5.4, 7.5, 3.6, 1.2, snap=False)), H(g.rect(6.5, 13, 11, 5.6, 1.6, snap=False))]
+
+
+@icon("print", "Print")
+def print_(g):
+    return [
+        P(g.rect(7, 2.5, 10, 4.5, (2, 2, 0, 0))),
+        P(g.rect(2.5, 7.5, 19, 10, 3)),
+        F(g.rect(7, 13, 10, 8.5, 1.6)),
+    ]
+
+
+@icon("share", "Share")
+def share(g):
+    return [
+        P(g.path("M7.8 9.6H6.6A2.6 2.6 0 0 0 4 12.2v6.6a2.6 2.6 0 0 0 2.6 2.6h10.8a2.6 2.6 0 0 0 2.6-2.6v-6.6a2.6 2.6 0 0 0-2.6-2.6h-1.2z")),
+        L(g.line((12, 14.5), (12, 3.5)) + head(g, (12, 3), 0, 4.6), "front"),
+    ]
+
+
+@icon("link", "A link; copy its address")
+def link(g):
+    return [
+        L(g.path("M10.6 13.4a4 4 0 0 0 5.6 0l3.2-3.2a4 4 0 0 0-5.6-5.6l-1 1")),
+        L(g.path("M13.4 10.6a4 4 0 0 0-5.6 0l-3.2 3.2a4 4 0 0 0 5.6 5.6l1-1")),
+    ]
+
+
+@icon("search", "Search", aliases=("search-glass", "find"))
+def search(g):
+    return [L(g.circle(10.5, 10.5, 6.5)), L(g.line((15.4, 15.4), (20.2, 20.2)))]
+
+
+@icon("find-in-page", "Find in this page", aliases=("search-page",))
+def find_in_page(g):
+    cx, cy, r = 14.2, 14.2, 4.1
+    return [
+        P(page_shape(g, 3.0, 2.5, 13.5, 18.5, fold=4.5)),
+        H(g.circle(cx, cy, r + g.half + g.g)),
+        L(g.circle(cx, cy, r)),
+        L(g.line((17.2, 17.2), (20.6, 20.6))),
+    ]
+
+
+@icon("zoom-in", "Zoom in")
+def zoom_in(g):
+    return [*search(g), L(g.line((10.5, 7.6), (10.5, 13.4)) + g.line((7.6, 10.5), (13.4, 10.5)))]
+
+
+@icon("zoom-out", "Zoom out")
+def zoom_out(g):
+    return [*search(g), L(g.line((7.6, 10.5), (13.4, 10.5)))]
+
+
+# =====================================================================================================================
+# Pages, places and content
+
+
+@icon("document", "A file or a page", aliases=("page", "page-portrait", "file"))
+def document(g):
+    return [P(page_shape(g)), L(g.line((8.6, 12.5), (15.4, 12.5)) + g.line((8.6, 16.5), (13.2, 16.5)), "hole")]
+
+
+@icon("globe", "A website", duotone=True)
+def globe(g):
+    r = 9.2
+    return [
+        S(g.circle(12, 12, r)),
+        L(g.ellipse(12, 12, 3.9, r - 0.1), "cut"),
+        L(g.line((3.3, 9), (20.7, 9)) + g.line((3.3, 15), (20.7, 15)), "cut"),
+    ]
+
+
+@icon("bookmark", "Bookmark this page", motion="StateChange")
+def bookmark(g):
+    return [P(_ribbon(g))]
+
+
+def _ribbon(g):
+    return g.path("M5.5 5.2A2.7 2.7 0 0 1 8.2 2.5h7.6a2.7 2.7 0 0 1 2.7 2.7v15.3c0 .9-1 1.4-1.7.9L12 17.7l-4.8 3.7c-.7.5-1.7 0-1.7-.9z")
+
+
+def _star(g, cx, cy, r, inner=0.46):
+    points = []
+    for i in range(10):
+        radius = r if i % 2 == 0 else r * inner
+        points.append(polar(cx, cy, radius, i * 36))
+    return g.poly(points, [0.7 if i % 2 == 0 else 0.3 for i in range(10)])
+
+
+@icon("bookmarked", "This page is bookmarked", duotone=True, motion="StateChange")
+def bookmarked(g):
+    return [S(_ribbon(g)), C(_star(g, 12, 9.6, 4.6 if not g.small else 5.0), name="star")]
+
+
+@icon("bookmarks-toolbar", "The bookmarks toolbar", aliases=("bookmark-star-on-tray",))
+def bookmarks_toolbar(g):
+    return [P(_star(g, 12, 9.2, 7.2)), L(g.line((3.5, 20), (20.5, 20)))]
+
+
+@icon("bookmarks-menu", "The bookmarks menu")
+def bookmarks_menu(g):
+    return [
+        P(_star(g, 8.2, 8.2, 5.6)),
+        L(g.line((15.5, 7.5), (20.5, 7.5)) + g.line((3.5, 15.5), (20.5, 15.5)) + g.line((3.5, 20.5), (20.5, 20.5))),
+    ]
+
+
+@icon("history", "History", duotone=True)
+def history(g):
+    return [
+        S(g.circle(12.5, 12, 8.6)),
+        L(g.line((12.5, 7.4), (12.5, 12.4), (15.8, 14.6)), "cut"),
+    ]
+
+
+@icon("downloads", "Downloads", duotone=True, motion="Progress")
+def downloads(g):
+    tray = g.path(
+        "M3 15.6c0-.6.5-1.1 1.1-1.1h3.3c.6 0 1.1.3 1.4.8l.4.7c.3.5.8.8 1.4.8h2.8c.6 0 1.1-.3 1.4-.8l.4-.7"
+        "c.3-.5.8-.8 1.4-.8h3.3c.6 0 1.1.5 1.1 1.1V18a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z"
+    )
+    return [S(tray, name="tray"), L(g.line((12, 3.8), (12, 13.2)) + g.line((7.8, 9.4), (12, 13.6), (16.2, 9.4)), "front", name="arrow")]
+
+
+@icon("library", "The library: downloads, history, media and spaces", motion="SignatureHover")
+def library(g):
+    return [
+        P(g.rect(3, 4, 4.4, 16.5, 1.6), name="book1"),
+        P(g.rect(9, 6.5, 4.4, 14, 1.6), name="book2"),
+        P(g.poly([(14.6, 7.7), (18.6, 6.3), (22.6, 18.5), (18.6, 19.9)], [1.4, 1.4, 1.4, 1.4]), name="book3"),
+    ]
+
+
+@icon("media", "Media: pictures, video and sound found in pages", duotone=True)
+def media(g):
+    return [
+        S(g.rect(7, 2.5, 14.5, 11.5, 3)),
+        F(g.rect(2.5, 8.5, 14.5, 12.5, 3)),
+        C(play_shape(g, 9.9, 14.75, 7.2)),
+    ]
+
+
+def _band(g, y):
+    # A chevron-shaped band under the top layer of a stack.
+    return g.poly(
+        [(2.6, y), (12, y + 4.6), (21.4, y), (21.4, y + 1.5), (12, y + 6.9), (2.6, y + 1.5)],
+        [1.1, 1.0, 1.1, 1.1, 1.2, 1.1],
+    )
+
+
+@icon("spaces", "Spaces", duotone=True)
+def spaces(g):
+    top = g.poly([(12, 2.8), (21.2, 7.6), (12, 12.4), (2.8, 7.6)], [1.6, 1.6, 1.6, 1.6])
+    return [
+        P(top),
+        S(_band(g, 11.2)),
+        S(_band(g, 15.8)),
+    ]
+
+
+@icon("space-routing", "Space routing: which space a link opens in", aliases=("route",))
+def space_routing(g):
+    return [
+        L(g.line((12, 21), (12, 13)) + g.path("M12 13C12 9 9.5 7.5 6 7.5") + g.path("M12 13C12 9 14.5 7.5 18 7.5")),
+        P(solid_head(g, (4.2, 7.5), 270, 5.8)),
+        P(solid_head(g, (19.8, 7.5), 90, 5.8)),
+    ]
+
+
+@icon("folder", "A folder", duotone=True)
+def folder(g):
+    return [
+        S(g.path("M2.5 6.6A2.6 2.6 0 0 1 5.1 4h3.8c.7 0 1.4.3 1.9.8L12 6h6.9a2.6 2.6 0 0 1 2.6 2.6v1.4h-19z")),
+        F(g.path("M2.5 10.4c0-.9.7-1.6 1.6-1.6h15.8c.9 0 1.6.7 1.6 1.6v7a2.6 2.6 0 0 1-2.6 2.6H5.1a2.6 2.6 0 0 1-2.6-2.6z")),
+    ]
+
+
+@icon("new-folder", "Create a folder")
+def new_folder(g):
+    return [*folder(g)[:1], F(g.path("M2.5 10.4c0-.9.7-1.6 1.6-1.6h15.8c.9 0 1.6.7 1.6 1.6v7a2.6 2.6 0 0 1-2.6 2.6H5.1a2.6 2.6 0 0 1-2.6-2.6z")),
+            L(g.line((12, 11.4), (12, 17.4)) + g.line((9, 14.4), (15, 14.4)), "hole")]
+
+
+@icon("image", "A picture")
+def image(g):
+    return [
+        P(g.rect(2.5, 4, 19, 16, 3.5)),
+        H(g.path("M5 18l4.6-5.4c.5-.6 1.3-.6 1.8 0l2.6 3 1.3-1.4c.5-.5 1.3-.5 1.8 0L19.8 18z")),
+        H(g.circle(15.8, 8.8, 1.9)),
+    ]
+
+
+@icon("video", "A video")
+def video(g):
+    return [P(g.rect(2.5, 5, 19, 14, 3.5)), H(play_shape(g, 12.2, 12, 7.6))]
+
+
+@icon("audio", "Sound or music", aliases=("music",))
+def audio(g):
+    return [
+        P(g.ellipse(7.4, 17.6, 3.4, 2.8) + g.ellipse(17, 15.6, 3.4, 2.8)),
+        L(g.line((10.4, 17.4), (10.4, 5.4), (20, 3.4), (20, 15.4))),
+        L(g.line((10.4, 8.6), (20, 6.6)), weight=None),
+    ]
+
+
+@icon("archive", "An archive", aliases=("zip",))
+def archive(g):
+    return [
+        P(g.rect(2.5, 3.5, 19, 5.5, 2.2)),
+        P(g.rect(4, 10.5, 16, 10, (1.2, 1.2, 3, 3))),
+        L(g.line((9.5, 14.2), (14.5, 14.2)), "hole"),
+    ]
+
+
+@icon("code", "Source code")
+def code(g):
+    return [L(g.line((8, 6.5), (2.8, 12), (8, 17.5)) + g.line((16, 6.5), (21.2, 12), (16, 17.5)) + g.line((13.6, 4.2), (10.4, 19.8)))]
+
+
+@icon("filter", "Filter what's shown", aliases=("circle-bars-filter",))
+def filter_(g):
+    return [L(g.line((3.5, 6.5), (20.5, 6.5)) + g.line((6.5, 12), (17.5, 12)) + g.line((9.5, 17.5), (14.5, 17.5)))]
+
+
+@icon("reader-mode", "Reader view")
+def reader_mode(g):
+    left = g.path("M11 6.2C9 4.8 6.6 4 4 4h-.5c-.6 0-1 .4-1 1v12.6c0 .6.4 1 1 1H4c2.5 0 4.8.7 7 2z")
+    right = g.path("M13 6.2c2-1.4 4.4-2.2 7-2.2h.5c.6 0 1 .4 1 1v12.6c0 .6-.4 1-1 1H20c-2.5 0-4.8.7-7 2z")
+    return [P(left), P(right)]
+
+
+@icon("translate", "Translate the page", aliases=("translations",))
+def translate(g):
+    return [
+        P(bubble(g, 2.5, 2.5, 12.5, 10, 3.4, 5.6)),
+        F(g.poly([(9, 9), (21.5, 9), (21.5, 18.5), (18.8, 18.5), (19.4, 21.8), (15.4, 18.5), (9, 18.5)], [3.4, 3.4, 3.4, 0.6, 0.6, 0.6, 3.4])),
+        L(g.line((12.4, 13.8), (18.2, 13.8)), "hole"),
+    ]
+
+
+@icon("screenshot", "Take a screenshot")
+def screenshot(g):
+    return [
+        L(
+            g.line((3.5, 8.5), (3.5, 3.5), (8.5, 3.5))
+            + g.line((15.5, 3.5), (20.5, 3.5), (20.5, 8.5))
+            + g.line((20.5, 15.5), (20.5, 20.5), (15.5, 20.5))
+            + g.line((8.5, 20.5), (3.5, 20.5), (3.5, 15.5))
+        ),
+        P(g.circle(12, 12, 4.2)),
+    ]
+
+
+@icon("capture-visible", "Capture what's visible")
+def capture_visible(g):
+    return [*frame(g, 2.5, 4, 19, 16, 3.5), P(g.rect(6.5, 8, 11, 8, 1.4, snap=False))]
+
+
+@icon("capture-full-page", "Capture the whole page")
+def capture_full_page(g):
+    return [*frame(g, 5, 2, 14, 20, 3.2), P(g.rect(8.6, 5.6, 6.8, 12.8, 1.2, snap=False))]
+
+
+@icon("eyedropper", "Pick a colour from the screen")
+def eyedropper(g):
+    return [
+        P(g.path("M14.6 3.6a3 3 0 0 1 4.2 0l1.6 1.6a3 3 0 0 1 0 4.2l-2.2 2.2-5.8-5.8z")),
+        L(g.line((10.6, 4.8), (19.2, 13.4))),
+        L(g.line((14, 10), (5.6, 18.4), (4.4, 19.6))),
+    ]
+
+
+@icon("glance", "Glance: a quick look at a link without leaving the page", aliases=("preview",))
+def glance(g):
+    eye = g.path("M12 5c4.6 0 8.2 3.2 9.6 6.2.2.5.2 1.1 0 1.6C20.2 15.8 16.6 19 12 19s-8.2-3.2-9.6-6.2a2 2 0 0 1 0-1.6C3.8 8.2 7.4 5 12 5z")
+    return [P(eye), H(g.circle(12, 12, 4.4)), P(g.circle(12, 12, 2.2))]
+
+
+# =====================================================================================================================
+# Media and sound
+
+
+@icon("play", "Play", motion="StateChange", aliases=("media-play",))
+def play(g):
+    return [P(play_shape(g, 12, 12, 16.5))]
+
+
+@icon("pause", "Pause", motion="StateChange", aliases=("media-pause",))
+def pause(g):
+    return [P(g.rect(5.5, 4.5, 4.6, 15, 1.8) + g.rect(13.9, 4.5, 4.6, 15, 1.8))]
+
+
+@icon("next", "Next track", aliases=("media-next",))
+def next_(g):
+    return [P(play_shape(g, 10, 12, 14)), P(g.rect(16.5, 5, 3.2, 14, 1.6))]
+
+
+@icon("previous", "Previous track", aliases=("media-previous",))
+def previous(g):
+    tri = g.poly([(19.3, 5), (6.9, 12), (19.3, 19)], [1.9, 1.9, 1.9])
+    return [P(tri), P(g.rect(4.3, 5, 3.2, 14, 1.6))]
+
+
+def _waves(g, count=2):
+    out = g.arc(12.4, 12, 4.2, 45, 135)
+    if count > 1:
+        out += g.arc(12.4, 12, 8.2, 48, 132)
+    return out
+
+
+@icon("sound", "Sound is on; playing sound", motion="Activity", aliases=("audio-playing", "volume", "media-unmute", "unmute"))
+def sound(g):
+    return [P(speaker(g, 2.4)), L(_waves(g), name="waves")]
+
+
+@icon("sound-off", "Sound is off; muted", motion="StateChange", aliases=("audio-muted", "muted", "media-mute", "mute"))
+def sound_off(g):
+    return [P(speaker(g, 2.4)), L(_waves(g)), slash(g)]
+
+
+@icon("autoplay", "Autoplay")
+def autoplay(g):
+    return [P(g.circle(12, 12, 9.4)), H(play_shape(g, 12.3, 12, 8.6))]
+
+
+@icon("autoplay-blocked", "Autoplay blocked", aliases=("audio-blocked",))
+def autoplay_blocked(g):
+    return [*autoplay(g), slash(g)]
+
+
+# =====================================================================================================================
+# Security, privacy and site permissions
+
+
+def _padlock(g, shackle_open=False):
+    body = g.rect(4, 10, 16, 11.5, 3.2)
+    if shackle_open:
+        shackle = g.line((7.8, 10.5), (7.8, 7.4)) + g.arc(12, 7.4, 4.2, 270, 450) + g.line((16.2, 7.4), (16.2, 8.0))
+    else:
+        shackle = g.line((7.8, 10.5), (7.8, 7.4)) + g.arc(12, 7.4, 4.2, 270, 450) + g.line((16.2, 7.4), (16.2, 10.5))
+    return [L(shackle), P(body)]
+
+
+@icon("lock", "Locked; the connection is secure", duotone=True, aliases=("security", "security-fill", "locked"))
+def lock(g):
+    shackle, body = _padlock(g)
+    return [shackle, S(body.d), L(g.line((12, 14.4), (12, 17.2)), "cut")]
+
+
+@icon("not-secure", "The connection is not secure", aliases=("security-broken", "security-broken-fill"))
+def not_secure(g):
+    return [*_padlock(g), slash(g)]
+
+
+@icon("lock-warning", "Secure, with a problem: some of the page is not", aliases=("security-warning",))
+def lock_warning(g):
+    return [*_padlock(g), *badge(g, "alert", 18.5, 17.5, 5.5)]
+
+
+def _shield(g):
+    return g.path("M12 2.4c.3 0 .6.1.9.2l6.3 2.4c.6.2 1 .8 1 1.4v5.2c0 4.7-3.2 8.5-7.7 10a1.6 1.6 0 0 1-1 0c-4.5-1.5-7.7-5.3-7.7-10V6.4c0-.6.4-1.2 1-1.4l6.3-2.4c.3-.1.6-.2.9-.2z")
+
+
+@icon("tracking-protection", "Tracking protection", duotone=True, aliases=("tracking-protection-fill", "shield"))
+def tracking_protection(g):
+    return [S(_shield(g)), L(g.line((8.4, 12.1), (10.9, 14.6), (15.6, 9.7)), "cut")]
+
+
+@icon("approval", "Waiting for your approval")
+def approval(g):
+    return [P(_shield(g)), L(g.line((12, 7.4), (12, 12.6)), "hole"), H(g.dot(12, 16.2, max(1.4, g.w * 0.7)))]
+
+
+@icon("key", "Passwords and keys", aliases=("passwords",))
+def key(g):
+    return [
+        P(g.circle(8, 12, 5.6)),
+        H(g.circle(6.6, 12, 1.8)),
+        L(g.line((12.6, 12), (20.5, 12)) + g.line((17.8, 12), (17.8, 15.4)) + g.line((20.5, 12), (20.5, 14.4))),
+    ]
+
+
+@icon("cookies", "Cookies", aliases=("cookies-fill",))
+def cookies(g):
+    shape = g.path("M12 2.8c.6 0 .9.6.7 1.2a3 3 0 0 0 3.6 3.9c.5-.1 1 .2 1.1.7a3 3 0 0 0 2.9 2.3c.5 0 .9.4.9.9 0 5-4.1 9.4-9.2 9.4a9.2 9.2 0 0 1 0-18.4z")
+    return [P(shape), H(g.circle(8.2, 9.6, 1.4) + g.circle(14.2, 15.6, 1.4) + g.circle(8.6, 15.8, 1.2) + g.circle(12.4, 11.6, 0.9))]
+
+
+@icon("permissions", "Site permissions", duotone=True, aliases=("permissions-fill",))
+def permissions(g):
+    return [
+        S(g.rect(2.5, 3.5, 19, 7.4, 3.7, snap=False)),
+        C(g.circle(17.8, 7.2, 2.2)),
+        S(g.rect(2.5, 13.1, 19, 7.4, 3.7, snap=False)),
+        C(g.circle(6.2, 16.8, 2.2)),
+    ]
+
+
+@icon("block", "Block; deny", aliases=("deny",))
+def block(g):
+    return [L(g.circle(12, 12, 8.5)), L(g.line((6, 18), (18, 6)))]
+
+
+def _webcam(g):
+    return [P(g.rect(2.5, 6, 13.5, 12, 3)), P(g.poly([(17.4, 10.2), (21.5, 7.6), (21.5, 16.4), (17.4, 13.8)], [0.8, 1, 1, 0.8]))]
+
+
+@icon("camera", "The camera", aliases=("camera-fill", "webcam"))
+def camera(g):
+    return _webcam(g)
+
+
+@icon("camera-blocked", "The camera is blocked", motion="StateChange")
+def camera_blocked(g):
+    return [*_webcam(g), slash(g)]
+
+
+def _microphone(g):
+    return [
+        P(g.rect(8.2, 2.5, 7.6, 12, 3.8, snap=False)),
+        L(g.path("M5 11.4a7 7 0 0 0 14 0") + g.line((12, 18.4), (12, 21.2))),
+    ]
+
+
+@icon("microphone", "The microphone", aliases=("microphone-fill", "mic"))
+def microphone(g):
+    return _microphone(g)
+
+
+@icon("microphone-blocked", "The microphone is blocked", motion="StateChange")
+def microphone_blocked(g):
+    return [*_microphone(g), slash(g)]
+
+
+@icon("location", "Your location", aliases=("geo-fill", "geolocation"))
+def location(g):
+    pin = g.path("M12 2.2c4.2 0 7.5 3.3 7.5 7.4 0 4.6-4.4 9.2-6.4 11.1-.6.6-1.6.6-2.2 0-2-1.9-6.4-6.5-6.4-11.1 0-4.1 3.3-7.4 7.5-7.4z")
+    return [P(pin), H(g.circle(12, 9.6, 2.8))]
+
+
+def _bell(g):
+    body = g.path("M12 2.6c3.6 0 6.3 2.8 6.3 6.3v3.9l1.6 2.6c.5.8-.1 1.8-1 1.8H5.1c-.9 0-1.5-1-1-1.8l1.6-2.6V8.9c0-3.5 2.7-6.3 6.3-6.3z")
+    return [P(body), P(g.path("M9.4 18.6h5.2a2.6 2.6 0 0 1-5.2 0z"))]
+
+
+@icon("notifications", "Notifications", aliases=("bell", "desktop-notification-fill"))
+def notifications(g):
+    return _bell(g)
+
+
+@icon("notifications-blocked", "Notifications are blocked")
+def notifications_blocked(g):
+    return [*_bell(g), slash(g)]
+
+
+def _popup(g):
+    x0, y0, x1, y1 = g.snap(2.5), g.snap(3), g.snap(17.5), g.snap(16.5)
+    t = g.w
+    return [
+        S(g.rect(x0, y0, x1 - x0, y1 - y0, 3, snap=False)),
+        H(g.rect(x0 + t, g.snap(7.2), x1 - x0 - 2 * t, y1 - t - g.snap(7.2), (0.8, 0.8, 1.6, 1.6), snap=False)),
+        F(g.rect(10, 10.5, 11.5, 10, 2.6)),
+    ]
+
+
+@icon("popups", "Pop-up windows and redirects", duotone=True, aliases=("popup-fill",))
+def popups(g):
+    return _popup(g)
+
+
+@icon("popups-blocked", "Pop-ups are blocked")
+def popups_blocked(g):
+    return [*_popup(g), slash(g)]
+
+
+@icon("screen-share", "Sharing the screen", aliases=("screen",))
+def screen_share(g):
+    return [
+        P(g.rect(2.5, 3.5, 19, 13, 3)),
+        L(g.line((12, 13.2), (12, 7.2)) + head(g, (12, 6.8), 0, 3.4), "hole"),
+        L(g.line((8, 20.5), (16, 20.5))),
+    ]
+
+
+@icon("xr", "Virtual reality devices", aliases=("xr-fill", "vr"))
+def xr(g):
+    body = g.path("M5.6 6.5h12.8a3.1 3.1 0 0 1 3.1 3.1v5.6a3.1 3.1 0 0 1-3.1 3.1h-3c-.8 0-1.5-.5-1.8-1.2l-.6-1.4c-.3-.8-1.7-.8-2 0l-.6 1.4c-.3.7-1 1.2-1.8 1.2h-3a3.1 3.1 0 0 1-3.1-3.1V9.6a3.1 3.1 0 0 1 3.1-3.1z")
+    return [P(body)]
+
+
+@icon("storage", "Data stored on this device", aliases=("persistent-storage-fill", "persistent-storage"))
+def storage(g):
+    return [
+        P(g.ellipse(12, 5.6, 8, 3)),
+        F(g.path("M4 9.4c1.4 1.4 4.4 2.3 8 2.3s6.6-.9 8-2.3v3.2c0 1.7-3.6 3-8 3s-8-1.3-8-3z")),
+        F(g.path("M4 16.2c1.4 1.4 4.4 2.3 8 2.3s6.6-.9 8-2.3v2.2c0 1.7-3.6 3-8 3s-8-1.3-8-3z")),
+    ]
+
+
+@icon("keyboard", "Keyboard shortcuts and keys", aliases=("shortcuts",))
+def keyboard(g):
+    keys = ""
+    for x in (6.4, 10.1, 13.9, 17.6):
+        keys += g.rect(x - 1.1, 8.6, 2.2, 2.2, 0.6, snap=False)
+    for x in (8.2, 12, 15.8):
+        keys += g.rect(x - 1.1, 12.0, 2.2, 2.2, 0.6, snap=False)
+    return [P(g.rect(2, 5, 20, 14, 3)), H(keys), L(g.line((8.2, 16.2), (15.8, 16.2)), "hole", weight=None)]
+
+
+@icon("open-app", "Open an application")
+def open_app(g):
+    return [P(g.rect(3, 3, 18, 18, 5)), L(g.line((9, 15), (15, 9)) + g.line((10.2, 9), (15, 9), (15, 13.8)), "hole")]
+
+
+@icon("midi", "MIDI devices")
+def midi(g):
+    holes = "".join(g.circle(*polar(12, 12, 5.0, a), 1.2) for a in (270, 315, 0, 45, 90))
+    return [P(g.circle(12, 12, 9.4)), H(holes + g.rect(10.6, 17.2, 2.8, 2.6, 0.8, snap=False))]
+
+
+@icon("serial-port", "Serial ports")
+def serial_port(g):
+    body = g.poly([(2.5, 7.5), (21.5, 7.5), (19, 16.5), (5, 16.5)], [2.6, 2.6, 2.2, 2.2])
+    holes = "".join(g.circle(x, 10.6, 1.0) for x in (7, 9.7, 12.4, 15.1, 17.8)[:4 if g.small else 5])
+    holes += "".join(g.circle(x, 13.6, 1.0) for x in (8.4, 11.1, 13.8, 16.5)[: 3 if g.small else 4])
+    return [P(body), H(holes)]
+
+
+@icon("local-network", "Devices on the local network")
+def local_network(g):
+    return [
+        L(g.line((12, 9), (12, 13.5)) + g.line((5.5, 16), (5.5, 13.5), (18.5, 13.5), (18.5, 16))),
+        P(g.rect(8.5, 2.5, 7, 6.5, 1.8)),
+        P(g.rect(2, 16, 7, 6, 1.8)),
+        P(g.rect(15, 16, 7, 6, 1.8)),
+    ]
+
+
+@icon("this-device", "This device")
+def this_device(g):
+    return [P(g.rect(4.5, 4, 15, 11.5, 2.4)), P(g.rect(2, 17, 20, 3.2, (0.6, 0.6, 1.6, 1.6)))]
+
+
+@icon("speaker", "Speakers: where sound plays")
+def speaker_device(g):
+    return [P(g.rect(5, 2.5, 14, 19, 3.6)), H(g.circle(12, 14.6, 3.6) + g.circle(12, 7.2, 1.6))]
+
+
+# =====================================================================================================================
+# Status
+
+
+@icon("info", "Information", duotone=True)
+def info(g):
+    return [S(g.circle(12, 12, 9.4)), L(g.line((12, 11), (12, 16.6)), "cut"), C(g.dot(12, 7.6, max(1.35, g.w * 0.66)))]
+
+
+@icon("help", "Help")
+def help_(g):
+    return [
+        P(g.circle(12, 12, 9.4)),
+        L(g.path("M9.2 9.4a2.8 2.8 0 1 1 3.8 2.6c-.6.3-1 .8-1 1.5v.4"), "hole"),
+        H(g.dot(12, 17, max(1.35, g.w * 0.66))),
+    ]
+
+
+@icon("warning", "Warning: something needs attention")
+def warning(g):
+    tri = g.poly([(12, 2.6), (22, 20.4), (2, 20.4)], [2.6, 2.4, 2.4])
+    return [P(tri), L(g.line((12, 9.4), (12, 13.8)), "hole"), H(g.dot(12, 17.2, max(1.35, g.w * 0.66)))]
+
+
+@icon("error", "Error: something failed")
+def error(g):
+    points = [polar(12, 12, 9.8, 22.5 + 45 * i) for i in range(8)]
+    return [P(g.poly(points, 2.0)), L(g.line((12, 7.2), (12, 12.8)), "hole"), H(g.dot(12, 16.4, max(1.35, g.w * 0.66)))]
+
+
+@icon("success", "Succeeded")
+def success(g):
+    return [P(g.circle(12, 12, 9.4)), L(g.line((7.8, 12.4), (10.8, 15.4), (16.4, 9.2)), "hole")]
+
+
+@icon("whats-new", "What's new in Zendia")
+def whats_new(g):
+    return [
+        P(g.rect(3.5, 11, 17, 10.5, (0.8, 0.8, 2.8, 2.8))),
+        P(g.rect(2.5, 6.8, 19, 4.2, 1.6)),
+        H(g.rect(10.9, 6.8, 2.2, 14.7, 0, snap=False)),
+        L(g.path("M12 6.4C10.8 3.2 7 2.6 6.8 4.6c-.2 1.8 3 2.2 5.2 1.8M12 6.4c1.2-3.2 5-3.8 5.2-1.8.2 1.8-3 2.2-5.2 1.8")),
+    ]
+
+
+# =====================================================================================================================
+# Settings and appearance
+
+
+@icon("settings", "Settings", aliases=("settings-fill", "preferences"))
+def settings(g):
+    return gear(g, 12, 12, 9.6, teeth=8 if not g.small else 6, depth=2.4, hole=3.0)
+
+
+@icon("sliders", "Adjust options", aliases=("options", "manage"))
+def sliders(g):
+    return [
+        L(g.line((3.5, 7), (20.5, 7)) + g.line((3.5, 17), (20.5, 17))),
+        F(g.circle(15, 7, 3.2)),
+        F(g.circle(9, 17, 3.2)),
+    ]
+
+
+@icon("extension", "An extension", aliases=("extension-fill", "add-ons"))
+def extension(g):
+    return [P(_puzzle(g))]
+
+
+def _puzzle(g):
+    return g.path(
+        "M5.6 6.6h3.1a.6.6 0 0 0 .6-.7 2.7 2.7 0 1 1 5.4 0 .6.6 0 0 0 .6.7h3.1c.9 0 1.6.7 1.6 1.6v3.1a.6.6 0 0 1-.7.6"
+        " 2.7 2.7 0 1 0 0 5.4.6.6 0 0 1 .7.6v1.9c0 .9-.7 1.6-1.6 1.6H5.6c-.9 0-1.6-.7-1.6-1.6V8.2c0-.9.7-1.6 1.6-1.6z"
+    )
+
+
+@icon("extension-options", "An extension's own options")
+def extension_options(g):
+    return [P(_puzzle(g)), *_gear_badge(g)]
+
+
+def _gear_badge(g, cx=17.8, cy=17.8, r=5.6):
+    layers = gear(g, cx, cy, r, teeth=6, depth=1.3, hole=1.5)
+    # The badge is parted from what's behind it.
+    return [F(layers[0].d), layers[1]]
+
+
+@icon("engine-settings", "The browser engine's own settings")
+def engine_settings(g):
+    globe_layers = globe(g)
+    return [P(globe_layers[0].d), *[H(layer.d) if not layer.line else L(layer.d, "hole") for layer in globe_layers[1:]], *_gear_badge(g)]
+
+
+@icon("plugin", "A Zendia plugin", aliases=("plugins",))
+def plugin(g):
+    return [
+        L(g.line((9, 2.8), (9, 7)) + g.line((15, 2.8), (15, 7))),
+        P(g.path("M5 7.4h14v3.4a7 7 0 0 1-5.4 6.8v2.2a1.6 1.6 0 0 1-3.2 0v-2.2A7 7 0 0 1 5 10.8z")),
+    ]
+
+
+@icon("palette", "Colours and theme", aliases=("theme",))
+def palette(g):
+    body = g.path("M12 2.6c5.2 0 9.4 3.8 9.4 8.4 0 3.2-2.6 5.2-5.2 5.2h-1.6c-.9 0-1.4 1-.9 1.7.8 1.3-.1 3.5-1.7 3.5A9.4 9.4 0 0 1 12 2.6z")
+    holes = g.circle(7.4, 12.4, 1.6) + g.circle(8.8, 7.6, 1.6) + g.circle(13.6, 6.6, 1.6) + g.circle(17.2, 10, 1.6)
+    return [P(body), H(holes)]
+
+
+@icon("appearance", "How Zendia looks", aliases=("paintbrush", "paintbrush-fill", "look-and-feel", "edit-theme"))
+def appearance(g):
+    return [
+        P(g.path("M20.6 3.4c.7.7.6 1.8-.2 2.4l-7.6 6.6-1.2-1.2 6.6-7.6c.6-.8 1.7-.9 2.4-.2z")),
+        F(g.path("M9.2 12.6c1.8 0 3.2 1.4 3.2 3.2 0 3.2-2.8 5.2-7.4 5.2-.8 0-1.2-.9-.7-1.5.9-1 1.3-2.2 1.5-3.6.3-1.9 1.6-3.3 3.4-3.3z")),
+    ]
+
+
+@icon("light", "Light appearance", motion="StateChange", aliases=("sun", "face-sun"))
+def light(g):
+    rays = ""
+    for i in range(8):
+        a = i * 45
+        rays += g.line(polar(12, 12, 8.0, a), polar(12, 12, 9.6, a))
+    return [P(g.circle(12, 12, 4.6)), L(rays)]
+
+
+@icon("dark", "Dark appearance", motion="StateChange", aliases=("moon", "moon-stars"))
+def dark(g):
+    return [P(g.path("M10.6 3c.5 0 .8.6.5 1a6.8 6.8 0 0 0 8.9 8.9c.4-.3 1 0 1 .5A9.3 9.3 0 1 1 10.6 3z"))]
+
+
+@icon("auto-appearance", "Light or dark, following the system")
+def auto_appearance(g):
+    return [L(g.circle(12, 12, 8.6)), P(g.sector(12, 12, 8.6, 0, 180))]
+
+
+# =====================================================================================================================
+# AI, agents and chat
+
+
+@icon("sparkles", "Made by AI: a generated view, a suggestion, an agent's draft")
+def sparkles(g):
+    big = g.path("M10 3.6c.2 0 .4.1.5.4l1 3.2a6 6 0 0 0 3.9 3.9l3.2 1c.5.2.5.8 0 1l-3.2 1a6 6 0 0 0-3.9 3.9l-1 3.2c-.2.5-.8.5-1 0l-1-3.2a6 6 0 0 0-3.9-3.9l-3.2-1c-.5-.2-.5-.8 0-1l3.2-1a6 6 0 0 0 3.9-3.9l1-3.2c.1-.3.3-.4.5-.4z")
+    small = g.path("M18.4 2c.1 0 .2.1.3.2l.4 1.3c.2.6.6 1 1.2 1.2l1.3.4c.2.1.2.4 0 .5l-1.3.4c-.6.2-1 .6-1.2 1.2l-.4 1.3c-.1.2-.4.2-.5 0l-.4-1.3c-.2-.6-.6-1-1.2-1.2l-1.3-.4c-.2-.1-.2-.4 0-.5l1.3-.4c.6-.2 1-.6 1.2-1.2l.4-1.3c.1-.1.2-.2.2-.2z")
+    return [P(big), P(small)]
+
+
+@icon("agent", "An agent: the agent panel", motion="Activity")
+def agent(g):
+    return bot(g)
+
+
+@icon("agents", "The list of agents")
+def agents(g):
+    eye = max(1.5, g.w * 0.7)
+
+    def eyes(cx, cy, spread, h):
+        return g.rect(cx - spread - eye / 2, cy - h / 2, eye, h, eye / 2, snap=False) + g.rect(
+            cx + spread - eye / 2, cy - h / 2, eye, h, eye / 2, snap=False
+        )
+
+    return [
+        S(g.rect(10, 3, 12, 10, 3.6)),
+        H(eyes(16, 7.6, 2.8, 3.2)),
+        F(g.rect(2, 9, 14, 12, 4.2)),
+        H(eyes(9, 15, 3.4, 4.0)),
+    ]
+
+
+@icon("new-agent", "Start a new agent")
+def new_agent(g):
+    layers = bot(g, 10.4, 13, 15, 12)
+    return [*layers, *badge(g, "plus", 18.2, 18.2, 5.2)]
+
+
+@icon("unknown-agent", "An agent Zendia has no logo for")
+def unknown_agent(g):
+    x, y, w, h = 3.5, 6.5, 17, 13
+    return [
+        P(g.rect(x, y, w, h, 4.5, snap=False)),
+        L(g.line((12, 5.3), (12, 2.9)), "primary"),
+        P(g.circle(12, 2.3, 1.6)),
+        L(g.line((7.4, 13), (9.4, 13)) + g.line((14.6, 13), (16.6, 13)), "hole"),
+    ]
+
+
+@icon("instructions", "An agent's instructions")
+def instructions(g):
+    dots = g.circle(7.6, 8.4, 1.3) + g.circle(7.6, 12.6, 1.3) + g.circle(7.6, 16.8, 1.3)
+    return [
+        P(g.rect(3.5, 3, 17, 18, 3.5)),
+        H(dots),
+        L(g.line((10.6, 8.4), (16.4, 8.4)) + g.line((10.6, 12.6), (16.4, 12.6)) + g.line((10.6, 16.8), (14.4, 16.8)), "hole"),
+    ]
+
+
+@icon("send", "Send")
+def send(g):
+    plane = g.path("M20.2 3.2c.6-.2 1.1.3.9.9l-6 16.6c-.2.6-1.1.7-1.4.1l-3.1-6.3-6.3-3.1c-.6-.3-.5-1.2.1-1.4z")
+    return [P(plane), L(g.line((10.8, 13.2), (15.2, 8.8)), "hole")]
+
+
+@icon("attach", "Attach a file", aliases=("paperclip", "attachment"))
+def attach(g):
+    return [L(g.path("M15.6 6.4 8.4 13.6a2.2 2.2 0 0 0 3.1 3.1l7.3-7.3a4.2 4.2 0 0 0-5.9-5.9L5.6 10.8a6.2 6.2 0 0 0 8.8 8.8l5.2-5.2"))]
+
+
+@icon("dictation", "Dictation: speak to type", motion="Activity")
+def dictation(g):
+    heights = ((4, 5), (8, 11), (12, 16), (16, 9), (20, 4))
+    return [L(g.line((x, 12 - h / 2), (x, 12 + h / 2)), name=f"bar{i}") for i, (x, h) in enumerate(heights)]
+
+
+@icon("tool", "A tool an agent uses", aliases=("tool-call", "wrench"))
+def tool(g):
+    return [P(g.path("M14.6 3a5.4 5.4 0 0 1 2.8.3c.4.2.5.7.2 1l-2.6 2.6a.9.9 0 0 0 0 1.3l1 1c.4.4.9.4 1.3 0l2.6-2.6c.3-.3.8-.2 1 .2a5.4 5.4 0 0 1-6.6 7.2l-6.4 6.4a2.6 2.6 0 0 1-3.6-3.6l6.4-6.4A5.4 5.4 0 0 1 14.6 3z"))]
+
+
+@icon("model", "The AI model an agent uses", aliases=("chip",))
+def model(g):
+    pins = ""
+    for v in (8.5, 12, 15.5):
+        pins += g.line((v, 2.8), (v, 5)) + g.line((v, 19), (v, 21.2)) + g.line((2.8, v), (5, v)) + g.line((19, v), (21.2, v))
+    return [L(pins), P(g.rect(5.5, 5.5, 13, 13, 3)), H(g.rect(9.4, 9.4, 5.2, 5.2, 1.2, snap=False))]
+
+
+@icon("chat", "Chat")
+def chat(g):
+    return [P(bubble(g))]
+
+
+@icon("web-chat", "Chat sites (AI chat in a panel)", aliases=("webchat",))
+def web_chat(g):
+    return [*frame(g, 2.5, 3, 19, 18, 3.5), P(g.rect(2.5, 3, 19, 5, (3.5, 3.5, 0, 0))), F(bubble(g, 6.2, 10.2, 11.6, 6.8, 2.6, 9.4))]
+
+
+@icon("account", "A signed-in account", aliases=("accounts", "person", "people"))
+def account(g):
+    return [P(g.circle(12, 12, 9.6)), H(g.circle(12, 9.4, 3.4)), H(g.path("M6.2 18.4c1.2-2.4 3.4-3.8 5.8-3.8s4.6 1.4 5.8 3.8a7.6 7.6 0 0 1-11.6 0z"))]
+
+
+@icon("mail", "Email")
+def mail(g):
+    return [P(g.rect(2.5, 4.5, 19, 15, 3)), L(g.line((6, 9), (12, 13.2), (18, 9)), "hole")]
+
+
+@icon("pointer", "The pointer")
+def pointer(g):
+    return [P(g.poly([(5, 2.5), (19.5, 14.6), (12.6, 15.2), (16, 21), (13.6, 22.2), (10.4, 16.4), (5, 20.6)], [1.2, 1.2, 0.6, 0.8, 0.8, 0.6, 1.2]))]
+
+
+# =====================================================================================================================
+# Actions that once shared the reload arrow
+
+
+@icon("retry", "Try again")
+def retry(g):
+    return [*arc_arrow(g, 12, 12.4, 8.2, 245, -40, size=6.2), P(play_shape(g, 12.4, 12.4, 6.6))]
+
+
+@icon("restart", "Restart a process", aliases=("power",))
+def restart(g):
+    return [L(g.arc(12, 12.8, 8, 35, 325)), L(g.line((12, 2.8), (12, 11)))]
+
+
+@icon("reset", "Reset to the default")
+def reset(g):
+    return [L(g.path("M5.5 9.5h9.5a5.5 5.5 0 0 1 0 11H9") + head(g, (5, 9.5), 270, 5.2))]
+
+
+@icon("update", "Check for updates")
+def update(g):
+    return [*arc_arrow(g, 12, 12, 8, 120, 330, size=5.6), *arc_arrow(g, 12, 12, 8, 300, 510, size=5.6)]
+
+
+@icon("import", "Bring in data from another browser", aliases=("move-in",))
+def import_(g):
+    return [P(g.rect(10, 3, 11.5, 18, 3.5)), L(g.line((2.5, 12), (15, 12)) + head(g, (15.5, 12), 90, 4.8), "front")]
+
+
+# =====================================================================================================================
+# Downloads
+
+
+@icon("queue", "A download queue")
+def queue(g):
+    return [L(g.line((3.5, 6), (13.5, 6)) + g.line((3.5, 12), (13.5, 12)) + g.line((3.5, 18), (11, 18))), L(g.line((18.5, 4.5), (18.5, 18)) + head(g, (18.5, 18.5), 180, 4.2))]
+
+
+@icon("schedule", "Scheduled for later")
+def schedule(g):
+    return [
+        P(g.rect(3, 4.5, 18, 17, 3.5)),
+        L(g.line((7.8, 2.6), (7.8, 6)) + g.line((16.2, 2.6), (16.2, 6))),
+        L(g.line((3, 9.4), (21, 9.4)), "hole"),
+        H(g.circle(9, 14, 1.3) + g.circle(15, 14, 1.3) + g.circle(9, 17.8, 1.3)),
+    ]
+
+
+@icon("torrent", "A torrent", aliases=("magnet",))
+def torrent(g):
+    return [
+        P(g.path("M3 3.2h5.4v8.4a3.6 3.6 0 0 0 7.2 0V3.2H21v8.4a9 9 0 0 1-18 0z")),
+        L(g.line((2.2, 7.2), (9.2, 7.2)) + g.line((14.8, 7.2), (21.8, 7.2)), "hole"),
+    ]
+
+
+@icon("cloud", "A cloud account", aliases=("debrid",))
+def cloud(g):
+    return [P(g.path("M7 19.5a5 5 0 0 1-.6-10A6.4 6.4 0 0 1 18.6 10a4.8 4.8 0 0 1-.4 9.5z"))]
+
+
+@icon("extract", "Extract an archive")
+def extract(g):
+    return [
+        P(g.rect(2.5, 9, 19, 4, 1.6)),
+        P(g.rect(4, 14.5, 16, 7, (0.8, 0.8, 2.8, 2.8))),
+        L(g.line((12, 17), (12, 3.5)) + head(g, (12, 3), 0, 4.4), "front"),
+    ]
+
+
+@icon("speed-limit", "A speed limit")
+def speed_limit(g):
+    return [L(g.arc(12, 14, 8.6, -120, 120)), L(g.line((12, 14), (16, 9.2))), P(g.circle(12, 14, 2.2))]
+
+
+# =====================================================================================================================
+# Meanings found while moving every feature onto the set
+
+
+@icon("routes-to", "Where a rule sends a link")
+def routes_to(g):
+    return [L(g.line((5, 4), (5, 11), (8.5, 14.5), (18.5, 14.5)) + head(g, (19, 14.5), 90, 5.0))]
+
+
+@icon("donate", "Support the project")
+def donate(g):
+    return [P(g.path("M12 20.6c-.3 0-.5-.1-.7-.2C6.2 17 2.6 13.6 2.6 9.2A5.2 5.2 0 0 1 12 6.2a5.2 5.2 0 0 1 9.4 3c0 4.4-3.6 7.8-8.7 11.2-.2.1-.4.2-.7.2z"))]
+
+
+@icon("go", "Go there: open the address or switch to the tab")
+def go(g):
+    return [P(g.circle(12, 12, 9.4)), L(g.line((7.2, 12), (16, 12)) + head(g, (16.6, 12), 90, 4.4), "hole")]
+
+
+@icon("run", "Run an action")
+def run(g):
+    return [P(g.poly([(13.8, 2), (4.6, 13.6), (11.4, 13.6), (10.2, 22), (19.4, 10.4), (12.6, 10.4)], [0.8, 1, 0.6, 0.8, 1, 0.6]))]
+
+
+@icon("feed", "A site's feed of updates", aliases=("rss",))
+def feed(g):
+    return [P(g.rect(2.5, 2.5, 19, 19, 4.5)), L(g.path("M7.4 11.6a5 5 0 0 1 5 5") + g.path("M7.4 7.2a9.4 9.4 0 0 1 9.4 9.4"), "hole"), H(g.circle(8.2, 15.8, 1.6))]
+
+
+@icon("new-space", "Create a space")
+def new_space(g):
+    top = g.poly([(10.5, 2.8), (19.2, 7.3), (10.5, 11.8), (1.8, 7.3)], [1.5, 1.5, 1.5, 1.5])
+    band = g.poly([(1.6, 10.8), (10.5, 15.2), (13.2, 13.9), (13.2, 15.4), (10.5, 16.7), (1.6, 12.3)], [1.0, 1.0, 0.6, 0.6, 1.0, 1.0])
+    band2 = g.poly([(1.6, 15.2), (10.5, 19.6), (11.6, 19.1), (11.6, 20.6), (10.5, 21.1), (1.6, 16.7)], [1.0, 1.0, 0.6, 0.6, 1.0, 1.0])
+    return [P(top), P(band), P(band2), *badge(g, "plus", 18.0, 17.6, 5.2)]
+
+
+@icon("picture-in-picture", "Play the video in a small window of its own")
+def picture_in_picture(g):
+    return [*frame(g, 2.5, 4, 19, 16, 3.5), P(g.rect(11.5, 11.5, 7.5, 6, 1.4, snap=False))]
+
+
+@icon("captcha", "A CAPTCHA: a check that you're a person")
+def captcha(g):
+    return [P(g.rect(3, 3, 18, 18, 4.5)), L(g.line((7.6, 12.2), (10.6, 15.2), (16.6, 8.8)), "hole")]

@@ -6,6 +6,7 @@
 
 //! Interactive themed controls wrapping Freya's built-in `Button`, `Chip`, `Switch`, and `Slider`.
 
+use crate::ui::kit::IconSize;
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::{mix_color, use_interactive_feedback};
@@ -59,7 +60,7 @@ pub struct IconButton {
     tooltip: Option<String>,
     shortcut: Option<String>,
     size: f32,
-    icon_size: f32,
+    icon_size: IconSize,
     active: bool,
     disabled: bool,
     role: ThemeRole,
@@ -81,7 +82,7 @@ impl IconButton {
             tooltip: None,
             shortcut: None,
             size: 28.0,
-            icon_size: 14.0,
+            icon_size: IconSize::Regular,
             active: false,
             disabled: false,
             role: ThemeRole::TextMuted,
@@ -107,7 +108,7 @@ impl IconButton {
         self
     }
 
-    pub fn icon_size(mut self, icon_size: f32) -> Self {
+    pub fn icon_size(mut self, icon_size: IconSize) -> Self {
         self.icon_size = icon_size;
         self
     }
@@ -378,7 +379,7 @@ impl Component for KitChip {
             .maybe_child(
                 self.icon
                     .as_ref()
-                    .map(|name| Icon::new(name.clone()).size(13.0).role(text_role)),
+                    .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(text_role)),
             )
             .child(
                 label()
@@ -695,7 +696,7 @@ impl Component for KitCheckbox {
                     handler.call(!checked);
                 }
             })
-            .maybe_child(checked.then(|| Icon::new("check").size(11.0).role(ThemeRole::TextOnAccent)));
+            .maybe_child(checked.then(|| Icon::new("check").size(IconSize::Small).role(ThemeRole::TextOnAccent)));
 
         if let Some(text) = &self.label {
             let on_label_toggle = self.on_toggle.clone();

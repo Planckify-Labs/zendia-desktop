@@ -10,7 +10,7 @@
 //! groups and tabs with a stacked badge footer and a primary accent button to import the space or folder into Zendia.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, focus_ring_border};
+use crate::ui::kit::{Icon, IconSize, focus_ring_border};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -259,7 +259,7 @@ impl Component for ShareReceiveCard {
                             .blur(10.0)
                             .color(Color::from_argb(24, 0, 0, 0)),
                     )
-                    .child(Icon::new(badge_icon).size(24.0).role(ThemeRole::Accent))
+                    .child(Icon::new(badge_icon).size(IconSize::Large).role(ThemeRole::Accent))
                     .child(
                         rect()
                             .width(Size::flex(1.0))
@@ -469,7 +469,7 @@ impl Component for SharePreviewItemView {
                                 let next = !*collapsed.peek();
                                 collapsed.set(next);
                             })
-                            .child(Icon::new(icon.clone()).size(18.0).role(ThemeRole::Accent))
+                            .child(Icon::new(icon.clone()).size(IconSize::Large).role(ThemeRole::Accent))
                             .child(
                                 label()
                                     .text(name.clone())
@@ -545,7 +545,7 @@ impl Component for SharePreviewTabRow {
             })
             .child(
                 Icon::new(self.icon.clone().unwrap_or_else(|| "globe".to_string()))
-                    .size(16.0)
+                    .size(IconSize::Regular)
                     .role(ThemeRole::TextMuted),
             )
             .child(

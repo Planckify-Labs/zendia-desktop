@@ -11,9 +11,8 @@
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::focus_trap::handle_modal_tab_key;
-use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::popup_presence::use_last_some;
-use crate::ui::kit::{Icon, IconButton};
+use crate::ui::kit::{Icon, IconButton, IconSize};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -253,7 +252,7 @@ impl Component for MediaPreviewOverlay {
                 rect().a11y_id(close_btn_id).a11y_focusable(true).child(
                     IconButton::new("close", "Close preview")
                         .size(28.0)
-                        .icon_size(14.0)
+                        .icon_size(IconSize::Regular)
                         .on_press({
                             let c = core.clone();
                             move |_| {
@@ -266,7 +265,7 @@ impl Component for MediaPreviewOverlay {
                 rect().a11y_id(prev_btn_id).a11y_focusable(true).child(
                     IconButton::new("arrow-left", "Previous media")
                         .size(28.0)
-                        .icon_size(14.0)
+                        .icon_size(IconSize::Regular)
                         .disabled(!has_prev)
                         .on_press(move |_| {
                             prev_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: -1 });
@@ -277,7 +276,7 @@ impl Component for MediaPreviewOverlay {
                 rect().a11y_id(next_btn_id).a11y_focusable(true).child(
                     IconButton::new("arrow-right", "Next media")
                         .size(28.0)
-                        .icon_size(14.0)
+                        .icon_size(IconSize::Regular)
                         .disabled(!has_next)
                         .on_press(move |_| {
                             next_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: 1 });
@@ -320,7 +319,7 @@ impl Component for MediaPreviewOverlay {
                 let menu_item = item.clone();
                 IconButton::new("menu", "More options")
                     .size(28.0)
-                    .icon_size(14.0)
+                    .icon_size(IconSize::Regular)
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         if let Some(ms) = menu_state {
@@ -399,7 +398,7 @@ impl Component for MediaPreviewOverlay {
                         e.stop_propagation();
                         stage_prev_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: -1 });
                     })
-                    .child(white_icon("arrow-left", 16.0))
+                    .child(white_icon("chevron-left", IconSize::Regular))
             }))
             .maybe_child(has_next.then(|| {
                 rect()
@@ -414,7 +413,7 @@ impl Component for MediaPreviewOverlay {
                         e.stop_propagation();
                         stage_next_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: 1 });
                     })
-                    .child(white_icon("arrow-right", 16.0))
+                    .child(white_icon("chevron-right", IconSize::Regular))
             }));
 
         let mut detail_parts = vec![kind_badge, format_bytes(item.size_bytes)];
@@ -463,7 +462,7 @@ impl Component for MediaPreviewOverlay {
                             .on_press(move |_| {
                                 show_core.invoke_or_log(Command::LibraryMediaShowInFolder { media_id });
                             })
-                            .child(Icon::new("folder").size(13.0).role(ThemeRole::TextMuted))
+                            .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(
                                 label()
                                     .text("Show in Folder")
@@ -486,7 +485,7 @@ impl Component for MediaPreviewOverlay {
                             .on_press(move |_| {
                                 copy_core.invoke_or_log(Command::LibraryMediaCopy { media_id });
                             })
-                            .child(Icon::new("copy").size(13.0).role(ThemeRole::TextMuted))
+                            .child(Icon::new("copy").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(label().text("Copy").font_size(12.0).color(theme.color(ThemeRole::Text))),
                     ),
             );
@@ -577,7 +576,11 @@ fn render_stage_media(
                     .background(theme.color(ThemeRole::SurfaceRaised))
                     .center()
                     .spacing(8.0)
-                    .child(Icon::new("camera").size(36.0).role(ThemeRole::TextMuted))
+                    .child(
+                        Icon::new("camera")
+                            .size(IconSize::Display(36))
+                            .role(ThemeRole::TextMuted),
+                    )
                     .child(
                         label()
                             .text("Image file unavailable")
@@ -638,7 +641,7 @@ fn render_stage_media(
                         .corner_radius(CornerRadius::new_all(32.0))
                         .background(Color::from_argb(165, 0, 0, 0))
                         .center()
-                        .child(white_icon("media-play", 26.0)),
+                        .child(white_icon("play", IconSize::Large)),
                 )
                 .child(
                     rect()
@@ -652,7 +655,7 @@ fn render_stage_media(
                         .content(Content::Flex)
                         .cross_align(Alignment::center())
                         .spacing(10.0)
-                        .child(white_icon("media-play", 13.0))
+                        .child(white_icon("play", IconSize::Regular))
                         .child(
                             rect()
                                 .width(Size::flex(1.0))
@@ -680,7 +683,11 @@ fn render_stage_media(
         LibraryMediaKind::File => rect()
             .center()
             .spacing(10.0)
-            .child(Icon::new("page-portrait").size(72.0).role(ThemeRole::TextMuted))
+            .child(
+                Icon::new("document")
+                    .size(IconSize::Display(72))
+                    .role(ThemeRole::TextMuted),
+            )
             .child(
                 label()
                     .text(format!(".{} preview unavailable", item.extension))
@@ -691,17 +698,8 @@ fn render_stage_media(
     }
 }
 
-fn white_icon(name: &str, size: f32) -> Element {
-    if let Some((canonical, bytes)) = prepared_icon_bytes(name) {
-        SvgViewer::new((("zendia-icon-white", canonical), bytes))
-            .width(Size::px(size))
-            .height(Size::px(size))
-            .color(Color::WHITE)
-            .show_loader(false)
-            .into_element()
-    } else {
-        Icon::new(name).size(size).role(ThemeRole::Text).into_element()
-    }
+fn white_icon(name: &str, size: IconSize) -> Element {
+    Icon::new(name).size(size).color(Color::WHITE).into_element()
 }
 
 fn fit_dimensions(dimensions: Option<(u32, u32)>, max_w: f32, max_h: f32) -> (f32, f32) {

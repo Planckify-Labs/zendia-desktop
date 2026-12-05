@@ -12,7 +12,7 @@
 //! (`SWP-04`).
 
 use crate::ui::core_view::CoreView;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::spaces::state::{SpaceEditingState, SpaceSwipeMode, SpaceSwipeViewState};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -311,7 +311,7 @@ impl Component for SpaceAddSwipeOverlay {
                             .scale(icon_scale)
                             .background(Fill::Callback(ring_cb))
                             .center()
-                            .child(Icon::new("plus").size(15.0).role(ThemeRole::TextOnAccent)),
+                            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::TextOnAccent)),
                     ),
             )
             .into_element()
@@ -415,7 +415,11 @@ impl Component for SpaceLibrarySwipeOverlay {
                             .scale(jump_anim.get().value())
                             .background(Fill::Callback(ring_cb))
                             .center()
-                            .child(Icon::new("library").size(15.0).role(ThemeRole::TextOnAccent)),
+                            .child(
+                                Icon::new("library")
+                                    .size(IconSize::Regular)
+                                    .role(ThemeRole::TextOnAccent),
+                            ),
                     ),
             )
             .into_element()

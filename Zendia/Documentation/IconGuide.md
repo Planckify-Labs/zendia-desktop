@@ -3,14 +3,17 @@
 How Zendia's icons should be designed and used, now that controls are moving to glass (`LiquidGlassResearch.md`).
 The rules come from Apple's guidelines and WWDC25 sessions, from what went wrong with macOS Tahoe's icons and what
 Apple reversed in macOS 27, and from an audit of our current set. Rules marked **(Zendia)** are our own decisions;
-the rest are sourced. Written 2026-12-05, before the icon redesign. **The style is filled and rounded** (section 2),
-and the glass rules in section 4 were checked in the gallery's Icon test:
+the rest are sourced. Written 2026-12-05, before the icon redesign; the redesign landed the same day and section 11
+says how the set is built and used. **The style is filled and rounded** (section 2), and the glass rules in section 4
+were checked in the gallery's Icon test:
 
 ```sh
 Meta/zendia.py gallery -- --section liquid-glass --state icons
 ```
 
-## 1. Where we are
+## 1. Where we were
+
+This is the audit the redesign started from (section 11 has the result).
 
 - **138 placeholder icons** from Zen (MPL-2.0, `Base/res/icons/zen/`), embedded through `ui/kit/icons.rs`. They were
   always meant to be replaced.
@@ -299,22 +302,23 @@ Features built after the placeholders arrived took whatever icon was nearby, so 
 related to what they're on. The agent panel is the clearest case. The redesign covers every feature's meanings, not
 only the 138 files.
 
-### What's borrowed today (audit, 2026-12-05)
+### What was borrowed (audit, 2026-12-05), and what it uses now
 
-| Feature | Shows | For | Problem |
-| --- | --- | --- | --- |
-| Agent side panel | `chat` | The Agent panel | Same icon as the Chat feature, so the two can't be told apart |
-| Agents (sidebar) | `layers` (a space icon) | The list of agents | Layers say nothing about agents |
-| Web chat | `globe` | AI chat sites in a panel | The globe already means "a website" in the sidebar, picker, history, downloads and spaces |
-| Agent composer | `sparkles` | Agent instructions | Sparkles also mean "What's new", a plugin action, space appearance, a generated view, "Your agent", and the fallback for an unknown agent's logo: at least nine meanings |
-| Agent attachments | `new-tab-image` | A file that isn't a picture, and any audio or video | That is Zen's "new tab" drawing |
-| Agent composer | A drawn square | Stop generating | Not an icon at all, so it can't follow the set |
-| Agent panel, about, downloads, settings, overlays | `warning` (a space icon) | Errors | A user-pickable space icon standing in for the UI's error and warning, which aren't told apart |
-| Agent panel, web chat | Inline SVGs | Chevrons, attachment, microphone, approval, reload, put back, pop out, accounts | Drawn separately from the set, so they won't change with it |
-| Page panes, history | `u-turn-to-left` | "Move to own tab" | A U-turn reads as "go back" |
-| Extensions menu, settings | `sliders` | "Extension Options", "Ladybird Settings" | Two different settings share one mark beside `settings` |
-| Downloads, settings, about, plugins, screenshots, tabs | `reload` | Reload the page, retry, restart a plugin, reset to default, check for updates | One drawing, five actions |
-| Media, page media button | `lock` (a space icon) | Locked media | Borrowed from the space set |
+| Feature | Showed | For | Problem | Now |
+| --- | --- | --- | --- | --- |
+| Agent side panel | `chat` | The Agent panel | Same icon as the Chat feature, so the two can't be told apart | `agent` |
+| Agents (sidebar) | `layers` (a space icon) | The list of agents | Layers say nothing about agents | `agents` |
+| Web chat | `globe` | AI chat sites in a panel | The globe already means "a website" in the sidebar, picker, history, downloads and spaces | `web-chat` |
+| Agent composer | `sparkles` | Agent instructions | Sparkles also meant "What's new", a plugin action, space appearance, a generated view, "Your agent", and the fallback for an unknown agent's logo: at least nine meanings | `instructions`; sparkles only for what an AI made |
+| Agent attachments | `new-tab-image` | A file that isn't a picture, and any audio or video | That is Zen's "new tab" drawing | `document`, `image`, `video`, `audio` |
+| Agent composer | A drawn square | Stop generating | Not an icon at all, so it can't follow the set | `stop` |
+| Agent panel, about, downloads, settings, overlays | `warning` (a space icon) | Errors | A user-pickable space icon standing in for the UI's error and warning, which aren't told apart | `warning`, `error` |
+| Agent panel, web chat | Inline SVGs | Chevrons, attachment, microphone, approval, reload, put back, pop out, accounts | Drawn separately from the set, so they won't change with it | `chevron-*`, `attach`, `dictation`, `approval`, `reload`, `put-back`, `pop-out`, `account` |
+| Page panes, history | `u-turn-to-left` | "Move to own tab" | A U-turn reads as "go back" | `pop-out` |
+| Extensions menu, settings | `sliders` | "Extension Options", "Ladybird Settings" | Two different settings share one mark beside `settings` | `extension-options`, `engine-settings` |
+| Downloads, settings, about, plugins, screenshots, tabs | `reload` | Reload the page, retry, restart a plugin, reset to default, check for updates | One drawing, five actions | `reload` (the page only), `retry`, `restart`, `reset`, `update` |
+| Media, page media button | `lock` (a space icon) | Locked media | Borrowed from the space set | `lock` (interface) |
+| Site panel | `settings-fill` | Cookies, shortcuts, MIDI, serial ports, local network, speakers and five more permissions | One gear for eleven permissions | Each its own: `cookies`, `keyboard`, `midi`, `serial-port`, `local-network`, `this-device`, `speaker`, `open-app`, `tab` |
 
 ### Meanings to create
 
@@ -375,6 +379,75 @@ Zendia, sparkles must not decorate features; they mark content an AI produced.
    the glass part for four test icons; new icons can be dropped into it.
 5. **Replace the Zen placeholders** in one change, together with their MPL notice, and limit `Icon::size` to the fixed
    scale.
+
+## 11. The set as built (2026-12-05)
+
+The redesign followed section 10. What exists now, and how to work with it:
+
+### Files
+
+- **Drawings:** `Meta/icons/interface.py` (one function per interface meaning) and `Meta/icons/spaces.py` (the space
+  set), drawn with the kit in `Meta/icons/iconkit.py` and the shared parts in `Meta/icons/shapes.py` (frames,
+  arrowheads, the badge, the slash). Every drawing is in a 24-unit design space; a function gets a `Grid` and may
+  draw differently at 12px (`g.small`).
+- **Written files:** `Meta/icons/build.py` writes `Base/res/icons/{ui,spaces}/{12,16,20,32}/<name>.svg` and the Rust
+  table `UI/Freya/src/ui/kit/icon_table.rs`. Each size is written on its own pixel grid: lines at that size's weight
+  (1.25, 1.5, 1.75, 2.5px), gaps at its minimum, straight edges snapped to whole pixels. The files render on their
+  own in any viewer (gaps and cut-outs are masks); `--sheet DIR` renders contact sheets.
+- **Layers:** `primary`, `secondary` (duotone's faint area), `front` (parted by the gap), `cut` (cut out in mono,
+  drawn at full strength in duotone; only on secondary areas) and `hole` (always cut out). Lines stay centre lines
+  with round caps, so code can draw them on and off. Layers an animation moves are named (`slash`, `star`, `waves`,
+  `bar0`..`bar4`, `eyes`, `arrow`, `book1`..`book3`).
+- **Checks:** `build.py --check` (run by `zendia.py check`) fails if a written file is stale, or if the code asks
+  for an icon that isn't a meaning: an `Icon::new`, `IconButton::new`, `.icon(...)` and the like must name an
+  interface meaning; `icon:` and `favicon:` fields may name a meaning or a space icon. Unit tests parse every file
+  at every size, check that secondary layers are areas and that synonyms point at meanings. At run time an unknown
+  name draws a box and is reported once on stderr.
+
+### In code
+
+- `Icon::new("meaning").size(IconSize::Regular)`: `IconSize` is `Small`, `Regular`, `Large` or `Display(px)` (32 and
+  up); there is no other size. `IconSize::fit(px)` maps a size asked for from outside (a plugin's declared UI, an
+  extension's slot) onto the scale. `.role()` or `.color()`, `.duotone(true)` (drawn only at 20px and up, off
+  glass), `.on_glass(true)` (a quarter pixel heavier, mono), `.progress(Some(share))`, `.halo(colour, px)` (an
+  outline, for the Vim hint pointer over any page).
+- `SpaceIcon::new(name)` draws the space set; old space names (`selectable/rocket`, `media-play`, ...) map to the
+  space icon that replaced them. `favicon_glyph(name, size, colour)` draws a tab's stand-in: a meaning, else a space
+  icon, else `globe`.
+- `AnimatedIcon::new(name)`: give it a new name and it morphs (a slash or a star draws on when the new drawing is
+  the old one plus that layer; otherwise the old shrinks and fades as the new grows). `.confirm(trigger, "check")`,
+  `.active(bool)` (activity loops), `.animation(IconAnimation::Event { .. })` (`Drop`, `Bounce`),
+  `IconAnimation::Hover` (the library button only), `.progress(..)`. Timing uses the motion tokens
+  (`PICKER_CURSOR`, `HOVER`, `FLOAT_IN`); Reduce Motion (the glass appearance's setting, provided near the root)
+  makes state changes and confirmations cross-fade and stops loops, events and hover.
+- On glass, `GlassIcon::new("meaning")` (and the glass tab bar's items) draw the same set in the glass's own colour.
+- Duotone's strength is the theme's `icon_secondary` (35%); Increase Contrast hides secondary layers.
+
+Wired in: reload becomes `stop` while a page loads, the agent button's eyes move while it works, tab audio waves
+spread while sound plays and mute morphs to the slash, media controls morph play and pause, site permissions show
+the Slash variant when blocked (the slash draws on), the site panel's bookmark draws its star in, copy confirms with
+a check, dictation's bars move while it listens, the library button's books lean on hover (the Zen sprite is gone).
+
+### Menus
+
+The app menu keeps icons on its places group (history, bookmarks, downloads, passwords, extensions) and its settings
+group (Vim mode, settings); the new-window group, the page commands, More Tools, Help and Quit have none, nor do the
+submenus or the history row menu. Menu icons take the secondary text colour, and every menu keeps its icon column so
+labels line up. Submenus are marked with `chevron-right`.
+
+### Adding an icon
+
+1. Name the meaning and check it isn't taken (the gallery's Icon Table has a search box).
+2. Draw it in `interface.py`: `@icon("name", "What it means", duotone=..., motion=..., aliases=(synonyms only))`.
+3. Run `Meta/icons/build.py --sheet /tmp/sheet`, look at it at every size, then
+   `zendia.py gallery -- --section icons` to see it beside text, on dark and on glass.
+
+### The gallery
+
+`zendia.py gallery -- --section icons`: **Interface Icons** (every meaning at 12, 16, 20 and 32px with its meaning,
+and a settings panel: size, light, dark or glass over a busy wallpaper, colour, duotone, Increase Contrast, labels
+hidden for the metaphor test, beside text, Reduce Motion, duotone strength and progress), **Animated Icons** (every
+motion playing on its own), **Space Icons** and **Synonyms**.
 
 ## Sources
 

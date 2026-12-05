@@ -12,7 +12,7 @@
 //! [`LibrarySearchBar::filters_open`], and [`LibrarySearchBar::on_toggle_filter`].
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavRow, NavMove};
 use crate::ui::library::try_use_library_state;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
@@ -497,7 +497,7 @@ impl Component for LibrarySearchBar {
                     .on_pointer_over(move |_| filter_btn_hovered.set_if_modified(true))
                     .on_pointer_out(move |_| filter_btn_hovered.set_if_modified(false))
                     .on_press(move |_| open_state.set(true))
-                    .child(Icon::new("circle-bars-filter").size(15.0).role(role))
+                    .child(Icon::new("filter").size(IconSize::Regular).role(role))
                     .child(
                         label()
                             .text(label_text)
@@ -535,7 +535,7 @@ impl Component for LibrarySearchBar {
                         .child(
                             rect()
                                 .opacity(0.55)
-                                .child(Icon::new("search-glass").size(15.0).role(ThemeRole::Text)),
+                                .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::Text)),
                         )
                         .child(
                             rect()
@@ -695,7 +695,7 @@ impl Component for FilterChipButton {
                 self.chip
                     .icon
                     .as_ref()
-                    .map(|icon| Icon::new(icon.clone()).size(15.0).role(ThemeRole::Text)),
+                    .map(|icon| Icon::new(icon.clone()).size(IconSize::Regular).role(ThemeRole::Text)),
             )
             .child(
                 label()

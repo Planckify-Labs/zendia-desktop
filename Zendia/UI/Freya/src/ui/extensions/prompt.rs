@@ -12,7 +12,7 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::ExtensionIconView;
-use crate::ui::kit::{GlassPanel, Icon, PopupPresence, use_interactive_feedback, use_last_some};
+use crate::ui::kit::{GlassPanel, Icon, IconSize, PopupPresence, use_interactive_feedback, use_last_some};
 use crate::ui::theme::{CONSENT_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -58,7 +58,7 @@ impl Component for ExtensionPromptOverlay {
                     .content(Content::Flex)
                     .cross_align(Alignment::Center)
                     .spacing(theme.spacing.sm)
-                    .child(Icon::new("security").size(12.0).role(ThemeRole::TextMuted))
+                    .child(Icon::new("lock").size(IconSize::Regular).role(ThemeRole::TextMuted))
                     .child(
                         label()
                             .width(Size::flex(1.0))
@@ -294,7 +294,7 @@ fn detail_row(detail: &ExtensionPromptDetail, theme: &ResolvedTheme) -> Element 
                 .corner_radius(CornerRadius::new_all(theme.radii.pill))
                 .background(theme.rgba(icon_role).with_alpha(0.16).to_color())
                 .center()
-                .child(Icon::new(icon).size(12.0).role(icon_role)),
+                .child(Icon::new(icon).size(IconSize::Regular).role(icon_role)),
         )
         .child(
             label()
@@ -369,7 +369,11 @@ impl Component for ExtensionTile {
         let tile = tile.background(gradient);
         if initial.is_empty() {
             return tile
-                .child(Icon::new("extension").size(size * 0.45).role(ThemeRole::Accent))
+                .child(
+                    Icon::new("extension")
+                        .size(IconSize::fit(size * 0.45))
+                        .role(ThemeRole::Accent),
+                )
                 .into_element();
         }
         tile.child(

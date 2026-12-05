@@ -596,7 +596,7 @@ pub fn query_address_bar_filtered(
                 },
                 title: trimmed.to_string(),
                 subtitle: Some(format!("Search with {}", model.search_engine.name)),
-                icon: Some("search-glass".to_string()),
+                icon: Some("search".to_string()),
                 score: EXACT_MATCH_SCORE,
                 heuristic: true,
                 shortcut_hint: None,
@@ -851,7 +851,7 @@ pub fn query_address_bar_filtered(
                     },
                     title: query,
                     subtitle: Some(format!("Search with {}", model.search_engine.name)),
-                    icon: Some("search-glass".to_string()),
+                    icon: Some("search".to_string()),
                     score: EXACT_MATCH_SCORE,
                     heuristic: true,
                     shortcut_hint: None,
@@ -1041,7 +1041,7 @@ pub fn query_address_bar_filtered(
                         },
                         title: entry.title.clone(),
                         subtitle: Some("Action".to_string()),
-                        icon: entry.icon.clone().or_else(|| Some("sparkles".to_string())),
+                        icon: entry.icon.clone().or_else(|| Some("run".to_string())),
                         score: 350 + score.min(300),
                         heuristic: false,
                         shortcut_hint,
@@ -1126,7 +1126,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Open Theme Picker",
             "Customize the active space's gradient and theme",
             "Appearance",
-            "paintbrush-fill",
+            "palette",
             "theme.picker.open",
             Vec::new(),
         ),
@@ -1153,7 +1153,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Expand Current View",
             "Unsplit the active split view into separate tabs",
             "Layout",
-            "split",
+            "unsplit",
             "split.unsplit",
             Vec::new(),
         ),
@@ -1162,7 +1162,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "New Space",
             "Create a new workspace",
             "Spaces",
-            "plus",
+            "new-space",
             "space.create_form.open",
             Vec::new(),
         ),
@@ -1180,7 +1180,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "New Folder",
             "Create a tab folder in the active space",
             "Tabs",
-            "folder",
+            "new-folder",
             "folder.create",
             Vec::new(),
         ),
@@ -1189,7 +1189,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Collapse All Folders",
             "Collapse every tab folder in the active space",
             "Tabs",
-            "arrows-collapse",
+            "chevron-up",
             "folder.collapse_all",
             Vec::new(),
         ),
@@ -1198,7 +1198,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Expand All Folders",
             "Expand every tab folder in the active space",
             "Tabs",
-            "arrows-expand",
+            "chevron-down",
             "folder.expand_all",
             Vec::new(),
         ),
@@ -1270,7 +1270,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Open Space Routing",
             "Configure automatic URL routing rules for spaces",
             "Spaces",
-            "airplane",
+            "space-routing",
             "space_routing.open",
             Vec::new(),
         ),
@@ -1279,7 +1279,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Next Space",
             "Switch to the next workspace",
             "Spaces",
-            "forward",
+            "chevron-right",
             "space.next",
             Vec::new(),
         ),
@@ -1288,7 +1288,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Previous Space",
             "Switch to the previous workspace",
             "Spaces",
-            "back",
+            "chevron-left",
             "space.previous",
             Vec::new(),
         ),
@@ -1342,7 +1342,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Next Tab",
             "Switch to the next tab",
             "Tabs",
-            "forward",
+            "chevron-right",
             "tab.next",
             Vec::new(),
         ),
@@ -1351,7 +1351,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Previous Tab",
             "Switch to the previous tab",
             "Tabs",
-            "back",
+            "chevron-left",
             "tab.previous",
             Vec::new(),
         ),
@@ -1369,7 +1369,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Toggle Tabs on Right",
             "Move the vertical sidebar between left and right",
             "View",
-            "sidebars-right",
+            "panel-right",
             "sidebar.toggle_side",
             Vec::new(),
         ),
@@ -1378,7 +1378,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Add to Essentials",
             "Pin the active tab to the essentials grid",
             "Tabs",
-            "essential-add",
+            "add-to-essentials",
             "tab.add_to_essentials",
             Vec::new(),
         ),
@@ -1387,7 +1387,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Remove from Essentials",
             "Remove the active tab from the essentials grid",
             "Tabs",
-            "essential-remove",
+            "remove-from-essentials",
             "tab.remove_from_essentials",
             Vec::new(),
         ),
@@ -1396,7 +1396,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Find in Page",
             "Search text in the current page",
             "Page",
-            "search-page",
+            "find-in-page",
             "page.find",
             Vec::new(),
         ),
@@ -1414,7 +1414,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Switch to Automatic Appearance",
             "Follow the operating system color scheme",
             "Appearance",
-            "sparkles",
+            "auto-appearance",
             "theme.set",
             vec![("scheme".to_string(), "system".to_string())],
         ),
@@ -1423,7 +1423,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Switch to Light Mode",
             "Use the Tokyonight Day light theme",
             "Appearance",
-            "face-sun",
+            "light",
             "theme.set",
             vec![("scheme".to_string(), "light".to_string())],
         ),
@@ -1432,7 +1432,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Switch to Dark Mode",
             "Use the Tokyonight Moon dark theme",
             "Appearance",
-            "moon-stars",
+            "dark",
             "theme.set",
             vec![("scheme".to_string(), "dark".to_string())],
         ),
@@ -1450,7 +1450,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "New Tab",
             "Open a new tab in the current space",
             "Tabs",
-            "plus",
+            "new-tab",
             "tab.new",
             Vec::new(),
         ),
@@ -1468,7 +1468,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Toggle Agent Panel",
             "Open or close the active agent conversation",
             "Agents",
-            "chat",
+            "agent",
             "agent.toggle",
             Vec::new(),
         ),
@@ -1486,7 +1486,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Toggle Web Chat Panel",
             "Open ChatGPT, Gemini, or another chat site",
             "Web chat",
-            "webchat",
+            "web-chat",
             "webchat.toggle",
             Vec::new(),
         ),
@@ -1495,7 +1495,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Show onboarding",
             "Open the first-run onboarding walkthrough",
             "General",
-            "sparkles",
+            "help",
             "onboarding.restart",
             Vec::new(),
         ),
@@ -1508,25 +1508,23 @@ fn default_icon_for_command(name: &str) -> &'static str {
     } else if name.starts_with("navigation.") {
         "globe"
     } else if name.starts_with("space.") {
-        "layers"
+        "spaces"
     } else if name.starts_with("folder.") {
         "folder"
     } else if name.starts_with("site.") {
-        "sliders"
+        "permissions"
     } else if name.starts_with("sidebar.") || name.starts_with("layout.") {
         "sidebar"
     } else if name.starts_with("theme.") {
         "palette"
     } else if name.starts_with("zoom.") {
-        "search-glass"
+        "zoom-in"
     } else if name.starts_with("vim.") {
-        "terminal"
-    } else if name.starts_with("address_bar.") || name.starts_with("location.") {
-        "search-glass"
-    } else if name.starts_with("palette.") {
-        "sparkles"
+        "keyboard"
+    } else if name.starts_with("address_bar.") || name.starts_with("location.") || name.starts_with("palette.") {
+        "search"
     } else {
-        "bolt"
+        "run"
     }
 }
 

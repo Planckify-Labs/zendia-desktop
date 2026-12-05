@@ -10,9 +10,8 @@
 
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::list_nav::scroll_item_into_view;
-use crate::ui::kit::{Icon, KitChip};
+use crate::ui::kit::{Icon, IconSize, KitChip};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
@@ -166,7 +165,11 @@ impl Component for MediaSection {
                 .cross_align(Alignment::center())
                 .spacing(10.0)
                 .padding(Gaps::new_all(24.0))
-                .child(Icon::new("camera").size(28.0).role(ThemeRole::TextMuted))
+                .child(
+                    Icon::new("camera")
+                        .size(IconSize::Display(32))
+                        .role(ThemeRole::TextMuted),
+                )
                 .child(
                     label()
                         .text("No media found")
@@ -338,7 +341,7 @@ fn render_opt_in_state(
         .shadow(card_shadow)
         .cross_align(Alignment::center())
         .spacing(12.0)
-        .child(Icon::new("library-media").size(40.0).role(ThemeRole::Text))
+        .child(Icon::new("media").size(IconSize::Display(40)).duotone(true).role(ThemeRole::Text))
         .child(
             label()
                 .width(Size::fill())
@@ -364,7 +367,7 @@ fn render_opt_in_state(
                 .content(Content::Flex)
                 .cross_align(Alignment::center())
                 .spacing(6.0)
-                .child(Icon::new("lock").size(13.0).role(ThemeRole::TextMuted))
+                .child(Icon::new("lock").size(IconSize::Regular).role(ThemeRole::TextMuted))
                 .child(
                     label()
                         .width(Size::flex(1.0))
@@ -528,7 +531,11 @@ fn render_tile_media(item: &LibraryMediaItem, theme: &crate::ui::theme::Resolved
                     .corner_radius(CornerRadius::new_all(8.0))
                     .background(theme.color(ThemeRole::SurfaceRaised))
                     .center()
-                    .child(Icon::new("camera").size(26.0).role(ThemeRole::TextMuted))
+                    .child(
+                        Icon::new("camera")
+                            .size(IconSize::Display(32))
+                            .role(ThemeRole::TextMuted),
+                    )
                     .into_element()
             }
         }
@@ -554,16 +561,10 @@ fn render_tile_media(item: &LibraryMediaItem, theme: &crate::ui::theme::Resolved
                     .into_element()
             };
 
-            let play_icon: Element = if let Some((canonical, bytes)) = prepared_icon_bytes("media-play") {
-                SvgViewer::new((("zendia-icon-white", canonical), bytes))
-                    .width(Size::px(15.0))
-                    .height(Size::px(15.0))
-                    .color(Color::WHITE)
-                    .show_loader(false)
-                    .into_element()
-            } else {
-                Icon::new("media-play").size(15.0).role(ThemeRole::Text).into_element()
-            };
+            let play_icon: Element = Icon::new("play")
+                .size(IconSize::Regular)
+                .color(Color::WHITE)
+                .into_element();
 
             let play_badge = rect()
                 .position(
@@ -609,7 +610,11 @@ fn render_tile_media(item: &LibraryMediaItem, theme: &crate::ui::theme::Resolved
             .height(Size::px(thumb_size))
             .center()
             .spacing(6.0)
-            .child(Icon::new("page-portrait").size(30.0).role(ThemeRole::TextMuted))
+            .child(
+                Icon::new("document")
+                    .size(IconSize::Display(32))
+                    .role(ThemeRole::TextMuted),
+            )
             .child(
                 label()
                     .text(item.extension.to_ascii_uppercase())

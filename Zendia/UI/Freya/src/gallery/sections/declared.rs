@@ -40,7 +40,7 @@ pub fn sample_plugin_tree() -> UiNode {
                     },
                     UiNode::Pill {
                         label: "Sandboxed".to_string(),
-                        icon: Some("security".to_string()),
+                        icon: Some("lock".to_string()),
                         tone: UiTone::Success,
                         action: Some(UiAction::new("plugin.reader.status")),
                     },
@@ -67,7 +67,7 @@ pub fn sample_plugin_tree() -> UiNode {
                 children: vec![
                     UiNode::Chip {
                         label: "Switch to Light".to_string(),
-                        icon: Some("sun".to_string()),
+                        icon: Some("light".to_string()),
                         selected: false,
                         disabled: false,
                         tone: UiTone::Accent,
@@ -75,7 +75,7 @@ pub fn sample_plugin_tree() -> UiNode {
                     },
                     UiNode::Chip {
                         label: "Switch to Dark".to_string(),
-                        icon: Some("moon".to_string()),
+                        icon: Some("dark".to_string()),
                         selected: false,
                         disabled: false,
                         tone: UiTone::Accent,
@@ -123,7 +123,7 @@ pub fn sample_plugin_tree() -> UiNode {
                     UiNode::ListRow {
                         label: "Highlight current paragraph".to_string(),
                         detail: Some("plugin.reader.highlight (unhandled)".to_string()),
-                        icon: Some("paintbrush".to_string()),
+                        icon: Some("appearance".to_string()),
                         key_hint: Some("<leader>h".to_string()),
                         cursor: false,
                         selected: true,

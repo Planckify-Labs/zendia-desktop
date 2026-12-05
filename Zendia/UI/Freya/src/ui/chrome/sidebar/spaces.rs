@@ -12,7 +12,7 @@ use crate::ui::chrome::menus::{open_space_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::chrome::sidebar::tab_row::InlineRenameField;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -100,10 +100,13 @@ impl Component for SpaceHeader {
             let glyph: Element = if is_emoji_str(&icon) {
                 label().text(icon).font_size(13.0).color(palette.text).into_element()
             } else if !icon.is_empty() {
-                Icon::new(icon).size(14.0).role(ThemeRole::TextMuted).into_element()
+                Icon::new(icon)
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::TextMuted)
+                    .into_element()
             } else {
-                Icon::new("library-spaces")
-                    .size(14.0)
+                Icon::new("spaces")
+                    .size(IconSize::Regular)
                     .role(ThemeRole::TextMuted)
                     .into_element()
             };
@@ -174,10 +177,11 @@ impl Component for SpaceHeader {
                             });
                         })
                         .child(
-                            rect()
-                                .rotate(deg)
-                                .center()
-                                .child(Icon::new("chevron-right").size(12.0).role(ThemeRole::TextMuted)),
+                            rect().rotate(deg).center().child(
+                                Icon::new("chevron-right")
+                                    .size(IconSize::Regular)
+                                    .role(ThemeRole::TextMuted),
+                            ),
                         ),
                 )
                 .into_element(),
@@ -185,7 +189,12 @@ impl Component for SpaceHeader {
         } else if is_emoji_str(&icon) {
             Some(label().text(icon).font_size(13.0).color(palette.text).into_element())
         } else if !icon.is_empty() {
-            Some(Icon::new(icon).size(13.5).role(ThemeRole::Text).into_element())
+            Some(
+                Icon::new(icon)
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::Text)
+                    .into_element(),
+            )
         } else {
             None
         };
@@ -256,7 +265,7 @@ impl Component for SpaceHeader {
                         open_space_context_menu(ms, &model, id, *actions_pos.peek());
                     }
                 })
-                .child(Icon::new("more-horizontal").size(13.0).role(if actions_hovered() {
+                .child(Icon::new("more").size(IconSize::Regular).role(if actions_hovered() {
                     ThemeRole::Text
                 } else {
                     ThemeRole::TextMuted
@@ -673,8 +682,12 @@ impl Component for SpaceSwitcherButton {
                 .color(palette.text)
                 .into_element()
         } else if !self.space.icon.is_empty() {
-            Icon::new(self.space.icon.clone())
-                .size(if self.compact { 11.5 } else { 13.0 })
+            SpaceIcon::new(self.space.icon.clone())
+                .size(if self.compact {
+                    IconSize::Small
+                } else {
+                    IconSize::Regular
+                })
                 .role(if self.active || is_hovered {
                     ThemeRole::Text
                 } else {

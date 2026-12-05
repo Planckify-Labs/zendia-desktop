@@ -188,7 +188,7 @@ impl Component for QueuesPanel {
                                     .child(state)
                                     .child(
                                         IconButton::new(
-                                            if running_now { "media-pause" } else { "media-play" },
+                                            if running_now { "pause" } else { "play" },
                                             if running_now { "Stop queue" } else { "Start queue" },
                                         )
                                         .size(26.0)
@@ -400,7 +400,7 @@ impl Component for QueuesPanel {
                             .width(Size::fill())
                             .main_align(Alignment::End)
                             .direction(Direction::Horizontal)
-                            .child(KitChip::new("New queue").icon("plus").on_press(move |_| {
+                            .child(KitChip::new("New queue").icon("add").on_press(move |_| {
                                 let mut q = Queue::new("", "New queue", false, 2);
                                 q.schedule.start = Some(ClockTime::new(1, 0));
                                 open_editor(q);

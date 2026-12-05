@@ -19,7 +19,7 @@ use crate::ui::chrome::address_bar::{AddressBarLayer, use_provide_address_bar_st
 use crate::ui::chrome::menus::{MenuLayer, use_provide_menu_state};
 use crate::ui::chrome::sidebar::use_provide_sidebar_state;
 use crate::ui::core_view::{use_core, use_provide_core_with_observer};
-use crate::ui::kit::{Icon, KitChip, KitSwitch, ListRow, Pill, use_provide_text_focus};
+use crate::ui::kit::{Icon, IconSize, KitChip, KitSwitch, ListRow, Pill, use_provide_text_focus};
 use crate::ui::library::media_preview::{MediaPreviewOverlay, use_provide_media_preview_state};
 use crate::ui::library::sections::space_routing::use_provide_space_routing_view_state;
 use crate::ui::library::sections::spaces::use_provide_spaces_view_state;
@@ -438,7 +438,7 @@ impl App for GalleryApp {
                             .direction(Direction::Horizontal)
                             .cross_align(Alignment::center())
                             .spacing(theme.spacing.md)
-                            .child(Icon::new("sparkles").size(18.0).role(ThemeRole::Accent))
+                            .child(Icon::new("sparkles").size(IconSize::Large).role(ThemeRole::Accent))
                             .child(
                                 label()
                                     .text("Zendia Gallery")
@@ -641,13 +641,18 @@ impl Component for ThemeQuickChips {
         rect()
             .direction(Direction::Horizontal)
             .spacing(theme.spacing.xs)
-            .child(KitChip::new("Light").icon("sun").selected(!is_dark).on_press(move |_| {
-                light_core.invoke_or_log(Command::ThemeSet {
-                    scheme: Some(ThemeScheme::Light),
-                    overrides: None,
-                });
-            }))
-            .child(KitChip::new("Dark").icon("moon").selected(is_dark).on_press(move |_| {
+            .child(
+                KitChip::new("Light")
+                    .icon("light")
+                    .selected(!is_dark)
+                    .on_press(move |_| {
+                        light_core.invoke_or_log(Command::ThemeSet {
+                            scheme: Some(ThemeScheme::Light),
+                            overrides: None,
+                        });
+                    }),
+            )
+            .child(KitChip::new("Dark").icon("dark").selected(is_dark).on_press(move |_| {
                 dark_core.invoke_or_log(Command::ThemeSet {
                     scheme: Some(ThemeScheme::Dark),
                     overrides: None,

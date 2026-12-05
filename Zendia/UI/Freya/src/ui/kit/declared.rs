@@ -11,12 +11,12 @@
 
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::controls::{IconButton, KitChip, KitSlider, KitSwitch};
-use crate::ui::kit::icons::Icon;
 use crate::ui::kit::key_label::KeyLabel;
 use crate::ui::kit::list_row::ListRow;
 use crate::ui::kit::overlay::{AnchoredPopover, ConfirmationCard, Toast};
 use crate::ui::kit::panel::{GlassPanel, Pill};
 use crate::ui::kit::transitions::{FadeTransition, SlideDirection, SlideTransition};
+use crate::ui::kit::{IconSize, icons::Icon};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -216,7 +216,7 @@ pub fn render_ui_node(node: &UiNode, core: &CoreView) -> Element {
             .into_element(),
 
         UiNode::Icon { name, size, role } => Icon::new(name.clone())
-            .size(*size)
+            .size(IconSize::fit(*size))
             .role(ThemeRole::from(*role))
             .into_element(),
 

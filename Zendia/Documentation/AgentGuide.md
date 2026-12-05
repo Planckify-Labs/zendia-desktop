@@ -39,7 +39,9 @@ Read these fully before writing code:
 - **Non-UI logic goes in BrowserCore with unit tests**: geometry, ranking, ordering rules, state changes.
 - **License**: every new file starts with the Zendia header (`Copyright (c) 2026-present, the Zendia developers.` and
   `SPDX-License-Identifier: BSD-2-Clause`). Never copy Zen or Firefox code or CSS (MPL); re-express what you learn as
-  our own Rust. Zen's SVG icons in `Zendia/Base/res/icons/zen/` may be used.
+  our own Rust. Never copy Zen or Firefox icons either: icons come from Zendia's own set. Ask for a meaning
+  (`Icon::new("new-tab")`); if none fits, draw one in `Meta/icons/interface.py` and run `Meta/icons/build.py`
+  (`Documentation/IconGuide.md`, sections 9 and 11).
 - **Shortcuts** go in `Zendia/Base/res/keyboard/standard.toml`. Before binding a key, check it is free there and that
   it does not take a standard browser shortcut (for example Ctrl+Shift+P is the private window; the palette is Ctrl+K).
 - **Sample data is shared.** `sample_model()` feeds every gallery state of every phase. Adding sample data there can

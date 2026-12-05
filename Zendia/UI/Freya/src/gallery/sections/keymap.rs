@@ -72,7 +72,7 @@ impl Component for KeymapSection {
             .spacing(theme.spacing.md)
             .child(
                 Pill::new(format!("Profile: {}", profile.name))
-                    .icon("terminal")
+                    .icon("keyboard")
                     .tone(UiTone::Accent),
             )
             .child(Pill::new(format!("Leader: {}", profile.leader)).tone(UiTone::Neutral))

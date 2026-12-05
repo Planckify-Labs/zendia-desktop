@@ -6,7 +6,7 @@
 
 //! Native renderer for WebExtension icons (`Encoded` SVG/PNG/JPEG/WebP, raw `Rgba` bitmaps, or fallback kit icon).
 
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::theme::ThemeRole;
 use freya::elements::image::{ImageHandle, image};
 use freya::engine::prelude::{AlphaType, ColorType, ISize, Image as SkImage, ImageInfo, SkData, raster_from_data};
@@ -93,8 +93,9 @@ impl Component for ExtensionIconView {
             }
         }
 
+        // The extension's own picture is content and keeps the slot's size; the fallback icon takes the scale's.
         Icon::new(self.fallback_icon.clone())
-            .size(self.size)
+            .size(IconSize::fit(self.size))
             .role(self.fallback_role)
             .into_element()
     }

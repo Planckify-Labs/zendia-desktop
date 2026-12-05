@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! The icon test (IconGuide.md): one filled, rounded icon at every size, five ways (solid; duotone; a solid glyph on
+//! The icon test (IconGuide.md): one filled, rounded icon from the set at every size, five ways (solid; duotone; a solid glyph on
 //! a glass button; a glyph made of glass; duotone with its back made of glass), over a white page, a dark page and
 //! two wallpapers, with the glass's settings to tune, so whether glass icons work at small sizes can be judged by eye.
 
@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use freya::prelude::*;
-use skia_safe::{
-    BlendMode, Canvas, Color as SkColor, Font, FontMgr, Paint, PaintCap, PaintJoin, PaintStyle, Path, Rect as SkRect,
-};
+use skia_safe::{Canvas, Color4f, Font, FontMgr, Paint, Rect as SkRect};
+
+use crate::ui::kit::icon_set::{IconSize, IconStyle, drawing, icon_entry, paint_icon};
 
 use super::{ARTICLE, COLUMN, PAGE_DARK, PAGE_LIGHT, Page, Pill, Site};
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
@@ -33,8 +33,6 @@ const SIZES: [f32; 6] = [12.0, 16.0, 20.0, 32.0, 48.0, 64.0];
 /// The column of size labels beside each stage.
 const LABELS: f32 = 44.0;
 const TREATMENTS: [&str; 5] = ["Solid", "Duotone", "Glass button", "Glass glyph", "Duotone + glass"];
-/// Where a front shape is parted from what's behind it, in the 24px grid.
-const GAP: f32 = 1.5;
 
 /// The button around a glyph: as tall as the glyph and some room each side.
 fn button(size: f32) -> f32 {
@@ -50,30 +48,8 @@ fn stage_height() -> f32 {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The icons: filled and rounded, on a 24px grid.
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Ink {
-    Fill,
-    /// A line with round ends, this wide.
-    Line(f32),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Role {
-    /// The area behind: duotone's faint layer.
-    Back,
-    /// A shape in front, parted from what's behind it by a gap.
-    Front,
-    /// A mark cut out of what's behind it (drawn on top in duotone).
-    Mark,
-}
-
-struct IconLayer {
-    d: &'static str,
-    ink: Ink,
-    role: Role,
-}
+// The icons: four duotone meanings from Zendia's set (IconGuide.md, section 11), drawn at each size from that size's
+// own grid. Any meaning with a secondary layer can be dropped in.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum TestIcon {
@@ -100,138 +76,47 @@ impl TestIcon {
         }
     }
 
-    fn layers(self) -> &'static [IconLayer] {
+    fn meaning(self) -> &'static str {
         match self {
-            TestIcon::Download => &[
-                IconLayer {
-                    d: "M3 15.6c0-.6.5-1.1 1.1-1.1h3.3c.6 0 1.1.3 1.4.8l.4.7c.3.5.8.8 1.4.8h2.8c.6 0 1.1-.3 1.4-.8l.4-.7c.3-.5.8-.8 1.4-.8h3.3c.6 0 1.1.5 1.1 1.1V18a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z",
-                    ink: Ink::Fill,
-                    role: Role::Back,
-                },
-                IconLayer {
-                    d: "M12 3.8v9.4M7.8 9.4 12 13.6l4.2-4.2",
-                    ink: Ink::Line(2.6),
-                    role: Role::Front,
-                },
-            ],
-            TestIcon::Shield => &[
-                IconLayer {
-                    d: "M12 2.4c.3 0 .6.1.9.2l6.3 2.4c.6.2 1 .8 1 1.4v5.2c0 4.7-3.2 8.5-7.7 10a1.6 1.6 0 0 1-1 0c-4.5-1.5-7.7-5.3-7.7-10V6.4c0-.6.4-1.2 1-1.4l6.3-2.4c.3-.1.6-.2.9-.2z",
-                    ink: Ink::Fill,
-                    role: Role::Back,
-                },
-                IconLayer {
-                    d: "M8.4 12.1l2.5 2.5 4.7-4.9",
-                    ink: Ink::Line(2.3),
-                    role: Role::Mark,
-                },
-            ],
-            TestIcon::Folder => &[
-                IconLayer {
-                    d: "M2.5 6.6A2.6 2.6 0 0 1 5.1 4h3.8c.7 0 1.4.3 1.9.8L12 6h6.9a2.6 2.6 0 0 1 2.6 2.6v1.4h-19z",
-                    ink: Ink::Fill,
-                    role: Role::Back,
-                },
-                IconLayer {
-                    d: "M2.5 10.4c0-.9.7-1.6 1.6-1.6h15.8c.9 0 1.6.7 1.6 1.6v7a2.6 2.6 0 0 1-2.6 2.6H5.1a2.6 2.6 0 0 1-2.6-2.6z",
-                    ink: Ink::Fill,
-                    role: Role::Front,
-                },
-            ],
-            TestIcon::Bookmark => &[
-                IconLayer {
-                    d: "M5.8 4.8A2.8 2.8 0 0 1 8.6 2h6.8a2.8 2.8 0 0 1 2.8 2.8v15.4c0 .9-1 1.4-1.7.9L12 17.8l-4.5 3.3c-.7.5-1.7 0-1.7-.9z",
-                    ink: Ink::Fill,
-                    role: Role::Back,
-                },
-                IconLayer {
-                    d: "m12 5.9 1.25 2.55 2.8.4-2.03 1.98.48 2.79L12 12.3l-2.5 1.32.48-2.79-2.03-1.98 2.8-.4z",
-                    ink: Ink::Fill,
-                    role: Role::Mark,
-                },
-            ],
+            TestIcon::Download => "downloads",
+            TestIcon::Shield => "tracking-protection",
+            TestIcon::Folder => "folder",
+            TestIcon::Bookmark => "bookmarked",
         }
     }
 }
 
-thread_local! {
-    static PATHS: RefCell<HashMap<&'static str, Path>> = RefCell::new(HashMap::new());
-}
-
-fn path_of(d: &'static str) -> Option<Path> {
-    PATHS.with(|paths| {
-        if let Some(path) = paths.borrow().get(d) {
-            return Some(path.clone());
-        }
-        let path = Path::from_svg(d)?;
-        paths.borrow_mut().insert(d, path.clone());
-        Some(path)
-    })
-}
-
-/// Draws a layer, widened by `grow` on every side.
-fn draw_layer(canvas: &Canvas, layer: &IconLayer, colour: SkColor, grow: f32, blend: BlendMode) {
-    let Some(path) = path_of(layer.d) else {
-        return;
-    };
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(colour);
-    paint.set_blend_mode(blend);
-    paint.set_stroke_cap(PaintCap::Round);
-    paint.set_stroke_join(PaintJoin::Round);
-    match layer.ink {
-        Ink::Fill => {
-            if grow > 0.0 {
-                paint.set_style(PaintStyle::StrokeAndFill);
-                paint.set_stroke_width(2.0 * grow);
-            } else {
-                paint.set_style(PaintStyle::Fill);
-            }
-        }
-        Ink::Line(width) => {
-            paint.set_style(PaintStyle::Stroke);
-            paint.set_stroke_width(width + 2.0 * grow);
-        }
-    }
-    canvas.draw_path(&path, &paint);
-}
-
-/// The icon in one colour (canvas set to the 24px grid): fronts parted from what's behind, marks cut out.
-fn paint_mono(canvas: &Canvas, icon: TestIcon, colour: SkColor) {
-    canvas.save_layer(&skia_safe::canvas::SaveLayerRec::default());
-    for layer in icon.layers() {
-        match layer.role {
-            Role::Back => draw_layer(canvas, layer, colour, 0.0, BlendMode::SrcOver),
-            Role::Front => {
-                draw_layer(canvas, layer, SkColor::BLACK, GAP, BlendMode::DstOut);
-                draw_layer(canvas, layer, colour, 0.0, BlendMode::SrcOver);
-            }
-            Role::Mark => draw_layer(canvas, layer, SkColor::BLACK, 0.0, BlendMode::DstOut),
-        }
-    }
-    canvas.restore();
-}
-
-/// The back layers, faint (or left out), and the fronts and marks at full strength over them.
-fn paint_duotone(canvas: &Canvas, icon: TestIcon, colour: Rgba, secondary: Option<f32>) {
-    if let Some(secondary) = secondary {
-        // One layer, so overlapping back shapes don't add up.
-        canvas.save_layer_alpha_f(None, secondary);
-        for layer in icon.layers().iter().filter(|layer| layer.role == Role::Back) {
-            draw_layer(canvas, layer, colour.sk(), 0.0, BlendMode::SrcOver);
-        }
-        canvas.restore();
-    }
-    for layer in icon.layers().iter().filter(|layer| layer.role != Role::Back) {
-        draw_layer(canvas, layer, colour.sk(), 0.0, BlendMode::SrcOver);
+/// Paints `icon` at `px` into a canvas already scaled so that 24 units span the icon (the stage's convention).
+fn paint_set(canvas: &Canvas, icon: TestIcon, px: f32, style: IconStyle) {
+    let size = IconSize::fit(px);
+    if let Some(found) = icon_entry(icon.meaning()).and_then(|entry| drawing(entry, size)) {
+        paint_icon(canvas, &found, 24.0, &style, None);
     }
 }
 
-fn paint_back(canvas: &Canvas, icon: TestIcon) {
-    for layer in icon.layers().iter().filter(|layer| layer.role == Role::Back) {
-        draw_layer(canvas, layer, SkColor::WHITE, 0.0, BlendMode::SrcOver);
-    }
+fn unit(colour: Rgba) -> Color4f {
+    let [r, g, b, a] = colour.unit();
+    Color4f::new(r, g, b, a)
+}
+
+/// The icon in one colour: fronts parted from what's behind, marks cut out.
+fn paint_mono(canvas: &Canvas, icon: TestIcon, px: f32, colour: Rgba) {
+    paint_set(canvas, icon, px, IconStyle::mono(unit(colour)));
+}
+
+/// The secondary layer faint (or left out), and the main layer at full strength over it.
+fn paint_duotone(canvas: &Canvas, icon: TestIcon, px: f32, colour: Rgba, secondary: Option<f32>) {
+    let mut style = IconStyle::mono(unit(colour));
+    style.duotone = Some(secondary.unwrap_or(0.0));
+    style.hide_secondary = secondary.is_none();
+    paint_set(canvas, icon, px, style);
+}
+
+/// The secondary layer alone, in white: the shape the glass back takes.
+fn paint_back(canvas: &Canvas, icon: TestIcon, px: f32) {
+    let mut style = IconStyle::mono(Color4f::new(1.0, 1.0, 1.0, 1.0));
+    style.secondary_only = true;
+    paint_set(canvas, icon, px, style);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -883,8 +768,8 @@ impl Component for Glyph {
                 let count = canvas.save();
                 canvas.scale((size / 24.0, size / 24.0));
                 match duotone {
-                    None => paint_mono(canvas, icon, colour.sk()),
-                    Some(secondary) => paint_duotone(canvas, icon, colour, Some(secondary)),
+                    None => paint_mono(canvas, icon, size, colour),
+                    Some(secondary) => paint_duotone(canvas, icon, size, colour, Some(secondary)),
                 }
                 canvas.restore_to_count(count);
             }
@@ -922,7 +807,7 @@ impl Component for GlassGlyph {
                     let key = format!("icon-test-{icon:?}-back-{size}");
                     let draw = move |canvas: &Canvas| {
                         canvas.scale((grid, grid));
-                        paint_back(canvas, icon);
+                        paint_back(canvas, icon, size);
                     };
                     paint_shaped_glass(
                         canvas,
@@ -936,13 +821,18 @@ impl Component for GlassGlyph {
                     );
                     let count = canvas.save();
                     canvas.scale((grid, grid));
-                    paint_duotone(canvas, icon, front, None);
+                    paint_duotone(canvas, icon, size, front, None);
                     canvas.restore_to_count(count);
                 } else {
                     let key = format!("icon-test-{icon:?}-mono-{size}");
                     let draw = move |canvas: &Canvas| {
                         canvas.scale((grid, grid));
-                        paint_mono(canvas, icon, SkColor::WHITE);
+                        paint_mono(
+                            canvas,
+                            icon,
+                            size,
+                            crate::ui::liquid_glass::tokens::rgb(255.0, 255.0, 255.0),
+                        );
                     };
                     paint_shaped_glass(
                         canvas,

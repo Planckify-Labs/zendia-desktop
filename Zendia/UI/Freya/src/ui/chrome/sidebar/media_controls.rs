@@ -11,7 +11,7 @@
 
 use crate::ui::chrome::sidebar::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, focus_ring_border};
+use crate::ui::kit::{AnimatedIcon, IconSize, focus_ring_border};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -317,13 +317,11 @@ impl Component for MediaSessionCard {
                 .active(session.camera_muted)
             }))
             .child(
-                MediaButton::new(session, "media-previous", "Previous track", MediaControl::Previous)
+                MediaButton::new(session, "previous", "Previous track", MediaControl::Previous)
                     .disabled(!session.has_previous),
             )
             .child(play_button(session))
-            .child(
-                MediaButton::new(session, "media-next", "Next track", MediaControl::Next).disabled(!session.has_next),
-            )
+            .child(MediaButton::new(session, "next", "Next track", MediaControl::Next).disabled(!session.has_next))
             .child(MediaButton::new(
                 session,
                 mute_icon(session),
@@ -331,60 +329,64 @@ impl Component for MediaSessionCard {
                 MediaControl::ToggleMute,
             ));
 
-        let info =
-            (open > 0.01).then(|| {
-                let focus_core = core.clone();
-                let session_id = session.id;
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(INFO_HEIGHT * open))
-                    .opacity(open)
-                    .overflow(Overflow::Clip)
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .padding(Gaps::new(0.0, 0.0, 0.0, 4.0))
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(2.0)
-                            .cursor(CursorIcon::Pointer)
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt("Go to the media's tab")
-                            .on_press(move |_| {
-                                focus_core.invoke_or_log(Command::MediaSessionControl {
-                                    session_id,
-                                    control: MediaControl::Focus,
-                                });
-                            })
-                            .child(
-                                label()
-                                    .text(session.title.clone())
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
-                            .child(
-                                label()
-                                    .text(session.artist.clone())
-                                    .font_size(11.0)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
-                    )
-                    .maybe_child(session.supports_pip.then(|| {
-                        MediaButton::new(session, "popup", "Picture in picture", MediaControl::PictureInPicture)
-                    }))
-                    .child(MediaButton::new(
+        let info = (open > 0.01).then(|| {
+            let focus_core = core.clone();
+            let session_id = session.id;
+            rect()
+                .width(Size::fill())
+                .height(Size::px(INFO_HEIGHT * open))
+                .opacity(open)
+                .overflow(Overflow::Clip)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .padding(Gaps::new(0.0, 0.0, 0.0, 4.0))
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .spacing(2.0)
+                        .cursor(CursorIcon::Pointer)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("Go to the media's tab")
+                        .on_press(move |_| {
+                            focus_core.invoke_or_log(Command::MediaSessionControl {
+                                session_id,
+                                control: MediaControl::Focus,
+                            });
+                        })
+                        .child(
+                            label()
+                                .text(session.title.clone())
+                                .font_size(12.5)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(theme.color(ThemeRole::Text)),
+                        )
+                        .child(
+                            label()
+                                .text(session.artist.clone())
+                                .font_size(11.0)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(theme.color(ThemeRole::TextMuted)),
+                        ),
+                )
+                .maybe_child(session.supports_pip.then(|| {
+                    MediaButton::new(
                         session,
-                        "close",
-                        "Hide media controls",
-                        MediaControl::Dismiss,
-                    ))
-            });
+                        "picture-in-picture",
+                        "Picture in picture",
+                        MediaControl::PictureInPicture,
+                    )
+                }))
+                .child(MediaButton::new(
+                    session,
+                    "close",
+                    "Hide media controls",
+                    MediaControl::Dismiss,
+                ))
+        });
 
         let show_progress = open > 0.01 && media::has_seekable_duration(session);
         let progress = show_progress.then(|| MediaProgress {
@@ -441,7 +443,7 @@ impl Component for MediaFocusButton {
         } else {
             Color::TRANSPARENT
         };
-        let icon_name = self.favicon.as_deref().unwrap_or("volume-up").to_string();
+        let icon_name = self.favicon.as_deref().unwrap_or("sound").to_string();
         let show_playing_badge = self.is_playing && !self.hovered;
 
         rect()
@@ -474,7 +476,11 @@ impl Component for MediaFocusButton {
                     });
                 }
             })
-            .child(Icon::new(icon_name).size(14.0).role(ThemeRole::Text))
+            .child(crate::ui::kit::favicon_glyph(
+                &icon_name,
+                IconSize::Regular,
+                theme.color(ThemeRole::Text),
+            ))
             .maybe_child(show_playing_badge.then(|| {
                 rect()
                     .position(Position::new_absolute().right(2.0).bottom(2.0))
@@ -487,14 +493,14 @@ impl Component for MediaFocusButton {
 }
 
 fn mute_icon(session: &MediaSession) -> &'static str {
-    if session.is_muted { "media-mute" } else { "media-unmute" }
+    if session.is_muted { "sound-off" } else { "sound" }
 }
 
 fn play_button(session: &MediaSession) -> MediaButton {
     if session.is_playing {
-        MediaButton::new(session, "media-pause", "Pause", MediaControl::TogglePlay)
+        MediaButton::new(session, "pause", "Pause", MediaControl::TogglePlay)
     } else {
-        MediaButton::new(session, "media-play", "Play", MediaControl::TogglePlay)
+        MediaButton::new(session, "play", "Play", MediaControl::TogglePlay)
     }
 }
 
@@ -589,7 +595,8 @@ impl Component for MediaButton {
                     run_key();
                 }
             })
-            .child(Icon::new(self.icon).size(14.0).role(icon_role))
+            // Play and pause, sound and muted, morph into each other (IconGuide.md, section 6).
+            .child(AnimatedIcon::new(self.icon).size(IconSize::Regular).role(icon_role))
     }
 
     fn render_key(&self) -> DiffKey {

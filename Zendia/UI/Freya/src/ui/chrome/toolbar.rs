@@ -14,7 +14,7 @@ use crate::ui::chrome::layout::{
 use crate::ui::chrome::menus::{AnchorRect, open_extension_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, KitTooltip, LibrarySprite, use_interactive_feedback};
+use crate::ui::kit::{AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, use_interactive_feedback};
 use crate::ui::page::download_arc::try_use_download_arc;
 use crate::ui::panels::{active_agent_accent, try_use_dock_state};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
@@ -33,13 +33,6 @@ use zendia_browser_core::focus::FocusTarget;
 use zendia_browser_core::model::{ConversationStatus, ServiceId, ServiceStatus, SidebarSide};
 use zendia_browser_core::modules::service_status_in;
 use zendia_keymap::KeyTable;
-
-const ICON_MINIMIZE_SVG: &[u8] =
-    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 6.5h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>"#;
-const ICON_MAXIMIZE_SVG: &[u8] =
-    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>"#;
-const ICON_CLOSE_SVG: &[u8] =
-    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>"#;
 
 /// Renders one contributed [`ToolbarItem`] from the core's toolbar model.
 #[derive(Clone, PartialEq)]
@@ -105,7 +98,7 @@ const CREATE_NEW_ITEM_ID: &str = "builtin.new_tab";
 /// The icon of `item`, mirrored where the fork mirrors it for a sidebar on the right.
 fn sided_icon(item: &ToolbarItem, sidebar_side: SidebarSide) -> String {
     match item.command.as_str() {
-        "layout.toggle_compact_mode" if sidebar_side == SidebarSide::Right => "sidebar-right".to_string(),
+        "layout.toggle_compact_mode" if sidebar_side == SidebarSide::Right => "panel-right".to_string(),
         _ => item.icon.clone(),
     }
 }
@@ -164,7 +157,7 @@ impl Component for OverflowMenuRow {
                     Err(error) => eprintln!("zendia: invalid toolbar command `{}`: {error}", item.command),
                 }
             })
-            .child(Icon::new(icon).size(16.0).role(ThemeRole::Text))
+            .child(Icon::new(icon).size(IconSize::Regular).role(ThemeRole::Text))
             .child(
                 label()
                     .text(self.item.title.clone())
@@ -388,6 +381,9 @@ impl Component for ToolbarItemView {
             )
         };
 
+        // The agent is at work (the chat button's dot says so): the agent icon's activity loop plays.
+        let agent_working = chat_status_dot.as_ref().is_some_and(|(_, running)| *running);
+
         let effective_enabled = if self.item.kind == ToolbarItemKind::UrlBar {
             false
         } else if extension_paused {
@@ -415,7 +411,8 @@ impl Component for ToolbarItemView {
         }
 
         let effective_icon = match self.item.command.as_str() {
-            "navigation.reload" if is_loading => "close".to_string(),
+            // Reload becomes stop while the page loads, and morphs between them (IconGuide.md, section 6).
+            "navigation.reload" if is_loading => "stop".to_string(),
             _ => sided_icon(&self.item, sidebar_side),
         };
 
@@ -551,11 +548,7 @@ impl Component for ToolbarItemView {
                 .on_pointer_down(feedback.on_pointer_down())
                 .on_global_pointer_up(feedback.on_pointer_up())
                 .on_press(on_press)
-                .child(
-                    Icon::new(effective_icon)
-                        .size(if self.tight { 12.5 } else { 14.0 })
-                        .role(ThemeRole::Text),
-                )
+                .child(Icon::new(effective_icon).size(IconSize::Regular).role(ThemeRole::Text))
                 .maybe_child((!hide_label).then(|| {
                     label()
                         .text(self.item.title.clone())
@@ -612,13 +605,7 @@ impl Component for ToolbarItemView {
         } else {
             28.0
         };
-        let icon_size = if is_zendia_capsule {
-            if self.tight { 12.5 } else { 14.0 }
-        } else if self.tight {
-            12.5
-        } else {
-            15.0
-        };
+        let icon_size = IconSize::Regular;
         let radius = if is_zendia_capsule { 999.0 } else { 6.0 };
 
         let bg = {
@@ -786,18 +773,28 @@ impl Component for ToolbarItemView {
                     .rotate(create_angle)
                     .center()
                     .child(if self.item.id.as_str() == LIBRARY_ITEM_ID {
-                        LibrarySprite::new(theme.color(icon_role), feedback.is_hovered()).into_element()
+                        // The library's signature hover (IconGuide.md, section 6): its books lean while the pointer is over it.
+                        AnimatedIcon::new("library")
+                            .size(icon_size)
+                            .role(icon_role)
+                            .animation(IconAnimation::Hover(feedback.is_hovered()))
+                            .into_element()
                     } else if let Some(ext) = &ext_info {
                         crate::ui::extensions::ExtensionIconView::new(
                             format!("tb-ext-{}", ext.id.as_str()),
                             effective_icon,
                             ext.icon_data.clone(),
-                            if self.tight { 14.0 } else { 16.0 },
+                            16.0,
                             icon_role,
                         )
                         .into_element()
                     } else {
-                        Icon::new(effective_icon).size(icon_size).role(icon_role).into_element()
+                        // Toolbar icons change state by morphing; the agent's eyes move while it works.
+                        AnimatedIcon::new(effective_icon)
+                            .size(icon_size)
+                            .role(icon_role)
+                            .active(agent_working)
+                            .into_element()
                     }),
             )
             .maybe_child(badge)
@@ -979,7 +976,7 @@ impl Component for LocationBar {
                     e.stop_propagation();
                     copy_core.invoke_or_log(Command::AddressBarCopyCurrentUrl);
                 })
-                .child(Icon::new("link").size(12.5).role(ThemeRole::TextMuted))
+                .child(Icon::new("link").size(IconSize::Regular).role(ThemeRole::TextMuted))
         });
 
         let site_core = core.clone();
@@ -1018,14 +1015,14 @@ impl Component for LocationBar {
                 // While the identity popup is open the identity icon takes the button's place, as in the fork.
                 .child(if identity_open {
                     Icon::new(site_info.security.toolbar_icon())
-                        .size(12.5)
+                        .size(IconSize::Regular)
                         .role(if site_info.security.is_warning() {
                             ThemeRole::Danger
                         } else {
                             ThemeRole::Text
                         })
                 } else {
-                    Icon::new("sliders").size(12.5).role(if site_panel_open {
+                    Icon::new("sliders").size(IconSize::Regular).role(if site_panel_open {
                         ThemeRole::Text
                     } else {
                         ThemeRole::TextMuted
@@ -1053,7 +1050,11 @@ impl Component for LocationBar {
                     e.stop_propagation();
                     id_core.invoke_or_log(Command::SitePanelToggle);
                 })
-                .child(Icon::new(site_info.security.toolbar_icon()).size(13.0).role(role))
+                .child(
+                    Icon::new(site_info.security.toolbar_icon())
+                        .size(IconSize::Regular)
+                        .role(role),
+                )
         });
 
         let left_copy_button = (!self.compact_sidebar).then_some(copy_button.clone()).flatten();
@@ -1152,7 +1153,6 @@ impl Component for WindowControls {
         let interactive = self.interactive;
         let btn_w = if self.compact { 19.0 } else { 26.0 };
         let btn_h = if self.compact { 24.0 } else { 26.0 };
-        let icon_px = if self.compact { 9.5 } else { 11.0 };
 
         rect()
             .direction(Direction::Horizontal)
@@ -1161,11 +1161,11 @@ impl Component for WindowControls {
             .child(WindowControlButton {
                 item_id: "builtin.window_minimize",
                 label: "Minimize window",
-                svg: ICON_MINIMIZE_SVG,
-                svg_key: "zendia-win-min",
+                icon: "minimize",
                 width: btn_w,
                 height: btn_h,
-                icon_size: icon_px,
+                // Window controls are part of the set, at the Regular size (IconGuide.md, section 9).
+                icon_size: IconSize::Regular,
                 hover_bg: palette.surface_pill,
                 icon_color: palette.text_muted,
                 hover_icon_color: palette.text,
@@ -1180,11 +1180,11 @@ impl Component for WindowControls {
             .child(WindowControlButton {
                 item_id: "builtin.window_maximize",
                 label: "Maximize or restore window",
-                svg: ICON_MAXIMIZE_SVG,
-                svg_key: "zendia-win-max",
+                icon: "maximize",
                 width: btn_w,
                 height: btn_h,
-                icon_size: icon_px,
+                // Window controls are part of the set, at the Regular size (IconGuide.md, section 9).
+                icon_size: IconSize::Regular,
                 hover_bg: palette.surface_pill,
                 icon_color: palette.text_muted,
                 hover_icon_color: palette.text,
@@ -1199,11 +1199,11 @@ impl Component for WindowControls {
             .child(WindowControlButton {
                 item_id: "builtin.window_close",
                 label: "Close window",
-                svg: ICON_CLOSE_SVG,
-                svg_key: "zendia-win-close",
+                icon: "close",
                 width: btn_w,
                 height: btn_h,
-                icon_size: icon_px,
+                // Window controls are part of the set, at the Regular size (IconGuide.md, section 9).
+                icon_size: IconSize::Regular,
                 hover_bg: palette.window_close_hover,
                 icon_color: palette.text_muted,
                 hover_icon_color: if theme.scheme == ResolvedScheme::Light {
@@ -1224,11 +1224,10 @@ impl Component for WindowControls {
 struct WindowControlButton {
     item_id: &'static str,
     label: &'static str,
-    svg: &'static [u8],
-    svg_key: &'static str,
+    icon: &'static str,
     width: f32,
     height: f32,
-    icon_size: f32,
+    icon_size: IconSize,
     hover_bg: Color,
     icon_color: Color,
     hover_icon_color: Color,
@@ -1283,15 +1282,13 @@ impl Component for WindowControlButton {
                 .on_global_pointer_up(feedback.on_pointer_up())
                 .on_press(move |e| on_press.call(e))
                 .child(
-                    SvgViewer::new((self.svg_key, Bytes::from_static(self.svg)))
-                        .width(Size::px(self.icon_size))
-                        .height(Size::px(self.icon_size))
+                    Icon::new(self.icon)
+                        .size(self.icon_size)
                         .color(if feedback.is_hovered() {
                             self.hover_icon_color
                         } else {
                             self.icon_color
-                        })
-                        .show_loader(false),
+                        }),
                 )
                 .maybe_child(hint_badge),
         )
@@ -1595,7 +1592,7 @@ mod tests {
         ToolbarItem {
             id: ContributionId::new(id),
             title: id.to_string(),
-            icon: "plus".to_string(),
+            icon: "add".to_string(),
             command: "tab.new".to_string(),
             command_args: Vec::new(),
             tooltip: None,

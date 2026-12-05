@@ -10,7 +10,7 @@
 //! plays Zen's fallback corner box animation.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -264,7 +264,7 @@ impl Component for ArcFlightView {
                             .fill(theme.rgba(ThemeRole::Accent).with_alpha(0.55).to_color()),
                     )
                     .center()
-                    .child(Icon::new("downloads").size(15.0).role(ThemeRole::Accent)),
+                    .child(Icon::new("downloads").size(IconSize::Regular).role(ThemeRole::Accent)),
             )
     }
 
@@ -327,7 +327,7 @@ impl Component for FallbackBoxView {
             )
             .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(85, 0, 0, 0)))
             .center()
-            .child(Icon::new("downloads").size(20.0).role(ThemeRole::Accent))
+            .child(Icon::new("downloads").size(IconSize::Large).role(ThemeRole::Accent))
     }
 
     fn render_key(&self) -> DiffKey {

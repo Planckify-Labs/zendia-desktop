@@ -10,9 +10,8 @@
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
-use crate::ui::kit::icons::prepared_icon_bytes;
 use crate::ui::kit::list_nav::scroll_item_into_view;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::library::try_use_library_state;
@@ -369,16 +368,7 @@ impl Component for HistoryRow {
 
         let icon_name = favicon_for_url(&self.entry.url);
         let (badge_bg, badge_fg) = favicon_badge_colors(Some(icon_name), &theme);
-        let favicon_svg: Element = if let Some((canonical, bytes)) = prepared_icon_bytes(icon_name) {
-            SvgViewer::new((("zendia-icon", canonical), bytes))
-                .width(Size::px(11.5))
-                .height(Size::px(11.5))
-                .color(badge_fg)
-                .show_loader(false)
-                .into_element()
-        } else {
-            Icon::new("globe").size(11.5).role(ThemeRole::TextMuted).into_element()
-        };
+        let favicon_svg: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);
         let favicon_tile = rect()
             .width(Size::px(18.0))
             .height(Size::px(18.0))
@@ -431,7 +421,7 @@ impl Component for HistoryRow {
                             e.stop_propagation();
                             del_core.invoke_or_log(Command::HistoryDelete { entry_id });
                         })
-                        .child(Icon::new("trash").size(14.0).role(ThemeRole::Text)),
+                        .child(Icon::new("delete").size(IconSize::Regular).role(ThemeRole::Text)),
                 )
                 .child(
                     rect()
@@ -453,7 +443,7 @@ impl Component for HistoryRow {
                                 in_background: false,
                             });
                         })
-                        .child(Icon::new("u-turn-to-left").size(14.0).role(ThemeRole::Text)),
+                        .child(Icon::new("new-tab").size(IconSize::Regular).role(ThemeRole::Text)),
                 )
         });
 

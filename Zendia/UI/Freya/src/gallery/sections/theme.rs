@@ -123,7 +123,7 @@ fn scheme_controls() -> Element {
                     .spacing(theme.spacing.sm)
                     .child(
                         KitChip::new("Light")
-                            .icon("sun")
+                            .icon("light")
                             .selected(current_setting == ThemeScheme::Light)
                             .on_press(move |_| {
                                 light_core.invoke_or_log(Command::ThemeSet {
@@ -134,7 +134,7 @@ fn scheme_controls() -> Element {
                     )
                     .child(
                         KitChip::new("Dark")
-                            .icon("moon")
+                            .icon("dark")
                             .selected(current_setting == ThemeScheme::Dark)
                             .on_press(move |_| {
                                 dark_core.invoke_or_log(Command::ThemeSet {

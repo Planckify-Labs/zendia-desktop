@@ -14,7 +14,7 @@ use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::{PageDrop, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::page::glance::{GlanceLayer, GlancePhase};
 use crate::ui::page::glance_motion::{self as gm, Box2, Spring, ease_in_out};
 use crate::ui::page::surface::PageSurface;
@@ -843,7 +843,7 @@ impl Component for SplitDropZoneOverlay {
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(6.0)
-                    .child(Icon::new("split").size(14.0).role(ThemeRole::TextOnAccent))
+                    .child(Icon::new("split").size(IconSize::Regular).role(ThemeRole::TextOnAccent))
                     .child(
                         label()
                             .text(drop_zone_label(self.zone))
@@ -1218,11 +1218,11 @@ impl Component for SplitPaneTopHandle {
                             e.stop_propagation();
                             drag_state.set(Some(tab_id));
                         })
-                        .child(Icon::new("drag-indicator").size(13.0).role(ThemeRole::TextMuted)),
+                        .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
                 )
                 .child(
                     Icon::new(self.favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                        .size(13.5)
+                        .size(IconSize::Regular)
                         .role(ThemeRole::Text),
                 )
                 .child(
@@ -1251,7 +1251,7 @@ impl Component for SplitPaneTopHandle {
                     }),
                 })
                 .maybe_child(self.can_unsplit.then(|| SplitChipButton {
-                    icon: "u-turn-to-left",
+                    icon: "pop-out",
                     label: "Move to own tab",
                     danger: false,
                     on_press: EventHandler::new(move |_| {
@@ -1338,7 +1338,7 @@ impl Component for SplitChipButton {
                 e.stop_propagation();
                 on_press.call(());
             })
-            .child(Icon::new(self.icon).size(13.0).role(role))
+            .child(Icon::new(self.icon).size(IconSize::Regular).role(role))
     }
 }
 

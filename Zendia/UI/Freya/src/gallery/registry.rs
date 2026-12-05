@@ -73,7 +73,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "liquid-glass",
         title: "Liquid Glass",
         phase: 0,
-        icon: "sparkles",
+        icon: "float",
         summary: "glisse's Liquid Glass ported to Freya, made practical: adaptive glass, appearance settings, scroll edges, merging shapes.",
         states: &[
             GalleryStateSpec {
@@ -161,28 +161,28 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "icons",
         title: "Icon Table",
         phase: 0,
-        icon: "sparkles",
-        summary: "Every mapped SVG icon in ICON_TABLE with its canonical name and semantic aliases.",
+        icon: "palette",
+        summary: "Every meaning in ICON_TABLE at every size, beside text, on light, dark and glass, with the metaphor and duotone tests and every animation.",
         states: &[
             GalleryStateSpec {
                 id: "all",
-                label: "All Icons",
-                description: "Complete grid of all embedded SVG icons at 20 px in default text role.",
+                label: "Interface Icons",
+                description: "Every interface meaning at 12, 16, 20 and 32px, with a settings panel: size, backdrop, colour, duotone, Increase Contrast, labels hidden, beside text.",
             },
             GalleryStateSpec {
-                id: "accent",
-                label: "Accent Tinted",
-                description: "All icons rendered with ThemeRole::Accent to verify currentColor inheritance.",
+                id: "motion",
+                label: "Animated Icons",
+                description: "State changes, confirmation, progress, activity, events and the library's hover, playing on their own, with and without Reduce Motion.",
             },
             GalleryStateSpec {
-                id: "large",
-                label: "Large (28 px)",
-                description: "Larger rasterization preview of every embedded icon.",
+                id: "spaces",
+                label: "Space Icons",
+                description: "The separate set people pick for their spaces.",
             },
             GalleryStateSpec {
                 id: "aliases",
-                label: "Semantic Aliases",
-                description: "High-level Zendia aliases mapped to their canonical ICON_TABLE entries.",
+                label: "Synonyms",
+                description: "Other names for each meaning, and the space icon each former space name shows now.",
             },
         ],
     },
@@ -190,7 +190,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "declared",
         title: "Declared UI",
         phase: 0,
-        icon: "brackets-curly",
+        icon: "code",
         summary: "Sample zendia-module-api UiNode trees rendered natively through DeclaredUi and the kit.",
         states: &[
             GalleryStateSpec {
@@ -238,7 +238,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "keymap",
         title: "Standard Keymap",
         phase: 0,
-        icon: "terminal",
+        icon: "keyboard",
         summary: "Compiled standard.toml profile from Libraries/Keymap rendered with KeyLabel and live dispatch.",
         states: &[
             GalleryStateSpec {
@@ -429,7 +429,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "address-bar",
         title: "Address bar",
         phase: 3,
-        icon: "search-glass",
+        icon: "search",
         summary: "Floating address bar, ranked results (search, URL, tabs, bookmarks, history, actions), Actions command palette, and Site Data Panel.",
         states: &[
             GalleryStateSpec {
@@ -532,7 +532,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "layouts",
         title: "Compact, media & toasts",
         phase: 4,
-        icon: "layout-float",
+        icon: "float",
         summary: "Compact mode with the sidebar hidden and revealed, media controls, the download animation and toasts.",
         states: &[
             GalleryStateSpec {
@@ -596,7 +596,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "vim-statusline",
         title: "Vim statusline & which-key",
         phase: 5,
-        icon: "bolt",
+        icon: "keyboard",
         summary: "Animated six-cell mascot, per-mode window tint, typed keys and counts, announcements, shrunk badge, and which-key popups.",
         states: &[
             GalleryStateSpec {
@@ -670,7 +670,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "vim-focus",
         title: "Vim focus & window",
         phase: 5,
-        icon: "compass",
+        icon: "keyboard",
         summary: "Explorer cursor and selection over sidebar rows, jump hint labels, toolbar focus, and window mode over split panes.",
         states: &[
             GalleryStateSpec {
@@ -773,7 +773,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "agent-panel",
         title: "Side Panels & Agent",
         phase: 6,
-        icon: "chat",
+        icon: "agent",
         summary: "Float/Slide/Split dock host, Markdown & tables, working ring, model card, instructions, and confirmations.",
         states: &[
             GalleryStateSpec {
@@ -881,7 +881,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "webchat",
         title: "Web Chat",
         phase: 8,
-        icon: "webchat",
+        icon: "web-chat",
         summary: "Native web chat dock with 8-site strip, custom site bar, accounts menu, Ask submenu, and dictation state.",
         states: &[
             GalleryStateSpec {
@@ -964,7 +964,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "library-spaces",
         title: "Library · Spaces",
         phase: 9,
-        icon: "layers",
+        icon: "spaces",
         summary: "Library Spaces cards (inline rename, tab drag, menu, scroll) and Space routing rules & editor.",
         states: &[
             GalleryStateSpec {
@@ -1275,7 +1275,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "onboarding",
         title: "Onboarding",
         phase: 10,
-        icon: "sparkles",
+        icon: "whats-new",
         summary: "Full-window native onboarding across all seven pages, Living Emblem mascot, 2D scenes, mid-transition motion, and procedural audio.",
         states: &[
             GalleryStateSpec {
@@ -1374,7 +1374,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         id: "spaces-editing",
         title: "Spaces Editing",
         phase: 11,
-        icon: "edit-theme",
+        icon: "appearance",
         summary: "Space creation form in the sidebar, gradient generator color pad with presets/wave/texture dial, and horizontal space swipe.",
         states: &[
             GalleryStateSpec {

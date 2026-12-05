@@ -16,7 +16,7 @@ pub mod tabs_and_spaces;
 pub mod zendia_groups;
 
 use crate::ui::core_view::{use_core, use_provide_core_with_observer};
-use crate::ui::kit::{Icon, IconButton, TextField, try_use_text_focus, use_provide_text_focus};
+use crate::ui::kit::{Icon, IconButton, IconSize, TextField, try_use_text_focus, use_provide_text_focus};
 use crate::ui::settings::controls::SettingsPalette;
 use crate::ui::settings::look_and_feel::LookAndFeelGroup;
 use crate::ui::settings::plugins_and_extensions::{ExtensionsAndServicesGroup, PluginsGroup};
@@ -168,6 +168,8 @@ impl App for SettingsOsWindowApp {
     fn render(&self) -> impl IntoElement {
         let core = use_provide_core_with_observer(Arc::clone(&self.core), |_| {});
         let _theme_state = use_provide_theme(&core);
+        // The desktop's Increase Contrast and Reduce Motion, for icons and glass (IconGuide.md, sections 3 and 6).
+        let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
         let _text_focus = use_provide_text_focus();
         let mut active_group = use_state(|| self.initial_group);
         let search_query = use_state(String::new);
@@ -594,7 +596,7 @@ impl Component for SettingsView {
             .content(Content::Flex)
             .cross_align(Alignment::center())
             .spacing(8.0)
-            .child(Icon::new("search-glass").size(15.0).role(ThemeRole::TextMuted))
+            .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
             .child(
                 rect().width(Size::flex(1.0)).font_size(13.5).child(
                     TextField::new(search_query)
@@ -629,7 +631,7 @@ impl Component for SettingsView {
             .maybe_child(is_searching.then(|| {
                 IconButton::new("close", "Clear search")
                     .size(22.0)
-                    .icon_size(12.0)
+                    .icon_size(IconSize::Regular)
                     .on_press(move |_| search_query.set(String::new()))
             }));
 

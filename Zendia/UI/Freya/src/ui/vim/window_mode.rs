@@ -8,7 +8,7 @@
 //! and split edge, and the WINDOW orange ring on the active pane.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::Icon;
+use crate::ui::kit::{Icon, IconSize};
 use crate::ui::page::page_area::SPLIT_GAP;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::hints::inline_hint_badge;
@@ -285,16 +285,12 @@ impl Component for PaneChip {
                         e.stop_propagation();
                         cb.call(());
                     })
-                    .child(Icon::new(icon).size(13.0).role(ThemeRole::Text))
+                    .child(Icon::new(icon).size(IconSize::Regular).role(ThemeRole::Text))
             };
 
         let zoom_btn = self.in_split.then(|| {
             action_btn(
-                if self.zoomed {
-                    "fullscreen-exit"
-                } else {
-                    "arrows-expand"
-                },
+                if self.zoomed { "fullscreen-exit" } else { "fullscreen" },
                 if self.zoomed {
                     "Show all panes"
                 } else {
@@ -355,13 +351,13 @@ impl Component for PaneChip {
                     .height(Size::px(24.0))
                     .center()
                     .opacity(0.65)
-                    .child(Icon::new("drag-indicator").size(12.0).role(ThemeRole::TextMuted)),
+                    .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
             )
             .child(
                 rect()
                     .margin(Gaps::new(0.0, 4.0, 0.0, 2.0))
                     .center()
-                    .child(Icon::new(icon_name).size(14.0).role(ThemeRole::Text)),
+                    .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Text)),
             )
             .child(
                 label()

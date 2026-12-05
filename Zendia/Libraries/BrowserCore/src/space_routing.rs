@@ -119,32 +119,6 @@ pub struct SpaceRoutingSettings {
     pub default_external: RouteTarget,
 }
 
-/// Curated selectable space icon names supported by the built-in icon table.
-pub const SELECTABLE_SPACE_ICONS: &[&str] = &[
-    "briefcase",
-    "book",
-    "code",
-    "compass",
-    "flame",
-    "heart",
-    "star",
-    "rocket",
-    "terminal",
-    "music",
-    "cloud",
-    "bell",
-    "key",
-    "lock",
-    "eye",
-    "people",
-    "airplane",
-    "mail",
-    "github",
-    "rss",
-    "chat",
-    "layers",
-];
-
 /// Validates a rule's pattern for the given [`RouteMatchType`].
 pub fn validate_pattern(match_type: RouteMatchType, pattern: &str) -> Result<(), String> {
     let trimmed = pattern.trim();

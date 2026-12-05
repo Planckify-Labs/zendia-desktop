@@ -12,8 +12,8 @@
 use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    GlassPanel, Icon, IconButton, KitChip, Pill, PopupPresence, TextField, clamp_popup_origin, max_popup_height,
-    use_last_some,
+    GlassPanel, Icon, IconButton, IconSize, KitChip, Pill, PopupPresence, TextField, clamp_popup_origin,
+    max_popup_height, use_last_some,
 };
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, use_theme};
 use freya::animation::*;
@@ -377,7 +377,7 @@ impl Component for DownloadDetailsCard {
                     .child(
                         IconButton::new("close", "Close details")
                             .size(26.0)
-                            .icon_size(12.0)
+                            .icon_size(IconSize::Regular)
                             .on_press(move |_| {
                                 if let Some(ds) = details_state {
                                     ds.close();
@@ -691,7 +691,7 @@ impl Component for DownloadDetailsCard {
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .spacing(6.0)
-                    .child(Icon::new("globe").size(13.0).role(ThemeRole::TextMuted))
+                    .child(Icon::new("globe").size(IconSize::Regular).role(ThemeRole::TextMuted))
                     .child(
                         rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                             label()
@@ -705,7 +705,7 @@ impl Component for DownloadDetailsCard {
                     .child(
                         IconButton::new("copy", "Copy download URL")
                             .size(22.0)
-                            .icon_size(11.0)
+                            .icon_size(IconSize::Small)
                             .on_press(move |_| {
                                 copy_url_core.invoke_or_log(Command::DownloadCopyLink { download_id });
                             }),
@@ -761,7 +761,7 @@ impl Component for DownloadDetailsCard {
                         .direction(Direction::Horizontal)
                         .cross_align(Alignment::center())
                         .spacing(6.0)
-                        .child(Icon::new("check").size(12.0).role(ThemeRole::Success))
+                        .child(Icon::new("check").size(IconSize::Regular).role(ThemeRole::Success))
                         .child(
                             label()
                                 .text(format!("{} verified · {short_comp}", cs.algorithm.display_name()))
@@ -787,7 +787,7 @@ impl Component for DownloadDetailsCard {
                             .direction(Direction::Horizontal)
                             .cross_align(Alignment::center())
                             .spacing(6.0)
-                            .child(Icon::new("warning").size(12.0).role(ThemeRole::Danger))
+                            .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Danger))
                             .child(
                                 label()
                                     .text(format!("Mismatch: got {short_comp}, expected {exp_short}"))
@@ -1008,7 +1008,7 @@ impl Component for DownloadDetailsCard {
             let pause_core = core.clone();
             footer_buttons.push(
                 KitChip::new("Pause")
-                    .icon("media-pause")
+                    .icon("pause")
                     .on_press(move |_| {
                         pause_core.invoke_or_log(Command::DownloadPause { download_id });
                     })
@@ -1019,7 +1019,7 @@ impl Component for DownloadDetailsCard {
             let resume_core = core.clone();
             footer_buttons.push(
                 KitChip::new("Resume")
-                    .icon("media-play")
+                    .icon("play")
                     .selected(true)
                     .on_press(move |_| {
                         resume_core.invoke_or_log(Command::DownloadResume { download_id });
