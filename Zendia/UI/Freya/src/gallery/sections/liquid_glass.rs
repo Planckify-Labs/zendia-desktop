@@ -12,7 +12,7 @@
 //!
 //! Every state starts with the glass's appearance settings (transparency, Reduce Transparency, Increase Contrast,
 //! Reduce Motion, adaptivity, window focus), kept across states; the states "In a browser", "Motion" and "Shapes" show
-//! the practical rules (LiquidGlassResearch.md) at work.
+//! the practical rules (LiquidGlassResearch.md) at work, and "Physics" how glass moves (LiquidGlassMotion.md).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,6 +35,7 @@ use crate::ui::theme::{ResolvedScheme, use_theme};
 use freya::prelude::*;
 
 mod icon_test;
+mod physics;
 
 #[derive(Clone, PartialEq)]
 pub struct LiquidGlassSection {
@@ -273,6 +274,8 @@ impl Component for LiquidGlassSection {
                     content: Demo::Merge,
                 })
                 .into_element(),
+            // How glass moves: springs, gesture physics, morphing, a sheet.
+            "physics" => physics::Physics { site }.into_element(),
             // Fixed, capsule and concentric corners.
             "shapes" => ShapesDemo { site }.into_element(),
             // The Tab Bar page.
@@ -384,6 +387,10 @@ enum Demo {
     Merge,
     Shapes,
     Density,
+    SpringLab,
+    MorphMenu,
+    Badges,
+    Sheet,
 }
 
 /// A live example over a backdrop, as glisse's `Preview`: a bar with the backdrop's swatches over a stage.
@@ -569,6 +576,10 @@ impl Component for Stage {
             Demo::Merge => centred(MergeDemo.into_element()),
             Demo::Shapes => centred(ShapesRow.into_element()),
             Demo::Density => centred(DensityRow.into_element()),
+            Demo::SpringLab => centred(physics::SpringLab.into_element()),
+            Demo::MorphMenu => centred(physics::MorphMenu.into_element()),
+            Demo::Badges => centred(physics::Badges.into_element()),
+            Demo::Sheet => physics::SheetDemo.into_element(),
         };
 
         rect()

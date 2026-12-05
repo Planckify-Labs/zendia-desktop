@@ -21,6 +21,7 @@ target/debug/zendia-gallery --section liquid-glass --state overview   # or tab-b
 | `slider` | The Slider page example (260px, over Ventura) |
 | `browser` | "In a browser": a toolbar and find bar over a scrolling page, the scroll edge effect, Clear media controls |
 | `motion` | Materialize (Show/Hide), shapes merging (Together/Apart, spacing), press light spreading |
+| `physics` | How glass moves (`LiquidGlassMotion.md`): a spring tuned by duration and bounce with its curve; the tab bar and slider with flick, rubber band, stretch and momentum; a menu morphing out of its button; badges splitting and absorbed; a sheet dragged between heights. A "Slow motion (10×)" switch (or `ZENDIA_SLOW_MOTION=10`) slows every spring and transition to watch a morph |
 | `shapes` | Concentric corners against too round and too square ones; desktop control sizes, one tinted primary action |
 | `icons` ("Icon test") | One filled, rounded icon (download, security, folder, bookmark) at 12–64px: solid, duotone, on a glass button, made of glass, and duotone with a glass back, over a white page, a dark page, Ventura and Sky; the glass's settings (variant, depth, bend, dispersion, zoom, frost, rim, tint, saturate, duotone strength) to tune (`IconGuide.md`) |
 
@@ -118,7 +119,9 @@ Nothing animates at rest: the probe's task sleeps until a frame is drawn, and th
 | `press.rs` | `press.ts` | Grow on press, stretch and pull along a drag, light under the pointer, the active glass |
 | `slider.rs` | `slider.tsx`, `.lg-slider*` | Track, masked bed, frosted thumb with its five shadows, lifted lens with the magnified track, keyboard |
 | `tab_bar.rs` | `segments.tsx`, `tab-bar.tsx`, `.lg-tab*` | Springs (REST/DRAG), drag, lift, well, lensed labels, rim, light-page drop-under, keyboard, text-only bars |
-| `spring.rs` | `spring.ts` | Exact spring solution per frame; CSS `transition`s with cubic-bezier |
+| `spring.rs` | `spring.ts` | Exact spring solution per frame; CSS `transition`s with cubic-bezier. Added: a gel that stretches with a spring's speed (`Spring::jelly`), arrival at the perceptual duration (`Spring::arrived`), `drive` for many springs on one frame loop |
+| `motion.rs` | (Apple, WWDC18/23) | `SpringSpec` (duration and bounce, or glisse's stiffness and damping), every motion token, Reduce Motion in one place, the velocity tracker, rubber band, projection, detents, slow motion |
+| `sheet.rs` | (Apple's sheet) | A sheet dragged between heights; its glass grows to the edges and turns opaque as it rises |
 | `text.rs` | (Chrome) | Text placed in a CSS line box as Chrome places it: line top and ascent rounded, half-leading floored, 1/64px line boxes (calibrated against Chrome with Geist) |
 | `tokens.rs` | `styles.css :root` | Light and dark values |
 

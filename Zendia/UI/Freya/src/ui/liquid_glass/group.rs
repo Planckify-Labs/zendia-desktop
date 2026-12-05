@@ -9,11 +9,18 @@
 //! they move apart. A press lights the pressed shape from under the pointer, and the light spreads onto the glass
 //! near it.
 //!
+//! Shapes morph, as SwiftUI's `glassEffectID` (LiquidGlassMotion.md §6.5): a shape added [`GroupShape::out_of`]
+//! another grows out of it (a menu out of its button, badges out of the button that shows them), and goes back into it
+//! when removed; a shape removed while another is added out of it becomes that one (the button turns into the menu).
+//! Only the glass morphs: what's on it fades out early as it leaves and in late as it arrives, laid out at its own
+//! size all the while. With Reduce Motion nothing morphs; what arrives fades in where it lands.
+//!
 //! The whole group is one backdrop filter: a shader that takes the shapes' smooth union as a distance field, bends
 //! what's behind through its rim (each colour a little apart), frosts, saturates and tints it, lights the rim from the
 //! top left and darkens the edge just outside it.
 
 use std::cell::OnceCell;
+use std::time::Instant;
 
 use freya::prelude::*;
 use skia_safe::canvas::SaveLayerRec;
@@ -23,7 +30,8 @@ use skia_safe::{Canvas, RuntimeEffect, image_filters};
 use super::adapt::{Probe, SMALL_GLASS, use_adaptation};
 use super::appearance::use_glass_appearance;
 use super::glass::{GlassMaterial, GlassVariant, Visual};
-use super::spring::{EASE, EASE_IN_OUT, Transition, use_transition};
+use super::motion::{SpringSpec, smoothstep, time_scale, tokens as feel};
+use super::spring::{EASE, EASE_IN_OUT, SpringState, Transition, drive, use_spring_spec, use_transition};
 use super::tokens::{GlassTokens, use_glass_tokens, use_provide_glass_tokens};
 
 /// The most shapes in one group.
@@ -144,6 +152,8 @@ pub struct GroupShape {
     pub radius: Option<f32>,
     pub content: Option<Element>,
     pub on_press: Option<EventHandler<()>>,
+    /// The shape it grows out of and goes back into.
+    pub out_of: Option<String>,
 }
 
 impl GroupShape {
@@ -157,7 +167,14 @@ impl GroupShape {
             radius: None,
             content: None,
             on_press: None,
+            out_of: None,
         }
+    }
+
+    /// Grows out of the shape keyed `key` when added, and goes back into it when removed (`glassEffectID`).
+    pub fn out_of(mut self, key: impl Into<String>) -> Self {
+        self.out_of = Some(key.into());
+        self
     }
 
     pub fn radius(mut self, radius: f32) -> Self {
@@ -180,6 +197,217 @@ impl GroupShape {
             .unwrap_or(self.width.min(self.height) / 2.0)
             .clamp(0.0, self.width.min(self.height) / 2.0)
     }
+
+    /// Its box as the shader takes it: centre, half size, corner radius.
+    fn target(&self) -> [f32; 5] {
+        [
+            self.x + self.width / 2.0,
+            self.y + self.height / 2.0,
+            self.width / 2.0,
+            self.height / 2.0,
+            self.corner(),
+        ]
+    }
+}
+
+/// A shape as it stands in the group: where it is on its way to where it was put, and whether it's leaving.
+#[derive(Clone)]
+struct Live {
+    shape: GroupShape,
+    /// Centre x and y, half width and height, corner radius.
+    springs: [SpringState; 5],
+    /// Where its current move began, to tell how far along it is.
+    start: [f32; 5],
+    /// Morphing out of another shape: what's on it fades in late.
+    arriving: bool,
+    /// Morphing away: what's on it fades out early, and it's dropped once still.
+    leaving: bool,
+    /// With Reduce Motion, when what's on it began to fade in.
+    faded: Option<Instant>,
+}
+
+impl Live {
+    fn now(&self) -> [f32; 5] {
+        self.springs.map(|spring| spring.value)
+    }
+
+    fn aim(&self) -> [f32; 5] {
+        self.springs.map(|spring| spring.target)
+    }
+
+    fn moving(&self) -> bool {
+        self.springs.iter().any(SpringState::moving)
+    }
+
+    /// Within half a px of where it's going, and all but still.
+    fn landed(&self) -> bool {
+        self.springs
+            .iter()
+            .all(|spring| (spring.value - spring.target).abs() < 0.5 && spring.velocity.abs() < 8.0)
+    }
+
+    /// Heads for `target` on `spec`, from where it is, keeping its speed.
+    fn send(&mut self, target: [f32; 5], spec: SpringSpec) {
+        self.start = self.now();
+        for (spring, to) in self.springs.iter_mut().zip(target) {
+            spring.stiffness = spec.stiffness();
+            spring.damping = spec.damping();
+            spring.target = to;
+        }
+    }
+
+    /// How far along its move it is, 0 to 1.
+    fn progress(&self) -> f32 {
+        let distance = |a: [f32; 5], b: [f32; 5]| a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt();
+        let whole = distance(self.start, self.aim());
+        if whole < 0.5 {
+            return 1.0;
+        }
+        (1.0 - distance(self.now(), self.aim()) / whole).clamp(0.0, 1.0)
+    }
+
+    /// How much of what's on it shows.
+    fn content_alpha(&self) -> f32 {
+        if let Some(faded) = self.faded {
+            return (faded.elapsed().as_secs_f32() * time_scale() / feel::CONTENT_FADE).min(1.0);
+        }
+        if self.leaving {
+            1.0 - smoothstep(0.0, 0.35, self.progress())
+        } else if self.arriving {
+            smoothstep(0.5, 1.0, self.progress())
+        } else {
+            1.0
+        }
+    }
+}
+
+/// The open morph for growing, the close one for shrinking.
+fn morph_spec(from: [f32; 5], to: [f32; 5]) -> SpringSpec {
+    if to[2] * to[3] >= from[2] * from[3] {
+        feel::MORPH_OPEN
+    } else {
+        feel::MORPH_CLOSE
+    }
+}
+
+/// The shapes in a group, as they stand.
+#[derive(Clone, Default)]
+struct Morphs {
+    live: Vec<Live>,
+}
+
+impl Morphs {
+    fn find(&self, key: &str) -> Option<&Live> {
+        self.live.iter().find(|live| live.shape.key == key)
+    }
+
+    /// Whether `shapes` are what's standing, by key, place and source. (What's on them is taken from the props
+    /// each render, so a new handler or element doesn't count: comparing those would sync, and render, forever.)
+    fn matches(&self, shapes: &[GroupShape]) -> bool {
+        let staying: Vec<&Live> = self.live.iter().filter(|live| !live.leaving).collect();
+        staying.len() == shapes.len()
+            && staying.iter().zip(shapes).all(|(live, shape)| {
+                live.shape.key == shape.key && live.shape.out_of == shape.out_of && live.aim() == shape.target()
+            })
+    }
+
+    /// Brings the group to `shapes`: new shapes grow out of their sources, removed ones go back into theirs.
+    fn sync(&mut self, shapes: &[GroupShape], motion: bool, animate_layout: bool) {
+        let mut next: Vec<Live> = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            let target = shape.target();
+            if let Some(mut live) = self.find(&shape.key).cloned() {
+                if live.aim() != target || live.leaving {
+                    if motion && (animate_layout || live.leaving || live.arriving) {
+                        // Back before it had gone: it morphs out again, what's on it fading in late.
+                        let spec = if live.leaving {
+                            live.arriving = true;
+                            morph_spec(live.now(), target)
+                        } else {
+                            feel::MOVE
+                        };
+                        live.send(target, spec);
+                    } else {
+                        live.springs = target.map(|to| SpringState::new(to, 1.0, 2.0));
+                        live.start = target;
+                    }
+                    live.leaving = false;
+                }
+                live.shape = shape.clone();
+                next.push(live);
+                continue;
+            }
+            let source = shape.out_of.as_deref().and_then(|key| self.find(key)).map(Live::now);
+            let mut live = Live {
+                shape: shape.clone(),
+                springs: target.map(|to| SpringState::new(to, 1.0, 2.0)),
+                start: target,
+                arriving: false,
+                leaving: false,
+                faded: None,
+            };
+            match source {
+                Some(from) if motion => {
+                    live.springs = from.map(|at| SpringState::new(at, 1.0, 2.0));
+                    live.arriving = true;
+                    live.send(target, morph_spec(from, target));
+                }
+                Some(_) => live.faded = Some(Instant::now()),
+                None => {}
+            }
+            next.push(live);
+        }
+        // What's gone goes back into where it came from, or into what came out of it, or shrinks away.
+        if motion {
+            for old in &self.live {
+                if shapes.iter().any(|shape| shape.key == old.shape.key) {
+                    continue;
+                }
+                let mut leaving = old.clone();
+                let into = old
+                    .shape
+                    .out_of
+                    .as_deref()
+                    .and_then(|key| shapes.iter().find(|shape| shape.key == key))
+                    .or_else(|| {
+                        shapes
+                            .iter()
+                            .find(|shape| shape.out_of.as_deref() == Some(old.shape.key.as_str()))
+                    })
+                    .map(GroupShape::target);
+                if !leaving.leaving || into.is_some_and(|into| into != leaving.aim()) {
+                    let now = leaving.now();
+                    let to = into.unwrap_or([now[0], now[1], 0.0, 0.0, 0.0]);
+                    leaving.send(to, morph_spec(now, to));
+                    leaving.leaving = true;
+                    leaving.arriving = false;
+                }
+                next.push(leaving);
+            }
+        }
+        self.live = next;
+    }
+
+    /// A frame: moves every shape, drops what has left, and says whether anything still moves or fades.
+    fn step(&mut self, dt: f32) -> bool {
+        for live in &mut self.live {
+            for spring in &mut live.springs {
+                spring.advance(dt);
+            }
+            if live.arriving && !live.moving() {
+                live.arriving = false;
+            }
+            if live
+                .faded
+                .is_some_and(|faded| faded.elapsed().as_secs_f32() * time_scale() >= feel::CONTENT_FADE)
+            {
+                live.faded = None;
+            }
+        }
+        // What's leaving is gone once it's within half a px of where it went, without waiting for its tail.
+        self.live.retain(|live| !(live.leaving && live.landed()));
+        self.live.iter().any(|live| live.moving() || live.faded.is_some())
+    }
 }
 
 /// Glass shapes drawn as one piece of glass, merging when close.
@@ -189,6 +417,7 @@ pub struct GlassGroup {
     height: f32,
     spacing: f32,
     shapes: Vec<GroupShape>,
+    animate_layout: bool,
     key: DiffKey,
 }
 
@@ -206,6 +435,7 @@ impl GlassGroup {
             height,
             spacing: 16.0,
             shapes: Vec::new(),
+            animate_layout: false,
             key: DiffKey::None,
         }
     }
@@ -213,6 +443,13 @@ impl GlassGroup {
     /// How close shapes come before they start to blend, px (`GlassEffectContainer(spacing:)`).
     pub fn spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing.max(0.0);
+        self
+    }
+
+    /// Whether a shape put somewhere new springs there (`true`) or is drawn there at once, as when the caller moves
+    /// it itself (the default). Shapes growing out of others always morph.
+    pub fn animate_layout(mut self, animate: bool) -> Self {
+        self.animate_layout = animate;
         self
     }
 
@@ -256,13 +493,30 @@ impl Component for GlassGroup {
             .with_appearance(&appearance, &tokens, GlassVariant::Default, false)
             .adapted(&adaptation);
 
-        // Which shape is held, and where the pointer is (group px); the light comes in at once and fades over 0.3s.
-        let mut held = use_state(|| None::<usize>);
+        // The shapes as they stand: growing out of others, or going back into them.
+        let mut morphs = use_state(Morphs::default);
+        let running = use_state(|| false);
+        if !morphs.peek().matches(&self.shapes) {
+            morphs.write().sync(&self.shapes, motion, self.animate_layout);
+        }
+        if morphs
+            .peek()
+            .live
+            .iter()
+            .any(|live| live.moving() || live.faded.is_some())
+        {
+            drive(morphs, running, Morphs::step);
+        }
+        let standing = morphs.read().live.clone();
+
+        // Which shape is held (by key), and where the pointer is (group px); the light comes in at once and fades
+        // over 0.3s, and the held shape grows on the press's gel spring.
+        let mut held = use_state(|| None::<String>);
         let mut pointer = use_state(|| (0.0f32, 0.0f32));
         // The group's top left in the window, found when a press begins.
         let mut origin = use_state(|| (0.0f32, 0.0f32));
         let mut lit: Transition = use_transition(0.0);
-        let mut grow: Transition = use_transition(0.0);
+        let mut grow = use_spring_spec(0.0, feel::RELEASE);
 
         let edge = if appearance.increase_contrast || !adaptation.active {
             0.0
@@ -270,26 +524,20 @@ impl Component for GlassGroup {
             (0.05 + 0.15 * adaptation.light) * if appearance.window_focused { 1.0 } else { 0.6 }
         };
         let growth = grow.value();
-        let held_now = *held.read();
-        let boxes: Vec<[f32; 5]> = self
-            .shapes
+        let held_now = held.read().clone();
+        let boxes: Vec<[f32; 5]> = standing
             .iter()
-            .enumerate()
-            .map(|(index, shape)| {
-                let by = if held_now == Some(index) && motion {
-                    growth * 6.0 / shape.width.max(shape.height)
+            .take(MAX_SHAPES)
+            .map(|live| {
+                let [cx, cy, hw, hh, radius] = live.now();
+                let (hw, hh) = (hw.max(0.0), hh.max(0.0));
+                let by = if held_now.as_deref() == Some(live.shape.key.as_str()) && motion {
+                    growth * 6.0 / (hw.max(hh) * 2.0).max(1.0)
                 } else {
                     0.0
                 };
-                let (w, h) = (shape.width * (1.0 + by), shape.height * (1.0 + by));
-                let radius = shape.corner() * (1.0 + by);
-                [
-                    shape.x + shape.width / 2.0,
-                    shape.y + shape.height / 2.0,
-                    w / 2.0,
-                    h / 2.0,
-                    radius,
-                ]
+                let (hw, hh) = (hw * (1.0 + by), hh * (1.0 + by));
+                [cx, cy, hw, hh, (radius * (1.0 + by)).clamp(0.0, hw.min(hh))]
             })
             .collect();
         let (px, py) = *pointer.read();
@@ -310,15 +558,40 @@ impl Component for GlassGroup {
             }
         });
 
-        let shapes = self.shapes.iter().enumerate().map(|(index, shape)| {
+        let shapes = standing.iter().take(MAX_SHAPES).enumerate().map(|(index, live)| {
             let [cx, cy, hw, hh, _] = boxes[index];
+            // What's on it as given now; a shape that's leaving keeps what it had.
+            let shape = self
+                .shapes
+                .iter()
+                .find(|shape| shape.key == live.shape.key)
+                .unwrap_or(&live.shape);
             let on_press = shape.on_press.clone();
-            let mut element = rect()
-                .key(shape.key.clone())
+            let key = shape.key.clone();
+            let pressing = key.clone();
+            let releasing = key.clone();
+            // What's on it is laid out at the shape's own size, centred on the glass as it morphs, and clipped to it.
+            let (width, height) = (shape.width, shape.height);
+            let mut inside = rect()
+                .position(Position::new_absolute().left(hw - width / 2.0).top(hh - height / 2.0))
+                .width(Size::px(width))
+                .height(Size::px(height))
+                .center()
+                .opacity(live.content_alpha());
+            if let Some(content) = &shape.content {
+                inside = inside.child(content.clone());
+            }
+            let element = rect()
+                .key(key)
                 .position(Position::new_absolute().left(cx - hw).top(cy - hh))
                 .width(Size::px(hw * 2.0))
                 .height(Size::px(hh * 2.0))
-                .center()
+                .overflow(Overflow::Clip)
+                .child(inside);
+            if live.leaving {
+                return element.interactive(false).into_element();
+            }
+            element
                 .on_pointer_down(move |event: Event<PointerEventData>| {
                     let local = event.element_location();
                     let global = event.global_location();
@@ -327,12 +600,13 @@ impl Component for GlassGroup {
                     let at = (left + local.x as f32, top + local.y as f32);
                     origin.set((global.x as f32 - at.0, global.y as f32 - at.1));
                     pointer.set(at);
-                    held.set(Some(index));
+                    held.set(Some(pressing.clone()));
                     lit.set(1.0, 0.0, EASE);
-                    grow.set(1.0, 0.18, EASE);
+                    grow.spec(feel::PRESS);
+                    grow.set(1.0, false, None);
                 })
                 .on_global_pointer_move(move |event: Event<PointerEventData>| {
-                    if *held.peek() != Some(index) {
+                    if held.peek().as_deref() != Some(releasing.as_str()) {
                         return;
                     }
                     let global = event.global_location();
@@ -340,21 +614,19 @@ impl Component for GlassGroup {
                     pointer.set((global.x as f32 - ox, global.y as f32 - oy));
                 })
                 .on_global_pointer_up(move |_: Event<PointerEventData>| {
-                    if *held.peek() == Some(index) {
+                    if held.peek().is_some() {
                         held.set(None);
                         lit.set(0.0, 0.3, EASE_IN_OUT);
-                        grow.set(0.0, 0.3, EASE_IN_OUT);
+                        grow.spec(feel::RELEASE);
+                        grow.set(0.0, false, None);
                     }
                 })
                 .on_press(move |_| {
                     if let Some(handler) = &on_press {
                         handler.call(());
                     }
-                });
-            if let Some(content) = &shape.content {
-                element = element.child(content.clone());
-            }
-            element.into_element()
+                })
+                .into_element()
         });
 
         rect()
@@ -478,4 +750,110 @@ fn paint_group(canvas: &Canvas, scale_factor: f64, size: (f32, f32), frame: &Gro
         canvas.restore();
     }
     canvas.restore_to_count(restore);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settle(morphs: &mut Morphs) {
+        for _ in 0..2000 {
+            if !morphs.step(1.0 / 120.0) {
+                break;
+            }
+        }
+    }
+
+    fn keys(morphs: &Morphs) -> Vec<(String, bool, bool)> {
+        morphs
+            .live
+            .iter()
+            .map(|live| (live.shape.key.clone(), live.arriving, live.leaving))
+            .collect()
+    }
+
+    #[test]
+    fn a_button_becomes_its_menu_and_back() {
+        let back = GroupShape::new("back", 12.0, 12.0, 44.0, 44.0);
+        let more = GroupShape::new("more", 304.0, 12.0, 44.0, 44.0).out_of("menu");
+        let menu = GroupShape::new("menu", 138.0, 12.0, 210.0, 172.0)
+            .radius(22.0)
+            .out_of("more");
+        let mut morphs = Morphs::default();
+        morphs.sync(&[back.clone(), more.clone()], true, false);
+        assert!(!morphs.live.iter().any(Live::moving));
+
+        // Open: the menu grows out of the button, which grows into the menu.
+        morphs.sync(&[back.clone(), menu.clone()], true, false);
+        assert_eq!(
+            keys(&morphs),
+            vec![
+                ("back".into(), false, false),
+                ("menu".into(), true, false),
+                ("more".into(), false, true)
+            ]
+        );
+        let menu_live = morphs.find("menu").unwrap();
+        assert_eq!(menu_live.now(), more.target());
+        assert_eq!(menu_live.content_alpha(), 0.0);
+        settle(&mut morphs);
+        assert_eq!(
+            keys(&morphs),
+            vec![("back".into(), false, false), ("menu".into(), false, false)]
+        );
+        assert_eq!(morphs.find("menu").unwrap().content_alpha(), 1.0);
+
+        // Closed again at once, before the button had quite gone into the menu: it comes back out, fading in late.
+        morphs.sync(&[back.clone(), menu.clone()], true, false);
+        morphs.step(0.1);
+        morphs.sync(&[back.clone(), more.clone()], true, false);
+        let revived = morphs.find("more").unwrap();
+        assert!(revived.arriving && !revived.leaving);
+        assert!(revived.content_alpha() < 0.01);
+        settle(&mut morphs);
+        morphs.sync(&[back.clone(), menu.clone()], true, false);
+        settle(&mut morphs);
+
+        // Close: the button grows back out of the menu; what's on it fades in late.
+        morphs.sync(&[back.clone(), more.clone()], true, false);
+        let more_live = morphs.find("more").unwrap();
+        assert!(more_live.arriving);
+        assert_eq!(more_live.content_alpha(), 0.0);
+        assert!(morphs.find("menu").unwrap().leaving);
+        settle(&mut morphs);
+        assert_eq!(
+            keys(&morphs),
+            vec![("back".into(), false, false), ("more".into(), false, false)]
+        );
+    }
+
+    #[test]
+    fn badges_split_and_are_absorbed() {
+        let toggle = GroupShape::new("toggle", 100.0, 120.0, 120.0, 44.0);
+        let badge = GroupShape::new("badge", 40.0, 20.0, 56.0, 56.0).out_of("toggle");
+        let mut morphs = Morphs::default();
+        morphs.sync(std::slice::from_ref(&toggle), true, false);
+        morphs.sync(&[toggle.clone(), badge.clone()], true, false);
+        assert_eq!(morphs.find("badge").unwrap().now(), toggle.target());
+        settle(&mut morphs);
+        morphs.sync(std::slice::from_ref(&toggle), true, false);
+        let leaving = morphs.find("badge").unwrap();
+        assert!(leaving.leaving);
+        assert_eq!(leaving.aim(), toggle.target());
+        settle(&mut morphs);
+        assert_eq!(keys(&morphs), vec![("toggle".into(), false, false)]);
+    }
+
+    #[test]
+    fn reduce_motion_swaps_and_fades() {
+        let more = GroupShape::new("more", 304.0, 12.0, 44.0, 44.0).out_of("menu");
+        let menu = GroupShape::new("menu", 138.0, 12.0, 210.0, 172.0).out_of("more");
+        let mut morphs = Morphs::default();
+        morphs.sync(&[more], false, false);
+        morphs.sync(std::slice::from_ref(&menu), false, false);
+        assert_eq!(keys(&morphs), vec![("menu".into(), false, false)]);
+        let live = morphs.find("menu").unwrap();
+        assert_eq!(live.now(), menu.target());
+        assert!(live.faded.is_some() && live.content_alpha() < 0.5);
+    }
 }

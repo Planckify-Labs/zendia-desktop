@@ -7,6 +7,10 @@
 //! glisse's `TabBar` (internal/segments.tsx, styles.css "Tab bar"): a row of tabs on glass, as iOS 26's tab bar. The
 //! selection springs between them, follows a drag, and lifts into a lens while held.
 //!
+//! On top of glisse, the gesture's physics (LiquidGlassMotion.md): the lens stretches with its speed and squashes once
+//! as it stops; past the first or last tab it rubber-bands; let go, it picks the tab a flick was heading for and
+//! carries the pointer's speed into its spring, bouncing back if it was pulled past an end.
+//!
 //! The bar is drawn as glisse's DOM paints it, layer over layer:
 //!
 //! 1. its glass, a field's (tinted, saturated, lit along its top and bottom), bending the picture behind it, with a
@@ -31,10 +35,11 @@ use super::filters::{self, FitInput, LensOver, Placed};
 use super::geometry::Shape;
 use super::glass::{GlassMaterial, Visual, density, paint_glass};
 use super::maps::{TAB_LENS, selection_maps};
+use super::motion::{DECELERATION_FAST, SpringSpec, VelocityTracker, project, rubber_clamp, tokens as feel};
 use super::picture::{GlassBackdrop, try_use_glass_backdrop};
 use super::skia::snap;
 use super::skia::{BoxShadow, cached_image, draw_stretched, image_from_rgba, paint_box_shadow, radial};
-use super::spring::{EASE, use_spring, use_transition};
+use super::spring::{EASE, use_spring_spec, use_transition};
 use super::text::{TextLook, paint_cap_centred_text, paint_css_text};
 use super::tokens::{GlassTokens, Rgba, TRANSPARENT, rgba, use_glass_tokens};
 use crate::ui::kit::icon_set::{GLASS_EXTRA_WEIGHT, IconSize, IconStyle, drawing, icon_entry, paint_icon};
@@ -113,13 +118,10 @@ impl Metrics {
     }
 }
 
-// Springs: stiffness and damping, at rest and while dragged (segments.tsx `REST`, `DRAG`).
-const REST: [f32; 4] = [1024.0, 58.9, 676.0, 47.8];
-const DRAG: [f32; 4] = [2500.0, 94.0, 576.0, 44.2];
 // How far the lens lifts before it drops under the labels on a light page.
 const UNDER: f32 = 0.5;
-/// Room around the bar for the grown lens, its shadows and the glow.
-const ROOM: f32 = 24.0;
+/// Room around the bar for the grown lens, its shadows and the glow, and the lens pulled past an end.
+const ROOM: f32 = 40.0;
 
 /// A press or drag on the bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,6 +134,8 @@ struct Gesture {
     /// The bar's left and top edges, in the window.
     left: f32,
     top: f32,
+    /// The pointer's speed across the bar.
+    tracker: VelocityTracker,
 }
 
 /// A tab bar of glass.
@@ -173,6 +177,8 @@ struct Frame {
     tokens: GlassTokens,
     active: i32,
     x: f32,
+    /// How far the lens has stretched along its travel with its speed (below 0 while it squashes).
+    stretch: f32,
     lift: f32,
     lifted: bool,
     pressed: bool,
@@ -234,8 +240,11 @@ impl Component for GlassTabBar {
             .map(|index| index as i32)
             .unwrap_or(-1);
 
-        let mut x = use_spring(selected.max(0) as f32 * slot, REST[0], REST[1]);
-        let mut lift = use_spring(0.0, REST[2], REST[3]);
+        // The springs are glisse's (segments.tsx `REST` and `DRAG`), named in motion.rs.
+        let mut x = use_spring_spec(selected.max(0) as f32 * slot, feel::SELECT);
+        let mut lift = use_spring_spec(0.0, feel::SELECT_LIFT);
+        // The lens's gel stretches with its speed; with Reduce Motion it keeps its shape.
+        x.jelly(motion.then_some(feel::JELLY), 1.0);
         let mut gesture = use_state(|| None::<Gesture>);
         let mut shown = use_state(|| selected >= 0);
         let mut active = use_state(|| selected);
@@ -262,13 +271,8 @@ impl Component for GlassTabBar {
             active.set(selected);
             if gesture.peek().is_none() && selected >= 0 {
                 let instant = !*shown.peek();
-                let damping = if motion {
-                    REST[1]
-                } else {
-                    REST[1].max(2.0 * REST[0].sqrt())
-                };
-                x.tune(REST[0], damping);
-                lift.tune(REST[2], REST[3]);
+                x.spec(feel::SELECT.motion(!motion));
+                lift.spec(feel::SELECT_LIFT);
                 x.set(selected as f32 * slot, instant, None);
                 lift.set(0.0, instant, None);
                 shown.set(true);
@@ -282,6 +286,7 @@ impl Component for GlassTabBar {
             tokens,
             active: selected,
             x: x.value(),
+            stretch: x.stretch(),
             lift: lift.value(),
             lifted,
             pressed: lifted,
@@ -330,19 +335,26 @@ impl Component for GlassTabBar {
         let inset = metrics.inset;
         let last = slot * (count as f32 - 1.0);
 
-        // Heads the lens for `target`, lifted or not, on the drag's springs while there's a drag.
+        // Heads the lens for `target`, lifted or not, on the drag's springs while there's a drag. With Reduce Motion
+        // nothing overshoots.
         let mut move_to = move |target: f32, lifted: bool, instant: bool, dragging: bool| {
-            let [slide_k, slide_d, lift_k, lift_d] = if dragging { DRAG } else { REST };
-            // Critically damped with Reduce Motion: no overshoot.
-            let slide_d = if motion {
-                slide_d
+            let (slide, rise) = if dragging {
+                (feel::TRACK, feel::TRACK_LIFT)
             } else {
-                slide_d.max(2.0 * slide_k.sqrt())
+                (feel::SELECT, feel::SELECT_LIFT)
             };
-            x.tune(slide_k, slide_d);
-            lift.tune(lift_k, lift_d);
+            x.spec(slide.motion(!motion));
+            lift.spec(rise);
             x.set(target, instant, None);
             lift.set(if lifted && motion { 1.0 } else { 0.0 }, instant, None);
+        };
+        // Let go: the lens settles on `target` on `spring`, carrying the pointer's speed (px/s) into it. With Reduce
+        // Motion nothing is thrown.
+        let mut settle = move |target: f32, spring: SpringSpec, velocity: f32| {
+            x.spec(spring.motion(!motion));
+            lift.spec(feel::SELECT_LIFT);
+            x.set(target, false, motion.then_some(velocity));
+            lift.set(0.0, false, None);
         };
 
         let mut light = move |pointer_x: f32, left: f32, lens_x: f32| {
@@ -414,12 +426,15 @@ impl Component for GlassTabBar {
                 let anchor = index * slot;
                 let left = global.x as f32 - local.x as f32;
                 let top = global.y as f32 - local.y as f32;
+                let mut tracker = VelocityTracker::default();
+                tracker.add(global.x as f32, global.y as f32);
                 gesture.set(Some(Gesture {
                     x: global.x as f32,
                     anchor,
                     moved: false,
                     left,
                     top,
+                    tracker,
                 }));
                 glow.set(1.0, 0.12, EASE);
                 press_light.set(1.0, 0.0, EASE);
@@ -436,11 +451,17 @@ impl Component for GlassTabBar {
                 };
                 let global = event.global_location();
                 let pointer = global.x as f32;
-                if !now.moved && (pointer - now.x).abs() > 6.0 {
+                now.tracker.add(pointer, global.y as f32);
+                if !now.moved && (pointer - now.x).abs() > feel::DRAG_SLOP {
                     now.moved = true;
-                    gesture.set(Some(now));
                 }
-                let position = (now.anchor + (pointer - now.x)).clamp(0.0, last);
+                gesture.set(Some(now));
+                // Past the first or last tab it gives less and less: a rubber band, against half a tab.
+                let position = if motion {
+                    rubber_clamp(now.anchor + (pointer - now.x), 0.0, last, slot / 2.0)
+                } else {
+                    (now.anchor + (pointer - now.x)).clamp(0.0, last)
+                };
                 if now.moved {
                     move_to(position, true, false, true);
                 }
@@ -451,8 +472,19 @@ impl Component for GlassTabBar {
                     return;
                 };
                 let global = event.global_location();
-                let position = (now.anchor + (global.x as f32 - now.x)).clamp(0.0, last);
-                let index = (position / slot).round() as usize;
+                let pulled = now.anchor + (global.x as f32 - now.x);
+                let position = pulled.clamp(0.0, last);
+                // A flick picks the tab it was heading for: where it would come to rest, slowing as a small control
+                // does. Only a drag throws; a press without one picks the tab under it.
+                let mut tracker = now.tracker;
+                let thrown = tracker.release(global.x as f32, global.y as f32).0;
+                let velocity = if now.moved { thrown } else { 0.0 };
+                let heading = if motion {
+                    (position + project(velocity, DECELERATION_FAST)).clamp(0.0, last)
+                } else {
+                    position
+                };
+                let index = (heading / slot).round() as usize;
                 release();
                 let near = (global.y as f32) >= now.top - 24.0 && (global.y as f32) <= now.top + height + 24.0;
                 // Let go over the bar, or after a drag, it picks the tab under the lens.
@@ -466,7 +498,13 @@ impl Component for GlassTabBar {
                     }
                     _ => (*active.peek()).max(0) as f32 * slot,
                 };
-                move_to(target, false, false, false);
+                // Pulled past an end, it springs back with a bounce: there's nothing further.
+                let spring = if now.moved && (pulled < 0.0 || pulled > last) {
+                    feel::REBOUND
+                } else {
+                    feel::SELECT
+                };
+                settle(target, spring, velocity);
             })
             .child(
                 rect()
@@ -553,12 +591,14 @@ fn paint_contents(
     }
 }
 
-/// The lens's box in the bar: its slot moved by `x` and grown by the lift about its middle.
-fn lens_box(metrics: &Metrics, x: f32, lift: f32) -> (SkRect, f32, f32) {
+/// The lens's box in the bar: its slot moved by `x`, grown by the lift about its middle, and stretched along its
+/// travel by `stretch` and thinned across it, keeping its area as a liquid does.
+fn lens_box(metrics: &Metrics, x: f32, lift: f32, stretch: f32) -> (SkRect, f32, f32) {
     let width = metrics.lens_width();
     let height = metrics.lens_height();
-    let sx = 1.0 + (metrics.grow_x / width) * lift;
-    let sy = 1.0 + (metrics.grow_y / height) * lift;
+    let along = (1.0 + stretch).max(0.5);
+    let sx = (1.0 + (metrics.grow_x / width) * lift) * along;
+    let sy = (1.0 + (metrics.grow_y / height) * lift) / along;
     let centre_x = metrics.inset + metrics.thumb_inset + x + width / 2.0;
     let centre_y = metrics.inset + metrics.thumb_inset + height / 2.0;
     (
@@ -629,7 +669,7 @@ fn paint_bar(canvas: &Canvas, fonts: &FontCollection, scale_factor: f64, frame: 
     } else {
         tokens.foreground
     };
-    let (lens_rect, sx, sy) = lens_box(metrics, frame.x, lift);
+    let (lens_rect, sx, sy) = lens_box(metrics, frame.x, lift, frame.stretch);
     let lens_shape = Shape::capsule(metrics.lens_width(), metrics.lens_height());
 
     // 1. The bar's glass: a field's, with its hairline and side shades outside it.

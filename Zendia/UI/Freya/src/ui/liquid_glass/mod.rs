@@ -16,6 +16,8 @@
 //! - [`slider`], [`tab_bar`]: glisse's `Slider` and `TabBar`.
 //! - [`picture`]: a picture to stand glass over ([`GlassBackdrop`]), drawn as `object-fit: cover`.
 //! - [`spring`], [`press`]: the springs glass moves on, and how it answers a press.
+//! - [`motion`]: springs by how they feel, Reduce Motion in one place, and a gesture's physics: its speed, rubber
+//!   bands past an end, where a throw comes to rest (Zendia/Documentation/LiquidGlassMotion.md).
 //! - [`tokens`]: the colours for a light and a dark page.
 //!
 //! On top of glisse's material, the rules that make glass practical (Zendia/Documentation/LiquidGlassResearch.md):
@@ -26,7 +28,9 @@
 //! - [`corners`]: fixed, capsule and concentric corners, nested from the window's.
 //! - [`content`]: text and icons on glass that flip with it.
 //! - [`scroll_edge`]: the soft and hard scroll edge effects under floating bars.
-//! - [`group`]: shapes that merge as they approach, and a press light that spreads to its neighbours.
+//! - [`group`]: shapes that merge as they approach and morph out of one another (a menu out of its button), and a
+//!   press light that spreads to its neighbours.
+//! - [`sheet`]: a sheet dragged between heights, its glass turning opaque as it rises.
 //! - [`field`]: glass in any shape, such as a glyph, its bevel following the outline ([`paint_shaped_glass`]).
 //!
 //! glisse's site sets everything in Geist; [`with_glass_fonts`] adds it to a window.
@@ -47,10 +51,12 @@ pub mod geometry;
 pub mod glass;
 pub mod group;
 pub mod maps;
+pub mod motion;
 pub mod optics;
 pub mod picture;
 pub mod press;
 pub mod scroll_edge;
+pub mod sheet;
 pub mod skia;
 pub mod slider;
 pub mod spring;
@@ -67,10 +73,12 @@ pub use corners::{ContainerCorner, Corners, concentric, control_radius, use_prov
 pub use field::ShapeField;
 pub use glass::{Glass, GlassMaterial, GlassTune, GlassVariant, RimLit, paint_glass, paint_shaped_glass};
 pub use group::{GlassGroup, GroupShape};
+pub use motion::{SpringSpec, VelocityTracker};
 pub use picture::{
     GlassBackdrop, GlassPicture, backdrop_picture, picture, try_use_glass_backdrop, use_provide_glass_backdrop,
 };
 pub use scroll_edge::{ScrollEdge, ScrollEdgeSide, ScrollEdgeStyle};
+pub use sheet::GlassSheet;
 pub use slider::GlassSlider;
 pub use tab_bar::{GlassTabBar, TabItem};
 pub use text::{TextLook, css_text, paint_css_text};

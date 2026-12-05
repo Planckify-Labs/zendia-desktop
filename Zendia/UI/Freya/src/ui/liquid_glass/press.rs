@@ -9,21 +9,22 @@
 
 use freya::prelude::*;
 
-use super::spring::{EASE_IN_OUT, Spring, Transition, use_spring, use_transition};
+use super::motion::{SpringSpec, tokens as feel};
+use super::spring::{EASE_IN_OUT, Spring, Transition, use_spring_spec, use_transition};
 
 /// How a press feels (`Feel`): how far the longer side grows, and the springs that press and let go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Feel {
     pub grow: f32,
-    pub press: (f32, f32),
-    pub release: (f32, f32),
+    pub press: SpringSpec,
+    pub release: SpringSpec,
 }
 
 /// A mouse's press.
 pub const POINTER: Feel = Feel {
     grow: 6.0,
-    press: (417.6, 29.2),
-    release: (230.0, 23.7),
+    press: feel::PRESS,
+    release: feel::RELEASE,
 };
 
 /// Where the light under a press is, as shares of the glass's box, and how strongly it shows.
@@ -63,12 +64,12 @@ pub struct Press {
 
 /// Glass that answers a press when `active`, flexing as a gel when `flex`.
 pub fn use_press(active: bool, flex: bool) -> Press {
-    let (stiffness, damping) = POINTER.release;
+    let release = POINTER.release;
     let springs = [
-        use_spring(1.0, stiffness, damping),
-        use_spring(1.0, stiffness, damping),
-        use_spring(0.0, stiffness, damping),
-        use_spring(0.0, stiffness, damping),
+        use_spring_spec(1.0, release),
+        use_spring_spec(1.0, release),
+        use_spring_spec(0.0, release),
+        use_spring_spec(0.0, release),
     ];
     let light = use_transition(0.0);
     let tint = use_transition(0.0);
@@ -116,9 +117,9 @@ impl Press {
         (self.springs[2].value(), self.springs[3].value())
     }
 
-    fn target(mut self, next: [f32; 4], (stiffness, damping): (f32, f32)) {
+    fn target(mut self, next: [f32; 4], spec: SpringSpec) {
         for (spring, value) in self.springs.iter_mut().zip(next) {
-            spring.tune(stiffness, damping);
+            spring.spec(spec);
             spring.set(value, false, None);
         }
     }

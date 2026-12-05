@@ -10,6 +10,10 @@
 //! the thumb, which frosts what's behind it, with its shadows; inside it the lens, drawing a thicker copy of the
 //! track bent through its rim (optics.rs, with the slider's own tuning); and over it the thumb's white face, which
 //! fades as it lifts.
+//!
+//! On top of glisse, Apple's slider physics (LiquidGlassMotion.md): the thumb keeps its momentum when let go, gliding
+//! on to where a throw comes to rest; it stretches with its speed and squashes as it stops; and pulled past an end it
+//! rubber-bands and springs back.
 
 use freya::prelude::*;
 use skia_safe::canvas::SaveLayerRec;
@@ -19,10 +23,11 @@ use super::appearance::use_glass_appearance;
 use super::filters;
 use super::geometry::Shape;
 use super::glass::{Visual, density};
+use super::motion::{DECELERATION_FAST, VelocityTracker, project, rubber_clamp, tokens as feel};
 use super::optics::{OpticLayer, Optics, draw_optics};
 use super::picture::{GlassBackdrop, try_use_glass_backdrop};
 use super::skia::{BoxShadow, paint_box_shadow};
-use super::spring::use_spring;
+use super::spring::use_spring_spec;
 use super::tokens::{GlassTokens, Rgba, rgba, use_glass_tokens};
 
 /// Room around the slider for its thumb's shadow, px.
@@ -111,8 +116,22 @@ fn snap(value: f32, min: f32, max: f32, step: f32) -> f32 {
 
 /// A native range's value under the pointer `x` px into a track `width` wide, snapped to `step`.
 pub fn value_at(x: f32, width: f32, min: f32, max: f32, step: f32) -> f32 {
-    let share = ((x - THUMB / 2.0) / (width - THUMB).max(1.0)).clamp(0.0, 1.0);
-    snap(min + share * (max - min), min, max, step)
+    snap(min + share_at(x, width).clamp(0.0, 1.0) * (max - min), min, max, step)
+}
+
+/// How far along the track the pointer `x` px into it is, 0 to 1 within the track, beyond it outside.
+fn share_at(x: f32, width: f32) -> f32 {
+    (x - THUMB / 2.0) / (width - THUMB).max(1.0)
+}
+
+/// A press or drag on the slider.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grab {
+    /// The slider's left edge in the window.
+    left: f32,
+    /// How far from the thumb's middle it was held.
+    offset: f32,
+    tracker: VelocityTracker,
 }
 
 impl Component for GlassSlider {
@@ -129,16 +148,12 @@ impl Component for GlassSlider {
         // A ring round the thumb while it's focused from the keyboard (`:focus-visible`).
         let ring = *focus.read() == Focus::Keyboard;
         let mut width = use_state(|| 0.0f32);
+        let motion = !appearance.reduce_motion;
         // The thumb lifts into a lens while held; with Reduce Motion, without overshoot.
-        let damping = if appearance.reduce_motion {
-            2.0 * 2000f32.sqrt()
-        } else {
-            80.0
-        };
-        let mut lift = use_spring(0.0, 2000.0, damping);
-        lift.tune(2000.0, damping);
-        // Where the press began (the slider's left edge in the window), and how far from the thumb's middle.
-        let mut grab = use_state(|| None::<(f32, f32)>);
+        let lift_spec = feel::THUMB_LIFT.motion(!motion);
+        let mut lift = use_spring_spec(0.0, lift_spec);
+        lift.spec(lift_spec);
+        let mut grab = use_state(|| None::<Grab>);
 
         let (min, max, step) = (self.min, self.max, self.step);
         let progress = if max > min {
@@ -148,15 +163,37 @@ impl Component for GlassSlider {
         };
         let amount = lift.value();
         let disabled = self.disabled;
+        let w = width();
+        let travel = (w - THUMB).max(1.0);
+
+        // Where the thumb is shown, as a share of the track: it follows the pointer on a spring stiff enough to feel
+        // attached, so it has a speed to stretch with and to carry on with when let go.
+        let mut shown = use_spring_spec(progress, feel::FOLLOW);
+        shown.jelly(motion.then_some(feel::JELLY), travel);
+        // A value from outside (the keys, or the page) slides the thumb there.
+        if grab.peek().is_none() && shown.peek().target != progress {
+            shown.spec(feel::SELECT.motion(!motion));
+            shown.set(progress, !motion, None);
+        }
+        let place = shown.value();
+        let stretch = shown.stretch();
 
         let on_change = self.on_change.clone();
-        let emit = move |x: f32, width: f32| {
+        let emit = move |share: f32| {
             if let Some(handler) = &on_change {
-                handler.call(value_at(x, width, min, max, step));
+                handler.call(snap(min + share.clamp(0.0, 1.0) * (max - min), min, max, step));
             }
         };
-
-        let w = width();
+        // The thumb follows the pointer at `share` along the track, rubber-banding past the ends.
+        let mut follow = move |share: f32| {
+            let held = if motion {
+                rubber_clamp(share, 0.0, 1.0, THUMB / 2.0 / travel)
+            } else {
+                share.clamp(0.0, 1.0)
+            };
+            shown.spec(feel::FOLLOW);
+            shown.set(held, !motion, None);
+        };
         let canvas = {
             let backdrop = backdrop.clone();
             RenderCallback::new(move |ctx| {
@@ -169,7 +206,8 @@ impl Component for GlassSlider {
                         canvas,
                         scale_factor,
                         w,
-                        progress,
+                        place,
+                        stretch,
                         amount,
                         ring,
                         &tokens,
@@ -181,6 +219,7 @@ impl Component for GlassSlider {
         };
 
         let emit_down = emit.clone();
+        let emit_up = emit.clone();
         // A range's keys: the arrows a step, Page Up and Down a tenth of the range or a step, Home and End the ends.
         let value = self.value;
         let on_key = self.on_change.clone();
@@ -223,29 +262,64 @@ impl Component for GlassSlider {
                         let global = event.global_location();
                         let x = local.x as f32;
                         let width = *width.peek();
-                        // Pressed on the thumb, a range keeps its value and drags the thumb from where it was held.
-                        let middle = THUMB / 2.0 + progress * (width - THUMB);
+                        // Pressed on the thumb, a range keeps its value and drags the thumb from where it was held
+                        // (where it's shown: it may still be gliding).
+                        let middle = THUMB / 2.0 + shown.peek().value.clamp(0.0, 1.0) * (width - THUMB);
                         let offset = if (x - middle).abs() <= THUMB / 2.0 {
                             x - middle
                         } else {
                             0.0
                         };
-                        grab.set(Some((global.x as f32 - x, offset)));
+                        let mut tracker = VelocityTracker::default();
+                        tracker.add(global.x as f32, global.y as f32);
+                        grab.set(Some(Grab {
+                            left: global.x as f32 - x,
+                            offset,
+                            tracker,
+                        }));
                         lift.set(1.0, false, None);
                         if offset == 0.0 {
-                            emit_down(x, width);
+                            let share = share_at(x, width);
+                            follow(share);
+                            emit_down(share);
                         }
                     })
                     .on_global_pointer_move(move |event: Event<PointerEventData>| {
-                        if let Some((left, offset)) = *grab.peek() {
-                            emit(event.global_location().x as f32 - left - offset, *width.peek());
-                        }
+                        let Some(mut now) = *grab.peek() else {
+                            return;
+                        };
+                        let global = event.global_location();
+                        now.tracker.add(global.x as f32, global.y as f32);
+                        grab.set(Some(now));
+                        let share = share_at(global.x as f32 - now.left - now.offset, *width.peek());
+                        follow(share);
+                        emit(share);
                     })
-                    .on_global_pointer_up(move |_: Event<PointerEventData>| {
-                        if grab.peek().is_some() {
-                            grab.set(None);
-                            lift.set(0.0, false, None);
-                        }
+                    .on_global_pointer_up(move |event: Event<PointerEventData>| {
+                        let Some(mut now) = *grab.peek() else {
+                            return;
+                        };
+                        let global = event.global_location();
+                        let thrown = now.tracker.release(global.x as f32, global.y as f32).0;
+                        grab.set(None);
+                        lift.set(0.0, false, None);
+                        let travel = (*width.peek() - THUMB).max(1.0);
+                        let pulled = share_at(global.x as f32 - now.left - now.offset, *width.peek());
+                        let at = pulled.clamp(0.0, 1.0);
+                        // It keeps its momentum: on to where the throw would come to rest, as a small control slows.
+                        let velocity = if motion { thrown / travel } else { 0.0 };
+                        let rest = (at + project(velocity, DECELERATION_FAST)).clamp(0.0, 1.0);
+                        let value = snap(min + rest * (max - min), min, max, step);
+                        let target = if max > min { (value - min) / (max - min) } else { 0.0 };
+                        // Pulled past an end, it springs back with a bounce; otherwise it glides to rest.
+                        let spring = if pulled < 0.0 || pulled > 1.0 {
+                            feel::REBOUND
+                        } else {
+                            feel::GLIDE
+                        };
+                        shown.spec(spring.motion(!motion));
+                        shown.set(target, !motion, motion.then_some(velocity));
+                        emit_up(rest);
                     })
             })
             .child(
@@ -271,13 +345,15 @@ fn magnified_fill(width: f32, progress: f32) -> f32 {
     travel + (18.0f32).min(travel * 4.0) + (18.0 - (width - THUMB - travel) * 4.0).max(0.0)
 }
 
-/// Paints the slider, `width` px wide, with its top left at the canvas's origin.
+/// Paints the slider, `width` px wide, with its top left at the canvas's origin: the thumb at `place` along the track
+/// (a little past either end while pulled there), stretched along the track by `stretch`.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_slider(
     canvas: &Canvas,
     scale_factor: f64,
     width: f32,
-    progress: f32,
+    place: f32,
+    stretch: f32,
     lift: f32,
     ring: bool,
     tokens: &GlassTokens,
@@ -290,15 +366,19 @@ pub fn paint_slider(
     let settled = 1.0 - lifted;
     let active = lift > 0.01;
     let scale = 0.6 + 0.4 * lift;
+    // Stretched along the track and thinned across it, keeping its area.
+    let along = (1.0 + stretch).max(0.5);
+    let (scale_x, scale_y) = (scale * along, scale / along);
+    let progress = place.clamp(0.0, 1.0);
 
     // The thumb: 60 by 40, from 12px before the native thumb's left, scaled about its middle.
-    let left = (width - THUMB) * progress - 12.0;
+    let left = (width - THUMB) * place - 12.0;
     let centre = (left + 30.0, 20.0);
     let thumb = SkRect::from_xywh(
-        centre.0 - 30.0 * scale,
-        centre.1 - 20.0 * scale,
-        60.0 * scale,
-        40.0 * scale,
+        centre.0 - 30.0 * scale_x,
+        centre.1 - 20.0 * scale_y,
+        60.0 * scale_x,
+        40.0 * scale_y,
     );
 
     // The track, cut away under a lifted thumb, which shows its own copy.
@@ -323,7 +403,7 @@ pub fn paint_slider(
     // The thumb, in its own px, scaled about its middle.
     let count = canvas.save();
     canvas.translate(centre);
-    canvas.scale((scale, scale));
+    canvas.scale((scale_x, scale_y));
     canvas.translate((-30.0, -20.0));
     let own = RRect::new_rect_xy(SkRect::from_wh(60.0, 40.0), 20.0, 20.0);
     // `outline: 2px solid var(--lg-ring); outline-offset: 3px`, which scales with the thumb.
