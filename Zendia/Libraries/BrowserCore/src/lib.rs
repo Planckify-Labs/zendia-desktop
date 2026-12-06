@@ -39,6 +39,7 @@ pub mod model;
 pub mod modules;
 pub mod onboarding;
 pub mod page_actions;
+pub mod page_load;
 pub mod picker;
 pub mod region;
 pub mod secrets;

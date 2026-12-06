@@ -120,7 +120,7 @@ Now the glass is sized from a measurement:
 | Menus | App menu, context menus (every level, with the gliding highlight), extensions menu and its row menu, `<select>` popup (gliding highlight), web chat accounts menu, sidebar popovers and overflow, folder popup |
 | Address bar | The floating URL bar and command palette (gliding highlight in the results), site panel and its remove dialog, bookmark panel and its folder list, clear-data dialog, the toolbar's URL field (glisse's field glass, lightening on hover and focus, focus ring kept) |
 | Vim | Which-key (materializes with its entrance), pickers, typed-keys pill, window-mode pane chips, region picker banner |
-| Page | Find bar, split pane chips and the tab handle nub, hovered-link status, Glance's buttons, the download box, the video download button (Clear glass over dark video, Regular over light) and its quality menu |
+| Page | Find bar, split pane chips and the tab handle nub, hovered-link status, Glance's buttons, the download box, the video download button (Clear glass over dark video, Regular over light) and its quality menu, the screenshot tool (below) |
 | Chrome | Toasts (tinted with Zen's toast colour so their white text reads in both themes), tooltips (small glass that flips, materializing instead of fading), the compact sidebar sliding over the page, the floating window controls, the dock pills, scroll-to-active pill, sidebar media card, notification card, tab drag ghost and hover preview, the active tab's plate (materializes on the new tab, dissolves on the old) |
 | Panels | Every side panel (agent, agents, web chat, plugins) springs in on `MORPH_OPEN` as glass; the agent's model card and submenu, agent and permission pickers, dictation consent and listening cards, follow button, agents roster card |
 | Windows | Settings and Page Info are glass windows over the desktop like the main window: the sidebar is the window's glass, the content a whiter frost pane, with the window's rim and sheen |
@@ -132,6 +132,33 @@ Icons: empty states and large file-type icons are duotone (`IconGuide.md` sectio
 
 Content stays content: confirmation cards inside panels, settings cards, the agent conversation and web pages are
 not glass (glass never sits on glass, and content is never glass).
+
+## The screenshot tool and fill colours (2026-12-06, the user's feedback)
+
+- **Screenshot tool** (`ui/page/screenshot.rs`): the Firefox port's flat `#2b2a33` boxes and cyan button are gone.
+  Selecting: the page dims, what to do sits on a `surface_glass` card with Cancel, and "Save visible" / "Save full
+  page" are tiles on a glass panel at the top right. A region: its size in a glass chip, ✕ / Copy / Download on a
+  glass capsule bar under it. A preview: a full-tint, 22px-frost sheet (as the agent's Instructions) covers the page,
+  and the shot sits on it with 14px corners, a hairline and a shadow, headed by "Screenshot", the page title and the
+  size; a full-page shot scrolls inside the rounded frame under a scrollbar that floats over its edge. Its buttons
+  (`ShotButton`, `ShotTile`) are capsules that lift into glass when pressed; Download is the theme's accent. On the
+  sheet they stand straight on the glass (never glass on glass). **Trap:** glass paints over its siblings, so
+  whatever shows on a sheet is the glass's child, not a sibling after it.
+- **It moves in and out** (`SHOT_IN` 220ms, `SHOT_OUT` 240ms): every glass piece materializes and dematerializes
+  through `.presence(t)`, its wrapper settling from 94%; the dim, outlines and handles fade (none of them hold glass).
+  Esc, Cancel, ✕, and the end of Copy or Download all go through one `close` that keeps the session until the motion
+  has played (`ScreenshotTool::closing`; `open` clears it, so reopening mid-close keeps the new session).
+- **Its buttons keep their press glass in their own capsule** (clipped): a pressed button grows up to 16% and follows
+  the pointer, and in a bar of buttons 6px apart it ran into the next one. Pressed, a plain button's own tint fades so
+  only the glass shows.
+- **Trap: `spawn` belongs to the component whose handler runs.** The capture wait was spawned from the "Save visible"
+  tile's press; the tile unmounts the moment capturing starts, which cancelled the wait and left the spinner up for
+  good. Work that outlives the control goes through `spawn_in_scope(.., scope)` with the owner's `current_scope_id()`.
+- **Fills take vivid colours** (`fill_roles` in `ui/theme/mod.rs`): the light scheme deepens the palette so text in
+  it stays legible, which turned small filled marks olive, brown and murky green. The window controls' dots and the
+  Slide panels' sticks take the dark scheme's tones in both schemes, pulled 15% toward the light ones on light.
+  Sticks keep their panel's colour at full strength (an agent's own colour as it is) with a glow of it and a hairline
+  rim, light on dark glass and dark on light; a running agent's pulse dips only to half.
 
 ## Adding a surface
 

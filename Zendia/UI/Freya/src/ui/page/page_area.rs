@@ -18,6 +18,7 @@ use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::page::glance::{GlanceLayer, GlancePhase};
 use crate::ui::page::glance_motion::{self as gm, Box2, Spring, ease_in_out};
+use crate::ui::page::load_bar::{LoadBarGap, PageLoadBar};
 use crate::ui::page::surface::PageSurface;
 use crate::ui::page::surface_store::PageSurfaceContext;
 use crate::ui::panels::try_use_dock_state;
@@ -642,6 +643,31 @@ impl Component for PageArea {
                     preview: resize_preview,
                     highlight: self.highlight_handle && position == 0,
                     slot: position,
+                });
+            }
+        }
+
+        // Each pane says how its own load goes, in the gap above it: the window's gap for the top row, the gap
+        // between panes lower down. The panes that are not active say it more quietly.
+        if in_split && width > 0.0 {
+            let top_gap = LoadBarGap::current();
+            for pane in &panes {
+                let is_zoomed = active_zoom == Some(pane.tab_id);
+                if active_zoom.is_some() && !is_zoomed {
+                    continue;
+                }
+                let (x, y, w, _) = if is_zoomed {
+                    (0.0, 0.0, width, height)
+                } else {
+                    pane_pixels(pane.rect, size, in_split)
+                };
+                content = content.child(PageLoadBar {
+                    tab_id: pane.tab_id,
+                    left: x,
+                    right: (width - x - w).max(0.0),
+                    top: y,
+                    gap: if y > 0.5 { SPLIT_GAP } else { top_gap },
+                    dim: Some(pane.tab_id) != active_tab,
                 });
             }
         }

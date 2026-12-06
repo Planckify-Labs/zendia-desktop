@@ -16,12 +16,12 @@ use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, use_interactive_feedback};
+use crate::ui::kit::{AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, mix_color, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::{GlassMaterial, use_glass_tokens};
 use crate::ui::page::download_arc::try_use_download_arc;
 use crate::ui::panels::{active_agent_accent, try_use_dock_state};
-use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
+use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::is_explorer_active;
 use crate::ui::vim::hints::hint_badge_for_corner;
 use crate::ui::vim::toolbar_focus::{apply_toolbar_cursor_bg, apply_toolbar_cursor_border, is_toolbar_cursor};
@@ -1159,36 +1159,42 @@ pub const COMPACT_WINDOW_CONTROLS_WIDTH: f32 = 3.0 * 19.0 + 2.0;
 /// the fork's buttons take, so the same buttons overflow at the same widths.
 const OVERFLOW_WINDOW_CONTROLS_RESERVE: f32 = 98.0;
 
-/// Minimize, maximize/restore, and close window buttons.
+/// Minimize, maximize/restore, and close window buttons: macOS-style dots with no glyphs, in the theme's levels
+/// (minimize the warning colour, maximize the success colour, close the danger colour, as fills: see [`crate::ui::theme::fill_roles`]).
 #[derive(Clone, Copy, PartialEq)]
 pub struct WindowControls {
     pub interactive: bool,
     pub compact: bool,
 }
 
+/// Diameter of a window button's dot.
+const WINDOW_DOT_SIZE: f32 = 12.0;
+
 impl Component for WindowControls {
     fn render(&self) -> impl IntoElement {
+        let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        // The theme's warning, success and danger levels, as fills (`fill_roles`).
+        let [minimize_level, maximize_level, close_level] = crate::ui::theme::fill_roles(
+            &core.model().read().theme,
+            theme.scheme,
+            [ThemeRole::Warning, ThemeRole::Success, ThemeRole::Danger],
+        );
         let interactive = self.interactive;
-        let btn_w = if self.compact { 19.0 } else { 26.0 };
+        // The hit area stays wider than the dot so the buttons are easy to reach; the dots sit 20px apart, as on macOS.
+        let btn_w = if self.compact { 19.0 } else { 20.0 };
         let btn_h = if self.compact { 24.0 } else { 26.0 };
 
         rect()
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
-            .spacing(if self.compact { 1.0 } else { 2.0 })
+            .spacing(if self.compact { 1.0 } else { 0.0 })
             .child(WindowControlButton {
                 item_id: "builtin.window_minimize",
                 label: "Minimize window",
-                icon: "minimize",
+                level: minimize_level,
                 width: btn_w,
                 height: btn_h,
-                // Window controls are part of the set, at the Regular size (IconGuide.md, section 9).
-                icon_size: IconSize::Regular,
-                hover_bg: palette.surface_pill,
-                icon_color: palette.text_muted,
-                hover_icon_color: palette.text,
                 on_press: EventHandler::new(move |_| {
                     if interactive {
                         Platform::get().with_window(Platform::window_id(), |window| {
@@ -1200,14 +1206,9 @@ impl Component for WindowControls {
             .child(WindowControlButton {
                 item_id: "builtin.window_maximize",
                 label: "Maximize or restore window",
-                icon: "maximize",
+                level: maximize_level,
                 width: btn_w,
                 height: btn_h,
-                // Window controls are part of the set, at the Regular size (IconGuide.md, section 9).
-                icon_size: IconSize::Regular,
-                hover_bg: palette.surface_pill,
-                icon_color: palette.text_muted,
-                hover_icon_color: palette.text,
                 on_press: EventHandler::new(move |_| {
                     if interactive {
                         Platform::get().with_window(Platform::window_id(), |window| {
@@ -1219,18 +1220,9 @@ impl Component for WindowControls {
             .child(WindowControlButton {
                 item_id: "builtin.window_close",
                 label: "Close window",
-                icon: "close",
+                level: close_level,
                 width: btn_w,
                 height: btn_h,
-                // Window controls are part of the set, at the Regular size (IconGuide.md, section 9).
-                icon_size: IconSize::Regular,
-                hover_bg: palette.window_close_hover,
-                icon_color: palette.text_muted,
-                hover_icon_color: if theme.scheme == ResolvedScheme::Light {
-                    Color::WHITE
-                } else {
-                    palette.text
-                },
                 on_press: EventHandler::new(move |_| {
                     if interactive {
                         Platform::get().close_window(Platform::window_id());
@@ -1244,13 +1236,10 @@ impl Component for WindowControls {
 struct WindowControlButton {
     item_id: &'static str,
     label: &'static str,
-    icon: &'static str,
+    /// The theme level the dot is filled with.
+    level: Rgba,
     width: f32,
     height: f32,
-    icon_size: IconSize,
-    hover_bg: Color,
-    icon_color: Color,
-    hover_icon_color: Color,
     on_press: EventHandler<Event<PressEventData>>,
 }
 
@@ -1263,12 +1252,11 @@ impl Component for WindowControlButton {
         let feedback_liquid = use_liquid_press(true);
         let on_press = self.on_press.clone();
         let item_id = self.item_id;
-        let base_bg = feedback.background(Color::TRANSPARENT, self.hover_bg, self.hover_bg);
         let (bg, focus_border, hint_badge) = {
             let model = core.model().read();
             let target = FocusTarget::ToolbarItem(zendia_browser_core::contributions::ContributionId::new(item_id));
             (
-                apply_toolbar_cursor_bg(base_bg, &model, item_id, &theme),
+                apply_toolbar_cursor_bg(Color::TRANSPARENT, &model, item_id, &theme),
                 apply_toolbar_cursor_border(
                     Border::new().width(0.0).fill(Color::TRANSPARENT),
                     &model,
@@ -1279,11 +1267,31 @@ impl Component for WindowControlButton {
             )
         };
 
+        let level = self.level;
+        let black = Rgba::rgb(0, 0, 0);
+        let fill = level.to_color();
+        // Pressing darkens the dot, as macOS's do.
+        let dot_fill = feedback.background(fill, fill, level.mix(black, 0.22).to_color());
+        // A hairline a shade deeper keeps the dot crisp over light glass.
+        let edge = level
+            .mix(black, 0.3)
+            .with_alpha(if theme.scheme == ResolvedScheme::Light {
+                0.55
+            } else {
+                0.45
+            })
+            .to_color();
+        // Hovering grows a soft halo of the dot's own colour in place of the glyph macOS would show.
+        let halo = mix_color(
+            Color::TRANSPARENT,
+            level.with_alpha(0.32).to_color(),
+            feedback.hover_progress(),
+        );
+        let dot_radius = WINDOW_DOT_SIZE / 2.0;
+
         KitTooltip::new(self.label).child(
             feedback_liquid.attach(
                 rect()
-                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                    .child(feedback_liquid.lift(Corners::Fixed(6.0)))
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt(self.label)
@@ -1303,13 +1311,13 @@ impl Component for WindowControlButton {
                     .on_pointer_out(feedback.on_pointer_out())
                     .on_press(move |e| on_press.call(e))
                     .child(
-                        Icon::new(self.icon)
-                            .size(self.icon_size)
-                            .color(if feedback.is_hovered() {
-                                self.hover_icon_color
-                            } else {
-                                self.icon_color
-                            }),
+                        rect()
+                            .width(Size::px(WINDOW_DOT_SIZE))
+                            .height(Size::px(WINDOW_DOT_SIZE))
+                            .corner_radius(CornerRadius::new_all(dot_radius))
+                            .background(dot_fill)
+                            .border(Border::new().width(0.5).alignment(BorderAlignment::Inner).fill(edge))
+                            .border(Border::new().width(3.0).alignment(BorderAlignment::Outer).fill(halo)),
                     )
                     .maybe_child(hint_badge),
                 Some(feedback),

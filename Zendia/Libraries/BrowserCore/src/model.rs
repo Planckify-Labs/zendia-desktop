@@ -1186,6 +1186,8 @@ pub struct BrowserModel {
     pub tab_reader: BTreeMap<TabId, (bool, bool)>,
     /// Tabs capturing from the microphone right now.
     pub tab_microphone_in_use: std::collections::BTreeSet<TabId>,
+    /// Each tab's latest page load, kept after it ends so the load bar can say how it ended.
+    pub page_loads: BTreeMap<TabId, crate::page_load::PageLoad>,
     pub site_extensions: Vec<SiteExtension>,
     pub media_sessions: Vec<MediaSession>,
     pub sidebar_notifications: Vec<SidebarNotification>,
@@ -1957,6 +1959,7 @@ impl BrowserModel {
                 self.tab_captcha_findings.remove(tab_id);
                 self.tab_reader.remove(tab_id);
                 self.tab_microphone_in_use.remove(tab_id);
+                self.page_loads.remove(tab_id);
                 self.driving_tabs.remove(tab_id);
                 self.active_conversations.remove(tab_id);
                 for tabs in self.conversation_tabs.values_mut() {
@@ -2370,6 +2373,13 @@ impl BrowserModel {
                 } else if let Some(first) = models_by_agent.values().find(|l| !l.is_empty()) {
                     self.models = first.clone();
                 }
+                true
+            }
+            Event::PageLoadChanged { tab_id, load } => {
+                if !self.tabs.iter().any(|tab| tab.id == *tab_id) {
+                    return false;
+                }
+                self.page_loads.insert(*tab_id, *load);
                 true
             }
             Event::AgentDrivingTabsChanged { driving_tabs } => {

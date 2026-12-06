@@ -297,7 +297,6 @@ pub struct ChromePalette {
     pub tab_press_bg: Color,
     pub divider: Color,
     pub page_card_border: Color,
-    pub window_close_hover: Color,
 }
 
 impl ChromePalette {
@@ -317,7 +316,6 @@ impl ChromePalette {
                 tab_press_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
                 divider: Rgba::from_rgb_alpha(255, 255, 255, 0.09).to_color(),
                 page_card_border: Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color(),
-                window_close_hover: Rgba::from_rgb_alpha(232, 68, 82, 0.85).to_color(),
             },
             ResolvedScheme::Light => Self {
                 text: Rgba::from_rgb_alpha(20, 22, 32, 0.88).to_color(),
@@ -333,7 +331,6 @@ impl ChromePalette {
                 tab_press_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.52).to_color(),
                 divider: Rgba::from_rgb_alpha(0, 0, 0, 0.09).to_color(),
                 page_card_border: Rgba::from_rgb_alpha(0, 0, 0, 0.09).to_color(),
-                window_close_hover: Rgba::from_rgb_alpha(220, 54, 68, 0.85).to_color(),
             },
         }
     }

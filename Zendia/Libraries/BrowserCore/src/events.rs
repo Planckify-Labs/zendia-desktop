@@ -238,6 +238,11 @@ pub enum Event {
         default_agent_id: Option<AgentId>,
         selections: BTreeMap<AgentId, AgentSelection>,
     },
+    /// A tab's page load moved on: started, the site answered, or it ended (`page_load.rs`).
+    PageLoadChanged {
+        tab_id: TabId,
+        load: crate::page_load::PageLoad,
+    },
     /// Set of tabs currently driven by an active AI agent changed.
     AgentDrivingTabsChanged {
         driving_tabs: BTreeMap<TabId, AgentId>,

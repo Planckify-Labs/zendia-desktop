@@ -5,16 +5,21 @@
  */
 
 //! The screenshot tool the site panel's Screenshot button and Ctrl+Shift+S start: the old fork's Firefox Screenshots,
-//! drawn natively over the page. Select (the page dims, the element under the pointer is highlighted, "Save visible"
-//! and "Save full page" at the top right), drag or click to pick a region (dashed box, eight handles, its size, then
-//! ✕ / Copy / Download under it), or a preview of a visible or full-page shot (Retry, ✕, Copy, Download). Escape
-//! cancels at any step. Captures come from the Hub (`zendia_take_screenshot`), as bitmaps.
+//! drawn natively over the page in liquid glass (LiquidGlassEverywhere.md). Select (the page dims, the element under
+//! the pointer is highlighted, a glass card says what to do and "Save visible" / "Save full page" float at the top
+//! right), drag or click to pick a region (its box, eight handles, its size in a glass chip, then ✕ / Copy / Download
+//! in a glass bar under it), or a preview of a visible or full-page shot: the page frosts over behind a glass sheet,
+//! the shot sits on it with rounded corners, and Retry, ✕, Copy and Download head it. Escape cancels at any step.
+//! Captures come from the Hub (`zendia_take_screenshot`), as bitmaps.
 
 use crate::hub_adapter::HubTabAdapter;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, IconSize};
+use crate::ui::kit::focus_trap::focus_ring_border;
+use crate::ui::kit::{Icon, IconSize, KitTooltip, Spinner, surface_glass, use_interactive_feedback, use_liquid_press};
+use crate::ui::liquid_glass::{Corners, GlassTune};
 use crate::ui::page::surface_store::use_page_surfaces;
-use crate::ui::theme::POPUP_OVERLAY_LEVEL;
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
+use freya::animation::*;
 use freya::prelude::*;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -82,6 +87,8 @@ struct ShotSession {
 pub struct ScreenshotTool {
     session: State<Option<ShotSession>>,
     hover: State<Option<ShotRect>>,
+    /// Playing its way out: the session stays until the motion ends (see `ScreenshotOverlay`).
+    closing: State<bool>,
     adapter: Option<Arc<HubTabAdapter>>,
 }
 
@@ -89,6 +96,7 @@ impl PartialEq for ScreenshotTool {
     fn eq(&self, other: &Self) -> bool {
         self.session == other.session
             && self.hover == other.hover
+            && self.closing == other.closing
             && match (&self.adapter, &other.adapter) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -102,7 +110,9 @@ impl ScreenshotTool {
     pub fn open(&self, tab_id: TabId, view_id: u64, title: String, url: String) {
         let mut session = self.session;
         let mut hover = self.hover;
+        let mut closing = self.closing;
         hover.set(None);
+        closing.set_if_modified(false);
         session.set(Some(ShotSession {
             tab_id,
             view_id,
@@ -125,9 +135,11 @@ impl ScreenshotTool {
 pub fn use_provide_screenshot_tool(adapter: Option<Arc<HubTabAdapter>>) -> ScreenshotTool {
     let session = use_state(|| None);
     let hover = use_state(|| None);
+    let closing = use_state(|| false);
     use_provide_context(|| ScreenshotTool {
         session,
         hover,
+        closing,
         adapter,
     })
 }
@@ -280,7 +292,26 @@ impl Component for ScreenshotOverlay {
         let mut session = tool.session;
         let mut hover = tool.hover;
         let mut region_drag = use_state(|| None::<RegionDrag>);
-        let mut cancel_hovered = use_state(|| false);
+        // Captures run in the overlay's scope: `spawn` would tie them to the button pressed, and the select step's
+        // tiles unmount as soon as the capture starts, which cancelled the wait for the Hub (the preview never came).
+        let overlay_scope = current_scope_id();
+        let closing = tool.closing;
+
+        // In and out: 0 gone, 1 shown. Glass materializes and dematerializes with it (`presence`), what isn't glass
+        // fades, and the floating pieces settle from a touch smaller. Closing (Esc, Cancel, ✕, after Copy or
+        // Download) keeps the session until the motion has played.
+        let shown = session.read().is_some() && !*closing.read();
+        let fade = use_animation_with_dependencies(&shown, |conf, shown| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let (from, to) = if *shown { (0.0, 1.0) } else { (1.0, 0.0) };
+            AnimNum::new(from, to)
+                .duration(if *shown { SHOT_IN } else { SHOT_OUT })
+                .ease(Ease::Out)
+                .function(crate::ui::theme::motion::ease_out_fn())
+        });
+        let t: f32 = fade.get().value().clamp(0.0, 1.0);
+        let settle = 0.94 + 0.06 * t;
 
         let Some(current) = session.read().clone() else {
             return rect().into_element();
@@ -291,8 +322,23 @@ impl Component for ScreenshotOverlay {
         let (page_w, page_h) = (surface.width, surface.height);
 
         let close = move || {
-            let mut session = session;
-            session.set(None);
+            let mut closing = closing;
+            if *closing.peek() || session.peek().is_none() {
+                return;
+            }
+            closing.set(true);
+            spawn_in_scope(
+                async move {
+                    timer(SHOT_OUT + Duration::from_millis(30)).await;
+                    // Reopened meanwhile: `open` cleared the flag, and the new session stays.
+                    if *closing.peek() {
+                        let mut session = session;
+                        session.set(None);
+                        closing.set(false);
+                    }
+                },
+                overlay_scope,
+            );
         };
         let toast_core = core.clone();
         let toast = move |message: &str| {
@@ -327,55 +373,58 @@ impl Component for ScreenshotOverlay {
                 let url = url.clone();
                 let core = core.clone();
                 let toast = toast.clone();
-                spawn(async move {
-                    let mut waited = Duration::ZERO;
-                    let capture = loop {
-                        if let Some(result) = adapter.take_screenshot_result(request) {
-                            break result;
+                spawn_in_scope(
+                    async move {
+                        let mut waited = Duration::ZERO;
+                        let capture = loop {
+                            if let Some(result) = adapter.take_screenshot_result(request) {
+                                break result;
+                            }
+                            if waited > Duration::from_secs(20) {
+                                break None;
+                            }
+                            timer(Duration::from_millis(16)).await;
+                            waited += Duration::from_millis(16);
+                        };
+                        let still_ours = matches!(
+                            session.peek().as_ref().map(|s| &s.stage),
+                            Some(ShotStage::Capturing { request: r, .. }) if *r == request
+                        );
+                        if !still_ours {
+                            return;
                         }
-                        if waited > Duration::from_secs(20) {
-                            break None;
-                        }
-                        timer(Duration::from_millis(16)).await;
-                        waited += Duration::from_millis(16);
-                    };
-                    let still_ours = matches!(
-                        session.peek().as_ref().map(|s| &s.stage),
-                        Some(ShotStage::Capturing { request: r, .. }) if *r == request
-                    );
-                    if !still_ours {
-                        return;
-                    }
-                    let Some(capture) = capture else {
-                        session.set(None);
-                        return;
-                    };
-                    match then {
-                        AfterCapture::Preview => {
-                            let png = encode_png(capture.0, capture.1, &capture.2).unwrap_or_default();
-                            let current = session.peek().clone();
-                            if let Some(mut s) = current {
-                                s.stage = ShotStage::Preview {
-                                    png: Bytes::from(png),
-                                    rgba: Arc::new(capture),
-                                };
-                                session.set(Some(s));
+                        let Some(capture) = capture else {
+                            close();
+                            return;
+                        };
+                        match then {
+                            AfterCapture::Preview => {
+                                let png = encode_png(capture.0, capture.1, &capture.2).unwrap_or_default();
+                                let current = session.peek().clone();
+                                if let Some(mut s) = current {
+                                    s.stage = ShotStage::Preview {
+                                        png: Bytes::from(png),
+                                        rgba: Arc::new(capture),
+                                    };
+                                    session.set(Some(s));
+                                }
+                            }
+                            AfterCapture::Copy(rect) => {
+                                let (w, h, rgba) = crop(&capture, rect, page_w);
+                                close();
+                                if copy_image(w, h, &rgba) {
+                                    toast("Screenshot copied!");
+                                }
+                            }
+                            AfterCapture::Download(rect) => {
+                                let (w, h, rgba) = crop(&capture, rect, page_w);
+                                close();
+                                save_download(&core, &title, &url, w, h, &rgba);
                             }
                         }
-                        AfterCapture::Copy(rect) => {
-                            let (w, h, rgba) = crop(&capture, rect, page_w);
-                            session.set(None);
-                            if copy_image(w, h, &rgba) {
-                                toast("Screenshot copied!");
-                            }
-                        }
-                        AfterCapture::Download(rect) => {
-                            let (w, h, rgba) = crop(&capture, rect, page_w);
-                            session.set(None);
-                            save_download(&core, &title, &url, w, h, &rgba);
-                        }
-                    }
-                });
+                    },
+                    overlay_scope,
+                );
             }
         };
 
@@ -389,6 +438,9 @@ impl Component for ScreenshotOverlay {
         let adapter_for_hover = tool.adapter.clone();
         let tab_id = current.tab_id;
         let on_move = move |e: Event<MouseEventData>| {
+            if *closing.peek() {
+                return;
+            }
             let point = to_page(&e);
             let Some(s) = session.peek().clone() else {
                 return;
@@ -430,7 +482,7 @@ impl Component for ScreenshotOverlay {
             }
         };
         let on_down = move |e: Event<MouseEventData>| {
-            if e.button != Some(MouseButton::Left) {
+            if e.button != Some(MouseButton::Left) || *closing.peek() {
                 return;
             }
             let point = to_page(&e);
@@ -473,6 +525,9 @@ impl Component for ScreenshotOverlay {
         };
         let on_up = move |_: Event<MouseEventData>| {
             region_drag.set_if_modified(None);
+            if *closing.peek() {
+                return;
+            }
             let Some(s) = session.peek().clone() else {
                 return;
             };
@@ -498,46 +553,12 @@ impl Component for ScreenshotOverlay {
             }
         };
 
+        let theme = use_theme();
         let white = Color::WHITE;
-        let dim = Color::from_argb(128, 0, 0, 0);
-        let canvas = Color::from_rgb(43, 42, 51);
-        let canvas_text = Color::from_rgb(251, 251, 254);
-        let primary = Color::from_rgb(0, 221, 255);
-        let primary_text = Color::from_rgb(21, 20, 26);
-
-        let shot_button =
-            |icon: Option<&'static str>, text: Option<&'static str>, fill: Color, ink: Color, on: EventHandler<()>| {
-                rect()
-                    .height(Size::px(32.0))
-                    .min_width(Size::px(32.0))
-                    .padding(Gaps::new(
-                        0.0,
-                        if text.is_some() { 12.0 } else { 8.0 },
-                        0.0,
-                        if text.is_some() { 12.0 } else { 8.0 },
-                    ))
-                    .margin(Gaps::new(0.0, 4.0, 0.0, 4.0))
-                    .corner_radius(CornerRadius::new_all(4.0))
-                    .background(fill)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .main_align(Alignment::center())
-                    .spacing(4.0)
-                    .cursor(CursorIcon::Pointer)
-                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        on.call(());
-                    })
-                    .maybe_child(icon.map(|name| Icon::new(name).size(IconSize::Regular).color(ink)))
-                    .maybe_child(text.map(|t| {
-                        label()
-                            .text(t)
-                            .font_size(13.333)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(ink)
-                    }))
-            };
+        let dim = Color::from_argb((110.0 * t).round() as u8, 0, 0, 0);
+        let outline = white.with_a((204.0 * t).round() as u8);
+        let text = theme.color(ThemeRole::Text);
+        let muted = theme.color(ThemeRole::TextMuted);
 
         let stage = current.stage.clone();
         let mut layer = rect()
@@ -570,7 +591,7 @@ impl Component for ScreenshotOverlay {
                         .background(dim),
                 );
                 if let Some(rect_box) = dragging.filter(|r| r[2] >= 4.0 || r[3] >= 4.0) {
-                    layer = layer.child(region_box(rect_box, white));
+                    layer = layer.child(region_box(rect_box, outline));
                 } else if let Some(element) = *hover.read() {
                     // `#hover-highlight`: white 20 % fill, 2 px border at 40 %, 6 px corners.
                     layer = layer.child(
@@ -586,91 +607,90 @@ impl Component for ScreenshotOverlay {
                                     .alignment(BorderAlignment::Inner)
                                     .fill(Color::from_argb(102, 255, 255, 255)),
                             )
+                            .opacity(t)
                             .interactive(false),
                     );
                 }
                 if dragging.is_none() {
-                    // The instructions in the middle (`.preview-instructions`: 400 px of 24/32 px text inside 20 px of
-                    // padding), and Cancel 20 px under them.
-                    let cancel_hover = *cancel_hovered.read();
+                    // What to do, on a glass card in the middle of the page, with Cancel under it.
                     layer = layer.child(
                         rect()
                             .position(Position::new_absolute())
                             .width(Size::fill())
                             .height(Size::fill())
                             .center()
-                            .child(Icon::new("screenshot").size(IconSize::Display(64)).color(white))
+                            .scale(settle)
                             .child(
-                                rect().width(Size::px(440.0)).padding(Gaps::new_all(20.0)).child(
-                                    label()
-                                        .text("Drag or click on the page to select a region. Press ESC to cancel.")
-                                        .font_size(24.0)
-                                        .line_height(1.333)
-                                        .color(white)
-                                        .text_align(TextAlign::Center),
+                                surface_glass(22.0).presence(t).child(
+                                    rect()
+                                        .width(Size::px(320.0))
+                                        .opacity(t)
+                                        .padding(Gaps::new(22.0, 24.0, 18.0, 24.0))
+                                        .cross_align(Alignment::center())
+                                        .spacing(10.0)
+                                        .cursor(CursorIcon::Default)
+                                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                                        .child(Icon::new("screenshot").size(IconSize::Display(40)).color(text))
+                                        .child(
+                                            label()
+                                                .text("Drag or click on the page to select a region")
+                                                .width(Size::fill())
+                                                .font_size(16.0)
+                                                .font_weight(FontWeight::SEMI_BOLD)
+                                                .line_height(1.3)
+                                                .color(text)
+                                                .text_align(TextAlign::Center),
+                                        )
+                                        .child(
+                                            label()
+                                                .text("Press Esc to cancel")
+                                                .width(Size::fill())
+                                                .font_size(12.5)
+                                                .color(muted)
+                                                .text_align(TextAlign::Center),
+                                        )
+                                        .child(rect().height(Size::px(2.0)))
+                                        .child(ShotButton {
+                                            icon: None,
+                                            text: Some("Cancel"),
+                                            tone: ShotTone::Plain,
+                                            on_press: EventHandler::new(move |_| close()),
+                                        }),
                                 ),
-                            )
-                            .child(
-                                rect()
-                                    .padding(Gaps::new(7.0, 15.0, 7.0, 15.0))
-                                    .corner_radius(CornerRadius::new_all(4.0))
-                                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(white))
-                                    .background(if cancel_hover { white } else { Color::TRANSPARENT })
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(move |_| cancel_hovered.set_if_modified(true))
-                                    .on_pointer_out(move |_| cancel_hovered.set_if_modified(false))
-                                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                                    .on_press(move |e: Event<PressEventData>| {
-                                        e.stop_propagation();
-                                        close();
-                                    })
-                                    .child(
-                                        label()
-                                            .text("Cancel")
-                                            .font_size(13.333)
-                                            .font_weight(FontWeight::SEMI_BOLD)
-                                            .color(if cancel_hover { Color::BLACK } else { white }),
-                                    ),
                             ),
                     );
-                    // "Save visible" and "Save full page", top right.
+                    // "Save visible" and "Save full page", on glass at the top right.
                     let visible_capture = start_capture.clone();
                     let full_capture = start_capture.clone();
-                    let big_button = |icon: &'static str, text_label: &'static str, handler: EventHandler<()>| {
-                        rect()
-                            .min_width(Size::px(90.0))
-                            .padding(Gaps::new(5.0, 5.0, 5.0, 5.0))
-                            .margin(Gaps::new_all(2.0))
-                            .corner_radius(CornerRadius::new_all(4.0))
-                            .background(Color::from_argb(26, 255, 255, 255))
-                            .cross_align(Alignment::center())
-                            .cursor(CursorIcon::Pointer)
-                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                handler.call(());
-                            })
-                            .child(Icon::new(icon).size(IconSize::Display(46)).color(canvas_text))
-                            .child(label().text(text_label).font_size(13.333).color(canvas_text))
-                    };
                     layer = layer.child(
                         rect()
-                            .position(Position::new_absolute().right(10.0).top(-8.0))
-                            .padding(Gaps::new_all(12.0))
-                            .corner_radius(CornerRadius::new_all(8.0))
-                            .background(canvas)
-                            .direction(Direction::Horizontal)
+                            .position(Position::new_absolute().right(12.0).top(12.0))
+                            .scale(settle)
                             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                            .child(big_button(
-                                "capture-visible",
-                                "Save visible",
-                                EventHandler::new(move |_| visible_capture(false, AfterCapture::Preview)),
-                            ))
-                            .child(big_button(
-                                "capture-full-page",
-                                "Save full page",
-                                EventHandler::new(move |_| full_capture(true, AfterCapture::Preview)),
-                            )),
+                            .cursor(CursorIcon::Default)
+                            .child(
+                                surface_glass(20.0).presence(t).child(
+                                    rect()
+                                        .padding(Gaps::new_all(6.0))
+                                        .opacity(t)
+                                        .spacing(6.0)
+                                        .direction(Direction::Horizontal)
+                                        .child(ShotTile {
+                                            icon: "capture-visible",
+                                            text: "Save visible",
+                                            on_press: EventHandler::new(move |_| {
+                                                visible_capture(false, AfterCapture::Preview)
+                                            }),
+                                        })
+                                        .child(ShotTile {
+                                            icon: "capture-full-page",
+                                            text: "Save full page",
+                                            on_press: EventHandler::new(move |_| {
+                                                full_capture(true, AfterCapture::Preview)
+                                            }),
+                                        }),
+                                ),
+                            ),
                     );
                 }
             }
@@ -696,13 +716,13 @@ impl Component for ScreenshotOverlay {
                             .interactive(false),
                     );
                 }
-                layer = layer.child(region_box(area, white));
+                layer = layer.child(region_box(area, outline));
                 for (hx, hy) in handles(area) {
                     layer = layer.child(
                         rect()
-                            .position(Position::new_absolute().left(hx - 8.0).top(hy - 8.0))
-                            .width(Size::px(16.0))
-                            .height(Size::px(16.0))
+                            .position(Position::new_absolute().left(hx - 6.0).top(hy - 6.0))
+                            .width(Size::px(12.0))
+                            .height(Size::px(12.0))
                             .corner_radius(CornerRadius::new_all(999.0))
                             .background(white)
                             .border(
@@ -711,79 +731,94 @@ impl Component for ScreenshotOverlay {
                                     .alignment(BorderAlignment::Inner)
                                     .fill(Color::from_argb(60, 0, 0, 0)),
                             )
+                            .shadow(Shadow::new().y(1.0).blur(4.0).color(Color::from_argb(70, 0, 0, 0)))
+                            .opacity(t)
                             .interactive(false),
                     );
                 }
-                // `#selection-size`, centred in the region.
+                // `#selection-size`: a glass chip centred in the region.
                 layer = layer.child(
                     rect()
                         .position(
                             Position::new_absolute()
-                                .left(x + w / 2.0 - 40.0)
-                                .top(y + h / 2.0 - 13.0),
+                                .left(x + w / 2.0 - 60.0)
+                                .top(y + h / 2.0 - 14.0),
                         )
-                        .width(Size::px(80.0))
+                        .width(Size::px(120.0))
                         .center()
                         .interactive(false)
                         .child(
-                            rect()
-                                .padding(Gaps::new_all(4.0))
-                                .corner_radius(CornerRadius::new_all(4.0))
-                                .background(canvas)
-                                .child(
+                            surface_glass(999.0).pops_in(false).presence(t).child(
+                                rect().padding(Gaps::new(5.0, 12.0, 5.0, 12.0)).opacity(t).child(
                                     label()
                                         .text(format!("{} \u{d7} {}", w.round() as i32, h.round() as i32))
-                                        .font_size(13.333)
-                                        .color(canvas_text),
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(text),
                                 ),
+                            ),
                         ),
                 );
-                // ✕ / Copy / Download, 10 px under the region's bottom right.
+                // ✕ / Copy / Download on a glass bar, 10 px under the region, its right edge on the region's.
                 let copy_capture = start_capture.clone();
                 let download_capture = start_capture.clone();
-                let buttons_y = (y + h + 10.0).min(page_h - 52.0);
+                let buttons_y = (y + h + 10.0).min(page_h - 54.0).max(4.0);
+                let right = (page_w - x - w).clamp(4.0, (page_w - SHOT_BAR_WIDTH).max(4.0));
                 layer = layer.child(
                     rect()
-                        .position(Position::new_absolute().left((x + w - 262.0).max(4.0)).top(buttons_y))
-                        .padding(Gaps::new_all(4.0))
-                        .corner_radius(CornerRadius::new_all(4.0))
-                        .background(canvas)
-                        .direction(Direction::Horizontal)
+                        .position(Position::new_absolute().right(right).top(buttons_y))
+                        .scale(settle)
+                        .cursor(CursorIcon::Default)
                         .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                        .child(shot_button(
-                            Some("close"),
-                            None,
-                            Color::from_argb(26, 255, 255, 255),
-                            canvas_text,
-                            EventHandler::new(move |_| close()),
-                        ))
-                        .child(shot_button(
-                            Some("copy"),
-                            Some("Copy"),
-                            Color::from_argb(26, 255, 255, 255),
-                            canvas_text,
-                            EventHandler::new(move |_| copy_capture(false, AfterCapture::Copy(area))),
-                        ))
-                        .child(shot_button(
-                            Some("downloads"),
-                            Some("Download"),
-                            primary,
-                            primary_text,
-                            EventHandler::new(move |_| download_capture(false, AfterCapture::Download(area))),
-                        )),
+                        .child(
+                            surface_glass(999.0).presence(t).child(
+                                rect()
+                                    .padding(Gaps::new_all(5.0))
+                                    .opacity(t)
+                                    .spacing(6.0)
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .child(ShotButton {
+                                        icon: Some("close"),
+                                        text: None,
+                                        tone: ShotTone::Plain,
+                                        on_press: EventHandler::new(move |_| close()),
+                                    })
+                                    .child(ShotButton {
+                                        icon: Some("copy"),
+                                        text: Some("Copy"),
+                                        tone: ShotTone::Plain,
+                                        on_press: EventHandler::new(move |_| {
+                                            copy_capture(false, AfterCapture::Copy(area))
+                                        }),
+                                    })
+                                    .child(ShotButton {
+                                        icon: Some("downloads"),
+                                        text: Some("Download"),
+                                        tone: ShotTone::Primary,
+                                        on_press: EventHandler::new(move |_| {
+                                            download_capture(false, AfterCapture::Download(area))
+                                        }),
+                                    }),
+                            ),
+                        ),
                 );
             }
             ShotStage::Capturing {
                 then: AfterCapture::Preview,
                 ..
             } => {
-                layer = layer.child(
+                // The sheet frosts over while the Hub captures; the preview lands on the same sheet.
+                layer = layer.cursor(CursorIcon::Default).child(preview_sheet(
                     rect()
-                        .position(Position::new_absolute())
                         .width(Size::fill())
                         .height(Size::fill())
-                        .background(dim),
-                );
+                        .center()
+                        .opacity(t)
+                        .child(Spinner::new(28.0, muted))
+                        .into_element(),
+                    t,
+                ));
             }
             ShotStage::Preview { png, rgba } => {
                 let retry_title = current.title.clone();
@@ -793,132 +828,392 @@ impl Component for ScreenshotOverlay {
                 let download_core = core.clone();
                 let copy_toast = toast.clone();
                 let (img_w, img_h) = (rgba.0 as f32, rgba.1 as f32);
-                let frame_w = page_w * 0.82;
-                // Room under the buttons; a taller capture (a full page) scrolls inside it.
-                let room_h = (page_h - 24.0 - 58.0).max(1.0);
-                let fits_w = frame_w - 40.0;
+                let frame_w = page_w * 0.84;
+                // Room under the header; a taller capture (a full page) scrolls inside it.
+                let room_h = (page_h - PREVIEW_TOP - PREVIEW_HEADER - PREVIEW_GAP - PREVIEW_BOTTOM).max(1.0);
+                let fits_w = frame_w;
                 let shown_h = if img_w > 0.0 { img_h * fits_w / img_w } else { 0.0 };
                 let scrolls = shown_h > room_h;
-                // Leave the vertical scrollbar its own column so no horizontal bar appears.
-                let (image_w, image_h) = if scrolls && img_w > 0.0 {
-                    let w = fits_w - 12.0;
-                    (w, img_h * w / img_w)
+                // The shot fills its rounded frame's width; a taller one scrolls under a scrollbar that floats over
+                // its right edge (`overlay_scrollbar`) instead of taking a column of its own.
+                let (image_w, image_h) = (fits_w, shown_h.max(1.0));
+                let title = if current.title.trim().is_empty() {
+                    current.url.clone()
                 } else {
-                    (fits_w, shown_h.max(1.0))
+                    current.title.clone()
                 };
-                layer = layer
-                    .cursor(CursorIcon::Default)
-                    .child(
-                        rect()
-                            .position(Position::new_absolute())
+                let image = ImageViewer::new(png).width(Size::px(image_w)).height(Size::px(image_h));
+                let shot = rect()
+                    .width(Size::px(if scrolls { fits_w } else { image_w }))
+                    .height(Size::px(if scrolls { room_h } else { image_h }))
+                    .corner_radius(CornerRadius::new_all(PREVIEW_RADIUS))
+                    .overflow(Overflow::Clip)
+                    .border(
+                        Border::new()
+                            .width(1.0)
+                            .alignment(BorderAlignment::Outer)
+                            .fill(theme.color(ThemeRole::BorderSubtle)),
+                    )
+                    .shadow(Shadow::new().y(10.0).blur(32.0).color(Color::from_argb(70, 0, 0, 0)))
+                    .child(if scrolls {
+                        ScrollView::new()
                             .width(Size::fill())
                             .height(Size::fill())
-                            .background(dim),
-                    )
-                    .child(
-                        rect()
-                            .position(Position::new_absolute().left(page_w * 0.09).top(0.0))
-                            .width(Size::px(frame_w))
-                            .padding(Gaps::new(6.0, 20.0, 20.0, 20.0))
-                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                            .child(
-                                // The buttons sit straight on the dimmed page: no frame, no box behind them.
-                                rect()
-                                    .width(Size::fill())
-                                    .direction(Direction::Horizontal)
-                                    .main_align(Alignment::End)
-                                    .padding(Gaps::new(4.0, 0.0, 8.0, 0.0))
-                                    .child(
-                                        rect()
-                                            .direction(Direction::Horizontal)
-                                            .child(shot_button(
-                                                Some("reload"),
-                                                None,
-                                                Color::from_argb(26, 255, 255, 255),
-                                                canvas_text,
-                                                EventHandler::new(move |_| {
-                                                    let current = session.peek().clone();
-                                                    if let Some(mut s) = current {
-                                                        s.title = retry_title.clone();
-                                                        s.url = retry_url.clone();
-                                                        s.stage = ShotStage::Select;
-                                                        session.set(Some(s));
-                                                    }
-                                                }),
-                                            ))
-                                            .child(shot_button(
-                                                Some("close"),
-                                                None,
-                                                Color::from_argb(26, 255, 255, 255),
-                                                canvas_text,
-                                                EventHandler::new(move |_| close()),
-                                            ))
-                                            .child(shot_button(
-                                                Some("copy"),
-                                                Some("Copy"),
-                                                Color::from_argb(26, 255, 255, 255),
-                                                canvas_text,
-                                                EventHandler::new(move |_| {
-                                                    session.set(None);
-                                                    if copy_image(copy_rgba.0, copy_rgba.1, &copy_rgba.2) {
-                                                        copy_toast("Screenshot copied!");
-                                                    }
-                                                }),
-                                            ))
-                                            .child(shot_button(
-                                                Some("downloads"),
-                                                Some("Download"),
-                                                primary,
-                                                primary_text,
-                                                EventHandler::new({
-                                                    let title = current.title.clone();
-                                                    let url = current.url.clone();
-                                                    move |_| {
-                                                        session.set(None);
-                                                        save_download(
-                                                            &download_core,
-                                                            &title,
-                                                            &url,
-                                                            download_rgba.0,
-                                                            download_rgba.1,
-                                                            &download_rgba.2,
-                                                        );
-                                                    }
-                                                }),
-                                            )),
-                                    ),
-                            )
-                            .child({
-                                let image = ImageViewer::new(png).width(Size::px(image_w)).height(Size::px(image_h));
-                                if scrolls {
-                                    ScrollView::new()
-                                        .width(Size::fill())
-                                        .height(Size::px(room_h))
-                                        .child(image)
-                                        .into_element()
-                                } else {
-                                    image.into_element()
-                                }
-                            }),
-                    );
+                            .scrollbar(Callback::new(overlay_scrollbar))
+                            .child(image)
+                            .into_element()
+                    } else {
+                        image.into_element()
+                    });
+                layer = layer.cursor(CursorIcon::Default).child(preview_sheet(
+                    rect()
+                        .position(Position::new_absolute().left((page_w - frame_w) / 2.0).top(PREVIEW_TOP))
+                        .width(Size::px(frame_w))
+                        .spacing(PREVIEW_GAP)
+                        .cross_align(Alignment::center())
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::px(PREVIEW_HEADER))
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .content(Content::Flex)
+                                .spacing(12.0)
+                                .child(
+                                    rect()
+                                        .width(Size::flex(1.0))
+                                        .spacing(1.0)
+                                        .child(
+                                            label()
+                                                .text("Screenshot")
+                                                .font_size(15.0)
+                                                .font_weight(FontWeight::SEMI_BOLD)
+                                                .max_lines(1)
+                                                .color(text),
+                                        )
+                                        .child(
+                                            label()
+                                                .text(format!("{title} \u{b7} {} \u{d7} {}", rgba.0, rgba.1))
+                                                .font_size(12.0)
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis)
+                                                .color(muted),
+                                        ),
+                                )
+                                // The buttons stand straight on the sheet: glass never sits on glass.
+                                .child(
+                                    rect()
+                                        .direction(Direction::Horizontal)
+                                        .cross_align(Alignment::center())
+                                        .spacing(6.0)
+                                        .child(ShotButton {
+                                            icon: Some("reload"),
+                                            text: None,
+                                            tone: ShotTone::Plain,
+                                            on_press: EventHandler::new(move |_| {
+                                                let current = session.peek().clone();
+                                                if let Some(mut s) = current {
+                                                    s.title = retry_title.clone();
+                                                    s.url = retry_url.clone();
+                                                    s.stage = ShotStage::Select;
+                                                    session.set(Some(s));
+                                                }
+                                            }),
+                                        })
+                                        .child(ShotButton {
+                                            icon: Some("close"),
+                                            text: None,
+                                            tone: ShotTone::Plain,
+                                            on_press: EventHandler::new(move |_| close()),
+                                        })
+                                        .child(ShotButton {
+                                            icon: Some("copy"),
+                                            text: Some("Copy"),
+                                            tone: ShotTone::Plain,
+                                            on_press: EventHandler::new(move |_| {
+                                                close();
+                                                if copy_image(copy_rgba.0, copy_rgba.1, &copy_rgba.2) {
+                                                    copy_toast("Screenshot copied!");
+                                                }
+                                            }),
+                                        })
+                                        .child(ShotButton {
+                                            icon: Some("downloads"),
+                                            text: Some("Download"),
+                                            tone: ShotTone::Primary,
+                                            on_press: EventHandler::new({
+                                                let title = current.title.clone();
+                                                let url = current.url.clone();
+                                                move |_| {
+                                                    close();
+                                                    save_download(
+                                                        &download_core,
+                                                        &title,
+                                                        &url,
+                                                        download_rgba.0,
+                                                        download_rgba.1,
+                                                        &download_rgba.2,
+                                                    );
+                                                }
+                                            }),
+                                        }),
+                                ),
+                        )
+                        .child(shot)
+                        .into_element(),
+                    t,
+                ));
             }
         }
         layer.into_element()
     }
 }
 
-/// The region's 2 px border, `rgba(255, 255, 255, 0.8)`.
-fn region_box(area: ShotRect, white: Color) -> Element {
+/// The tool coming in (glass materializing, the page dimming).
+const SHOT_IN: Duration = Duration::from_millis(220);
+/// The tool going away: Esc, Cancel, ✕, or after Copy or Download.
+const SHOT_OUT: Duration = Duration::from_millis(240);
+
+/// Space above the preview's header.
+const PREVIEW_TOP: f32 = 18.0;
+/// The preview's header: the title on the left, the buttons on the right.
+const PREVIEW_HEADER: f32 = 40.0;
+/// Between the header and the shot.
+const PREVIEW_GAP: f32 = 14.0;
+/// Space under the shot.
+const PREVIEW_BOTTOM: f32 = 24.0;
+/// The shot's corners.
+const PREVIEW_RADIUS: f32 = 14.0;
+/// About how wide the region's ✕ / Copy / Download bar is, to keep it on the page.
+const SHOT_BAR_WIDTH: f32 = 250.0;
+
+/// The glass sheet a preview sits on: it covers the whole page and frosts it so the shot stands out, the way the
+/// agent's Instructions sheet hides the conversation under it (full tint, 22 px frost). `content` goes inside the
+/// glass: glass paints over its siblings, so anything beside it would be hidden under the frost.
+/// `t` brings it in and out: the glass materializes with it, the shot and its header fade and settle.
+fn preview_sheet(content: Element, t: f32) -> Element {
+    rect()
+        .position(Position::new_absolute())
+        .width(Size::fill())
+        .height(Size::fill())
+        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+        .child(
+            surface_glass(crate::ui::chrome::layout::PAGE_CARD_RADIUS)
+                .presence(t)
+                .elevated(false)
+                .clarity(1.0)
+                .tune(GlassTune {
+                    blur: Some(22.0),
+                    saturate: Some(1.6),
+                    rim_shine: Some(0.5),
+                    ..GlassTune::default()
+                })
+                .width(Size::fill())
+                .height(Size::fill())
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .opacity(t)
+                        .scale(0.97 + 0.03 * t)
+                        .child(content),
+                ),
+        )
+        .into_element()
+}
+
+/// Freya's own scrollbar, floated over the scroll view's right edge so it takes no room from the shot.
+fn overlay_scrollbar(context: ScrollBarContext) -> Element {
+    rect()
+        .position(Position::new_absolute().top(0.0).right(0.0))
+        .height(Size::fill())
+        .child(ScrollBar::default_renderer().call(context))
+        .into_element()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShotTone {
+    /// No fill at rest, the theme's hover wash under the pointer.
+    Plain,
+    /// Filled with the theme's accent: the one action the tool is for.
+    Primary,
+}
+
+/// A capsule button of the tool: an icon, a label or both. It lifts into glass while it's pressed.
+#[derive(Clone, PartialEq)]
+struct ShotButton {
+    icon: Option<&'static str>,
+    text: Option<&'static str>,
+    tone: ShotTone,
+    on_press: EventHandler<()>,
+}
+
+impl ShotButton {
+    fn name(&self) -> &'static str {
+        match (self.text, self.icon) {
+            (Some(text), _) => text,
+            (None, Some("reload")) => "Retry",
+            (None, Some("close")) => "Close",
+            (None, Some(icon)) => icon,
+            (None, None) => "",
+        }
+    }
+}
+
+impl Component for ShotButton {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let feedback = use_interactive_feedback(true);
+        let liquid = use_liquid_press(true);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+
+        let (rest, hover, pressed, ink) = match self.tone {
+            // Pressed, the button is the glass it lifts into: its own tint fades out under it.
+            ShotTone::Plain => (
+                Color::TRANSPARENT,
+                theme.color(ThemeRole::Hover),
+                Color::TRANSPARENT,
+                theme.color(ThemeRole::Text),
+            ),
+            ShotTone::Primary => {
+                let accent = theme.rgba(ThemeRole::Accent);
+                let on = theme.rgba(ThemeRole::TextOnAccent);
+                (
+                    accent.to_color(),
+                    accent.mix(on, 0.12).to_color(),
+                    accent.mix(on, 0.24).to_color(),
+                    on.to_color(),
+                )
+            }
+        };
+        let side = if self.text.is_some() { 14.0 } else { 0.0 };
+        let on_press = self.on_press.clone();
+        let name = self.name();
+
+        let button = rect()
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
+            .a11y_role(AccessibilityRole::Button)
+            .a11y_alt(name)
+            .height(Size::px(SHOT_BUTTON_HEIGHT))
+            .min_width(Size::px(SHOT_BUTTON_HEIGHT))
+            .padding(Gaps::new(
+                0.0,
+                side,
+                0.0,
+                if self.icon.is_some() { side - 2.0 } else { side }.max(0.0),
+            ))
+            .corner_radius(CornerRadius::new_all(SHOT_BUTTON_HEIGHT / 2.0))
+            .background(feedback.background(rest, hover, pressed))
+            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .main_align(Alignment::center())
+            .spacing(6.0)
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                on_press.call(());
+            })
+            .child(liquid.lift(Corners::Capsule))
+            .maybe_child(self.icon.map(|icon| Icon::new(icon).size(IconSize::Regular).color(ink)))
+            .maybe_child(self.text.map(|text| {
+                label()
+                    .text(text)
+                    .font_size(13.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .max_lines(1)
+                    .color(ink)
+            }));
+        // The press glass grows and follows the pointer; in a bar of buttons a few px apart it ran into the next one
+        // (the user, 2026-12-06), so each button keeps its glass inside its own capsule.
+        let button = rect()
+            .corner_radius(CornerRadius::new_all(SHOT_BUTTON_HEIGHT / 2.0))
+            .overflow(Overflow::Clip)
+            .child(liquid.attach(button, Some(feedback)));
+        if self.text.is_none() {
+            KitTooltip::new(name).child(button).into_element()
+        } else {
+            button.into_element()
+        }
+    }
+}
+
+const SHOT_BUTTON_HEIGHT: f32 = 32.0;
+
+/// "Save visible" / "Save full page": a large icon over its label, on the select step's glass. Lifts into glass
+/// while it's pressed.
+#[derive(Clone, PartialEq)]
+struct ShotTile {
+    icon: &'static str,
+    text: &'static str,
+    on_press: EventHandler<()>,
+}
+
+impl Component for ShotTile {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let feedback = use_interactive_feedback(true);
+        let liquid = use_liquid_press(true);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+        let ink = theme.color(ThemeRole::Text);
+        let on_press = self.on_press.clone();
+
+        let tile = rect()
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
+            .a11y_role(AccessibilityRole::Button)
+            .a11y_alt(self.text)
+            .width(Size::px(104.0))
+            .padding(Gaps::new(12.0, 8.0, 10.0, 8.0))
+            .spacing(8.0)
+            .corner_radius(CornerRadius::new_all(14.0))
+            .background(feedback.background(
+                Color::TRANSPARENT,
+                theme.color(ThemeRole::Hover),
+                theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(),
+            ))
+            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+            .cross_align(Alignment::center())
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                on_press.call(());
+            })
+            .child(liquid.lift(Corners::Fixed(14.0)))
+            .child(Icon::new(self.icon).size(IconSize::Display(32)).color(ink))
+            .child(
+                label()
+                    .text(self.text)
+                    .font_size(12.5)
+                    .font_weight(FontWeight::MEDIUM)
+                    .max_lines(1)
+                    .color(ink),
+            );
+        // Kept inside its own rounded box, as `ShotButton`.
+        rect()
+            .corner_radius(CornerRadius::new_all(14.0))
+            .overflow(Overflow::Clip)
+            .child(liquid.attach(tile, Some(feedback)))
+    }
+}
+
+/// The region's 2 px border, `rgba(255, 255, 255, 0.8)` when shown (`outline`).
+fn region_box(area: ShotRect, outline: Color) -> Element {
     rect()
         .position(Position::new_absolute().left(area[0]).top(area[1]))
         .width(Size::px(area[2]))
         .height(Size::px(area[3]))
-        .border(
-            Border::new()
-                .width(2.0)
-                .alignment(BorderAlignment::Inner)
-                .fill(white.with_a(204)),
-        )
+        .border(Border::new().width(2.0).alignment(BorderAlignment::Inner).fill(outline))
         .interactive(false)
         .into_element()
 }

@@ -32,6 +32,7 @@ use crate::model::{
     StepId, StepKind, StepStatus, Tab, TabId, TabKind, TabMoveTarget, ThemeOverrides, ThemeScheme, ThemeSettings,
     ToolbarLayout, WhichKeyState, Window, WindowId,
 };
+use crate::page_load::{LoadOutcome, LoadPhase, PageLoad};
 use crate::picker::{PickerRequest, PickerRequestId};
 use crate::region::RegionCapture;
 use crate::site_info::{
@@ -1029,11 +1030,19 @@ impl StubBackend {
     /// Applies incremental field updates from an attached [`TabSource`] and publishes [`Event::TabUpdated`].
     pub fn feed_tab_updated(&self, tab_id: TabId, update: TabUpdate) {
         let new_url = update.url.clone();
+        let loading = update.is_loading;
+        let document_reset;
         let updated_tab = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(tab) = state.model.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
                 return;
             };
+            // View state updates repeat the title, so only a change counts.
+            document_reset = update.title.as_ref().is_some_and(|title| *title != tab.title)
+                || update
+                    .favicon_image
+                    .as_ref()
+                    .is_some_and(|favicon| *favicon != tab.favicon_image);
             if let Some(title) = update.title {
                 tab.title = title;
             }
@@ -1065,6 +1074,24 @@ impl StubBackend {
         };
 
         self.bus.publish(Event::TabUpdated { tab: updated_tab });
+        // A new document taking over resets the tab's title and favicon: the site answered (`page_load.rs`).
+        match loading {
+            Some(true) => self.update_page_load(tab_id, |load, seq, now| match load {
+                Some(load) if load.is_running() => None,
+                _ => Some(PageLoad::new(seq, now)),
+            }),
+            Some(false) => self.update_page_load(tab_id, |load, _, now| {
+                let mut load = load.filter(|load| load.is_running())?;
+                load.end(LoadOutcome::Stopped, now).then_some(load)
+            }),
+            None => {}
+        }
+        if document_reset {
+            self.update_page_load(tab_id, |load, _, now| {
+                let mut load = load?;
+                load.answer(now).then_some(load)
+            });
+        }
         if let Some(url) = new_url.as_deref() {
             self.settle_glance_candidate(tab_id, url);
         }
@@ -1077,6 +1104,58 @@ impl StubBackend {
             }
             self.on_tab_navigated(tab_id, Some(&url));
         }
+    }
+
+    /// Changes a tab's page load: `change` gets the current load (if any), the next load number and the time, and
+    /// returns the new load, or `None` to leave it as it is. Publishes [`Event::PageLoadChanged`] on a change.
+    fn update_page_load(
+        &self,
+        tab_id: TabId,
+        change: impl FnOnce(Option<PageLoad>, u64, std::time::Instant) -> Option<PageLoad>,
+    ) {
+        static NEXT_LOAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let load = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !state.model.tabs.iter().any(|tab| tab.id == tab_id) {
+                return;
+            }
+            let current = state.model.page_loads.get(&tab_id).copied();
+            let seq = NEXT_LOAD.load(std::sync::atomic::Ordering::Relaxed);
+            let Some(load) = change(current, seq, std::time::Instant::now()) else {
+                return;
+            };
+            if load.seq == seq {
+                NEXT_LOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            state.model.page_loads.insert(tab_id, load);
+            load
+        };
+        self.bus.publish(Event::PageLoadChanged { tab_id, load });
+    }
+
+    /// The tab began loading a document. A load that was already building gives way to the new one (a link followed
+    /// before the page finished); a load still waiting for its answer is this one.
+    pub fn feed_tab_load_started(&self, tab_id: TabId) {
+        self.update_page_load(tab_id, |load, seq, now| match load {
+            Some(load) if load.is_running() && load.phase == LoadPhase::Waiting => None,
+            _ => Some(PageLoad::new(seq, now)),
+        });
+    }
+
+    /// The tab's page finished loading.
+    pub fn feed_tab_load_finished(&self, tab_id: TabId) {
+        self.update_page_load(tab_id, |load, _, now| {
+            let mut load = load?;
+            load.end(LoadOutcome::Finished, now).then_some(load)
+        });
+    }
+
+    /// The tab's page process crashed; a load in progress ends there.
+    pub fn feed_tab_load_crashed(&self, tab_id: TabId) {
+        self.update_page_load(tab_id, |load, _, now| {
+            let mut load = load.filter(|load| load.is_running())?;
+            load.end(LoadOutcome::Crashed, now).then_some(load)
+        });
     }
 
     /// Records the active tab reported by an attached [`TabSource`] and publishes [`Event::TabActivated`].
@@ -7159,6 +7238,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         content_blocker_disabled_hosts: std::collections::BTreeSet::new(),
         tab_reader: BTreeMap::new(),
         tab_microphone_in_use: std::collections::BTreeSet::new(),
+        page_loads: BTreeMap::new(),
     }
 }
 
@@ -8696,6 +8776,66 @@ mod tests {
         assert!(core.model().active_site_info().reader_mode_active);
         core.on_tab_navigated(tab, Some("https://other.example/"));
         assert!(!core.model().active_site_info().reader_mode_active);
+    }
+
+    #[test]
+    fn page_load_follows_the_engine_messages_in_their_order() {
+        use crate::page_load::{LoadOutcome, LoadPhase};
+        let core = StubBackend::new();
+        let tab = core.model().active_tab.expect("sample tab");
+        let title = core.model().tab(tab).unwrap().title.clone();
+        let load = |core: &StubBackend| core.model().page_loads.get(&tab).copied().expect("a load");
+        let loading = |is_loading| TabUpdate {
+            is_loading: Some(is_loading),
+            ..TabUpdate::default()
+        };
+
+        core.feed_tab_updated(tab, loading(true));
+        core.feed_tab_load_started(tab);
+        let first = load(&core);
+        assert_eq!(first.phase, LoadPhase::Waiting);
+        // A view state update repeats the old title: not an answer.
+        core.feed_tab_updated(
+            tab,
+            TabUpdate {
+                title: Some(title),
+                is_loading: Some(true),
+                ..TabUpdate::default()
+            },
+        );
+        assert_eq!(load(&core).phase, LoadPhase::Waiting);
+        // The new document resets the title: the site answered.
+        core.feed_tab_updated(
+            tab,
+            TabUpdate {
+                title: Some("https://example.com/".to_string()),
+                ..TabUpdate::default()
+            },
+        );
+        assert_eq!(load(&core).phase, LoadPhase::Building);
+        // The engine says "not loading" just before "finished".
+        core.feed_tab_updated(tab, loading(false));
+        assert_eq!(load(&core).ended.map(|(o, _)| o), Some(LoadOutcome::Stopped));
+        core.feed_tab_load_finished(tab);
+        assert_eq!(load(&core).ended.map(|(o, _)| o), Some(LoadOutcome::Finished));
+        assert_eq!(load(&core).seq, first.seq);
+
+        // A link followed while the next page builds starts a new load.
+        core.feed_tab_updated(tab, loading(true));
+        core.feed_tab_updated(
+            tab,
+            TabUpdate {
+                title: Some("Second".to_string()),
+                ..TabUpdate::default()
+            },
+        );
+        let second = load(&core);
+        assert!(second.seq > first.seq);
+        core.feed_tab_load_started(tab);
+        assert!(load(&core).seq > second.seq);
+        assert_eq!(load(&core).phase, LoadPhase::Waiting);
+        core.feed_tab_load_crashed(tab);
+        assert_eq!(load(&core).ended.map(|(o, _)| o), Some(LoadOutcome::Crashed));
     }
 
     #[test]

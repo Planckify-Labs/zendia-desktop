@@ -70,6 +70,28 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
     theme
 }
 
+/// Theme roles as fills (a window button's dot, a panel's stick) rather than text. The light scheme deepens its
+/// colours so text in them stays legible, which turns a small filled mark olive, brown or murky green; a fill takes
+/// the dark scheme's vivid tone instead, pulled 15% toward the light one on light so it still sits on light glass.
+/// User overrides of the palette and roles apply to both.
+pub fn fill_roles<const N: usize>(
+    settings: &zendia_browser_core::model::ThemeSettings,
+    scheme: ResolvedScheme,
+    roles: [ThemeRole; N],
+) -> [Rgba; N] {
+    use zendia_browser_core::model::ThemeScheme;
+    let mut vivid = settings.clone();
+    vivid.scheme = ThemeScheme::Dark;
+    let vivid = ResolvedTheme::resolve(&vivid, true);
+    if scheme == ResolvedScheme::Dark {
+        return roles.map(|role| vivid.rgba(role));
+    }
+    let mut light = settings.clone();
+    light.scheme = ThemeScheme::Light;
+    let light = ResolvedTheme::resolve(&light, false);
+    roles.map(|role| vivid.rgba(role).mix(light.rgba(role), 0.15))
+}
+
 /// The glass material for a theme's scheme.
 pub fn glass_tokens_for(scheme: ResolvedScheme) -> crate::ui::liquid_glass::GlassTokens {
     match scheme {

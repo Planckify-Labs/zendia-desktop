@@ -29,9 +29,10 @@ use crate::ui::extensions::ExtensionInstallCard;
 use crate::ui::kit::surface_glass;
 use crate::ui::library::{LIBRARY_SLIDE_DURATION, Library, try_use_library_state};
 use crate::ui::liquid_glass::{GlassTokens, WindowGlass, use_glass_appearance, window_glass_alpha, window_pane_alpha};
+use crate::ui::page::{LoadBarGap, PageLoadBar};
 use crate::ui::panels::{
-    DockClosedPill, DockFrame, SPLIT_GAP, active_agent_accent, build_dock_slide_handles, resolve_open_dock_panels,
-    try_use_dock_state,
+    DockClosedPill, DockFrame, SPLIT_GAP, SlideGutter, active_agent_accent, build_dock_slide_handles,
+    resolve_open_dock_panels, try_use_dock_state,
 };
 use crate::ui::spaces::{SpaceSwipeMode, SpaceTextureOverlay, try_use_space_editing_state};
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
@@ -133,6 +134,7 @@ impl Component for WindowShell {
         let mut last_active_tab = use_state(|| None::<TabId>);
         let mut top_controls_revealed = use_state(|| false);
         let mut top_controls_seq = use_state(|| 0u64);
+        let load_bar_gap = LoadBarGap::provide();
 
         let library_inserting = crate::ui::vim::statusline::current_library_inserting();
         let (
@@ -151,7 +153,6 @@ impl Component for WindowShell {
             toolbar_from_sidebar,
             input_mode,
             resolved_panels,
-            slide_handle_els,
             agent_accent,
             agent_driving_active,
         ) = {
@@ -159,9 +160,6 @@ impl Component for WindowShell {
             let cur_stage_w = *stage_width.read();
             let resolved_panels = dock_state
                 .map(|ds| resolve_open_dock_panels(&model, ds, cur_stage_w))
-                .unwrap_or_default();
-            let slide_handle_els = dock_state
-                .map(|ds| build_dock_slide_handles(&model, ds, &theme, cur_stage_w))
                 .unwrap_or_default();
             let accent = active_agent_accent(&model, &theme);
             let active_space = model.active_space().cloned();
@@ -204,7 +202,6 @@ impl Component for WindowShell {
                     library_inserting,
                 ),
                 resolved_panels,
-                slide_handle_els,
                 accent,
                 agent_driving_active,
             )
@@ -816,6 +813,52 @@ impl Component for WindowShell {
             .child(page_card_inner)
             .children(split_right);
 
+        // Closed Slide panels' sticks sit in the gutter beside the card: the card's own margin, or on the sidebar's side
+        // the sidebar's resize strip.
+        let gutter_for = |margin: f32| SlideGutter {
+            width: if margin > 0.0 { margin } else { RESIZE_HANDLE_WIDTH },
+            shared_with_resize: margin <= 0.0,
+        };
+        let slide_handle_els = dock_state
+            .map(|ds| {
+                let model = core.model().read();
+                build_dock_slide_handles(
+                    &model,
+                    ds,
+                    &theme,
+                    *stage_width.read(),
+                    [gutter_for(card_left), gutter_for(card_right)],
+                )
+            })
+            .unwrap_or_default();
+
+        // The load bar sits in the gap over the card's top edge, centred on the page between any Split panels. A split
+        // draws one per pane (`page_area.rs`), from the same gap.
+        let load_gap = if has_collapsible_top_bar {
+            ELEMENT_SEPARATION
+        } else {
+            card_top
+        };
+        load_bar_gap.set(load_gap);
+        let split_inset = |side: SidePanelSide| -> f32 {
+            resolved_panels
+                .iter()
+                .filter(|p| p.effective_layout == SidePanelLayout::Split && p.prefs.side == side)
+                .map(|p| p.width + SPLIT_GAP)
+                .sum()
+        };
+        let load_bar = (!active_in_split)
+            .then_some(active_tab_id)
+            .flatten()
+            .map(|tab_id| PageLoadBar {
+                tab_id,
+                left: split_inset(SidePanelSide::Left),
+                right: split_inset(SidePanelSide::Right),
+                top: 0.0,
+                gap: load_gap,
+                dim: false,
+            });
+
         let page_card = rect()
             .width(Size::flex(1.0))
             .height(Size::fill())
@@ -836,7 +879,8 @@ impl Component for WindowShell {
                     .child(stage_inner)
                     .children(overlay_panel_els)
                     .maybe_child(dock_state.is_some().then_some(DockClosedPill))
-                    .children(slide_handle_els),
+                    .children(slide_handle_els)
+                    .maybe_child(load_bar),
             );
 
         let chrome_opacity = if inactive_dim { 0.8 } else { 1.0 };

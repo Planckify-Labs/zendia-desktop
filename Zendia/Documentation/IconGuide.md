@@ -347,7 +347,9 @@ Zendia, sparkles must not decorate features; they mark content an AI produced.
 - **Brand logos** (AI chat sites, coding agents, onboarding apps, search engines): never redrawn in our style. Use
   the brand's own mark, a one-colour version only where the brand provides one, fitted to a common optical box so they
   line up. They are content, like favicons, so they don't flip with the glass.
-- **Window controls:** part of the set, at the Regular size, matching the platform's order.
+- **Window controls:** no glyphs (the user, 2026-12-06): macOS-style dots in the platform's order, filled with the
+  theme's levels as fills (minimize warning, maximize success, close danger; `fill_roles` in `ui/theme/mod.rs`).
+  Hover grows a soft halo of the dot's own colour where macOS would show a glyph; pressing darkens it.
 
 ### Rules for every new feature
 

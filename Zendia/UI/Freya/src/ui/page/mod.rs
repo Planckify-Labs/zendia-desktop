@@ -11,6 +11,7 @@ pub mod find_bar;
 pub mod glance;
 pub mod glance_motion;
 pub mod keymap_context;
+pub mod load_bar;
 pub mod media_button;
 pub mod overlay;
 pub mod page_area;
@@ -20,6 +21,7 @@ pub mod surface_store;
 
 #[allow(unused_imports)]
 pub use keymap_context::{KeymapController, use_keymap, use_provide_keymap};
+pub use load_bar::{LoadBarGap, PageLoadBar};
 #[allow(unused_imports)]
 pub use overlay::{PageOverlayLayer, PageStage, VimOverlayLayer};
 #[allow(unused_imports)]

@@ -385,6 +385,7 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.core.feed_tab_load_started(self.tab_id_for_view(view_id));
         self.core.on_tab_navigated(self.tab_id_for_view(view_id), None);
     }
 
@@ -392,6 +393,7 @@ impl HubTabAdapter {
     /// copy listeners are active before the first vim command (`INS-02`, `JMP-04`, `SL-02`, `YNK-02`), and installs
     /// the `window.zendia` bridge on sandboxed agent `ui_show` auxiliary views.
     pub fn on_load_finish(&self, view_id: u64) {
+        self.core.feed_tab_load_finished(self.tab_id_for_view(view_id));
         if let Some((conversation_id, page_id)) = self
             .agent_ui_views
             .lock()
@@ -771,11 +773,14 @@ impl HubTabAdapter {
 
     /// Marks `view_id` as crashed when Hub sends `ViewWebContentCrashed`.
     pub fn on_web_content_crashed(&self, view_id: u64) {
-        let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
-        let entry = media.entry(view_id).or_default();
-        entry.crashed = true;
-        entry.is_capturing_audio = false;
-        entry.uses_microphone_indicator = false;
+        {
+            let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+            let entry = media.entry(view_id).or_default();
+            entry.crashed = true;
+            entry.is_capturing_audio = false;
+            entry.uses_microphone_indicator = false;
+        }
+        self.core.feed_tab_load_crashed(self.tab_id_for_view(view_id));
     }
 
     /// Returns a snapshot of cached media/capture/URL state for `view_id`.

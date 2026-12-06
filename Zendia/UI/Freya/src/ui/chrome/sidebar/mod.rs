@@ -64,6 +64,9 @@ use zendia_browser_core::shell_layout::{
     effective_sidebar_width_for_window, min_sidebar_width_for_layout, should_drag_trigger_compact,
 };
 
+/// Space above and below the tab list inside its scroll view.
+const TAB_LIST_PADDING_Y: f32 = 4.0;
+
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(350);
 
 /// Estimates the rendered width of one toolbar item inside the sidebar bottom bar for overflow partitioning.
@@ -197,6 +200,8 @@ impl Component for SidebarFrame {
         let swipe = space_editing.map(|s| s.swipe.read().clone()).unwrap_or_default();
         let mut tab_scroll = use_scroll_controller(ScrollConfig::default);
         let mut tab_viewport_h = use_state(|| 420.0f32);
+        // Height of the rows themselves, so the empty space below them can be sized to what's left.
+        let mut tab_rows_h = use_state(|| 0.0f32);
         let mut last_scrolled_tab = use_state(|| None::<TabId>);
         let mut last_scrolled_focus = use_state(|| None::<FocusTarget>);
         let mut sidebar_x_bounds = use_state(|| (0.0_f32, SIDEBAR_DEFAULT_WIDTH));
@@ -1163,10 +1168,14 @@ impl Component for SidebarFrame {
             index: normal_count,
         };
         let empty_below = (self.interactive_window_controls || is_tab_dragging).then(|| {
+            // What the rows leave of the sidebar, at least 48px. Not `Size::flex`: inside the scroll view a flex
+            // child took the whole viewport's height on top of the rows, so the list scrolled every tab out of view
+            // (and showed a scrollbar) with only a few tabs open.
+            let rows_h = *tab_rows_h.read();
+            let left = *tab_viewport_h.read() - rows_h - TAB_LIST_PADDING_Y * 2.0 - TAB_ROW_GAP;
             let filler = rect()
                 .width(Size::fill())
-                .min_height(Size::px(48.0))
-                .height(Size::flex(1.0))
+                .height(Size::px(left.max(48.0)))
                 .on_pointer_over(move |_| {
                     if is_tab_dragging && let Some(state) = sidebar_state {
                         state.set_drag_target(end_target);
@@ -1263,28 +1272,43 @@ impl Component for SidebarFrame {
                                     ScrollView::new_controlled(tab_scroll)
                                         .width(Size::fill())
                                         .height(Size::fill())
+                                        // No scrollbar on the sidebar's glass (the user, 2026-12-06): the list
+                                        // still scrolls by wheel, keys and the scroll-to-active pill.
+                                        .show_scrollbar(false)
                                         .child(
                                             rect()
                                                 .width(Size::fill())
-                                                // At least as tall as the sidebar shows, so the empty space below
-                                                // the tabs is all one drop target (and window-draggable).
-                                                .min_height(Size::px(*tab_viewport_h.read()))
-                                                .content(Content::Flex)
-                                                .padding(Gaps::new(4.0, 0.0, 4.0, 0.0))
+                                                // The empty space below the tabs (`empty_below`) fills the rest of
+                                                // the sidebar, so it is all one drop target and window-draggable.
+                                                // No `min_height` here: on this auto-height box Freya added it to
+                                                // the content instead of using it as a floor, so a few tabs scrolled
+                                                // a whole sidebar's height.
+                                                .padding(Gaps::new(TAB_LIST_PADDING_Y, 0.0, TAB_LIST_PADDING_Y, 0.0))
                                                 .spacing(TAB_ROW_GAP)
-                                                .cross_align(if is_collapsed_visual {
-                                                    Alignment::center()
-                                                } else {
-                                                    Alignment::Start
-                                                })
-                                                .children(pinned_rows)
-                                                .maybe_child(pinned_tail_drop)
-                                                .children(folder_rows)
-                                                .child(separator)
-                                                .maybe_child(new_tab_row_top)
-                                                .children(normal_rows)
-                                                .maybe_child(normal_tail_drop)
-                                                .maybe_child(new_tab_row_bottom)
+                                                .child(
+                                                    rect()
+                                                        .width(Size::fill())
+                                                        .spacing(TAB_ROW_GAP)
+                                                        .cross_align(if is_collapsed_visual {
+                                                            Alignment::center()
+                                                        } else {
+                                                            Alignment::Start
+                                                        })
+                                                        .on_sized(move |e: Event<SizedEventData>| {
+                                                            let h = e.area.height();
+                                                            if (*tab_rows_h.peek() - h).abs() > 0.5 {
+                                                                tab_rows_h.set(h);
+                                                            }
+                                                        })
+                                                        .children(pinned_rows)
+                                                        .maybe_child(pinned_tail_drop)
+                                                        .children(folder_rows)
+                                                        .child(separator)
+                                                        .maybe_child(new_tab_row_top)
+                                                        .children(normal_rows)
+                                                        .maybe_child(normal_tail_drop)
+                                                        .maybe_child(new_tab_row_bottom),
+                                                )
                                                 .maybe_child(empty_below),
                                         ),
                                 )

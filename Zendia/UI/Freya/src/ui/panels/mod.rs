@@ -63,8 +63,9 @@ pub const SPLIT_GAP: f32 = 8.0;
 const SLIDE_WINDOW_EDGE_GAP: f32 = 8.0;
 /// Hit strip width of the page-facing edge resize grip.
 const RESIZE_HIT_WIDTH: f32 = 8.0;
-/// Width of the collapsed Slide-mode edge handle.
-const SLIDE_HANDLE_WIDTH: f32 = 10.0;
+/// Height of a Slide-mode handle's hit zone where its gutter is the sidebar's resize strip: only around the stick, so
+/// the rest of the strip still resizes the sidebar.
+const SLIDE_HANDLE_SHARED_HIT: f32 = 104.0;
 /// Relative paint layer for the page-facing resize grip so it sits above deep nested web views (`PageSurface`).
 const GRIP_RELATIVE_LAYER: i16 = 32;
 /// Relative paint layer for the panel's subtle 1px border outline so web pages never paint over it.
@@ -1712,7 +1713,25 @@ struct SlideHandlePulseBar {
     height: f32,
     base_opacity: f32,
     accent: Color,
+    scheme: ResolvedScheme,
     static_snapshot: bool,
+}
+
+/// A Slide handle's stick: 4px of the panel's colour with a soft glow of the same colour, edged with a hairline that
+/// sets it off from the gutter in either scheme (light over dark glass, dark over light glass).
+fn slide_stick(height: f32, accent: Color, scheme: ResolvedScheme) -> Rect {
+    let rim = if scheme == ResolvedScheme::Dark {
+        Color::from_argb(70, 255, 255, 255)
+    } else {
+        Color::from_argb(46, 0, 0, 0)
+    };
+    rect()
+        .width(Size::px(4.0))
+        .height(Size::px(height))
+        .corner_radius(CornerRadius::new_all(999.0))
+        .background(accent)
+        .border(Border::new().width(0.5).alignment(BorderAlignment::Outer).fill(rim))
+        .shadow(Shadow::new().blur(8.0).color(accent.with_a(140)))
 }
 
 impl Component for SlideHandlePulseBar {
@@ -1733,19 +1752,15 @@ impl Component for SlideHandlePulseBar {
         let pulse = if static_snapshot {
             1.0
         } else {
-            // 1.2s smooth ease-in-out pulse dipping to 0.35 opacity (`zendia.css:3912-3920`).
+            // 1.2s smooth ease-in-out pulse (`zendia.css:3912-3920`), dipping only to 0.5 so the colour never goes
+            // muddy over the glass.
             let p = cycle.get().value().clamp(0.0, 1.0);
             let tri = (2.0 * p - 1.0).abs();
             let wave = tri * tri * (3.0 - 2.0 * tri);
-            0.35 + 0.65 * wave
+            0.5 + 0.5 * wave
         };
 
-        rect()
-            .width(Size::px(4.0))
-            .height(Size::px(self.height))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(self.accent)
-            .opacity((self.base_opacity * pulse).clamp(0.2, 1.0))
+        slide_stick(self.height, self.accent, self.scheme).opacity((self.base_opacity * pulse).clamp(0.2, 1.0))
     }
 }
 
@@ -1760,6 +1775,8 @@ struct SlideHandleEntry {
     share: f32,
     unseen: bool,
     running: bool,
+    /// The gutter is shared with the sidebar's resize strip, so only the stick's surroundings open the panel.
+    shared_gutter: bool,
 }
 
 /// Single Slide-mode edge handle for one closed panel (`DF-11`, `DF-12`).
@@ -1797,7 +1814,10 @@ impl Component for DockSlideHandleItem {
 
         let t = expand_anim.get().value().clamp(0.0, 1.0);
         let bar_h = 56.0 + 32.0 * t;
-        let bar_opacity = 0.6 + 0.4 * t;
+        // The stick keeps its panel's own colour at full strength: dimmed, an agent's colour went muddy over the
+        // window's glass (the user, 2026-12-06). Hover only lengthens it.
+        let bar_opacity = 1.0;
+        let scheme = use_theme().scheme;
 
         let height = Size::percent(self.entry.share);
 
@@ -1812,22 +1832,22 @@ impl Component for DockSlideHandleItem {
                 height: bar_h,
                 base_opacity: bar_opacity,
                 accent: self.entry.accent,
+                scheme,
                 static_snapshot,
             }
             .into_element()
         } else {
-            rect()
-                .width(Size::px(4.0))
-                .height(Size::px(bar_h))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(self.entry.accent)
-                .opacity(bar_opacity)
-                .into_element()
+            slide_stick(bar_h, self.entry.accent, scheme).into_element()
         };
 
-        crate::ui::kit::PressWrap::new(Corners::Fixed(0.0))
-            .height(height)
-            .width(Size::px(SLIDE_HANDLE_WIDTH))
+        let shared_gutter = self.entry.shared_gutter;
+        let handle = crate::ui::kit::PressWrap::new(Corners::Fixed(0.0))
+            .height(if shared_gutter {
+                Size::px(SLIDE_HANDLE_SHARED_HIT)
+            } else {
+                height.clone()
+            })
+            .width(Size::fill())
             .layer(Layer::OverlayLevel(DOCK_OVERLAY_LEVEL))
             // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
             .child(
@@ -1869,12 +1889,24 @@ impl Component for DockSlideHandleItem {
                         });
                     })
                     .child(bar),
-            )
+            );
+        // The segment itself stays transparent and listens to nothing, so outside the hit zone the pointer reaches
+        // whatever lies below: the sidebar's resize strip.
+        rect().height(height).width(Size::fill()).center().child(handle)
     }
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
     }
+}
+
+/// The free strip beside the page card on one side, where that side's Slide handles sit instead of over the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlideGutter {
+    /// Width of the strip between the card and whatever is next to it (the window edge or the sidebar).
+    pub width: f32,
+    /// The strip is the sidebar's resize strip: handles there leave most of it to resizing.
+    pub shared_with_resize: bool,
 }
 
 /// Builds edge handle elements for EVERY closed side panel whose effective layout is `Slide` (including Split falling
@@ -1887,10 +1919,18 @@ pub fn build_dock_slide_handles(
     ds: DockHostState,
     theme: &crate::ui::theme::ResolvedTheme,
     stage_width: f32,
+    gutters: [SlideGutter; 2],
 ) -> Vec<Element> {
     let effective_stage = if stage_width > 200.0 { stage_width } else { 1120.0 };
-    let agent_accent = active_agent_accent(model, theme);
-    let theme_accent = theme.color(ThemeRole::Accent);
+    // Sticks are fills: the theme's colours as `fill_roles` gives them, so the accent isn't the light scheme's deep
+    // green sunk into the glass. An agent's own colour stays as it is.
+    let [fill_accent, fill_warning] =
+        crate::ui::theme::fill_roles(&model.theme, theme.scheme, [ThemeRole::Accent, ThemeRole::Warning]);
+    let theme_accent = fill_accent.to_color();
+    let agent_accent = match active_agent_accent(model, theme) {
+        accent if accent == theme.color(ThemeRole::Accent) => theme_accent,
+        accent => accent,
+    };
 
     let mut candidate_ids: Vec<(SidePanelId, String)> = vec![
         (SidePanelId::new(AGENT_PANEL_ID), "Agent panel".to_string()),
@@ -1939,11 +1979,7 @@ pub fn build_dock_slide_handles(
                     .iter()
                     .any(|c| c.status == ConversationStatus::Working);
                 (
-                    if waiting {
-                        theme.color(ThemeRole::Warning)
-                    } else {
-                        theme_accent
-                    },
+                    if waiting { fill_warning.to_color() } else { theme_accent },
                     waiting,
                     working || waiting,
                 )
@@ -1960,6 +1996,7 @@ pub fn build_dock_slide_handles(
             share: 100.0,
             unseen,
             running,
+            shared_gutter: false,
         });
     }
 
@@ -1980,21 +2017,27 @@ pub fn build_dock_slide_handles(
             if on_side.is_empty() {
                 return None;
             }
+            let gutter = match side {
+                SidePanelSide::Left => gutters[0],
+                SidePanelSide::Right => gutters[1],
+            };
             let share = 100.0 / on_side.len() as f32;
             for entry in &mut on_side {
                 entry.share = share;
+                entry.shared_gutter = gutter.shared_with_resize;
             }
+            // The sticks sit in the gutter beside the page card, never on the page (the user, 2026-12-06), as the load
+            // bar sits in the gap above it.
             let position = match side {
-                SidePanelSide::Left => Position::new_absolute().left(0.0).top(0.0),
-                SidePanelSide::Right => Position::new_absolute().right(0.0).top(0.0),
+                SidePanelSide::Left => Position::new_absolute().left(-gutter.width).top(0.0),
+                SidePanelSide::Right => Position::new_absolute().right(-gutter.width).top(0.0),
             };
-            // Only as wide as the handles, so the page takes clicks everywhere else.
             Some(
                 rect()
                     .key(format!("slide-handles:{side:?}"))
                     .position(position)
                     .layer(Layer::OverlayLevel(DOCK_OVERLAY_LEVEL))
-                    .width(Size::px(SLIDE_HANDLE_WIDTH))
+                    .width(Size::px(gutter.width))
                     .height(Size::percent(100.0))
                     .children(on_side.into_iter().map(|entry| {
                         let key = format!("slide-handle:{}", entry.panel_id.0);
