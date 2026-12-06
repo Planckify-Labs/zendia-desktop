@@ -76,6 +76,14 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
         sample_closed_tabs(SAMPLE_NOW_UNIX)
     };
 
+    let (bookmark_folders, bookmarks) = zendia_browser_core::bookmarks::sample_bookmarks(SAMPLE_NOW_UNIX);
+    model.bookmark_folders = bookmark_folders;
+    model.bookmarks = if state_id == "bookmarks-empty" {
+        Vec::new()
+    } else {
+        bookmarks
+    };
+
     if state_id == "vim-focus" {
         model.vim_mode_enabled = true;
         model.input_mode = InputMode::Library;
@@ -89,11 +97,26 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
 
 fn apply_library_view_fixture(state_id: &str, lib: LibraryViewState) {
     lib.clear_gallery_overrides();
-    lib.open(Some(LibrarySection::History));
+    let bookmarks_state = state_id.starts_with("bookmarks");
+    lib.open(Some(if bookmarks_state {
+        LibrarySection::Bookmarks
+    } else {
+        LibrarySection::History
+    }));
     let mut customizing = lib.customizing;
     customizing.set_if_modified(false);
+    let mut bookmarks_folder = lib.bookmarks_folder;
+    bookmarks_folder.set(match state_id {
+        "bookmarks-nested" => 4,
+        "bookmarks-empty-folder" => 7,
+        _ => zendia_browser_core::model::BOOKMARKS_TOOLBAR,
+    });
 
     match state_id {
+        _ if bookmarks_state => {
+            let mut cursor = lib.nav.cursor;
+            cursor.set(None);
+        }
         "history-search" => {
             let mut q = lib.history_query_override;
             q.set(Some("Design".to_string()));
@@ -177,6 +200,10 @@ impl Component for LibraryShellSection {
             "vim-focus" => "LIBRARY mode · teal cursor ring & mascot",
             "right-side" => "Right-side rail · mirrored layout",
             "mid-open" => "Open slide · 55% progress",
+            "bookmarks" => "Bookmarks · toolbar folder",
+            "bookmarks-nested" => "Bookmarks · nested folder",
+            "bookmarks-empty-folder" => "Bookmarks · empty folder",
+            "bookmarks-empty" => "Bookmarks · none yet",
             _ => "History · Today (5 visits)",
         };
 

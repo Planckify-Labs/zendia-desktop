@@ -26,6 +26,7 @@ pub mod overlay;
 pub mod panel;
 pub mod picker;
 pub mod popup_presence;
+pub mod reveal;
 pub mod selection_plate;
 pub mod text_field;
 pub mod tooltip;

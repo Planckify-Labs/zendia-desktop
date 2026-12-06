@@ -6,6 +6,7 @@
 
 //! The library's sections, one file each. Each draws only its body; the shell in [`super::Library`] draws the rail.
 
+pub mod bookmarks;
 pub mod downloads;
 pub mod grabber;
 pub mod history;
@@ -29,5 +30,6 @@ pub fn width_for(section: LibrarySection, space_count: usize, viewport_width: f3
         LibrarySection::Media => media::WIDTH,
         LibrarySection::Spaces => spaces::dynamic_width(space_count, viewport_width),
         LibrarySection::SpaceRouting => space_routing::WIDTH,
+        LibrarySection::Bookmarks => bookmarks::WIDTH,
     }
 }

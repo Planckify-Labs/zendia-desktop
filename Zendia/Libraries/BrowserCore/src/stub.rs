@@ -93,6 +93,16 @@ impl Drop for InvokingWindowScope {
     }
 }
 
+/// One removal the bookmark manager can undo: the folders and bookmarks it took, each with the place it held.
+#[derive(Clone, Debug)]
+struct RemovedBookmarks {
+    folders: Vec<(usize, crate::model::BookmarkFolder)>,
+    bookmarks: Vec<(usize, Bookmark)>,
+}
+
+/// How many removals `bookmark.restore` can still undo.
+const REMOVED_BOOKMARKS_KEPT: usize = 16;
+
 struct StubState {
     model: BrowserModel,
     next_tab_id: u64,
@@ -129,6 +139,8 @@ struct StubState {
     site_store_path: Option<std::path::PathBuf>,
     /// Where bookmarks persist (`bookmarks.json`); `None` keeps them in memory.
     bookmark_store_path: Option<std::path::PathBuf>,
+    /// What `bookmark.remove` and `bookmark.folder.remove` took away, newest last, for `bookmark.restore`.
+    removed_bookmarks: Vec<RemovedBookmarks>,
     /// Autoplay site rules from the engine that name no origin the core can key (set in `about:settings` as a bare
     /// host, for instance). They are sent back untouched with every change.
     autoplay_passthrough: Vec<(String, String)>,
@@ -264,6 +276,7 @@ impl StubBackend {
                 captcha_watch: crate::captcha::CaptchaWatchService::default(),
                 site_store_path: None,
                 bookmark_store_path: None,
+                removed_bookmarks: Vec::new(),
                 autoplay_passthrough: Vec::new(),
                 download_prefs_path: None,
                 next_network_test_id: 1,
@@ -2258,8 +2271,10 @@ impl StubBackend {
         title: String,
         folder_id: u64,
         spaces: Vec<SpaceId>,
+        new_url: Option<String>,
     ) -> CommandResult {
-        let url = {
+        let new_url = new_url.map(|url| url.trim().to_string()).filter(|url| !url.is_empty());
+        let (url, old_url) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let folder_title = state
                 .model
@@ -2279,25 +2294,293 @@ impl StubBackend {
                     target: format!("bookmark {}", bookmark_id.0),
                 });
             };
+            let old_url = bookmark.url.clone();
+            let moved = bookmark.folder_id != folder_id;
             bookmark.title = title;
             bookmark.folder_id = folder_id;
             bookmark.folder = Some(folder_title);
             bookmark.spaces = spaces;
-            bookmark.url.clone()
+            if let Some(url) = new_url {
+                bookmark.url = url;
+            }
+            let url = bookmark.url.clone();
+            // A bookmark moved into another folder goes to its end, as a drop on a folder does.
+            if moved && let Some(pos) = state.model.bookmarks.iter().position(|b| b.id == bookmark_id) {
+                let bookmark = state.model.bookmarks.remove(pos);
+                state.model.bookmarks.push(bookmark);
+            }
+            (url, old_url)
+        };
+        if url == old_url {
+            self.publish_bookmarks(&[url], false);
+        } else {
+            self.publish_bookmarks(&[url, old_url], false);
+        }
+        Ok(())
+    }
+
+    fn handle_bookmark_remove(&self, bookmark_id: BookmarkId, undoable: bool) -> CommandResult {
+        let (url, title) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(pos) = state.model.bookmarks.iter().position(|b| b.id == bookmark_id) else {
+                return Ok(());
+            };
+            let bookmark = state.model.bookmarks.remove(pos);
+            let url = bookmark.url.clone();
+            let title = crate::bookmarks::display_title(&bookmark);
+            Self::remember_removed(
+                &mut state,
+                RemovedBookmarks {
+                    folders: Vec::new(),
+                    bookmarks: vec![(pos, bookmark)],
+                },
+            );
+            (url, title)
+        };
+        self.publish_bookmarks(&[url], false);
+        if undoable {
+            self.show_undo_toast(format!("Removed \u{201c}{title}\u{201d}"));
+        }
+        Ok(())
+    }
+
+    /// A toast whose Undo puts back what was just removed.
+    fn show_undo_toast(&self, message: String) {
+        self.show_toast(
+            message,
+            Some(crate::toasts::ToastAction {
+                label: "Undo".to_string(),
+                command: "bookmark.restore".to_string(),
+                command_args: Vec::new(),
+            }),
+            None,
+        );
+    }
+
+    fn remember_removed(state: &mut StubState, removed: RemovedBookmarks) {
+        state.removed_bookmarks.push(removed);
+        let excess = state.removed_bookmarks.len().saturating_sub(REMOVED_BOOKMARKS_KEPT);
+        state.removed_bookmarks.drain(..excess);
+    }
+
+    fn handle_bookmark_open(&self, bookmark_id: BookmarkId, new_tab: bool, in_background: bool) -> CommandResult {
+        let url = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state
+                .model
+                .bookmarks
+                .iter()
+                .find(|b| b.id == bookmark_id)
+                .map(|b| b.url.clone())
+        };
+        let Some(url) = url else {
+            return Err(CommandError::TargetNotFound {
+                command: "bookmark.open".to_string(),
+                target: format!("bookmark {}", bookmark_id.0),
+            });
+        };
+        // The same as opening a page from History: the library makes way, unless the tab opens behind it.
+        self.invoke(Command::HistoryOpen {
+            entry_id: None,
+            url: Some(url),
+            new_tab,
+            in_background,
+        })
+    }
+
+    fn handle_bookmark_move(
+        &self,
+        bookmark_id: BookmarkId,
+        folder_id: u64,
+        before: Option<BookmarkId>,
+    ) -> CommandResult {
+        let url = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(folder_title) = state
+                .model
+                .bookmark_folders
+                .iter()
+                .find(|f| f.id == folder_id)
+                .map(|f| f.title.clone())
+            else {
+                return Err(CommandError::InvalidArgument {
+                    command: "bookmark.move".to_string(),
+                    message: format!("unknown bookmark folder {folder_id}"),
+                });
+            };
+            let Some(pos) = state.model.bookmarks.iter().position(|b| b.id == bookmark_id) else {
+                return Err(CommandError::TargetNotFound {
+                    command: "bookmark.move".to_string(),
+                    target: format!("bookmark {}", bookmark_id.0),
+                });
+            };
+            if before == Some(bookmark_id) {
+                return Ok(());
+            }
+            let mut bookmark = state.model.bookmarks.remove(pos);
+            bookmark.folder_id = folder_id;
+            bookmark.folder = Some(folder_title);
+            let url = bookmark.url.clone();
+            // Before `before` when it is in that folder; otherwise after the folder's last bookmark (the end of the
+            // list when the folder is empty), so a folder's bookmarks keep the order they are shown in.
+            let at = before
+                .and_then(|before| {
+                    state
+                        .model
+                        .bookmarks
+                        .iter()
+                        .position(|b| b.id == before && b.folder_id == folder_id)
+                })
+                .or_else(|| {
+                    state
+                        .model
+                        .bookmarks
+                        .iter()
+                        .rposition(|b| b.folder_id == folder_id)
+                        .map(|last| last + 1)
+                })
+                .unwrap_or(state.model.bookmarks.len());
+            state.model.bookmarks.insert(at, bookmark);
+            url
         };
         self.publish_bookmarks(&[url], false);
         Ok(())
     }
 
-    fn handle_bookmark_remove(&self, bookmark_id: BookmarkId) -> CommandResult {
-        let url = {
+    fn handle_bookmark_restore(&self) -> CommandResult {
+        let (urls, folders_changed) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(pos) = state.model.bookmarks.iter().position(|b| b.id == bookmark_id) else {
+            let Some(removed) = state.removed_bookmarks.pop() else {
                 return Ok(());
             };
-            state.model.bookmarks.remove(pos).url
+            let folders_changed = !removed.folders.is_empty();
+            for (pos, folder) in removed.folders {
+                if state.model.bookmark_folders.iter().any(|f| f.id == folder.id) {
+                    continue;
+                }
+                let at = pos.min(state.model.bookmark_folders.len());
+                state.model.bookmark_folders.insert(at, folder);
+            }
+            let mut urls = Vec::new();
+            for (pos, mut bookmark) in removed.bookmarks {
+                if state.model.bookmarks.iter().any(|b| b.id == bookmark.id) {
+                    continue;
+                }
+                // Its folder may have gone since; then it comes back to Other Bookmarks.
+                if !state.model.bookmark_folders.iter().any(|f| f.id == bookmark.folder_id) {
+                    bookmark.folder_id = crate::model::OTHER_BOOKMARKS;
+                    bookmark.folder = Some("Other Bookmarks".to_string());
+                }
+                urls.push(bookmark.url.clone());
+                let at = pos.min(state.model.bookmarks.len());
+                state.model.bookmarks.insert(at, bookmark);
+            }
+            (urls, folders_changed)
         };
-        self.publish_bookmarks(&[url], false);
+        self.publish_bookmarks(&urls, folders_changed);
+        Ok(())
+    }
+
+    fn handle_bookmark_folder_rename(&self, folder_id: u64, title: String) -> CommandResult {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return Err(CommandError::InvalidArgument {
+                command: "bookmark.folder.rename".to_string(),
+                message: "a folder needs a name".to_string(),
+            });
+        }
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(folder) = state.model.bookmark_folders.iter_mut().find(|f| f.id == folder_id) else {
+                return Err(CommandError::TargetNotFound {
+                    command: "bookmark.folder.rename".to_string(),
+                    target: format!("bookmark folder {folder_id}"),
+                });
+            };
+            if folder.parent.is_none() {
+                return Err(CommandError::InvalidArgument {
+                    command: "bookmark.folder.rename".to_string(),
+                    message: "the root folders keep their names".to_string(),
+                });
+            }
+            folder.title = title.clone();
+            for bookmark in state.model.bookmarks.iter_mut().filter(|b| b.folder_id == folder_id) {
+                bookmark.folder = Some(title.clone());
+            }
+        }
+        self.publish_bookmarks(&[], true);
+        Ok(())
+    }
+
+    fn handle_bookmark_folder_remove(&self, folder_id: u64) -> CommandResult {
+        let (urls, title, count) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(folder) = state.model.bookmark_folders.iter().find(|f| f.id == folder_id) else {
+                return Ok(());
+            };
+            if folder.parent.is_none() {
+                return Err(CommandError::InvalidArgument {
+                    command: "bookmark.folder.remove".to_string(),
+                    message: "the root folders can't be removed".to_string(),
+                });
+            }
+            // The folder and every folder under it.
+            let mut doomed = vec![folder_id];
+            let mut index = 0;
+            while index < doomed.len() {
+                let parent = doomed[index];
+                doomed.extend(
+                    state
+                        .model
+                        .bookmark_folders
+                        .iter()
+                        .filter(|f| f.parent == Some(parent))
+                        .map(|f| f.id),
+                );
+                index += 1;
+            }
+            let mut removed = RemovedBookmarks {
+                folders: Vec::new(),
+                bookmarks: Vec::new(),
+            };
+            let mut kept_folders = Vec::new();
+            for (pos, folder) in std::mem::take(&mut state.model.bookmark_folders)
+                .into_iter()
+                .enumerate()
+            {
+                if doomed.contains(&folder.id) {
+                    removed.folders.push((pos, folder));
+                } else {
+                    kept_folders.push(folder);
+                }
+            }
+            state.model.bookmark_folders = kept_folders;
+            let mut kept = Vec::new();
+            for (pos, bookmark) in std::mem::take(&mut state.model.bookmarks).into_iter().enumerate() {
+                if doomed.contains(&bookmark.folder_id) {
+                    removed.bookmarks.push((pos, bookmark));
+                } else {
+                    kept.push(bookmark);
+                }
+            }
+            state.model.bookmarks = kept;
+            let urls: Vec<String> = removed.bookmarks.iter().map(|(_, b)| b.url.clone()).collect();
+            let title = removed
+                .folders
+                .iter()
+                .find(|(_, f)| f.id == folder_id)
+                .map(|(_, f)| f.title.clone())
+                .unwrap_or_default();
+            let count = urls.len();
+            Self::remember_removed(&mut state, removed);
+            (urls, title, count)
+        };
+        self.publish_bookmarks(&urls, true);
+        self.show_undo_toast(match count {
+            0 => format!("Removed \u{201c}{title}\u{201d}"),
+            1 => format!("Removed \u{201c}{title}\u{201d} and its bookmark"),
+            n => format!("Removed \u{201c}{title}\u{201d} and its {n} bookmarks"),
+        });
         Ok(())
     }
 
@@ -5391,8 +5674,22 @@ impl BrowserCore for StubBackend {
                 title,
                 folder_id,
                 spaces,
-            } => self.handle_bookmark_update(bookmark_id, title, folder_id, spaces),
-            Command::BookmarkRemove { bookmark_id } => self.handle_bookmark_remove(bookmark_id),
+                url,
+            } => self.handle_bookmark_update(bookmark_id, title, folder_id, spaces, url),
+            Command::BookmarkRemove { bookmark_id, undoable } => self.handle_bookmark_remove(bookmark_id, undoable),
+            Command::BookmarkOpen {
+                bookmark_id,
+                new_tab,
+                in_background,
+            } => self.handle_bookmark_open(bookmark_id, new_tab, in_background),
+            Command::BookmarkMove {
+                bookmark_id,
+                folder_id,
+                before,
+            } => self.handle_bookmark_move(bookmark_id, folder_id, before),
+            Command::BookmarkRestore => self.handle_bookmark_restore(),
+            Command::BookmarkFolderRename { folder_id, title } => self.handle_bookmark_folder_rename(folder_id, title),
+            Command::BookmarkFolderRemove { folder_id } => self.handle_bookmark_folder_remove(folder_id),
             Command::BookmarkFolderCreate { parent, title } => self.handle_bookmark_folder_create(parent, title),
             Command::SiteGetExtensions { store } => {
                 let url = store.url();
@@ -8878,6 +9175,7 @@ mod tests {
             title: "Renamed".to_string(),
             folder_id: folder.id,
             spaces: vec![SpaceId(1)],
+            url: None,
         })
         .unwrap();
 
@@ -8896,10 +9194,199 @@ mod tests {
 
         core.invoke(Command::BookmarkRemove {
             bookmark_id: bookmark.id,
+            undoable: false,
         })
         .unwrap();
         assert!(!core.model().active_site_info().bookmarked);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_bookmark_manager_moves_renames_removes_and_restores() {
+        use crate::model::{BOOKMARKS_TOOLBAR, OTHER_BOOKMARKS};
+        let core = StubBackend::new();
+        let ids = |core: &StubBackend, folder: u64| -> Vec<u64> {
+            core.model()
+                .bookmarks
+                .iter()
+                .filter(|b| b.folder_id == folder)
+                .map(|b| b.id.0)
+                .collect()
+        };
+        let toolbar = ids(&core, BOOKMARKS_TOOLBAR);
+        assert!(toolbar.len() >= 3, "the sample has bookmarks in the toolbar");
+
+        // Reorder inside a folder: the last one goes first.
+        let last = *toolbar.last().unwrap();
+        core.invoke(Command::BookmarkMove {
+            bookmark_id: BookmarkId(last),
+            folder_id: BOOKMARKS_TOOLBAR,
+            before: Some(BookmarkId(toolbar[0])),
+        })
+        .unwrap();
+        assert_eq!(ids(&core, BOOKMARKS_TOOLBAR)[0], last);
+
+        // Into a new folder, at its end.
+        core.invoke(Command::BookmarkFolderCreate {
+            parent: OTHER_BOOKMARKS,
+            title: "Reading".to_string(),
+        })
+        .unwrap();
+        let folder = core.model().bookmark_folders.last().unwrap().id;
+        core.invoke(Command::BookmarkMove {
+            bookmark_id: BookmarkId(toolbar[0]),
+            folder_id: folder,
+            before: None,
+        })
+        .unwrap();
+        core.invoke(Command::BookmarkMove {
+            bookmark_id: BookmarkId(toolbar[1]),
+            folder_id: folder,
+            before: None,
+        })
+        .unwrap();
+        assert_eq!(ids(&core, folder), vec![toolbar[0], toolbar[1]]);
+        let moved = core
+            .model()
+            .bookmarks
+            .iter()
+            .find(|b| b.id.0 == toolbar[0])
+            .cloned()
+            .unwrap();
+        assert_eq!(moved.folder.as_deref(), Some("Reading"));
+
+        // A new address through bookmark.update.
+        core.invoke(Command::BookmarkUpdate {
+            bookmark_id: BookmarkId(toolbar[0]),
+            title: "Renamed".to_string(),
+            folder_id: folder,
+            spaces: Vec::new(),
+            url: Some(" https://example.org/new ".to_string()),
+        })
+        .unwrap();
+        let updated = core
+            .model()
+            .bookmarks
+            .iter()
+            .find(|b| b.id.0 == toolbar[0])
+            .cloned()
+            .unwrap();
+        assert_eq!(updated.url, "https://example.org/new");
+
+        // Folder names: roots keep theirs, the user's change everywhere.
+        assert!(
+            core.invoke(Command::BookmarkFolderRename {
+                folder_id: BOOKMARKS_TOOLBAR,
+                title: "Bar".to_string(),
+            })
+            .is_err()
+        );
+        core.invoke(Command::BookmarkFolderRename {
+            folder_id: folder,
+            title: "Later".to_string(),
+        })
+        .unwrap();
+        assert!(
+            core.model()
+                .bookmarks
+                .iter()
+                .filter(|b| b.folder_id == folder)
+                .all(|b| b.folder.as_deref() == Some("Later"))
+        );
+
+        // Removing a bookmark, then the folder with a subfolder, and undoing both in turn.
+        let before_all: Vec<u64> = core.model().bookmarks.iter().map(|b| b.id.0).collect();
+        core.invoke(Command::BookmarkFolderCreate {
+            parent: folder,
+            title: "Inner".to_string(),
+        })
+        .unwrap();
+        let inner = core.model().bookmark_folders.last().unwrap().id;
+        core.invoke(Command::BookmarkMove {
+            bookmark_id: BookmarkId(toolbar[1]),
+            folder_id: inner,
+            before: None,
+        })
+        .unwrap();
+        let with_inner: Vec<u64> = core.model().bookmarks.iter().map(|b| b.id.0).collect();
+        let lone = ids(&core, BOOKMARKS_TOOLBAR)[0];
+        core.invoke(Command::BookmarkRemove {
+            bookmark_id: BookmarkId(lone),
+            undoable: true,
+        })
+        .unwrap();
+        core.invoke(Command::BookmarkFolderRemove { folder_id: folder })
+            .unwrap();
+        assert!(
+            !core
+                .model()
+                .bookmark_folders
+                .iter()
+                .any(|f| f.id == folder || f.id == inner)
+        );
+        assert!(ids(&core, folder).is_empty() && ids(&core, inner).is_empty());
+        core.invoke(Command::BookmarkRestore).unwrap();
+        assert!(core.model().bookmark_folders.iter().any(|f| f.id == inner));
+        assert_eq!(ids(&core, inner), vec![toolbar[1]]);
+        core.invoke(Command::BookmarkRestore).unwrap();
+        let restored: Vec<u64> = core.model().bookmarks.iter().map(|b| b.id.0).collect();
+        assert_eq!(restored, with_inner);
+        assert_eq!(restored.len(), before_all.len());
+        // Nothing left to undo.
+        core.invoke(Command::BookmarkRestore).unwrap();
+
+        // The roots stay.
+        assert!(
+            core.invoke(Command::BookmarkFolderRemove {
+                folder_id: OTHER_BOOKMARKS
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn bookmark_commands_parse_from_names() {
+        let args = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        assert_eq!(
+            Command::from_name_and_args("bookmark.open", &args(&[("bookmark_id", "4")])).unwrap(),
+            Command::BookmarkOpen {
+                bookmark_id: BookmarkId(4),
+                new_tab: true,
+                in_background: false,
+            }
+        );
+        assert_eq!(
+            Command::from_name_and_args(
+                "bookmark.move",
+                &args(&[("bookmark_id", "4"), ("folder_id", "3"), ("before", "2")])
+            )
+            .unwrap(),
+            Command::BookmarkMove {
+                bookmark_id: BookmarkId(4),
+                folder_id: 3,
+                before: Some(BookmarkId(2)),
+            }
+        );
+        assert_eq!(
+            Command::from_name_and_args("bookmark.restore", &[]).unwrap(),
+            Command::BookmarkRestore
+        );
+        for command in [
+            "bookmark.open",
+            "bookmark.move",
+            "bookmark.restore",
+            "bookmark.folder.rename",
+            "bookmark.folder.remove",
+        ] {
+            assert!(
+                crate::commands::builtin_command_descriptors()
+                    .iter()
+                    .any(|d| d.name == command),
+                "{command} is in the catalogue"
+            );
+        }
     }
 
     #[test]
@@ -8908,7 +9395,10 @@ mod tests {
         let store = crate::site_info::GET_EXTENSIONS_URL;
         let before = core.model().tabs.len();
 
-        core.invoke(Command::SiteGetExtensions { store: Default::default() }).unwrap();
+        core.invoke(Command::SiteGetExtensions {
+            store: Default::default(),
+        })
+        .unwrap();
         let store_tab = {
             let model = core.model();
             assert_eq!(model.tabs.len(), before + 1);
@@ -8925,7 +9415,10 @@ mod tests {
             .map(|tab| tab.id)
             .unwrap();
         core.invoke(Command::TabActivate { tab_id: other }).unwrap();
-        core.invoke(Command::SiteGetExtensions { store: Default::default() }).unwrap();
+        core.invoke(Command::SiteGetExtensions {
+            store: Default::default(),
+        })
+        .unwrap();
         let model = core.model();
         assert_eq!(
             model.tabs.len(),

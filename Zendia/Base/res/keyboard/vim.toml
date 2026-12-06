@@ -962,6 +962,13 @@ command = "library.toggle"
 description = "Space Routing"
 args = { section = "routing" }
 
+[[bindings]]
+mode = "n"
+keys = "<leader>ob"
+command = "library.toggle"
+description = "Bookmarks"
+args = { section = "bookmarks" }
+
 # ---------------------------------------------------------------------------
 # Normal mode — AI agent & web chat
 # ---------------------------------------------------------------------------
@@ -3399,6 +3406,12 @@ mode = "l"
 keys = "gr"
 command = "library.goto_routing"
 description = "Space Routing"
+
+[[bindings]]
+mode = "l"
+keys = "gb"
+command = "library.goto_bookmarks"
+description = "Bookmarks"
 
 [[bindings]]
 mode = "l"

@@ -75,6 +75,7 @@ impl LibraryVimAction {
             Self::GotoSection(LibrarySection::Spaces) => "library.goto_spaces",
             Self::GotoSection(LibrarySection::Media) => "library.goto_media",
             Self::GotoSection(LibrarySection::SpaceRouting) => "library.goto_routing",
+            Self::GotoSection(LibrarySection::Bookmarks) => "library.goto_bookmarks",
         }
     }
 }
@@ -174,6 +175,7 @@ impl ChromeAction {
                 LibrarySection::Spaces => "library.goto_spaces",
                 LibrarySection::Media => "library.goto_media",
                 LibrarySection::SpaceRouting => "library.goto_routing",
+                LibrarySection::Bookmarks => "library.goto_bookmarks",
             },
             Self::Library { action, .. } => action.name(),
         }
@@ -276,6 +278,7 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
         "library.goto_spaces" => ChromeAction::LibraryGoto(LibrarySection::Spaces),
         "library.goto_media" => ChromeAction::LibraryGoto(LibrarySection::Media),
         "library.goto_routing" => ChromeAction::LibraryGoto(LibrarySection::SpaceRouting),
+        "library.goto_bookmarks" => ChromeAction::LibraryGoto(LibrarySection::Bookmarks),
         "library.down" => ChromeAction::Library {
             action: LibraryVimAction::Down,
             count: parse_count_arg(name, args)?,
@@ -544,6 +547,11 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
             "library.goto_routing",
             "Library: Space Routing",
             "Switch the library to Space Routing",
+        ),
+        (
+            "library.goto_bookmarks",
+            "Library: Bookmarks",
+            "Switch the library to Bookmarks",
         ),
         ("library.down", "Library: Down", "Move library cursor down"),
         ("library.up", "Library: Up", "Move library cursor up"),

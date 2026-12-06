@@ -1610,6 +1610,15 @@ pub fn app() -> impl IntoElement {
                                         open_submenu: None,
                                     });
                                 }
+                            } else if let Some(id) = key.strip_prefix("bookmark:").and_then(|s| s.parse::<u64>().ok()) {
+                                if let Some(bookmark) = model.bookmarks.iter().find(|b| b.id.0 == id) {
+                                    menu_state.open_context_menu(crate::ui::chrome::menus::OpenContextMenu {
+                                        position: pos,
+                                        items: zendia_browser_core::bookmarks::build_bookmark_context_menu(bookmark),
+                                        tab_id: None,
+                                        open_submenu: None,
+                                    });
+                                }
                             } else if let Some(id) = key.strip_prefix("media:").and_then(|s| s.parse::<u64>().ok()) {
                                 if let Some(item) = model.library_media.iter().find(|m| m.id == LibraryMediaId(id)) {
                                     menu_state.open_context_menu(crate::ui::chrome::menus::OpenContextMenu {
@@ -1723,6 +1732,15 @@ pub fn app() -> impl IntoElement {
                                     }
                                 }
                                 LibrarySection::Media => {}
+                                LibrarySection::Bookmarks => {
+                                    if let Some(id) = key.strip_prefix("bookmark:").and_then(|s| s.parse::<u64>().ok())
+                                    {
+                                        let _ = stub_core.invoke(Command::BookmarkRemove {
+                                            bookmark_id: zendia_browser_core::model::BookmarkId(id),
+                                            undoable: true,
+                                        });
+                                    }
+                                }
                             }
                         }
                         LibraryVimAction::Yank => {
@@ -1765,6 +1783,16 @@ pub fn app() -> impl IntoElement {
                                         if !text.is_empty() {
                                             let _ = stub_core.invoke(Command::PageCopyLink { url: text });
                                         }
+                                    }
+                                }
+                                LibrarySection::Bookmarks => {
+                                    if let Some(id) = key.strip_prefix("bookmark:").and_then(|s| s.parse::<u64>().ok())
+                                        && let Some(bookmark) =
+                                            stub_core.model().bookmarks.iter().find(|b| b.id.0 == id)
+                                    {
+                                        let _ = stub_core.invoke(Command::PageCopyLink {
+                                            url: bookmark.url.clone(),
+                                        });
                                     }
                                 }
                                 LibrarySection::Spaces => {}

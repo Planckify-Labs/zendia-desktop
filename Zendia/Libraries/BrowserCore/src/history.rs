@@ -796,19 +796,17 @@ mod tests {
         let stub = StubBackend::new();
         let sub = stub.subscribe();
 
-        // library.open section=bookmarks opens about:bookmarks in a new tab.
+        // library.open section=bookmarks opens the library's bookmark manager (the engine's about:bookmarks has no
+        // bookmarks to show: they live in the core).
         let parsed =
             Command::from_name_and_args("library.open", &[("section".to_string(), "bookmarks".to_string())]).unwrap();
         assert_eq!(
             parsed,
-            Command::TabNew {
-                url: Some("about:bookmarks".to_string()),
-                after: None,
-                activate: true,
+            Command::LibraryOpen {
+                section: Some(crate::library::LibrarySection::Bookmarks),
             }
         );
         stub.invoke(parsed).unwrap();
-        assert_eq!(stub.model().active_tab().unwrap().url, "about:bookmarks");
 
         // history.open in new tab and current tab.
         let first = stub.model().history[0].clone();

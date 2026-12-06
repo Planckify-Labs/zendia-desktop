@@ -926,7 +926,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         title: "Library",
         phase: 9,
         icon: "library",
-        summary: "Library shell, section rail, search and filter bar, History section, keyboard layer, and open slide motion.",
+        summary: "Library shell, section rail, search and filter bar, History and Bookmarks sections, keyboard layer, and open slide motion.",
         states: &[
             GalleryStateSpec {
                 id: "history",
@@ -962,6 +962,26 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "mid-open",
                 label: "Mid-Open Slide",
                 description: "Library frozen partway (55%) through its open slide animation with the page card moving aside.",
+            },
+            GalleryStateSpec {
+                id: "bookmarks",
+                label: "Bookmarks",
+                description: "The bookmark manager on the toolbar folder: folder tree with its gliding glass lens, rows that lift, drag a row to reorder or onto a folder, Edit opens the glass editor.",
+            },
+            GalleryStateSpec {
+                id: "bookmarks-nested",
+                label: "Bookmarks · Nested",
+                description: "A user folder with a subfolder, its rename and remove buttons on hover.",
+            },
+            GalleryStateSpec {
+                id: "bookmarks-empty-folder",
+                label: "Bookmarks · Empty Folder",
+                description: "An empty folder's duotone empty state.",
+            },
+            GalleryStateSpec {
+                id: "bookmarks-empty",
+                label: "Bookmarks · None Yet",
+                description: "No bookmarks at all: how to add one.",
             },
         ],
     },

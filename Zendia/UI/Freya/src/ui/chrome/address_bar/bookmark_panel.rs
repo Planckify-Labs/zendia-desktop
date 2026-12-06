@@ -11,9 +11,16 @@
 
 use crate::ui::chrome::address_bar::site_panel::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::use_address_bar_state;
+use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_glass_linger;
+use crate::ui::kit::reveal::Reveal;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, PopupContent, PopupPresence};
+use crate::ui::kit::{Icon, IconSize, KitCheckbox, PopupContent, PopupPresence, PressWrap, SelectionPlate};
+use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::appearance::use_glass_appearance;
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -98,6 +105,7 @@ impl Component for BookmarkPanelOverlay {
                         title: name.peek().clone(),
                         folder_id: *folder_id.peek(),
                         spaces: spaces.peek().clone(),
+                        url: None,
                     });
                     if is_new {
                         commit_core.invoke_or_log(Command::ToastShow {
@@ -130,7 +138,10 @@ impl Component for BookmarkPanelOverlay {
             on_remove: EventHandler::new({
                 let core = core.clone();
                 move |_| {
-                    core.invoke_or_log(Command::BookmarkRemove { bookmark_id: id });
+                    core.invoke_or_log(Command::BookmarkRemove {
+                        bookmark_id: id,
+                        undoable: false,
+                    });
                     state.close_bookmark_panel();
                 }
             }),
@@ -177,39 +188,43 @@ impl Component for BookmarkPanelCard {
         let mut location_menu_open = self.location_menu_open;
         let mut expanded_folders = use_state(|| vec![BOOKMARKS_TOOLBAR, BOOKMARKS_MENU, OTHER_BOOKMARKS]);
 
-        let (_panel_bg, text, field_bg, button_bg, primary_bg, primary_text, border, tree_bg, selected_bg) = if dark {
+        // On glass: translucent fills that take the glass's colour, Zendia's accent for the primary button and the
+        // chosen folder, rather than Firefox's solid greys and blue.
+        let text = theme.color(ThemeRole::Text);
+        let (field_bg, button_bg, border, tree_bg) = if dark {
             (
-                Color::from_rgb(31, 31, 31),
-                Color::WHITE,
                 Rgba::from_rgb_alpha(0, 0, 0, 0.2).to_color(),
                 Rgba::from_rgb_alpha(255, 255, 255, 0.1).to_color(),
-                Color::from_rgb(143, 142, 148),
-                Color::from_rgb(16, 16, 16),
                 Rgba::from_rgb_alpha(255, 255, 255, 0.11).to_color(),
-                Color::from_rgb(44, 44, 44),
-                Color::from_rgb(21, 83, 158),
+                Rgba::from_rgb_alpha(0, 0, 0, 0.16).to_color(),
             )
         } else {
             (
-                Color::from_rgb(244, 244, 244),
-                Color::from_rgb(21, 20, 26),
-                Rgba::from_rgb_alpha(255, 255, 255, 0.8).to_color(),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.62).to_color(),
                 Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
-                Color::from_rgb(21, 20, 26),
-                Color::WHITE,
                 Rgba::from_rgb_alpha(0, 0, 0, 0.1).to_color(),
-                Color::WHITE,
-                Color::from_rgb(0, 97, 224),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.5).to_color(),
             )
         };
+        let accent = theme.color(ThemeRole::Accent);
+        let (primary_bg, primary_text) = (accent, theme.color(ThemeRole::TextOnAccent));
+        let lens_tint =
+            crate::ui::liquid_glass::tokens::rgba(accent.r() as f32, accent.g() as f32, accent.b() as f32, 0.3);
 
         let (folders, all_spaces, favicon) = {
             let model = core.model().read();
+            // The bookmark's own icon when the set has it, otherwise one for its address (as the library does).
             let favicon = model
                 .bookmarks
                 .iter()
                 .find(|b| b.id == self.bookmark_id)
-                .and_then(|b| b.favicon.clone());
+                .map(|b| {
+                    b.favicon
+                        .clone()
+                        .filter(|name| crate::ui::kit::icon_set::icon_entry(name).is_some())
+                        .unwrap_or_else(|| zendia_browser_core::history::favicon_for_url(&b.url).to_string())
+                })
+                .unwrap_or_else(|| "globe".to_string());
             (model.bookmark_folders.clone(), model.spaces.clone(), favicon)
         };
         let folder_title = |id: u64| {
@@ -228,23 +243,30 @@ impl Component for BookmarkPanelCard {
                 .color(color)
                 .max_lines(1)
         };
+        // The expanders lift into glass when pressed and their chevrons spring round.
         let chevron_button = |open: bool, height: f32, mut toggle: State<bool>| {
-            rect()
+            PressWrap::new(Corners::Fixed(8.0))
                 .width(Size::px(32.0))
                 .height(Size::px(height))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(button_bg)
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    let next = !*toggle.peek();
-                    toggle.set(next);
-                })
                 .child(
                     rect()
-                        .rotate(if open { 180.0 } else { 0.0 })
-                        .child(Icon::new("arrow-down").size(IconSize::Regular).role(ThemeRole::Text)),
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(if open { "Collapse" } else { "Expand" })
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .background(button_bg)
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            let next = !*toggle.peek();
+                            toggle.set(next);
+                        })
+                        .child(SpringChevron {
+                            icon: "arrow-down",
+                            angle: if open { 180.0 } else { 0.0 },
+                        }),
                 )
         };
 
@@ -344,60 +366,39 @@ impl Component for BookmarkPanelCard {
             .child(rect().width(Size::px(4.0)))
             .child(chevron_button(*spaces_open.read(), 36.0, spaces_open));
 
-        let spaces_list = (*spaces_open.read()).then(|| {
+        let spaces_list = Reveal::new(*spaces_open.read()).child(
             rect()
                 .width(Size::px(COLUMN_WIDTH))
-                .min_height(Size::px(10.0))
-                .padding(Gaps::new_all(2.0))
-                .corner_radius(CornerRadius::new_all(4.0))
-                .background(field_bg)
-                .children(all_spaces.iter().map(|space| {
-                    let id = space.id;
-                    let checked = chosen.contains(&id);
+                .padding(Gaps::new(4.0, 0.0, 0.0, 0.0))
+                .child(
                     rect()
-                        .key(id.0)
                         .width(Size::fill())
-                        .height(Size::px(TREE_ROW_HEIGHT))
-                        .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .spacing(8.0)
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            let mut next = spaces.peek().clone();
-                            if let Some(pos) = next.iter().position(|s| *s == id) {
-                                next.remove(pos);
-                            } else {
-                                next.push(id);
-                            }
-                            spaces.set(next);
-                        })
-                        .child(
-                            rect()
-                                .width(Size::px(13.0))
-                                .height(Size::px(13.0))
-                                .corner_radius(CornerRadius::new_all(2.0))
-                                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                                .background(if checked {
-                                    theme.color(ThemeRole::Accent)
-                                } else {
-                                    Color::TRANSPARENT
-                                }),
-                        )
-                        .child(
-                            label()
-                                .text(space.name.clone())
-                                .font_size(13.333)
-                                .color(text)
-                                .max_lines(1),
-                        )
-                        .into_element()
-                }))
-        });
+                        .min_height(Size::px(10.0))
+                        .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .background(field_bg)
+                        .spacing(2.0)
+                        .children(all_spaces.iter().map(|space| {
+                            let id = space.id;
+                            KitCheckbox::new(chosen.contains(&id))
+                                .label(space.name.clone())
+                                .on_toggle(move |_| {
+                                    let mut next = spaces.peek().clone();
+                                    if let Some(pos) = next.iter().position(|s| *s == id) {
+                                        next.remove(pos);
+                                    } else {
+                                        next.push(id);
+                                    }
+                                    spaces.set(next);
+                                })
+                                .key(id.0)
+                                .into_element()
+                        })),
+                ),
+        );
 
         // The folder tree and "New Folder".
-        let tree = (*tree_open.read()).then(|| {
+        let tree = {
             let expanded = expanded_folders.read().clone();
             let mut rows: Vec<Element> = Vec::new();
             fn walk(
@@ -417,6 +418,18 @@ impl Component for BookmarkPanelCard {
             }
             let mut listed = Vec::new();
             walk(&folders, None, 0, &expanded, &mut listed);
+            let selected_row = listed.iter().position(|(folder, _, _)| folder.id == current_folder);
+            rows.push(
+                SelectionPlate::new(
+                    selected_row.map(|i| (i as f32 * TREE_ROW_HEIGHT, TREE_ROW_HEIGHT)),
+                    Color::TRANSPARENT,
+                )
+                .glass(lens_tint)
+                .corner_radius(6.0)
+                .inset(3.0)
+                .key("tree-lens")
+                .into_element(),
+            );
             for (folder, depth, has_children) in listed {
                 let id = folder.id;
                 let selected = id == current_folder;
@@ -430,7 +443,6 @@ impl Component for BookmarkPanelCard {
                         .direction(Direction::Horizontal)
                         .cross_align(Alignment::center())
                         .spacing(4.0)
-                        .background(if selected { selected_bg } else { Color::TRANSPARENT })
                         .cursor(CursorIcon::Pointer)
                         .on_press(move |e: Event<PressEventData>| {
                             e.stop_propagation();
@@ -451,10 +463,9 @@ impl Component for BookmarkPanelCard {
                                     }
                                     expanded_folders.set(next);
                                 })
-                                .maybe_child(has_children.then(|| {
-                                    rect()
-                                        .rotate(if is_open { 90.0 } else { 0.0 })
-                                        .child(Icon::new("chevron-right").size(IconSize::Regular).role(ThemeRole::Text))
+                                .maybe_child(has_children.then_some(SpringChevron {
+                                    icon: "chevron-right",
+                                    angle: if is_open { 90.0 } else { 0.0 },
                                 })),
                         )
                         .child(Icon::new(folder_icon(id)).size(IconSize::Regular).role(ThemeRole::Text))
@@ -462,7 +473,12 @@ impl Component for BookmarkPanelCard {
                             label()
                                 .text(folder.title.clone())
                                 .font_size(13.333)
-                                .color(if selected { Color::WHITE } else { text })
+                                .font_weight(if selected {
+                                    FontWeight::SEMI_BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .color(text)
                                 .max_lines(1),
                         )
                         .into_element(),
@@ -475,66 +491,83 @@ impl Component for BookmarkPanelCard {
                     rect()
                         .width(Size::px(COLUMN_WIDTH))
                         .height(Size::px(TREE_HEIGHT))
+                        .corner_radius(CornerRadius::new_all(10.0))
                         .background(tree_bg)
                         .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                        .overflow(Overflow::Clip)
                         .child(
-                            ScrollView::new()
-                                .width(Size::fill())
-                                .height(Size::fill())
-                                .children(rows),
+                            ScrollView::new().width(Size::fill()).height(Size::fill()).child(
+                                rect()
+                                    .width(Size::fill())
+                                    .padding(Gaps::new(3.0, 0.0, 3.0, 0.0))
+                                    .children(rows),
+                            ),
                         ),
                 )
                 .child(
-                    rect()
+                    PressWrap::new(Corners::Fixed(8.0))
                         .width(Size::px(102.0))
                         .height(Size::px(35.0))
-                        .corner_radius(CornerRadius::new_all(8.0))
-                        .background(button_bg)
-                        .center()
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            let parent = *folder_id.peek();
-                            // The core numbers a new folder one past the highest id, so the view can select it before
-                            // the folder list's event arrives.
-                            let created = new_folder_core
-                                .model()
-                                .peek()
-                                .bookmark_folders
-                                .iter()
-                                .map(|f| f.id)
-                                .max()
-                                .unwrap_or(OTHER_BOOKMARKS)
-                                .max(OTHER_BOOKMARKS)
-                                + 1;
-                            if new_folder_core.invoke_or_log(Command::BookmarkFolderCreate {
-                                parent,
-                                title: "New Folder".to_string(),
-                            }) {
-                                let mut open = expanded_folders.peek().clone();
-                                if !open.contains(&parent) {
-                                    open.push(parent);
-                                    expanded_folders.set(open);
-                                }
-                                folder_id.set(created);
-                            }
-                        })
                         .child(
-                            label()
-                                .text("New Folder")
-                                .font_size(13.333)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(text),
+                            rect()
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("New Folder")
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .background(button_bg)
+                                .center()
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    let parent = *folder_id.peek();
+                                    // The core numbers a new folder one past the highest id, so the view can select it before
+                                    // the folder list's event arrives.
+                                    let created = new_folder_core
+                                        .model()
+                                        .peek()
+                                        .bookmark_folders
+                                        .iter()
+                                        .map(|f| f.id)
+                                        .max()
+                                        .unwrap_or(OTHER_BOOKMARKS)
+                                        .max(OTHER_BOOKMARKS)
+                                        + 1;
+                                    if new_folder_core.invoke_or_log(Command::BookmarkFolderCreate {
+                                        parent,
+                                        title: "New Folder".to_string(),
+                                    }) {
+                                        let mut open = expanded_folders.peek().clone();
+                                        if !open.contains(&parent) {
+                                            open.push(parent);
+                                            expanded_folders.set(open);
+                                        }
+                                        folder_id.set(created);
+                                    }
+                                })
+                                .child(
+                                    label()
+                                        .text("New Folder")
+                                        .font_size(13.333)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(text),
+                                ),
                         ),
                 )
-        });
+        };
+        let tree = Reveal::new(*tree_open.read()).child(rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(tree));
 
         // Location dropdown: the three roots, then "Choose…", which opens the tree.
-        let location_menu = (*location_menu_open.read()).then(|| {
-            let item = |id: Option<u64>, title: String| {
+        let menu_open = *location_menu_open.read();
+        let menu_mounted = use_glass_linger(menu_open);
+        let mut menu_hover = use_state(|| None::<usize>);
+        let hover_fill = button_bg;
+        let location_menu = menu_mounted.then(|| {
+            let item = |index: usize, id: Option<u64>, title: String| {
                 rect()
                     .width(Size::fill())
                     .height(Size::px(25.0))
+                    .on_pointer_over(move |_| menu_hover.set_if_modified(Some(index)))
                     .padding(Gaps::new(0.0, 12.0, 0.0, 8.0))
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
@@ -542,6 +575,9 @@ impl Component for BookmarkPanelCard {
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
+                        if !*location_menu_open.peek() {
+                            return;
+                        }
                         location_menu_open.set(false);
                         match id {
                             Some(id) => folder_id.set(id),
@@ -557,20 +593,32 @@ impl Component for BookmarkPanelCard {
                     })
                     .child(label().text(title).font_size(13.333).color(text).max_lines(1))
             };
+            // Under the location field. Absolute children start from the card's content box (after its 151 px left and
+            // 17 px top padding), so the field's place in the panel is measured from there.
             rect()
-                .position(
-                    Position::new_absolute()
-                        .left(COLUMN_LEFT + 60.0)
-                        .top(122.0 + FIELD_HEIGHT),
-                )
+                .position(Position::new_absolute().left(60.0).top(122.0 + FIELD_HEIGHT - 17.0))
+                .layer(Layer::Relative(8))
                 .child(
-                    surface_glass(10.0).child(
+                    surface_glass(10.0).shown(menu_open).child(
                         rect()
                             .width(Size::px(205.0))
                             .padding(Gaps::new_all(5.0))
-                            .child(item(Some(BOOKMARKS_TOOLBAR), "Bookmarks Toolbar".to_string()))
-                            .child(item(Some(BOOKMARKS_MENU), "Bookmarks Menu".to_string()))
-                            .child(item(Some(OTHER_BOOKMARKS), "Other Bookmarks".to_string()))
+                            .on_pointer_out(move |_| menu_hover.set_if_modified(None))
+                            .child(
+                                SelectionPlate::new(
+                                    (*menu_hover.read()).map(|i: usize| {
+                                        // Rows of 25 px, the separator (8 px) before "Choose…".
+                                        let top = i as f32 * 25.0 + if i == 3 { 8.0 } else { 0.0 };
+                                        (top, 25.0)
+                                    }),
+                                    hover_fill,
+                                )
+                                .corner_radius(6.0)
+                                .key("location-hover"),
+                            )
+                            .child(item(0, Some(BOOKMARKS_TOOLBAR), "Bookmarks Toolbar".to_string()))
+                            .child(item(1, Some(BOOKMARKS_MENU), "Bookmarks Menu".to_string()))
+                            .child(item(2, Some(OTHER_BOOKMARKS), "Other Bookmarks".to_string()))
                             .child(
                                 rect()
                                     .width(Size::fill())
@@ -578,7 +626,7 @@ impl Component for BookmarkPanelCard {
                                     .main_align(Alignment::center())
                                     .child(rect().width(Size::fill()).height(Size::px(1.0)).background(border)),
                             )
-                            .child(item(None, "Choose\u{2026}".to_string())),
+                            .child(item(3, None, "Choose\u{2026}".to_string())),
                     ),
                 )
         });
@@ -586,26 +634,28 @@ impl Component for BookmarkPanelCard {
         let on_save = self.on_save.clone();
         let on_remove = self.on_remove.clone();
         let footer_button = |text_label: &'static str, fill: Color, ink: Color, handler: EventHandler<()>| {
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(text_label)
-                .height(Size::px(FIELD_HEIGHT))
-                .padding(Gaps::new(0.0, 14.0, 0.0, 14.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(fill)
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    handler.call(());
-                })
-                .child(
-                    label()
-                        .text(text_label)
-                        .font_size(13.333)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(ink),
-                )
+            PressWrap::new(Corners::Fixed(8.0)).child(
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(text_label)
+                    .height(Size::px(FIELD_HEIGHT))
+                    .padding(Gaps::new(0.0, 14.0, 0.0, 14.0))
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .background(fill)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        handler.call(());
+                    })
+                    .child(
+                        label()
+                            .text(text_label)
+                            .font_size(13.333)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(ink),
+                    ),
+            )
         };
 
         // The preview: the page's favicon on a tile, as the fork shows without a thumbnail.
@@ -619,16 +669,15 @@ impl Component for BookmarkPanelCard {
             .background(button_bg)
             .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
             .center()
-            .child(match favicon {
-                Some(icon) => Icon::new(icon)
-                    .size(IconSize::Regular)
-                    .role(ThemeRole::Text)
-                    .into_element(),
-                None => rect()
-                    .width(Size::px(16.0))
-                    .height(Size::px(16.0))
-                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(text))
-                    .into_element(),
+            .child({
+                let (badge_bg, badge_fg) = favicon_badge_colors(Some(favicon.as_str()), &theme);
+                rect()
+                    .width(Size::px(48.0))
+                    .height(Size::px(48.0))
+                    .corner_radius(CornerRadius::new_all(13.0))
+                    .background(badge_bg)
+                    .center()
+                    .child(crate::ui::kit::favicon_glyph(&favicon, IconSize::Display(28), badge_fg))
             });
 
         rect().layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL)).child(
@@ -656,8 +705,8 @@ impl Component for BookmarkPanelCard {
                     .child(location_row)
                     .child(rect().height(Size::px(10.0)))
                     .child(spaces_row)
-                    .maybe_child(spaces_list.map(|list| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(list)))
-                    .maybe_child(tree.map(|tree| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(tree)))
+                    .child(spaces_list)
+                    .child(tree)
                     .child(rect().height(Size::px(23.0)))
                     .child(
                         rect()
@@ -675,5 +724,26 @@ impl Component for BookmarkPanelCard {
                     .maybe_child(location_menu),
             ),
         )
+    }
+}
+
+/// A chevron that springs round to `angle` (degrees) instead of flipping at once.
+#[derive(Clone, PartialEq)]
+struct SpringChevron {
+    icon: &'static str,
+    angle: f32,
+}
+
+impl Component for SpringChevron {
+    fn render(&self) -> impl IntoElement {
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let mut angle = use_spring_spec(self.angle, glass_motion::MORPH_OPEN);
+        angle.spec(glass_motion::MORPH_OPEN.motion(reduce_motion));
+        if angle.peek().target != self.angle {
+            angle.set(self.angle, reduce_motion, None);
+        }
+        rect()
+            .rotate(angle.value())
+            .child(Icon::new(self.icon).size(IconSize::Regular).role(ThemeRole::Text))
     }
 }

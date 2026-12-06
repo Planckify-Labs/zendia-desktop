@@ -138,6 +138,12 @@ description = "Open downloads"
 args = { section = "downloads" }
 
 [[bindings]]
+keys = ["<C-S-o>", "<D-S-o>"]
+command = "library.open"
+description = "Manage bookmarks"
+args = { section = "bookmarks" }
+
+[[bindings]]
 keys = ["<F11>"]
 command = "window.toggle_fullscreen"
 description = "Full screen"

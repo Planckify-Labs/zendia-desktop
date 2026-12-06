@@ -75,7 +75,7 @@ Do not "fix" these without asking.
 | Difference | Where it came from |
 | --- | --- |
 | A field that a page focuses by itself puts the page in insert mode. The fork refused such a focus (up to 3 times, until the user did something) | Requested 2026-11-27 |
-| Boosts are not ported, so `<leader>ob` and `gb` have no mapping | `FreyaUIPort.md`, "Not ported"; confirmed 2026-11-27 |
+| Boosts are not ported. Their keys `<leader>ob` and `gb` go to Zendia's own Bookmarks section of the library instead (the fork had no bookmark manager there) | `FreyaUIPort.md`, "Not ported"; confirmed 2026-11-27. Bookmarks keys added 2026-12-06 with the bookmark manager (`Bookmarks.md`): **to confirm** |
 | `<leader>ff` opens the URL bar on the page's address. The fork opened it empty, as a search over tabs, history and bookmarks | Commit `bf45459f719`; confirmed 2026-11-27 |
 | Vim mode is off until the user turns it on, also as the choice offered in the first-run setup. The fork had it on by default | `Architecture.md`, "Vim mode (optional)"; confirmed 2026-11-27 |
 
@@ -816,7 +816,9 @@ Panels (agents, agent, web chat):
 
 ## Library mode
 
-Sections in the rail: Routing, Media, Downloads, Spaces, History (Boosts is excluded).
+Sections in the rail: Routing, Media, Downloads, Spaces, History (Boosts is excluded), and Zendia's Bookmarks after
+them (not in the fork: `<CR>` `o` open, `d` remove with Undo, `y` copy the address, `m` the bookmark's menu, `gb` and
+`<leader>ob` go there; see `Bookmarks.md`).
 
 Fork behaviour (`fork: ui/ZendiaLibraryView.sys.mjs`, `plugins/ZendiaLibrary.sys.mjs`):
 

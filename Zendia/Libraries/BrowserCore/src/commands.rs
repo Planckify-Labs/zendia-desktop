@@ -202,15 +202,41 @@ pub enum Command {
     SiteBookmarkEdit {
         tab_id: Option<TabId>,
     },
-    /// Changes a bookmark's name, folder and spaces.
+    /// Changes a bookmark's name, folder and spaces, and its address when `url` is given.
     BookmarkUpdate {
         bookmark_id: crate::model::BookmarkId,
         title: String,
         folder_id: u64,
         spaces: Vec<crate::model::SpaceId>,
+        url: Option<String>,
     },
+    /// Removes a bookmark; when `undoable`, a toast offers to put it back (`bookmark.restore`).
     BookmarkRemove {
         bookmark_id: crate::model::BookmarkId,
+        undoable: bool,
+    },
+    /// Opens a bookmark: in the active tab, or in a new one (in the background when `in_background`).
+    BookmarkOpen {
+        bookmark_id: crate::model::BookmarkId,
+        new_tab: bool,
+        in_background: bool,
+    },
+    /// Moves a bookmark into `folder_id`, before `before` (another bookmark of that folder), or to the folder's end.
+    BookmarkMove {
+        bookmark_id: crate::model::BookmarkId,
+        folder_id: u64,
+        before: Option<crate::model::BookmarkId>,
+    },
+    /// Puts back what the last `bookmark.remove` or `bookmark.folder.remove` took away (the manager's Undo).
+    BookmarkRestore,
+    /// Renames one of the user's bookmark folders (the three roots keep their names).
+    BookmarkFolderRename {
+        folder_id: u64,
+        title: String,
+    },
+    /// Removes one of the user's bookmark folders with everything in it.
+    BookmarkFolderRemove {
+        folder_id: u64,
     },
     /// Lists a file the browser saved itself (a screenshot) as a finished download.
     DownloadRecordFile {
@@ -1846,6 +1872,11 @@ impl Command {
             Self::SiteBookmarkEdit { .. } => "site.bookmark.edit",
             Self::BookmarkUpdate { .. } => "bookmark.update",
             Self::BookmarkRemove { .. } => "bookmark.remove",
+            Self::BookmarkOpen { .. } => "bookmark.open",
+            Self::BookmarkMove { .. } => "bookmark.move",
+            Self::BookmarkRestore => "bookmark.restore",
+            Self::BookmarkFolderRename { .. } => "bookmark.folder.rename",
+            Self::BookmarkFolderRemove { .. } => "bookmark.folder.remove",
             Self::BookmarkFolderCreate { .. } => "bookmark.folder.create",
             Self::DownloadRecordFile { .. } => "download.record_file",
             Self::SettingsSetSearchEngine { .. } => "settings.set_search_engine",
@@ -2366,12 +2397,12 @@ impl Command {
             "site.get_extensions" => Ok(Self::SiteGetExtensions {
                 store: match find_arg(args, "store") {
                     None => crate::site_info::ExtensionStore::default(),
-                    Some(value) => crate::site_info::ExtensionStore::parse(value).ok_or_else(|| {
-                        CommandError::InvalidArgument {
+                    Some(value) => {
+                        crate::site_info::ExtensionStore::parse(value).ok_or_else(|| CommandError::InvalidArgument {
                             command: name.to_string(),
                             message: format!("unknown store {value:?}, expected firefox or chrome"),
-                        }
-                    })?,
+                        })?
+                    }
                 },
             }),
             "site.identity.open" => Ok(Self::SiteIdentityOpen),
@@ -2397,9 +2428,29 @@ impl Command {
                     .filter_map(|id| id.trim().parse::<u64>().ok())
                     .map(crate::model::SpaceId)
                     .collect(),
+                url: find_arg(args, "url").map(str::to_string),
             }),
             "bookmark.remove" => Ok(Self::BookmarkRemove {
                 bookmark_id: crate::model::BookmarkId(parse_required_u64_arg(name, args, "bookmark_id")?),
+                undoable: parse_bool_arg(name, args, "undoable", false)?,
+            }),
+            "bookmark.open" => Ok(Self::BookmarkOpen {
+                bookmark_id: crate::model::BookmarkId(parse_required_u64_arg(name, args, "bookmark_id")?),
+                new_tab: parse_bool_arg(name, args, "new_tab", true)?,
+                in_background: parse_bool_arg(name, args, "in_background", false)?,
+            }),
+            "bookmark.move" => Ok(Self::BookmarkMove {
+                bookmark_id: crate::model::BookmarkId(parse_required_u64_arg(name, args, "bookmark_id")?),
+                folder_id: parse_required_u64_arg(name, args, "folder_id")?,
+                before: parse_optional_u64_arg(name, args, "before")?.map(crate::model::BookmarkId),
+            }),
+            "bookmark.restore" => Ok(Self::BookmarkRestore),
+            "bookmark.folder.rename" => Ok(Self::BookmarkFolderRename {
+                folder_id: parse_required_u64_arg(name, args, "folder_id")?,
+                title: parse_required_string_arg(name, args, "title")?,
+            }),
+            "bookmark.folder.remove" => Ok(Self::BookmarkFolderRemove {
+                folder_id: parse_required_u64_arg(name, args, "folder_id")?,
             }),
             "download.record_file" => Ok(Self::DownloadRecordFile {
                 path: parse_required_string_arg(name, args, "path")?,
@@ -3186,19 +3237,9 @@ impl Command {
             "library.toggle" => Ok(Self::LibraryToggle {
                 section: parse_optional_library_section_arg(name, args)?,
             }),
-            "library.open" => {
-                if find_arg(args, "section") == Some("bookmarks") {
-                    Ok(Self::TabNew {
-                        url: Some("about:bookmarks".to_string()),
-                        after: None,
-                        activate: true,
-                    })
-                } else {
-                    Ok(Self::LibraryOpen {
-                        section: parse_optional_library_section_arg(name, args)?,
-                    })
-                }
-            }
+            "library.open" => Ok(Self::LibraryOpen {
+                section: parse_optional_library_section_arg(name, args)?,
+            }),
             "library.close" => Ok(Self::LibraryClose),
             "library.focus" => Ok(Self::LibraryFocusSet {
                 focused: parse_bool_arg(name, args, "focused", true)?,
@@ -4347,17 +4388,67 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentSchema::new("title", ArgumentType::String, true, "Name"),
                 ArgumentSchema::new("folder_id", ArgumentType::String, false, "Folder ID"),
                 ArgumentSchema::new("spaces", ArgumentType::String, false, "Comma-separated space IDs"),
+                ArgumentSchema::new("url", ArgumentType::String, false, "New address"),
             ],
         },
         CommandDescriptor {
             name: "bookmark.remove".to_string(),
             title: "Remove Bookmark".to_string(),
             description: "Delete a bookmark".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("bookmark_id", ArgumentType::String, true, "Bookmark ID"),
+                ArgumentSchema::new("undoable", ArgumentType::Bool, false, "Offer Undo in a toast"),
+            ],
+        },
+        CommandDescriptor {
+            name: "bookmark.open".to_string(),
+            title: "Open Bookmark".to_string(),
+            description: "Open a bookmark in a new tab or the active one".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("bookmark_id", ArgumentType::String, true, "Bookmark ID"),
+                ArgumentSchema::new("new_tab", ArgumentType::Bool, false, "Open in a new tab (default true)"),
+                ArgumentSchema::new(
+                    "in_background",
+                    ArgumentType::Bool,
+                    false,
+                    "Leave the new tab in the background",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "bookmark.move".to_string(),
+            title: "Move Bookmark".to_string(),
+            description: "Move a bookmark into a folder, before another bookmark or to the end".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("bookmark_id", ArgumentType::String, true, "Bookmark ID"),
+                ArgumentSchema::new("folder_id", ArgumentType::String, true, "Folder ID"),
+                ArgumentSchema::new("before", ArgumentType::String, false, "Bookmark ID to stand before"),
+            ],
+        },
+        CommandDescriptor {
+            name: "bookmark.restore".to_string(),
+            title: "Undo Remove Bookmark".to_string(),
+            description: "Put back the bookmarks or folder removed last".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "bookmark.folder.rename".to_string(),
+            title: "Rename Bookmark Folder".to_string(),
+            description: "Rename one of your bookmark folders".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("folder_id", ArgumentType::String, true, "Folder ID"),
+                ArgumentSchema::new("title", ArgumentType::String, true, "Name"),
+            ],
+        },
+        CommandDescriptor {
+            name: "bookmark.folder.remove".to_string(),
+            title: "Remove Bookmark Folder".to_string(),
+            description: "Remove one of your bookmark folders with everything in it".to_string(),
             arguments: vec![ArgumentSchema::new(
-                "bookmark_id",
+                "folder_id",
                 ArgumentType::String,
                 true,
-                "Bookmark ID",
+                "Folder ID",
             )],
         },
         CommandDescriptor {

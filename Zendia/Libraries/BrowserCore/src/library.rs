@@ -16,16 +16,18 @@ pub enum LibrarySection {
     Downloads,
     Spaces,
     History,
+    Bookmarks,
 }
 
 impl LibrarySection {
     /// Every section, in rail order.
-    pub const ALL: [LibrarySection; 5] = [
+    pub const ALL: [LibrarySection; 6] = [
         LibrarySection::SpaceRouting,
         LibrarySection::Media,
         LibrarySection::Downloads,
         LibrarySection::Spaces,
         LibrarySection::History,
+        LibrarySection::Bookmarks,
     ];
 
     /// The section the library opens on when none was asked for and none was shown before (Zen's default).
@@ -39,6 +41,7 @@ impl LibrarySection {
             LibrarySection::Downloads => "downloads",
             LibrarySection::Spaces => "spaces",
             LibrarySection::History => "history",
+            LibrarySection::Bookmarks => "bookmarks",
         }
     }
 
@@ -50,6 +53,7 @@ impl LibrarySection {
             LibrarySection::Downloads => "Downloads",
             LibrarySection::Spaces => "Spaces",
             LibrarySection::History => "History",
+            LibrarySection::Bookmarks => "Bookmarks",
         }
     }
 
@@ -57,6 +61,7 @@ impl LibrarySection {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "space-routing" | "routing" => Some(LibrarySection::SpaceRouting),
+            "bookmark" => Some(LibrarySection::Bookmarks),
             _ => Self::ALL.into_iter().find(|section| section.id() == id),
         }
     }

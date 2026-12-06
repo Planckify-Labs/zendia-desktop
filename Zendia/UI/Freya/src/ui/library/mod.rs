@@ -73,6 +73,8 @@ pub struct LibraryViewState {
     pub history_showing_closed: State<bool>,
     /// Window width reported by `WindowShell`, used to clamp dynamic Spaces width (`95vw`).
     pub viewport_width: State<f32>,
+    /// The folder the Bookmarks section shows, kept while the library shows another section or is closed.
+    pub bookmarks_folder: State<u64>,
 }
 
 impl LibraryViewState {
@@ -87,7 +89,7 @@ impl LibraryViewState {
         let mut ins = self.nav.inserting;
         ins.set_if_modified(matches!(
             target,
-            LibrarySection::History | LibrarySection::Downloads | LibrarySection::Media
+            LibrarySection::History | LibrarySection::Downloads | LibrarySection::Media | LibrarySection::Bookmarks
         ));
         let mut open = self.open;
         open.set_if_modified(true);
@@ -249,6 +251,7 @@ pub fn use_provide_library_state() -> LibraryViewState {
     let force_search_focus_ring = use_state(|| false);
     let history_showing_closed = use_state(|| false);
     let viewport_width = use_state(|| 1280.0f32);
+    let bookmarks_folder = use_state(|| zendia_browser_core::model::BOOKMARKS_TOOLBAR);
     use_provide_context(|| LibraryViewState {
         open,
         section,
@@ -261,6 +264,7 @@ pub fn use_provide_library_state() -> LibraryViewState {
         force_search_focus_ring,
         history_showing_closed,
         viewport_width,
+        bookmarks_folder,
     })
 }
 
@@ -277,6 +281,7 @@ pub fn section_icon_name(section: LibrarySection) -> &'static str {
         LibrarySection::Downloads => "downloads",
         LibrarySection::Spaces => "spaces",
         LibrarySection::History => "history",
+        LibrarySection::Bookmarks => "bookmark",
     }
 }
 
@@ -473,6 +478,7 @@ impl Component for Library {
             LibrarySection::Media => sections::media::MediaSection.into_element(),
             LibrarySection::Spaces => sections::spaces::SpacesSection.into_element(),
             LibrarySection::SpaceRouting => sections::space_routing::SpaceRoutingSection.into_element(),
+            LibrarySection::Bookmarks => sections::bookmarks::BookmarksSection.into_element(),
         };
 
         let list_focus_id = state.map(|s| s.nav.list_focus_a11y_id);
@@ -694,7 +700,7 @@ impl Component for RailTabButton {
                         LibrarySection::History => build_history_tab_context_menu(),
                         LibrarySection::Downloads => build_downloads_tab_context_menu(),
                         LibrarySection::Media => build_media_tab_context_menu(media_enabled),
-                        LibrarySection::Spaces | LibrarySection::SpaceRouting => Vec::new(),
+                        LibrarySection::Spaces | LibrarySection::SpaceRouting | LibrarySection::Bookmarks => Vec::new(),
                     };
                     if !items.is_empty() {
                         e.stop_propagation();
