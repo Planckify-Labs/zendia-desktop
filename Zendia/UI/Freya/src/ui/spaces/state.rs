@@ -41,6 +41,31 @@ pub struct SpaceSwipeViewState {
     pub is_preview: bool,
 }
 
+/// Which way a touchpad / wheel gesture over the sidebar was judged to move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpaceSwipeAxis {
+    /// Not enough travel yet to tell a sideways swipe from a scroll.
+    #[default]
+    Undecided,
+    /// A sideways swipe: it drives the space swipe until the gesture ends.
+    Horizontal,
+    /// A scroll: sideways drift is ignored until the gesture ends.
+    Vertical,
+}
+
+/// Bookkeeping for one touchpad / wheel gesture over the sidebar. Never read by a render, so writing it repaints
+/// nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpaceSwipeGesture {
+    pub axis: SpaceSwipeAxis,
+    /// Travel in finger pixels while the axis is undecided.
+    pub travel_x: f32,
+    pub travel_y: f32,
+    pub last_event: Option<std::time::Instant>,
+    /// The source reports phases (Wayland touchpads), so the gesture settles when the fingers lift.
+    pub phased: bool,
+}
+
 /// View-local state shared across the window shell, sidebar, space creation form, and gradient generator popup.
 #[derive(Clone, Copy, PartialEq)]
 pub struct SpaceEditingState {
@@ -72,6 +97,7 @@ pub struct SpaceEditingState {
 
     // Sidebar swipe gesture state
     pub swipe: State<SpaceSwipeViewState>,
+    pub swipe_gesture: State<SpaceSwipeGesture>,
 }
 
 impl SpaceEditingState {
@@ -230,6 +256,7 @@ pub fn use_provide_space_editing_state() -> SpaceEditingState {
     let delete_confirm_space = use_state(|| None::<(SpaceId, String, usize)>);
 
     let swipe = use_state(SpaceSwipeViewState::default);
+    let swipe_gesture = use_state(SpaceSwipeGesture::default);
 
     use_provide_context(|| SpaceEditingState {
         create_form_open,
@@ -249,6 +276,7 @@ pub fn use_provide_space_editing_state() -> SpaceEditingState {
         live_icon_picker_anchor,
         delete_confirm_space,
         swipe,
+        swipe_gesture,
     })
 }
 

@@ -13,22 +13,64 @@
 
 use crate::ui::core_view::CoreView;
 use crate::ui::kit::{Icon, IconSize};
-use crate::ui::spaces::state::{SpaceEditingState, SpaceSwipeMode, SpaceSwipeViewState};
+use crate::ui::spaces::state::{
+    SpaceEditingState, SpaceSwipeAxis, SpaceSwipeGesture, SpaceSwipeMode, SpaceSwipeViewState,
+};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::engine::prelude as sk;
 use freya::engine::prelude::{Canvas, Paint, PaintCap, PaintStyle, PathBuilder, SkColor, SkPoint};
 use freya::prelude::*;
 use std::f32::consts::PI;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zendia_browser_core::agent::{cos_f32, sin_f32};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::SidebarSide;
 
-const SWITCH_THRESHOLD_FRACTION: f32 = 0.25;
-const ADD_SWIPE_DISTANCE_PX: f32 = 120.0;
+/// A switch commits once the strip has moved this share of the sidebar width (but never less than the minimum).
+const SWITCH_THRESHOLD_FRACTION: f32 = 0.4;
+const SWITCH_THRESHOLD_MIN_PX: f32 = 96.0;
+const ADD_SWIPE_DISTANCE_PX: f32 = 150.0;
 const ENTRY_PROGRESS_RATIO: f32 = 0.75;
-const SETTLE_TIMEOUT: Duration = Duration::from_millis(190);
+/// Finger travel before a gesture is judged sideways or vertical; travel inside it never moves the strip.
+const AXIS_LOCK_PX: f32 = 12.0;
+/// A gesture counts as sideways only when its horizontal travel is this many times its vertical travel.
+const AXIS_DOMINANCE: f32 = 1.8;
+/// Events further apart than this belong to different gestures (sources without phases: X11, mouse wheels).
+const GESTURE_GAP: Duration = Duration::from_millis(250);
+/// Sources without phases settle after this pause.
+const SETTLE_TIMEOUT: Duration = Duration::from_millis(220);
+/// Phased sources settle when the fingers lift; this only catches a lift that never arrives.
+const PHASED_SETTLE_FALLBACK: Duration = Duration::from_millis(1000);
+
+/// Freya doubles a touchpad's pixels and counts a line as 53 pixels (see `input.rs`).
+const FREYA_TOUCHPAD_SPEED: f32 = 2.0;
+const FREYA_PIXELS_PER_LINE: f32 = 53.0;
+/// Strip travel for one notch of a horizontal (tilt) wheel.
+const PIXELS_PER_NOTCH: f32 = 40.0;
+/// Finger travel for one smooth-scroll line (X11 touchpads, libinput's default scroll distance).
+const PIXELS_PER_SMOOTH_LINE: f32 = 15.0;
+
+/// Turns a Freya wheel delta back into finger pixels, so the strip tracks the fingers one to one.
+fn finger_px(delta: f64, source: WheelSource) -> f32 {
+    let delta = delta as f32;
+    match source {
+        WheelSource::Pixel => delta / FREYA_TOUCHPAD_SPEED,
+        _ => {
+            let lines = delta / FREYA_PIXELS_PER_LINE;
+            if lines != 0.0 && (lines - lines.round()).abs() < 1e-3 {
+                lines * PIXELS_PER_NOTCH
+            } else {
+                lines * PIXELS_PER_SMOOTH_LINE
+            }
+        }
+    }
+}
+
+/// Distance the strip must travel for a release to switch spaces.
+fn switch_threshold(width: f32) -> f32 {
+    (width * SWITCH_THRESHOLD_FRACTION).max(SWITCH_THRESHOLD_MIN_PX)
+}
 
 #[allow(clippy::disallowed_methods)]
 fn exp_f32(x: f32) -> f32 {
@@ -50,6 +92,10 @@ pub fn ease_in_out(x: f32) -> f32 {
 }
 
 /// Processes a wheel / trackpad scroll event over the sidebar tab list to drive horizontal space swiping (`SWP-05`).
+///
+/// Each gesture first travels [`AXIS_LOCK_PX`] undecided, then locks to one axis until it ends: a scroll that drifts
+/// sideways never swipes, and a swipe never turns into a scroll. Touchpads that report phases settle when the fingers
+/// lift, so resting the fingers mid-swipe does not switch spaces.
 pub fn handle_sidebar_wheel(
     e: &Event<WheelEventData>,
     core: &CoreView,
@@ -59,11 +105,61 @@ pub fn handle_sidebar_wheel(
     if *editing.create_form_open.peek() {
         return;
     }
-    let dx = e.delta_x as f32;
-    let dy = e.delta_y as f32;
+    let width = sidebar_width.max(120.0);
+    let mut swipe_state = editing.swipe;
+    if swipe_state.peek().is_preview {
+        return;
+    }
 
-    // Only react when horizontal motion clearly dominates vertical scrolling.
-    if dx.abs() < 0.05 || dx.abs() < dy.abs() * 0.75 {
+    let now = Instant::now();
+    let mut gesture_state = editing.swipe_gesture;
+    let mut gesture = *gesture_state.peek();
+    let starts_gesture = e.phase == TouchPhase::Started
+        || gesture
+            .last_event
+            .is_none_or(|last| now.duration_since(last) > GESTURE_GAP);
+    if starts_gesture {
+        gesture = SpaceSwipeGesture {
+            phased: e.phase == TouchPhase::Started,
+            ..SpaceSwipeGesture::default()
+        };
+    }
+    gesture.last_event = Some(now);
+
+    if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+        gesture_state.set(SpaceSwipeGesture::default());
+        let current = swipe_state.peek().clone();
+        if current.mode != SpaceSwipeMode::Idle {
+            settle_swipe_animated(core.clone(), editing, width, current.generation);
+        }
+        return;
+    }
+
+    let dx = finger_px(e.delta_x, e.source);
+    let dy = finger_px(e.delta_y, e.source);
+    match gesture.axis {
+        SpaceSwipeAxis::Vertical => {
+            gesture_state.set(gesture);
+            return;
+        }
+        SpaceSwipeAxis::Undecided => {
+            gesture.travel_x += dx;
+            gesture.travel_y += dy;
+            let (ax, ay) = (gesture.travel_x.abs(), gesture.travel_y.abs());
+            if ax.max(ay) >= AXIS_LOCK_PX {
+                gesture.axis = if ax >= ay * AXIS_DOMINANCE {
+                    SpaceSwipeAxis::Horizontal
+                } else {
+                    SpaceSwipeAxis::Vertical
+                };
+            }
+            gesture_state.set(gesture);
+            // The lead-in travel is spent deciding the axis; only later motion moves the strip.
+            return;
+        }
+        SpaceSwipeAxis::Horizontal => gesture_state.set(gesture),
+    }
+    if dx == 0.0 {
         return;
     }
 
@@ -78,17 +174,8 @@ pub fn handle_sidebar_wheel(
         .and_then(|id| spaces.iter().position(|s| s.id == id))
         .unwrap_or(0);
 
-    // Scale discrete X11 horizontal wheel clicks (typically ±1..±3) and continuous trackpad deltas into smooth pixels.
-    let step_px = if dx.abs() <= 4.0 { dx * 28.0 } else { dx * 0.9 };
-    let width = sidebar_width.max(120.0);
-
-    let mut swipe_state = editing.swipe;
     let mut current = swipe_state.peek().clone();
-    if current.is_preview {
-        return;
-    }
-
-    let next_offset = current.offset_x + step_px;
+    let next_offset = current.offset_x + dx;
     let generation = current.generation.wrapping_add(1);
     current.generation = generation;
 
@@ -134,30 +221,35 @@ pub fn handle_sidebar_wheel(
         };
     }
 
-    let commit_now = matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled);
-    swipe_state.set(current.clone());
+    swipe_state.set(current);
 
-    if commit_now {
-        settle_swipe_animated(core.clone(), editing, width, generation);
+    let idle = if gesture.phased {
+        PHASED_SETTLE_FALLBACK
     } else {
-        let settle_core = core.clone();
-        spawn(async move {
-            timer(SETTLE_TIMEOUT).await;
-            let latest = editing.swipe.peek().clone();
-            if !latest.is_preview && latest.generation == generation && latest.mode != SpaceSwipeMode::Idle {
-                settle_swipe_animated(settle_core, editing, width, generation);
-            }
-        });
-    }
+        SETTLE_TIMEOUT
+    };
+    let settle_core = core.clone();
+    spawn(async move {
+        timer(idle).await;
+        let latest = editing.swipe.peek().clone();
+        if !latest.is_preview && latest.generation == generation && latest.mode != SpaceSwipeMode::Idle {
+            settle_swipe_animated(settle_core, editing, width, generation);
+        }
+    });
 }
 
 /// SWP-03: Smooth spring settle animating `offset_x` / `add_progress` back to `0` (cancel) or `±width` (commit)
-/// before invoking the target command and resetting state.
+/// before invoking the target command and resetting state. Does nothing unless `generation` is still current; the
+/// settle claims a fresh generation, so a late idle timer or a second release cannot run it twice.
 fn settle_swipe_animated(core: CoreView, editing: SpaceEditingState, sidebar_width: f32, generation: u64) {
-    let start = editing.swipe.peek().clone();
-    if start.is_preview || start.mode == SpaceSwipeMode::Idle {
+    let mut start = editing.swipe.peek().clone();
+    if start.is_preview || start.mode == SpaceSwipeMode::Idle || start.generation != generation {
         return;
     }
+    let generation = generation.wrapping_add(1);
+    start.generation = generation;
+    let mut claim = editing.swipe;
+    claim.set(start.clone());
     let width = sidebar_width.max(120.0);
     let mut swipe_state = editing.swipe;
 
@@ -171,7 +263,7 @@ fn settle_swipe_animated(core: CoreView, editing: SpaceEditingState, sidebar_wid
             (0.0, 0.0, ready.then_some(Command::LibraryToggle { section: None }))
         }
         SpaceSwipeMode::SwitchSpace => {
-            let threshold = width * SWITCH_THRESHOLD_FRACTION;
+            let threshold = switch_threshold(width);
             let commit_target = start.target_space_id.filter(|_| start.offset_x.abs() >= threshold);
             let end_x = if commit_target.is_some() {
                 width * start.offset_x.signum()
