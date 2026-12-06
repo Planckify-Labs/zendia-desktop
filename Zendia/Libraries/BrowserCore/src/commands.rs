@@ -186,8 +186,10 @@ pub enum Command {
     SiteReaderModeToggle {
         tab_id: Option<TabId>,
     },
-    /// Switches to a tab on the add-ons store, opening one when none is open (the site panel's `+`).
-    SiteGetExtensions,
+    /// Switches to a tab on `store`, opening one when none is open (the site panel's `+`).
+    SiteGetExtensions {
+        store: crate::site_info::ExtensionStore,
+    },
     /// Opens the identity popup for the active page (the site panel's security pill).
     SiteIdentityOpen,
     /// Opens Page Info on `section` (the site panel's "More" and "All Site Settings" open Permissions).
@@ -1838,7 +1840,7 @@ impl Command {
             Self::SiteShare { .. } => "site.share",
             Self::SiteEditStyle { .. } => "site.edit_style",
             Self::SiteReaderModeToggle { .. } => "site.reader_mode.toggle",
-            Self::SiteGetExtensions => "site.get_extensions",
+            Self::SiteGetExtensions { .. } => "site.get_extensions",
             Self::PageInfoOpen { .. } => "page_info.open",
             Self::SiteIdentityOpen => "site.identity.open",
             Self::SiteBookmarkEdit { .. } => "site.bookmark.edit",
@@ -2361,7 +2363,17 @@ impl Command {
             "site.reader_mode.toggle" => Ok(Self::SiteReaderModeToggle {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
-            "site.get_extensions" => Ok(Self::SiteGetExtensions),
+            "site.get_extensions" => Ok(Self::SiteGetExtensions {
+                store: match find_arg(args, "store") {
+                    None => crate::site_info::ExtensionStore::default(),
+                    Some(value) => crate::site_info::ExtensionStore::parse(value).ok_or_else(|| {
+                        CommandError::InvalidArgument {
+                            command: name.to_string(),
+                            message: format!("unknown store {value:?}, expected firefox or chrome"),
+                        }
+                    })?,
+                },
+            }),
             "site.identity.open" => Ok(Self::SiteIdentityOpen),
             "page_info.open" => Ok(Self::PageInfoOpen {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
@@ -4400,8 +4412,13 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
         CommandDescriptor {
             name: "site.get_extensions".to_string(),
             title: "Add Extensions".to_string(),
-            description: "Switch to the add-ons store, opening it in a new tab if none is open".to_string(),
-            arguments: Vec::new(),
+            description: "Switch to an extension store, opening it in a new tab if none is open".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "store",
+                ArgumentType::String,
+                false,
+                "firefox (addons.mozilla.org, the default) or chrome (Chrome Web Store)",
+            )],
         },
         CommandDescriptor {
             name: "settings.set_search_engine".to_string(),

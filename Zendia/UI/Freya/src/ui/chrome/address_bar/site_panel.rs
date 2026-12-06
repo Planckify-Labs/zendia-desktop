@@ -27,7 +27,7 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus, SidebarSide};
 use zendia_browser_core::modules::{ExtensionId, SAMPLE_EXTENSION_ID, service_status_in};
 use zendia_browser_core::settings::SettingsGroupId;
-use zendia_browser_core::site_info::{PermissionState, SiteExtension, SiteInfo, SiteSecurityState};
+use zendia_browser_core::site_info::{ExtensionStore, PermissionState, SiteExtension, SiteInfo, SiteSecurityState};
 
 /// Matches Zen's `#zen-unified-site-data-panel { --panel-width: 220px; }`.
 const SITE_PANEL_WIDTH: f32 = 220.0;
@@ -205,8 +205,10 @@ impl Component for SiteDataPanelCard {
         let mut settings_section_hovered = use_state(|| false);
         let mut manage_hovered = use_state(|| false);
         let mut settings_more_hovered = use_state(|| false);
-        // Active right-click context menu for an extension tile: (extension_id, extension_name, anchor).
-        let mut ext_ctx_menu = use_state(|| None::<(ExtensionId, String, AnchorRect)>);
+        // The open tile menu: an extension's right-click menu or the `+` tile's store choice, as (menu key, anchor).
+        // Its rows are in `ext_menu_entries`.
+        let mut ext_ctx_menu = use_state(|| None::<(String, AnchorRect)>);
+        let mut add_tile_anchor = use_state(AnchorRect::default);
         let sec_a11y = use_a11y();
         let reader_a11y = use_a11y();
         let more_a11y = use_a11y();
@@ -361,9 +363,7 @@ impl Component for SiteDataPanelCard {
 
         // Extensions section (`#zen-site-data-section-addons`): wrapping row of 44x34px tiles, badge count on icon,
         // right-click context menu (Pin to Toolbar / Manage / Remove), and `+` tile always last.
-        let add_ext_core = core.clone();
         let manage_ext_core = core.clone();
-        let close_add_ext = self.on_close.clone();
         let close_manage_ext = self.on_close.clone();
         let extensions_paused = match &ext_service_status {
             ServiceStatus::Running => false,
@@ -415,7 +415,7 @@ impl Component for SiteDataPanelCard {
                                 tile_count,
                             ));
                             sub_cursor.set(0);
-                            ext_ctx_menu.set(Some((id.clone(), ctx_ext_name.clone(), anchor)));
+                            ext_ctx_menu.set(Some((id.0.clone(), anchor)));
                         }
                     }),
                     key: DiffKey::from(&ext.id.0),
@@ -442,10 +442,17 @@ impl Component for SiteDataPanelCard {
             .spacing(EXT_TILE_GAP)
             .children(ext_tiles)
             .child(SiteAddExtensionTile {
+                open: ext_ctx_menu.read().as_ref().is_some_and(|(key, _)| key == ADD_TILE_MENU_KEY),
+                on_area: EventHandler::new(move |area: AnchorRect| add_tile_anchor.set_if_modified(area)),
                 on_press: EventHandler::new(move |_| {
-                    add_ext_core.invoke_or_log(Command::SiteGetExtensions);
-                    if let Some(close) = &close_add_ext {
-                        close.call(());
+                    let already_open = ext_ctx_menu.peek().as_ref().is_some_and(|(key, _)| key == ADD_TILE_MENU_KEY);
+                    if already_open {
+                        ext_ctx_menu.set(None);
+                    } else {
+                        more_open.set_if_modified(false);
+                        ext_menu_entries.set(store_menu_entries());
+                        sub_cursor.set(0);
+                        ext_ctx_menu.set(Some((ADD_TILE_MENU_KEY.to_string(), *add_tile_anchor.peek())));
                     }
                 }),
             });
@@ -949,8 +956,8 @@ impl Component for SiteDataPanelCard {
         let ctx_menu_open = ctx_menu_now.is_some();
         let shown_ctx_menu = use_last_some(&ctx_menu_now);
         let ext_entries = ext_menu_entries.read().clone();
-        let ext_menu_popup = shown_ctx_menu.map(|(ext_id, _ext_name, anchor)| {
-            let menu_seq = ext_id.0.bytes().fold(u64::from(anchor.x.to_bits()), |h, b| {
+        let ext_menu_popup = shown_ctx_menu.map(|(menu_key, anchor)| {
+            let menu_seq = menu_key.bytes().fold(u64::from(anchor.x.to_bits()), |h, b| {
                 h.wrapping_mul(31).wrapping_add(u64::from(b))
             });
             let height = site_menu_height(&ext_entries);
@@ -1098,7 +1105,7 @@ impl Component for SiteDataPanelCard {
                         }
                         let current = *sub_cursor.peek();
                         let at = actionable.iter().position(|&index| index == current);
-                        let close_menu = |mut ext_ctx_menu: State<Option<(ExtensionId, String, AnchorRect)>>,
+                        let close_menu = |mut ext_ctx_menu: State<Option<(String, AnchorRect)>>,
                                           mut more_open: State<bool>| {
                             if is_ext {
                                 ext_ctx_menu.set(None);
@@ -1249,10 +1256,9 @@ impl Component for SiteDataPanelCard {
                                     }
                                 }
                                 PanelSlot::AddExtension => {
-                                    core_vim.invoke_or_log(Command::SiteGetExtensions);
-                                    if let Some(close) = &close_vim {
-                                        close.call(());
-                                    }
+                                    ext_menu_entries.set(store_menu_entries());
+                                    sub_cursor.set(0);
+                                    ext_ctx_menu.set(Some((ADD_TILE_MENU_KEY.to_string(), *add_tile_anchor.peek())));
                                 }
                                 PanelSlot::TrackingProtection => {
                                     core_vim.invoke_or_log(Command::SiteTrackingProtectionToggle {
@@ -1370,7 +1376,9 @@ fn actions_menu_entries(origin: &str) -> Vec<SiteMenuEntry> {
         ),
         SiteMenuEntry::item(
             "Add Extensions",
-            SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions),
+            SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions {
+                store: ExtensionStore::Firefox,
+            }),
         ),
         SiteMenuEntry::Separator,
         SiteMenuEntry::item(
@@ -1378,6 +1386,27 @@ fn actions_menu_entries(origin: &str) -> Vec<SiteMenuEntry> {
             SiteMenuAction::Invoke(Command::PageInfoOpen {
                 tab_id: None,
                 section: zendia_browser_core::site_info::PageInfoSection::Permissions,
+            }),
+        ),
+    ]
+}
+
+/// The `+` tile's menu key in `ext_ctx_menu`; extension menus use the extension's id.
+const ADD_TILE_MENU_KEY: &str = "\u{0}add-extensions";
+
+/// The `+` tile's menu: which store to get extensions from. The ExtensionServer installs from both.
+fn store_menu_entries() -> Vec<SiteMenuEntry> {
+    vec![
+        SiteMenuEntry::item(
+            "Firefox Add-ons",
+            SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions {
+                store: ExtensionStore::Firefox,
+            }),
+        ),
+        SiteMenuEntry::item(
+            "Chrome Web Store",
+            SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions {
+                store: ExtensionStore::Chrome,
             }),
         ),
     ]
@@ -2247,6 +2276,10 @@ impl Component for SiteExtensionTile {
 
 #[derive(Clone, PartialEq)]
 struct SiteAddExtensionTile {
+    /// Its store menu is open: the tile keeps its hover look.
+    open: bool,
+    /// The tile's area on screen, for the store menu's anchor.
+    on_area: EventHandler<AnchorRect>,
     on_press: EventHandler<()>,
 }
 
@@ -2258,9 +2291,10 @@ impl Component for SiteAddExtensionTile {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
+        let open = self.open;
         let motion_state = if *pressed.read() {
             TileMotion::Pressed
-        } else if *hovered.read() {
+        } else if *hovered.read() || open {
             TileMotion::Hover
         } else {
             TileMotion::Rest
@@ -2288,7 +2322,7 @@ impl Component for SiteAddExtensionTile {
                 ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
                 ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.10).to_color(),
             }
-        } else if hovered() {
+        } else if hovered() || open {
             match theme.scheme {
                 ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.085).to_color(),
                 ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.08).to_color(),
@@ -2302,6 +2336,7 @@ impl Component for SiteAddExtensionTile {
 
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
         let on_press = self.on_press.clone();
+        let on_area = self.on_area.clone();
 
         rect()
             .a11y_id(a11y_id)
@@ -2316,6 +2351,7 @@ impl Component for SiteAddExtensionTile {
             .scale(tile_scale)
             .center()
             .cursor(CursorIcon::Pointer)
+            .on_sized(move |e: Event<SizedEventData>| on_area.call(AnchorRect::from_area(e.area)))
             .on_pointer_over(move |_| hovered.set_if_modified(true))
             .on_pointer_out(move |_| {
                 hovered.set_if_modified(false);

@@ -539,6 +539,36 @@ impl PageInfoSection {
 /// The add-ons store the site panel's `+` and "Add Extensions" open, as in the old fork.
 pub const GET_EXTENSIONS_URL: &str = "https://addons.mozilla.org/en-US/firefox/";
 
+/// The Chrome Web Store, the `+` tile's second choice (the ExtensionServer installs from both).
+pub const CHROME_WEB_STORE_URL: &str = "https://chromewebstore.google.com/";
+
+/// An extension store `site.get_extensions` can open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExtensionStore {
+    /// addons.mozilla.org.
+    #[default]
+    Firefox,
+    /// The Chrome Web Store.
+    Chrome,
+}
+
+impl ExtensionStore {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "firefox" | "amo" | "mozilla" => Some(Self::Firefox),
+            "chrome" | "cws" => Some(Self::Chrome),
+            _ => None,
+        }
+    }
+
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Firefox => GET_EXTENSIONS_URL,
+            Self::Chrome => CHROME_WEB_STORE_URL,
+        }
+    }
+}
+
 /// Classifies the [`SiteSecurityState`] of a URL string.
 pub fn security_state_for_url(url: &str) -> SiteSecurityState {
     let trimmed = url.trim();

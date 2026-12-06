@@ -79,7 +79,7 @@ section. Hovering the link itself adds a 10 % background.
 | Tile badge | The action's badge text and colours on the icon's top right |
 | Tile tooltip | The action's title |
 | Tile right-click | Opens the extension menu: see [Extension menu](#extension-menu) |
-| `+` | Closes the panel and switches to a tab on `https://addons.mozilla.org/en-US/firefox/`, opening one if none exists |
+| `+` | Closes the panel and switches to a tab on `https://addons.mozilla.org/en-US/firefox/`, opening one if none exists. **Zendia differs (user, 2026-12-06):** `+` opens a menu under the tile, "Firefox Add-ons" or "Chrome Web Store" (`https://chromewebstore.google.com/`), via `site.get_extensions store=firefox\|chrome`; the "..." menu's "Add Extensions" still opens addons.mozilla.org |
 | Manage | Closes the panel and opens the extensions manager |
 | Overflow | Above 420 px the tile area scrolls, with its bottom edge fading out |
 

@@ -5394,8 +5394,8 @@ impl BrowserCore for StubBackend {
             } => self.handle_bookmark_update(bookmark_id, title, folder_id, spaces),
             Command::BookmarkRemove { bookmark_id } => self.handle_bookmark_remove(bookmark_id),
             Command::BookmarkFolderCreate { parent, title } => self.handle_bookmark_folder_create(parent, title),
-            Command::SiteGetExtensions => {
-                let url = crate::site_info::GET_EXTENSIONS_URL;
+            Command::SiteGetExtensions { store } => {
+                let url = store.url();
                 let open_tab = {
                     let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     state
@@ -8908,7 +8908,7 @@ mod tests {
         let store = crate::site_info::GET_EXTENSIONS_URL;
         let before = core.model().tabs.len();
 
-        core.invoke(Command::SiteGetExtensions).unwrap();
+        core.invoke(Command::SiteGetExtensions { store: Default::default() }).unwrap();
         let store_tab = {
             let model = core.model();
             assert_eq!(model.tabs.len(), before + 1);
@@ -8925,7 +8925,7 @@ mod tests {
             .map(|tab| tab.id)
             .unwrap();
         core.invoke(Command::TabActivate { tab_id: other }).unwrap();
-        core.invoke(Command::SiteGetExtensions).unwrap();
+        core.invoke(Command::SiteGetExtensions { store: Default::default() }).unwrap();
         let model = core.model();
         assert_eq!(
             model.tabs.len(),
@@ -8933,6 +8933,38 @@ mod tests {
             "a second click switches to the open store tab"
         );
         assert_eq!(model.active_tab().map(|tab| tab.id), Some(store_tab));
+    }
+
+    #[test]
+    fn site_get_extensions_opens_the_chosen_store() {
+        use crate::site_info::ExtensionStore;
+        let parse = |args: &[(&str, &str)]| {
+            let args: Vec<(String, String)> = args.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            Command::from_name_and_args("site.get_extensions", &args)
+        };
+        assert_eq!(
+            parse(&[]).unwrap(),
+            Command::SiteGetExtensions {
+                store: ExtensionStore::Firefox
+            }
+        );
+        assert_eq!(
+            parse(&[("store", "chrome")]).unwrap(),
+            Command::SiteGetExtensions {
+                store: ExtensionStore::Chrome
+            }
+        );
+        assert!(parse(&[("store", "opera")]).is_err());
+
+        let core = StubBackend::new();
+        core.invoke(Command::SiteGetExtensions {
+            store: ExtensionStore::Chrome,
+        })
+        .unwrap();
+        assert_eq!(
+            core.model().active_tab().map(|tab| tab.url.clone()),
+            Some(crate::site_info::CHROME_WEB_STORE_URL.to_string())
+        );
     }
 
     #[test]
