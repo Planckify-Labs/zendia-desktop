@@ -8,11 +8,12 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize, KitSwitch, Pill, use_interactive_feedback};
+use crate::ui::onboarding::logos::brand_logo_element;
 use crate::ui::settings::controls::{
     ServiceStatusBanner, SettingsButton, SettingsCheckboxRow, SettingsPalette, SettingsToggleRow, section_heading,
     settings_card,
 };
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
@@ -662,17 +663,84 @@ impl Component for ExtensionCard {
         let core_reload = core.clone();
         let core_remove = core.clone();
 
-        let perm_pills: Vec<Element> = self
-            .extension
-            .permissions
-            .iter()
-            .map(|p| Pill::new(p.clone()).tone(UiTone::Neutral).into_element())
-            .collect();
+        let ext = &self.extension;
+        let (api_permissions, site_access) = split_permissions(&ext.permissions);
+        let muted = theme.color(ThemeRole::TextMuted);
+        let chip_bg = match theme.scheme {
+            ResolvedScheme::Dark => Color::from_argb(16, 255, 255, 255),
+            ResolvedScheme::Light => Color::from_argb(12, 0, 0, 0),
+        };
+        let chips = |items: Vec<String>| -> Element {
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::wrap())
+                .spacing(6.0)
+                .children(
+                    items
+                        .into_iter()
+                        .map(|text| {
+                            rect()
+                                .padding(Gaps::new(3.0, 8.0, 3.0, 8.0))
+                                .margin(Gaps::new(0.0, 0.0, 6.0, 0.0))
+                                .corner_radius(CornerRadius::new_all(6.0))
+                                .background(chip_bg)
+                                .child(
+                                    label()
+                                        .text(text)
+                                        .font_size(11.5)
+                                        .max_lines(1)
+                                        .color(theme.color(ThemeRole::Text)),
+                                )
+                                .into_element()
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .into_element()
+        };
+        let field = |title: &str, body: Element| -> Element {
+            rect()
+                .width(Size::fill())
+                .spacing(6.0)
+                .child(
+                    label()
+                        .text(title.to_string())
+                        .font_size(11.5)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(muted),
+                )
+                .child(body)
+                .into_element()
+        };
+        let divider = || {
+            rect()
+                .width(Size::fill())
+                .height(Size::px(1.0))
+                .background(palette.divider)
+                .into_element()
+        };
+
+        let (source_mark, source_text): (Element, &str) = match ext.store.as_deref() {
+            Some("chrome") => (brand_logo_element("chrome", 13.0), "Chrome Web Store"),
+            Some("firefox") => (brand_logo_element("firefox", 13.0), "Firefox Add-ons"),
+            _ => (
+                Icon::new("folder")
+                    .size(IconSize::fit(13.0))
+                    .role(ThemeRole::TextMuted)
+                    .into_element(),
+                "Loaded from a file or folder",
+            ),
+        };
+
+        let icon_tile_bg = match theme.scheme {
+            ResolvedScheme::Dark => Color::from_argb(18, 255, 255, 255),
+            ResolvedScheme::Light => Color::WHITE,
+        };
 
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(14.0, 16.0, 14.0, 16.0))
-            .spacing(10.0)
+            .padding(Gaps::new(16.0, 16.0, 12.0, 16.0))
+            .spacing(14.0)
             .corner_radius(CornerRadius::new_all(10.0))
             .background(palette.card_bg)
             .border(
@@ -685,104 +753,126 @@ impl Component for ExtensionCard {
                         palette.card_border
                     }),
             )
+            // Header: icon, name and status, where it came from, what it does; the on/off switch on the right.
             .child(
                 rect()
                     .width(Size::fill())
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
-                    .main_align(Alignment::SpaceBetween)
-                    .cross_align(Alignment::center())
-                    .spacing(12.0)
+                    .spacing(14.0)
+                    .child(
+                        rect()
+                            .width(Size::px(40.0))
+                            .height(Size::px(40.0))
+                            .corner_radius(CornerRadius::new_all(10.0))
+                            .background(icon_tile_bg)
+                            .border(
+                                Border::new()
+                                    .width(1.0)
+                                    .alignment(BorderAlignment::Inner)
+                                    .fill(palette.card_border),
+                            )
+                            .opacity(if ext.enabled { 1.0 } else { 0.55 })
+                            .center()
+                            .child(crate::ui::extensions::ExtensionIconView::new(
+                                format!("settings-ext-{}", ext.id.as_str()),
+                                ext.icon.clone(),
+                                ext.icon_data.clone(),
+                                24.0,
+                                if paused { ThemeRole::Warning } else { ThemeRole::Accent },
+                            )),
+                    )
                     .child(
                         rect()
                             .width(Size::flex(1.0))
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .spacing(10.0)
+                            .spacing(4.0)
                             .child(
                                 rect()
-                                    .width(Size::px(32.0))
-                                    .height(Size::px(32.0))
-                                    .corner_radius(CornerRadius::new_all(8.0))
-                                    .background(
-                                        theme
-                                            .rgba(if paused { ThemeRole::Warning } else { ThemeRole::Accent })
-                                            .with_alpha(0.15)
-                                            .to_color(),
+                                    .width(Size::fill())
+                                    .height(Size::px(24.0))
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .spacing(8.0)
+                                    .child(
+                                        label()
+                                            .text(ext.name.clone())
+                                            .font_size(14.5)
+                                            .font_weight(FontWeight::SEMI_BOLD)
+                                            .max_lines(1)
+                                            .text_overflow(TextOverflow::Ellipsis)
+                                            .color(theme.color(ThemeRole::Text)),
                                     )
-                                    .center()
-                                    .child(crate::ui::extensions::ExtensionIconView::new(
-                                        format!("settings-ext-{}", self.extension.id.as_str()),
-                                        self.extension.icon.clone(),
-                                        self.extension.icon_data.clone(),
-                                        18.0,
-                                        if paused { ThemeRole::Warning } else { ThemeRole::Accent },
-                                    )),
+                                    .child(Pill::new(status_label).tone(status_tone)),
                             )
                             .child(
                                 rect()
-                                    .width(Size::flex(1.0))
-                                    .spacing(2.0)
-                                    .child(
-                                        rect()
-                                            .direction(Direction::Horizontal)
-                                            .cross_align(Alignment::center())
-                                            .spacing(8.0)
-                                            .child(
-                                                label()
-                                                    .text(format!(
-                                                        "{} (v{})",
-                                                        self.extension.name, self.extension.version
-                                                    ))
-                                                    .font_size(14.0)
-                                                    .font_weight(FontWeight::SEMI_BOLD)
-                                                    .color(theme.color(ThemeRole::Text)),
-                                            )
-                                            .child(Pill::new(status_label).tone(status_tone)),
-                                    )
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .spacing(6.0)
+                                    .child(source_mark)
+                                    .child(label().text(source_text).font_size(12.0).color(muted))
+                                    .child(label().text("\u{00b7}").font_size(12.0).color(muted))
                                     .child(
                                         label()
-                                            .text(self.extension.description.clone())
+                                            .text(format!("Version {}", ext.version))
                                             .font_size(12.0)
-                                            .color(theme.color(ThemeRole::TextMuted)),
+                                            .color(muted),
                                     ),
-                            ),
+                            )
+                            .maybe_child((!ext.description.trim().is_empty()).then(|| {
+                                label()
+                                    .width(Size::fill())
+                                    .margin(Gaps::new(2.0, 0.0, 0.0, 0.0))
+                                    .text(ext.description.clone())
+                                    .font_size(12.5)
+                                    .max_lines(2)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(theme.color(ThemeRole::Text))
+                            })),
                     )
-                    .child(KitSwitch::new(self.extension.enabled).on_toggle(move |next| {
-                        core_en.invoke_or_log(Command::ExtensionSetEnabled {
-                            extension_id: eid_en.clone(),
-                            enabled: next,
-                        });
-                    })),
+                    .child(rect().height(Size::px(24.0)).main_align(Alignment::center()).child(
+                        KitSwitch::new(ext.enabled).on_toggle(move |next| {
+                            core_en.invoke_or_log(Command::ExtensionSetEnabled {
+                                extension_id: eid_en.clone(),
+                                enabled: next,
+                            });
+                        }),
+                    )),
             )
+            .maybe_child((!api_permissions.is_empty() || !site_access.is_empty()).then(|| {
+                rect()
+                    .width(Size::fill())
+                    // The chips' own bottom margin (wrapped rows need it) would add to the card's gap.
+                    .padding(Gaps::new(0.0, 0.0, 0.0, 54.0))
+                    .margin(Gaps::new(0.0, 0.0, -6.0, 0.0))
+                    .spacing(4.0)
+                    .maybe_child((!api_permissions.is_empty()).then(|| field("Permissions", chips(api_permissions))))
+                    .maybe_child((!site_access.is_empty()).then(|| field("Site access", chips(site_access))))
+                    .into_element()
+            }))
+            .child(divider())
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .margin(Gaps::new(-6.0, -8.0, -6.0, -8.0))
+                    .child(
+                        SettingsToggleRow::new("Pin button to browser toolbar", ext.pinned_to_toolbar, move |next| {
+                            core_pin.invoke_or_log(Command::ExtensionSetToolbarPinned {
+                                extension_id: eid_pin.clone(),
+                                pinned: next,
+                            });
+                        })
+                        .disabled(!ext.enabled)
+                        .key("pin-ext-toolbar"),
+                    ),
+            )
+            .child(divider())
             .child(
                 rect()
                     .width(Size::fill())
                     .direction(Direction::Horizontal)
-                    .content(Content::wrap())
-                    .spacing(6.0)
-                    .children(perm_pills),
-            )
-            .child(
-                SettingsToggleRow::new(
-                    "Pin button to browser toolbar",
-                    self.extension.pinned_to_toolbar,
-                    move |next| {
-                        core_pin.invoke_or_log(Command::ExtensionSetToolbarPinned {
-                            extension_id: eid_pin.clone(),
-                            pinned: next,
-                        });
-                    },
-                )
-                .disabled(!self.extension.enabled)
-                .key("pin-ext-toolbar"),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::wrap())
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
                     .spacing(8.0)
                     .child(
                         SettingsButton::new("Trigger Action", move |_| {
@@ -791,17 +881,17 @@ impl Component for ExtensionCard {
                             });
                         })
                         .icon("run")
-                        .disabled(!self.extension.enabled || paused)
+                        .disabled(!ext.enabled || paused)
                         .key("ext-trigger-action"),
                     )
-                    .maybe_child(self.extension.options_url.is_some().then(|| {
+                    .maybe_child(ext.options_url.is_some().then(|| {
                         SettingsButton::new("Options", move |_| {
                             core_opt.invoke_or_log(Command::ExtensionOpenOptions {
                                 extension_id: eid_opt.clone(),
                             });
                         })
                         .icon("sliders")
-                        .disabled(!self.extension.enabled || paused)
+                        .disabled(!ext.enabled || paused)
                         .key("ext-open-options")
                     }))
                     .child(
@@ -814,6 +904,7 @@ impl Component for ExtensionCard {
                         .disabled(paused)
                         .key("ext-reload"),
                     )
+                    .child(rect().width(Size::flex(1.0)))
                     .child(
                         SettingsButton::new("Remove", move |_| {
                             core_remove.invoke_or_log(Command::ExtensionRemove {
@@ -830,6 +921,35 @@ impl Component for ExtensionCard {
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
     }
+}
+
+/// Splits a manifest's permission list into API permissions and host patterns. Host patterns that cover every site
+/// (`<all_urls>`, `*://*/*`) collapse into one "All sites" entry, since several of them mean the same thing.
+fn split_permissions(permissions: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut api = Vec::new();
+    let mut sites = Vec::new();
+    let mut all_sites = false;
+    for permission in permissions {
+        let p = permission.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let both_schemes = p == "http://*/*" && permissions.iter().any(|q| q == "https://*/*");
+        if p == "<all_urls>" || p == "*://*/*" || both_schemes {
+            all_sites = true;
+        } else if p.contains("://") {
+            if !sites.iter().any(|s: &String| s == p) {
+                sites.push(p.to_string());
+            }
+        } else if !api.iter().any(|s: &String| s == p) {
+            api.push(p.to_string());
+        }
+    }
+    if all_sites {
+        sites.retain(|s| s != "https://*/*" && s != "http://*/*");
+        sites.insert(0, "All sites".to_string());
+    }
+    (api, sites)
 }
 
 #[derive(Clone, PartialEq)]
@@ -930,5 +1050,30 @@ impl Component for ServiceRow {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_permissions;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn whole_web_patterns_collapse_into_all_sites() {
+        let (api, sites) = split_permissions(&strings(&["tabs", "<all_urls>", "*://*/*", "storage", "tabs"]));
+        assert_eq!(api, strings(&["tabs", "storage"]));
+        assert_eq!(sites, strings(&["All sites"]));
+    }
+
+    #[test]
+    fn specific_hosts_stay_listed() {
+        let (api, sites) = split_permissions(&strings(&["https://*.youtube.com/*", "storage"]));
+        assert_eq!(api, strings(&["storage"]));
+        assert_eq!(sites, strings(&["https://*.youtube.com/*"]));
+        let (_, both) = split_permissions(&strings(&["http://*/*", "https://*/*"]));
+        assert_eq!(both, strings(&["All sites"]));
     }
 }

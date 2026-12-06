@@ -6,6 +6,7 @@
 
 //! Zendia-specific settings groups: Vim Mode, Agents, and Web Chat.
 
+use crate::ui::agent::agent_logo_element;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{KeyLabel, Pill, TextField, focus_ring_border, use_interactive_feedback};
@@ -14,7 +15,8 @@ use crate::ui::settings::controls::{
     ServiceStatusBanner, SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, section_heading,
     settings_card, subsection_heading,
 };
-use crate::ui::theme::{Rgba, ThemeRole, use_theme};
+use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
+use crate::ui::webchat::chat_site_logo;
 use freya::prelude::*;
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID};
 use zendia_browser_core::commands::Command;
@@ -531,14 +533,17 @@ impl Component for AgentSelectCard {
         feedback_liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift_in(Corners::Fixed(10.0), Gaps::new(12.0, 14.0, 12.0, 14.0)))
+                .child(feedback_liquid.lift_in(Corners::Fixed(10.0), Gaps::new(12.0, 14.0, 12.0, 12.0)))
                 .a11y_id(a11y_id)
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(format!("Select {} agent", self.agent.name))
                 .width(Size::px(280.0))
-                .padding(Gaps::new(12.0, 14.0, 12.0, 14.0))
-                .spacing(6.0)
+                .height(Size::px(AGENT_CARD_HEIGHT))
+                .padding(Gaps::new(12.0, 14.0, 12.0, 12.0))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(12.0)
                 .corner_radius(CornerRadius::new_all(10.0))
                 .background(bg)
                 .border(border)
@@ -551,39 +556,44 @@ impl Component for AgentSelectCard {
                         e.stop_propagation();
                     }
                 })
+                .child(brand_tile(
+                    agent_logo_element(&self.agent.id.0, 22.0, false),
+                    36.0,
+                    theme.scheme,
+                ))
                 .child(
                     rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .main_align(Alignment::SpaceBetween)
-                        .cross_align(Alignment::center())
+                        .width(Size::flex(1.0))
+                        .spacing(3.0)
                         .child(
                             rect()
+                                .width(Size::fill())
+                                .height(Size::px(22.0))
                                 .direction(Direction::Horizontal)
+                                .content(Content::Flex)
                                 .cross_align(Alignment::center())
                                 .spacing(8.0)
                                 .child(
-                                    rect()
-                                        .width(Size::px(10.0))
-                                        .height(Size::px(10.0))
-                                        .corner_radius(CornerRadius::new_all(999.0))
-                                        .background(accent),
-                                )
-                                .child(
                                     label()
+                                        .width(Size::flex(1.0))
                                         .text(self.agent.name.clone())
                                         .font_size(13.5)
                                         .font_weight(FontWeight::SEMI_BOLD)
-                                        .color(theme.color(ThemeRole::Text)),
-                                ),
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                )
+                                .maybe_child(self.selected.then(|| Pill::new("Default").tone(UiTone::Accent))),
                         )
-                        .maybe_child(self.selected.then(|| Pill::new("Default").tone(UiTone::Accent))),
-                )
-                .child(
-                    label()
-                        .text(self.agent.description.clone())
-                        .font_size(12.0)
-                        .color(theme.color(ThemeRole::TextMuted)),
+                        .child(
+                            label()
+                                .width(Size::fill())
+                                .text(self.agent.description.clone())
+                                .font_size(12.0)
+                                .color(theme.color(ThemeRole::TextMuted))
+                                .max_lines(2)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
                 ),
             Some(feedback),
         )
@@ -826,13 +836,10 @@ impl Component for WebChatSiteRow {
         let feedback = use_interactive_feedback(true);
         let on_select = self.on_select.clone();
         let on_remove = self.on_remove.clone();
-        let dot_col = Rgba::from_hex(&self.site.accent_hex)
-            .map(Rgba::to_color)
-            .unwrap_or_else(|| theme.color(ThemeRole::Accent));
 
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
+            .padding(Gaps::new(7.0, 10.0, 7.0, 8.0))
             .corner_radius(CornerRadius::new_all(8.0))
             .background(feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg))
             .direction(Direction::Horizontal)
@@ -848,14 +855,12 @@ impl Component for WebChatSiteRow {
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
-                    .spacing(10.0)
-                    .child(
-                        rect()
-                            .width(Size::px(10.0))
-                            .height(Size::px(10.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(dot_col),
-                    )
+                    .spacing(12.0)
+                    .child(brand_tile(
+                        chat_site_logo(&self.site.id.0, 18.0, BRAND_TILE_INK),
+                        30.0,
+                        theme.scheme,
+                    ))
                     .child(
                         rect()
                             .width(Size::flex(1.0))
@@ -907,6 +912,30 @@ impl Component for WebChatSiteRow {
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
     }
+}
+
+/// Fixed height of an agent card, so cards with one-line and two-line descriptions line up in the grid.
+const AGENT_CARD_HEIGHT: f32 = 76.0;
+
+/// Ink for single-colour brand marks (ChatGPT, Grok, custom sites) drawn on a brand tile.
+const BRAND_TILE_INK: Color = Color::from_rgb(0x1f, 0x24, 0x30);
+
+/// A white rounded tile holding a brand logo. The tile stays white in the dark scheme too, like the agent badges, so
+/// dark marks (Cursor, ChatGPT, Grok) keep their contrast and brand colours read the same everywhere.
+fn brand_tile(logo: Element, size: f32, scheme: ResolvedScheme) -> Element {
+    let edge = match scheme {
+        ResolvedScheme::Dark => Color::from_argb(0, 0, 0, 0),
+        ResolvedScheme::Light => Color::from_argb(26, 0, 0, 0),
+    };
+    rect()
+        .width(Size::px(size))
+        .height(Size::px(size))
+        .corner_radius(CornerRadius::new_all((size * 0.27).round()))
+        .background(Color::WHITE)
+        .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(edge))
+        .center()
+        .child(logo)
+        .into_element()
 }
 
 fn panel_layout_str(layout: SidePanelLayout) -> &'static str {

@@ -64,6 +64,85 @@ fn set_service(model: &mut BrowserModel, service: ServiceId, status: ServiceStat
     }
 }
 
+/// One extension from each source, with real-length permission lists, so the card's source line and chip wrapping
+/// can be checked: Firefox Add-ons, the Chrome Web Store, and a local package.
+fn sample_store_extensions(
+    base: &[zendia_browser_core::modules::ExtensionInfo],
+) -> Vec<zendia_browser_core::modules::ExtensionInfo> {
+    let Some(template) = base.first() else {
+        return Vec::new();
+    };
+    let make =
+        |id: &str, name: &str, version: &str, description: &str, store: Option<&str>, perms: &[&str], options: bool| {
+            let mut ext = template.clone();
+            ext.id = zendia_browser_core::modules::ExtensionId::new(id);
+            ext.name = name.to_string();
+            ext.version = version.to_string();
+            ext.description = description.to_string();
+            ext.store = store.map(str::to_string);
+            ext.permissions = perms.iter().map(|p| p.to_string()).collect();
+            ext.options_url = options.then(|| format!("moz-extension://{id}/options.html"));
+            ext
+        };
+    vec![
+        make(
+            "addon@darkreader.org",
+            "Dark Reader",
+            "4.9.135",
+            "Dark mode for every website. Take care of your eyes, use dark theme for night and daily browsing.",
+            Some("firefox"),
+            &["alarms", "contextMenus", "storage", "tabs", "theme", "<all_urls>"],
+            false,
+        ),
+        make(
+            "cjpalhdlnbpafiamejdnhcphjbkeiagm",
+            "uBlock Origin",
+            "1.77.4",
+            "Finally, an efficient blocker. Easy on CPU and memory.",
+            Some("chrome"),
+            &[
+                "alarms",
+                "dns",
+                "menus",
+                "privacy",
+                "publicSuffix",
+                "storage",
+                "tabs",
+                "unlimitedStorage",
+                "webNavigation",
+                "webRequest",
+                "webRequestBlocking",
+                "<all_urls>",
+            ],
+            true,
+        ),
+        make(
+            "{446900e4-71c2-419f-a6a7-df9c091e268b}",
+            "Bitwarden Password Manager",
+            "2026.11.0",
+            "At home, at work, or on the go, Bitwarden easily secures all your passwords, passkeys, and sensitive information",
+            None,
+            &[
+                "alarms",
+                "clipboardRead",
+                "clipboardWrite",
+                "contextMenus",
+                "idle",
+                "notifications",
+                "storage",
+                "tabs",
+                "unlimitedStorage",
+                "webNavigation",
+                "webRequest",
+                "webRequestBlocking",
+                "<all_urls>",
+                "*://*/*",
+            ],
+            false,
+        ),
+    ]
+}
+
 fn build_fixture_model(state_id: &str) -> BrowserModel {
     let mut model = super::gallery_sample_model();
     // Start all managed services healthy by default for Phase 13 fixtures, then inject specific failures per state.
@@ -80,6 +159,9 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
     match state_id {
         "plugins-stopped" => {
             model.plugins.insert(0, sample_stopped_plugin());
+        }
+        "extensions-services" => {
+            model.extensions = sample_store_extensions(&model.extensions);
         }
         "ext-toolbar-normal" => {
             model.layout.toolbar_layout = ToolbarLayout::Multiple;
