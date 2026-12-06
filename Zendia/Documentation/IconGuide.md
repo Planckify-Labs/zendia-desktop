@@ -334,6 +334,7 @@ These have no icon today, or only a borrowed one. Each gets a name in `ICON_TABL
 | **Downloads** | Queue, scheduler, torrent, debrid account, archive (extract, test, repair), link grabber, video download, speed limit (most of these screens use text today; they get icons only where the rules in sections 2 and 5 say so) |
 | **Settings** | Extension options, browser engine settings, each settings page's header |
 | **Window** | Minimise, maximise, restore, close, drawn in the set rather than inline |
+| **Features still to port** | Developer tools, print, picture-in-picture, media controls, notifications, web API permissions, passwords, sessions, sync, live folders, settings headers: the full list, with what to reuse, is in `RemainingPort.md`, "Icons" |
 
 **Sparkles mean "made by AI" and nothing else:** a generated view, an AI suggestion, an agent's draft. They're no
 longer the agent panel's, the instructions', "What's new"'s or a plugin's icon. Because AI runs through all of

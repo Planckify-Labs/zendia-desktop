@@ -1,0 +1,943 @@
+# What is left to port from the old Zendia
+
+This is the list of everything the old Zendia (the Zen and Firefox fork in `~/zendia`) could do that this Zendia
+cannot do yet. It also lists the Ladybird features that the Freya UI has not picked up. It was checked on 2026-12-06
+against `dev` at `ae16c16ee34`.
+
+**Compare functionality, not UI (user, 2026-12-06).** Zendia has its own Liquid Glass design and animation physics
+(`LiquidGlassPort.md`, `LiquidGlassMotion.md`, `IconGuide.md`). The old Zendia is the reference for **what a feature
+does**: what triggers it, what it acts on, its rules, limits, timings that change behaviour (a 1 s confirm, a 500 ms
+reveal), defaults and texts. It is **not** the reference for how anything looks or moves: layout, sizes, colours,
+icons, drag images and animations follow Zendia's design. Where this document quotes the old fork's visuals (an
+arrow's size, cards sliding, notes floating), read them as a description of what was there, not as a spec to copy.
+Every "check live" step means: run the old and new Zendia side by side and compare that the same actions give the
+same results, not that they look alike.
+
+**Match what the user gets, not how the old fork built it.** The old Zendia got most of these features from Firefox
+and Zen, and their internal design does not fit this browser. Here the old fork is the specification: what a feature
+does, what the user sees, its timings and its defaults. Each feature is then built the Zendia way
+(`Architecture.md`): the engine exposes the web API, the Hub carries the request, the browser core owns the state and
+the commands, Freya draws the surface, and choices persist in the profile. Each section says both: what the old
+Zendia did, and what to build here.
+
+Where the old fork's behaviour comes from: the Zendia and Zen sources in `~/zendia/src` (with their patches to
+Firefox), and Firefox 160's own front end, read from the installed release
+(`~/.local/opt/zendia/zendia/omni.ja` and `browser/omni.ja`: modules, default prefs and dialogs). The old fork's build
+tree is gone, so the release is the reference for Firefox's part.
+
+Other documents already track some areas in detail. This one points to them instead of repeating them:
+
+| Area | Tracked in |
+| --- | --- |
+| Vim keys, modes, jump labels, text objects, yank, explorer, library keys | `VimParity.md` |
+| Site panel (identity button) | `SitePanelParity.md` |
+| Downloads, video grabbing, torrents | `Downloads.md`, `Video.md`, `DownloadsBriefs/` |
+| UI surfaces of the first port (phases 0 to 13) | `FreyaUIPort.md` |
+
+## How this was checked
+
+- Every module of the old fork was matched against the new code: `src/zen/zendia/*` (actors, agent, captcha, config,
+  core, plugins, ublock, ui, webchat) and Zen's own `src/zen/*` (boosts, common, compact-mode, downloads,
+  drag-and-drop, folders, glance, kbs, library, live-folders, media, migration, mods, sessionstore, share,
+  space-routing, spaces, split-view, sync, tabs, urlbar, welcome, window-drag).
+- Every stub log in `Libraries/BrowserCore` (`zendia: stub ...`, "not connected yet", "not wired yet") was collected.
+- Every command name used by the built-in menus (`menus.rs`) was checked against the command parser. A name that no
+  parser knows becomes `Command::Custom`. The stub then logs "does not handle command" and nothing happens.
+- Every Hub message was compared with `Libraries/HubProtocol/messages.txt`, the list of messages Freya sends and
+  handles. A Hub request that Freya does not handle is silently dropped, so the page waits for an answer that never
+  comes.
+- Upstream's Qt UI (`UI/Qt/*`, its `ActionID` list and its debug menu) was used as the reference for Ladybird
+  features. **Zendia builds only the Freya UI.** Qt comes with upstream Ladybird and is not built or used here;
+  where this document names a Qt file, it is only to show how upstream answers the engine, and the work is always
+  done in Freya.
+- All 277 of the old fork's patches to Firefox (`~/zendia/src/**/*.patch`) and its pref files (`~/zendia/prefs/*`)
+  were swept for behaviour, not only look.
+- A probe page tested 50 web APIs in both browsers, headless on Linux: the old Zendia release (Firefox 160) and
+  Ladybird's engine (`Build/release/bin/Ladybird --headless=manual`). The results are in
+  [Web APIs](#web-apis).
+
+## Excluded
+
+- **The CAPTCHA subagent** (user, 2026-12-06). Its files are not described here:
+  `captcha/ZendiaCaptchaAgent.sys.mjs`, `ZendiaCaptchaBoundary.sys.mjs`, `ZendiaChallengeVault.sys.mjs`,
+  `ZendiaSterileChallenge.sys.mjs`, `ZendiaChallengeAdapters.sys.mjs`, and the picture toolbox in
+  `agent/ZendiaAgentTools.sys.mjs` (`ZendiaPictureToolbox`: `picture_view`, `type_keys`, `look_again`). The CAPTCHA
+  watch and the CAPTCHA summary of the main agent are not part of the subagent. They are covered below.
+- **Boosts** (user, 2026-12-06): Zen's site restyling (`~/zendia/src/zen/boosts/*`: colour filters, fonts, per-site CSS,
+  zapping elements, sharing). `site.edit_style` stays a stub that logs "appearance editor not connected yet"; it can
+  be removed. The site panel already leaves the Boosts button out (`SitePanelParity.md`).
+
+Deferred by the user, still listed: **UI translations**. English only for now (user, 2026-12-06); the old fork
+shipped 45 locales (`~/zendia/locales`).
+
+Everything else is in this document, including features the old fork had switched off (see
+[Firefox's AI features](#firefoxs-ai-features)).
+
+## Open decisions
+
+These are the user's to make; everything else in this document can start. Each links to where it is described.
+
+| # | Decision | Recommendation in this document |
+| --- | --- | --- |
+| 1 | Native developer tools in Freya, beyond upstream's Firefox-client approach ([Developer tools](#developer-tools)) | Upstream's way first; native panels only if wanted later |
+| 2 | Several accounts per web chat site ([Web chat Ask](#web-chat-ask), `FreyaUIPort.md`) | One account per site, the browser's own, until the engine has cookie partitions |
+| 3 | A Zendia share server, or "Copy link" only ([Services](#services)) | — |
+| 4 | Zen mods ([Zen features with no plan](#zen-features-with-no-plan), `FreyaUIPort.md`) | Cover with theme overrides and plugins, drop the marketplace |
+| 5 | Settings Ladybird's `about:settings` already has (search, privacy, DNS): link to it, or draw natively ([Settings](#settings)) | Draw natively |
+| 6 | Firefox's AI features ([Firefox's AI features](#firefoxs-ai-features)) | Don't port; the agent and web chat cover them |
+| 7 | Form history on or off by default ([Passwords and autofill](#passwords-and-autofill)) | On, with a switch in Settings → Privacy |
+
+Already decided (user, 2026-12-06): only the CAPTCHA subagent and Boosts are excluded; UI translations wait (English
+only); Firefox account sign-in reuses Firefox desktop's client first and registers Zendia's own with Mozilla later;
+Linux first, Windows next once Linux is good, then macOS, all behind cross-platform interfaces; the user agent stays
+as it is; must-have features come first; parity is judged on functionality, never on the old UI.
+
+## Summary
+
+Ordered by how much a user would notice.
+
+| # | Gap | Where it shows | Section |
+| --- | --- | --- | --- |
+| 1 | Pages cannot show `alert`, `confirm`, `prompt` or "Leave page?" dialogs | Any site that uses them hangs or misbehaves | [Page requests](#page-requests-freya-ignores) |
+| 2 | New Window opens a tab in the same window, and New Private Window does nothing | App menu, Ctrl+N, Ctrl+Shift+P, link menu | [Windows and private browsing](#windows-and-private-browsing) |
+| 3 | File upload does not work (`<input type=file>`), and there are no colour or date pickers | Any upload form | [Page requests](#page-requests-freya-ignores) |
+| 4 | Two-finger swipe left or right on a page doesn't go back or forward, and pinch doesn't zoom | Any page, on a touchpad | [Touchpad gestures](#touchpad-gestures) |
+| 5 | Visits are not recorded. History is the stub's sample list | Library History, address bar results | [Profile data](#profile-data) |
+| 6 | No password manager: logins are never saved, filled or generated, and address and card autofill is missing (all on by default in the old Zendia) | Every login form | [Passwords and autofill](#passwords-and-autofill) |
+| 7 | Ask, Summarize, Explain, Translate and the rest only open the web chat panel. The prompt never reaches the site | Page, tab and selection context menus, vim `<leader>a…` | [Web chat Ask](#web-chat-ask) |
+| 8 | No developer tools. "Developer Tools" and "Task Manager" do nothing, and Inspect Element has nothing to open | App menu, context menu | [Developer tools](#developer-tools) |
+| 9 | Print does nothing. Ladybird has no print pipeline | App menu, address bar actions, `Ctrl+P` | [Print and Save Page](#print-and-save-page) |
+| 10 | Save Page does nothing | App menu, `Ctrl+Shift+Alt+S` | [Print and Save Page](#print-and-save-page) |
+| 11 | Fullscreen is only half there. F11 makes the window fullscreen but keeps the sidebar, toolbar and card. A video's fullscreen button does nothing to the window | Video sites, F11 | [Fullscreen](#fullscreen) |
+| 12 | No picture-in-picture. The context menu's "Picture in Picture" and the media card's PiP button do nothing | Video sites, sidebar media card | [Picture-in-picture](#picture-in-picture) |
+| 13 | Drag and drop across boundaries is missing: page to agent, page to web chat, page to sidebar, files onto pages and into web chat, and downloads, media or history out to other apps | Agent, web chat, sidebar, library | [Drag and drop](#drag-and-drop) |
+| 14 | No Firefox account and no sync: bookmarks, history, passwords, extensions, open tabs, settings and spaces stay on one device. No Send Tab | Settings, sidebar, menus | [Firefox account and sync](#firefox-account-and-sync) |
+| 15 | No packaging (install, `.desktop`, Flatpak, AppImage, macOS app, Windows installer) and no updater; macOS and Windows get no blurred window backdrop | Installing, macOS, Windows | [macOS, Windows and packaging](#macos-windows-and-packaging) |
+| 16 | Profiles: Zendia's own data ignores `--profile`, so profiles would share it, and there is no profile picker | Startup, `-P` | [Profiles](#profiles) |
+| 17 | Notifications never show. The engine asks, and Freya ignores it | Any site with notifications (mail, chat, calendars) | [Notifications](#notifications) |
+| 18 | The sidebar media card (the controls that appear when you leave a playing tab) never shows for real media. Media keys and the desktop's now-playing widget don't work. Wake lock is not handled | Sidebar, any tab playing audio or video | [Media controls](#media-controls) |
+| 19 | Web APIs the old Zendia had are missing: screen sharing, passkeys, DRM (Netflix, Spotify), the HTTP login prompt, service workers and push, Web Share | Video calls, logins, streaming, web apps | [Web APIs](#web-apis) |
+| 20 | No spell checking, page translation, geolocation, IME composition or screen reader support | Text fields, foreign sites | [Platform features](#platform-features) |
+| 21 | Session restore is manual and keeps only URLs. "Continue where you left off" is never read | Startup | [Profile data](#profile-data) |
+| 22 | uBlock is not bundled, and the Shield switch is a stub | Onboarding, settings | [Services](#services) |
+| 23 | PluginHost and InputServer are placeholders that exit at once. Sample plugins still show | Settings, Plugins | [Services](#services) |
+| 24 | Main agent: region capture, the onboarding agent choice and full network capture are not connected | Agent panel, onboarding | [Main agent](#main-agent) |
+| 25 | Ten menu entries have no command behind them | App menu, context menus | [Menu entries with no command](#menu-entries-with-no-command) |
+| 26 | Zen features with no port plan: live folders, spaces sync, the shortcuts editor, import, default browser, updates, the share service | Various | [Zen features with no plan](#zen-features-with-no-plan) |
+| 27 | `about:history`, `about:bookmarks`, `about:downloads` and `about:version` stay blank, because Freya does not answer web UI pages | Internal pages | [Ladybird internal pages](#ladybird-internal-pages) |
+| 28 | Settings has no Privacy, Search, Passwords, Languages, Startup or Shortcuts groups | Settings window | [Settings](#settings) |
+
+## Main agent
+
+The main agent is mostly ported. `Services/AgentServer` (about 12,000 lines) has CLI detection, harnesses, the loopback
+MCP server, the browser tools, the network recorder, the work list loop, CAPTCHA handoff to the user, instructions and
+JSONL traces. `UI/Freya/src/agents.rs` spawns it, checks the handshake and answers its `host_call` requests. In the real
+window the stub's sample agents and conversations are cleared (`enable_live_modules`), and every agent command goes to
+the real service through `current_agent_source()`.
+
+Every tool of the old main toolbox has a counterpart: `browser_action`, `network_fetch`, `network_list`,
+`network_read`, `page_act`, `page_extract`, `page_navigate`, `page_observe`, `page_screenshot`, `page_wait`,
+`tab_close`, `tab_open`, `tabs_list`, `tab_switch`. So does every vim agent action of the old
+`plugins/ZendiaAgent.sys.mjs` (`agent.act`, `ask`, `extract`, `fetch`, `list`, `log`, `model`, `new`, `observe`,
+`select`, `stop`, `toggle`, `version`).
+
+What is left:
+
+| Gap | Old fork | Now | What to do |
+| --- | --- | --- | --- |
+| Region capture | The region picker hands the box to the agent or web chat as a picture (`ZendiaRegionPicker`, `webchat.askRegion`) | `region.capture` stores the rect and logs "agent handoff not connected yet" (`stub/pickers.rs:246`). Freya only closes the picker on `RegionCaptured` | Crop the tab's frame to the rect (the screenshot path in `agents.rs` already encodes frames) and attach it to the agent composer or the web chat Ask |
+| Agent choice in onboarding | The agents page sets the default agent | Logs "AgentServer CLI connector not wired yet" (`stub/onboarding.rs:182`) | Send the choice to AgentServer as the default agent and selection |
+| Network capture | DevTools' `NetworkObserver` saw every request of the tab: documents, subresources, workers, iframes, with real headers and bodies (`ZendiaAgentNetwork.sys.mjs:298`) | `automation_world.js` wraps `fetch` and `XMLHttpRequest` in the page after `agent_network_start`. It misses navigations, subresources, requests made before the start, workers, service workers and cross-origin frames | Feed the recorder from the engine's own request events (RequestServer through the Hub), the same feed the developer tools' Network view needs |
+| Stub replies when the service is gone | — | If AgentServer is not attached, `stub/agent.rs` still answers "Stub response for …, AgentServer is running in stub mode until step 9 lands" | In the real window, show "AgentServer is not running" with Restart instead of a fake answer |
+| CAPTCHA summary | `ZendiaCaptchaWatch` and `core/ZendiaCaptcha` find challenges. The agent summarises them | Ported (`BrowserCore/src/captcha.rs`, `agent.summarize_captcha`, `handoff.rs`) | Check live against the fork. No known gap |
+
+## Web chat Ask
+
+The menus are done: the "Ask ChatGPT" submenus in the page, link, image, selection and tab menus, the site logo
+row, the per-target prompts (`menus.rs`), the vim actions (`yank_webchat_actions.rs`) and the panel with its
+persistent Hub view per site. The work behind them is not done.
+
+`webchat.ask` (`stub.rs:4792`) sets the active site, stores `webchat_pending_prompt`, opens the panel and shows a toast
+"Opened {site}: {prompt}". It logs "Automation World not connected yet". Nothing is typed into the site, and nothing is
+sent.
+
+What the old fork did (`webchat/ZendiaWebChatAsk.sys.mjs`, `actors/ZendiaWebChatChild.sys.mjs`,
+`webchat/ZendiaWebChatPrompts.sys.mjs`):
+
+| Part | Old fork | Now |
+| --- | --- | --- |
+| Gather what is asked about | In the tab: the selection and the paragraph it is in, the page text as reader view reads it, an image or a video's current frame, the images on screen labelled for the keys, several tabs, and the field a selection came from | Nothing is gathered. The prompt is only the menu's text |
+| Write into the site | Finds the site's message box (by the site's own markup first, then by what the control is called), fills it the way a paste does, attaches images, waits for uploads (send button disabled), sends with the site's own button or Enter | Not done |
+| Wait and read the reply | Knows when the site is still writing. Reads the last reply as Markdown without button labels (Copy, Learn more) | Not done |
+| Put the reply back | `webchat.putReply` writes the reply into the field the selection came from | Shows the toast "No Web Chat reply to insert" |
+| Ask every site | `webchat.ask_all`, "Every Site" entries, `webchat.newChatAll` | `ask_all` and `new_chat_all` do not send anything |
+| Ask about tabs, image, region | `webchat.askTabs`, `askImage`, `askRegion` | Only open the panel or the region picker |
+| Signed-in sites | `ZendiaWebChatCookies.sys.mjs` copied the browser's cookies into the chat sites so they were signed in | Not needed: chat sites run as ordinary websites with the browser's own cookies, so they are signed in already (`FreyaUIPort.md`, web chat) |
+| Accounts | Account menu with several accounts per site | Shows the panel only. Still an open decision in `FreyaUIPort.md` (one account per site until Hub cookie partitions exist) |
+
+What to do: one Automation World module for chat sites, run in the web chat view. It needs four requests: fill the
+box, attach files, send, and read the state or last reply. Port the per-site selectors from `ZendiaWebChatChild`. On the
+tab side, the gather step uses the requests that already exist (selected text, page text, screenshots). The dictation
+port (`UI/Freya/src/dictation.rs`) already drives chat sites through the Automation World with trusted Hub clicks, so
+follow how it does that.
+
+## Developer tools
+
+The old fork had Firefox's built-in developer tools: Inspector, Console, Debugger, Network, Style Editor,
+Performance, Memory, Storage, Accessibility, Application, Responsive Design Mode, the eyedropper, the Browser Toolbox and
+`about:debugging` for extensions. They opened with `F12`, `Ctrl+Shift+I`, `Ctrl+Shift+J`, `Ctrl+Shift+C` and the
+context menu's Inspect.
+
+Ladybird has no developer tools UI of its own. It runs a DevTools server that speaks Firefox's remote protocol
+(`Libraries/LibDevTools`), and a Firefox opened as the client draws the tools. Upstream's Qt UI (reference only) shows it like this, and Zendia
+needs the same in Freya:
+
+| Piece | Upstream | Zendia now |
+| --- | --- | --- |
+| Turn on | `toggle_devtools_enabled` to the Hub. The Hub answers `app_did_enable_devtools(port)` and `app_did_disable_devtools` | Not sent, not handled. The app menu's "Developer Tools" runs `devtools.toggle`, which no parser knows |
+| Banner | `UI/Qt/DevToolsBanner.cpp`: "DevTools is enabled on port N", with "Launch client" and "Disable" | None |
+| Open the client | `launch_devtools_client`, which starts Firefox as the client on the active tab (`DevTools::FirefoxClient`) | Not sent |
+| Inspect Element | `view_inspect_context_menu_element`. It only reaches the tools when a client is attached (`listen_for_inspect_element_requests`) | Sent (`hub_adapter.rs:2192`), but tools are never on, so nothing happens |
+| Element picker | `view_node_picker_hover`, `pick`, `preview`, `cancel`, `view_clear_node_picker` | Not sent |
+| View Source | `view_get_source`. The engine opens the source in a new tab | Works through the Hub (new tab via `app_open_view_in_new_tab`). Check it live |
+| Task Manager | `ProcessManagerWindow`: `process_snapshots`, `terminate_process` | "Task Manager" runs `task_manager.open`, which no parser knows |
+| Tab performance monitor | `PerformanceMonitorWidget`, `view_performance_stats` | None |
+| Compositor layers | `CompositorLayersWindow`: `view_compositor_layers_change`, `view_set_compositor_layer_hidden`, `view_set_selected_compositor_layers`, `view_set_hovered_compositor_layer`, `view_show_only_compositor_layers`, `view_show_all_compositor_layers`, `view_reset_compositor_layer_raster_counts` | None |
+| Debug dumps | `view_request_page_dumps` and `view_page_dumps`: session history tree, DOM tree, layout tree, stacking context tree, site isolation process tree, display list, style sheets, all resolved styles, CSS errors, cookies, local storage, session storage. Also `view_dump_gc_graph` and `dump_cookies` | None |
+| Debug switches | `set_shows_line_box_borders`, `set_shows_caret_hit_test_debug_overlay`, `set_shows_compositor_layers`, `view_debug_request` (collect garbage, report leaked documents) | None |
+| Crash testing | `crash_compositor_process`, "Crash Current Page" | None |
+| Page behaviour switches | `set_user_agent_string`, `set_navigator_compatibility_mode`, `set_scripting_enabled`, `set_blocks_pop_ups`, `set_preferred_contrast`, `set_preferred_motion` | None |
+| Keys | Qt has Inspect in the menu | No `F12`, `Ctrl+Shift+I`, `Ctrl+Shift+J` or `Ctrl+Shift+C` in `standard.toml` |
+
+What to do, in two steps:
+
+1. **Upstream's way, first.** Add the DevTools messages to `messages.txt`. Make "Developer Tools" toggle them. Draw the
+   banner in Freya under the toolbar, with "Launch client" and "Disable". Make Inspect Element turn the tools on, open
+   the client and then inspect. Add the keys. Add a Task Manager window (a second Freya window, as Settings already is)
+   on `process_snapshots` and `terminate_process`. Put the dumps, switches and crash items in a "Developer" submenu of
+   the app menu. This brings Ladybird's tools back with little code, but it needs Firefox installed.
+2. **Native tools, later and only if wanted.** Draw Elements, Console, Network and Storage in Freya as a docked side
+   panel, using LibDevTools' data through the Hub. This is large. It would also give the agent's network recorder a real
+   feed (see [Main agent](#main-agent)). This is a decision for the user.
+
+## Print and Save Page
+
+| Gap | Now | What it needs |
+| --- | --- | --- |
+| Print | "Print..." in the app menu and the address bar actions runs `page.print`. `stub/tab_actions.rs:194` returns `Ok(())` and does nothing. Ladybird itself cannot print: `Window::print()` only fires `beforeprint` and `afterprint` (`Document::run_the_printing_steps`). The Hub has no print message, and LibWeb has no paged layout | Engine work: paged layout for `@media print` and `@page`, painting the pages to PDF (Skia has a PDF backend), and a Hub message that returns the PDF. Then a Freya print dialog (printer, pages, scale, margins, headers, background graphics, preview) that sends to the system (CUPS or the XDG print portal on Linux, `NSPrintOperation` on macOS, the Windows print API) or saves to PDF. `window.print()` from pages must open the same dialog. This touches upstream code, so plan it as a seam and record it in `FORK.md` |
+| Print dialog (old fork) | Firefox's tab-modal print dialog with live preview (`global/print.html`, `printPreviewPagination.js`): destination (printers or Save to PDF), pages (all, current, odd, even, custom range), copies, orientation (portrait or landscape), paper size, colour or black and white, scale (fit to page width or a percentage), pages per sheet, margins (default, none, minimum, custom), two-sided (long or short edge), print headers and footers, print backgrounds, "simplify page" (reader view) and "selection only". A link opens the system dialog. PDFs print through pdf.js | Build the same options as a Freya sheet over the page with the preview drawn from the engine's pages. The options persist per printer in the profile |
+| Save Page | `page.save` returns `Ok(())` and does nothing | "Save Page As": HTML only, or complete with a `_files` folder, or as a single-file archive. The page side can use `view_get_source`-style requests or the Automation World. The file dialog already exists for downloads |
+| Save Link As, Save Image | Parsed (`commands.rs:3307`) | Check them live |
+
+## Fullscreen
+
+| Kind | Old fork | Now | What to do |
+| --- | --- | --- | --- |
+| Browser fullscreen (F11) | The window fills the screen. The sidebar and the top bar hide, and come back when the pointer reaches the edge (`fullscreentoolbar`, like compact mode) | `window.toggle_fullscreen` (F11, `standard.toml:147`) makes the window borderless fullscreen (`browser.rs:1493`). The sidebar, toolbar, card margins and rounded corners all stay. Only the vim statusline and the download notification hold react to it | Hide the chrome in fullscreen and reveal it at the edge, reusing compact mode's reveal. Add an "Exit Full Screen" entry to the app menu, and make Esc leave it when no page wants Esc |
+| Page fullscreen (a video's fullscreen button, `requestFullscreen`) | The page fills the whole screen: no sidebar, top bar, card margin or rounded corners (`:root[inDOMFullscreen]` in `zen-browser-container.css`, `zen-toolbar.css`, `zen-tabs.css`, `zen-compact-mode.css`). A notice says the site is fullscreen and Esc leaves | The engine asks with `view_fullscreen_window` and `view_exit_fullscreen_window`. Freya ignores both. It never sends `view_set_is_fullscreen`, `view_exit_fullscreen` or `view_deny_fullscreen_window`. So YouTube's fullscreen button and the context menu's "Full Screen" (`media.toggle_fullscreen`) do not fill the screen | Handle both requests: make the window fullscreen, draw only that page edge to edge with no chrome, tell the engine with `view_set_is_fullscreen`, show the Esc notice, and exit on Esc, tab switch or window blur. If the window was already fullscreen (F11), return to that state on exit, not to a normal window |
+| Split view and Glance | Fullscreen takes the page out of the split or Glance card | Not handled | The fullscreen page covers the whole window, whichever pane it came from |
+| Timings and keys (old fork, Firefox's `browser-fullScreenAndPointerLock.js`) | The "site is now full screen, press Esc" notice shows after 500 ms and stays 3 s (`full-screen-api.warning.delay`, `.timeout`). It shows again when the pointer reaches the top. In F11 the toolbars auto-hide (`browser.fullscreen.autohide`). Pointer lock shows its own notice. Keyboard lock warns for 4 s | — | Keep the same timings and texts, drawn as a Zendia toast at the top. Pointer lock (the engine has `requestPointerLock`) needs the same notice and Esc to leave |
+| Keeping the screen on | A playing fullscreen video keeps the display awake | `view_screen_wake_lock_state_changed` is ignored | See [Platform features](#platform-features) |
+
+## Picture-in-picture
+
+| Part | Old fork | Now |
+| --- | --- | --- |
+| Entry points | Firefox's PiP toggle on every video on hover (`media.videocontrols.picture-in-picture.video-toggle.enabled`, `prefs/firefox/pip.yaml`), the PiP button in the address bar (`urlbar-button.enabled`), the video context menu, the PiP button on Zen's sidebar media card (`ZenMediaController.onPip`), and the page's own `requestPictureInPicture()`. Auto-PiP on tab switch was off | The video context menu has "Picture in Picture" and "Exit Picture in Picture" (`media.toggle_pip`, sent to the engine as a media context action). The media card's PiP control (`media.session.pip`) logs "stub backend has no media engine" (`stub/page_layouts.rs:653`). There is no hover toggle and no address bar button |
+| The engine's side | — | Ladybird supports PiP. The engine opens a separate view for the video and asks the UI to show it: `pip_open(view_id, owner_view_id, video_size)`, `pip_set_video_size`, `pip_hide`, `pip_close`. The UI answers `pip_did_resize` and `pip_did_close`, and the window's controls come back as `view_picture_in_picture_control_activated`. Freya tells the Hub it cannot do PiP (`supports_picture_in_picture: false`, `UI/Freya/src/main.rs:29`) and handles none of these messages |
+| The window | Firefox's PiP window: frameless, always on top, in a screen corner, keeps the video's shape, resizable, controls on hover (play and pause, seek, volume, captions, close, back to tab), stays after the tab is switched | None |
+
+How the old fork behaved, in detail (Firefox 160's PiP with Zendia's patches,
+`~/zendia/src/toolkit/components/pictureinpicture/*.patch`, `toolkit/actors/PictureInPictureChild-sys-mjs.patch`):
+
+- **Player controls** (`player.xhtml`): title, play and pause, seek back and forward, the scrubber with time, mute
+  and the volume scrubber, playback speed (a slider with presets), captions on or off with a font size (small,
+  medium, large), fullscreen for the PiP window, back to tab, and close. Zendia added **Minimize**, which closes the
+  PiP window like close (`player-js.patch`). The keyboard works in the window (space, arrows, M, F).
+- **Hover toggle** on videos at least 45 s long, on the right edge, shown when the video is fully visible.
+  `disablePictureInPicture` on a video is respected.
+- **Auto-PiP on tab switch**: off by default. When on, Zendia skips muted videos and muted tabs (both patches), and a
+  window the user closed by hand is not reopened for that tab.
+- **Back to tab** focuses the tab's window and switches to the tab's **space** first (`gZenWorkspaces.switchIfNeeded`),
+  not only the tab.
+- The window closes on its own 1 s after the video goes away (`auto-close.timeoutMs`).
+- Captions from the page's text tracks are drawn in the PiP window.
+
+Build it the Zendia way: the engine already plays the video in its own PiP view, so the window only draws that view;
+the controls are Freya's (glass, the icon set), sent back as `view_picture_in_picture_control_activated`; the
+settings (auto-PiP on tab switch, the hover toggle) are core settings in the Look and Feel or Media group. If the
+engine's PiP view has no captions or speed control, ask for them upstream rather than drawing the video in Freya.
+
+What to do in Freya, using upstream's `UI/Qt/PictureInPictureWindow.cpp` (364 lines) only as a reference for how the
+engine expects the window to behave:
+
+1. Set `supports_picture_in_picture: true` and add the `pip_*`, `view_picture_in_picture_control_activated` and
+   `view_enable_picture_in_picture_controls` messages to `messages.txt`.
+2. On `pip_open`, open a frameless, always-on-top Freya window in the bottom-right corner of the screen of the browser
+   window, sized to `video_size`, and draw the PiP view's frames in it the way page views are drawn. Follow
+   `pip_set_video_size` (keep the video's shape, and keep the window in the corner it is nearest). Close it on
+   `pip_close`, hide it on `pip_hide`.
+3. Move by dragging anywhere unless the page claims the press (the media controls do, to scrub), resize from the edges,
+   rounded corners, controls on hover even while Zendia is in the background.
+4. "Back to tab" brings the owner tab and its window forward, as upstream's window does. Closing the window sends `pip_did_close`, and
+   resizing sends `pip_did_resize`.
+5. Wire the entry points: the media card's PiP button and `media.session.pip` to the engine, a PiP button in the
+   address bar or site panel while a video plays, and the hover toggle over videos (an Automation World overlay, or the
+   engine's own media controls if it draws one).
+6. Wayland has no aspect-ratio hint for windows, so there the window takes the video's shape only when it opens, as in
+   upstream's window.
+
+## Windows and private browsing
+
+| Gap | Old Zendia | Now |
+| --- | --- | --- |
+| New Window | Opens a new browser window (Ctrl+N), with the spaces shared across windows (Zen's window sync) | `window.new` and `window.new_blank` open a **tab in the same window** (`stub/tab_actions.rs`: `TabAction::WindowNew \| TabAction::WindowNewBlank => TabNew`). Settings already opens as a second Freya window sharing the core, so the window machinery exists |
+| New Private Window | A private window (Ctrl+Shift+P): no history, cookies or cache kept after it closes, its own look, downloads kept only in the session | `window.new_private` returns `Ok(())` and **does nothing** (same branch as Print and Save Page). Pages can't be opened in a private window from the link menu either (`page.open_link_in_private_window`) |
+| Window list | Each window has its own active space and tabs, closing the last tab closes the window (`browser.tabs.closeWindowWithLastTab`) | One browser window only |
+
+What to build: `window.new` makes a second Freya browser window on the same core (every view request is already
+stamped with its window, `BrowserCore::invoke_in`). `window.new_private` makes one whose Hub views are created
+with `WebView::IsPrivate::Yes` (the Hub already takes it for downloads), whose tabs never reach history, sessions or
+sync, and which the theme marks as private. Closing the last private window calls the Hub's
+`reset_private_browsing_session`.
+
+## Touchpad gestures
+
+| Gesture | Old Zendia (Firefox 160 and Zen) | Now |
+| --- | --- | --- |
+| **Two-finger swipe left or right on a page: back and forward** | Swiping sideways when the page can't scroll further that way goes back or forward (`browser.gesture.swipe.left` = Back, `.right` = Forward). An arrow in a circle slides in from the page's edge and grows with the swipe (from -40 px to 60 px in, radius 12 to 20 px, `browser.swipe.navigation-icon-*`). Lifting past the threshold, or flicking fast enough, navigates (`widget.swipe.*`: page size, success velocity, twitch tolerance); otherwise the arrow slides back. A page or element that scrolls sideways keeps the swipe until it reaches its edge. On Linux it uses the touchpad's pan gestures (`apz.gtk.pangesture.enabled`) | **Not ported.** Freya sends every touchpad scroll to the page as a plain wheel event with no gesture phase (`input.rs`: `scroll_gesture_phase: None`), and nothing turns a sideways swipe into back or forward |
+| Two-finger swipe over the sidebar: switch space | Zen's space swipe, with its own threshold (Zen's `SwipeTracker-cpp.patch` lets a consumer set it) | Ported (`ui/spaces/swipe.rs`, made less sensitive in `79922ed3fe8`) |
+| Pinch: zoom | Pinch in and out zooms the page (`browser.gesture.pinch.*`: zoom out, zoom in, Shift resets), threshold 25 | Not ported: `view_enqueue_pinch_event` is never sent |
+| Swipe up and down: top and bottom | `browser.gesture.swipe.up`/`.down` scroll to the top or bottom (three-finger on macOS) | Not ported |
+| Two-finger double tap: reset zoom | `browser.gesture.tap` (macOS) | Not ported |
+| Momentum | Kinetic scrolling continues after lifting the fingers | Freya passes no phase, so the engine can't tell momentum from new input (`Web::ScrollGesturePhase`: `Ongoing`, `Momentum`, `Ended`) |
+
+What to build, all in Freya and the core:
+
+1. **Phases.** Read the touchpad's phase from the platform (winit's `TouchPhase` on pixel deltas; Freya may need to
+   pass it through) and send it as `scroll_gesture_phase` (`Ongoing`, `Momentum`, `Ended`).
+2. **Swipe navigation in Freya's page area.** At the start of a mostly horizontal swipe, send it to the page as usual.
+   While the engine answers `Accepted` (not `Handled`) in `view_finish_handling_mouse_event`, the page did not
+   scroll, so the swipe belongs to navigation: track it, show an indicator at the page edge in Zendia's own
+   glass and motion (the `back` and `forward` icons) that tells the user a release will navigate, and on `Ended` past the threshold or fast enough run the core's
+   `navigation.back` or `navigation.forward`. Skip it when there is no history that way and inside Glance. Under
+   split view it acts on the pane under the pointer.
+3. **Pinch.** Send `view_enqueue_pinch_event` with the scale and the pointer position, with Firefox's threshold.
+   macOS and Wayland deliver pinch gestures; X11 needs XInput 2.4 gesture events.
+4. **Settings.** "Swipe to go back and forward" and "Pinch to zoom" switches in Look and Feel, both on by default, as
+   in the old Zendia.
+5. **Check live** against the old Zendia on the same touchpad, for behaviour: the distance that commits, a flick,
+   pages that scroll sideways (maps, carousels) keeping the swipe, no history that way, and Reduce Motion.
+
+## Page requests Freya ignores
+
+These are Hub requests that the engine sends to the UI. Freya's `messages.txt` does not list them, so they are
+dropped. A page that waits for an answer stays stuck.
+
+| Request | Effect today | Answer it needs |
+| --- | --- | --- |
+| `view_request_alert`, `view_request_confirm`, `view_request_prompt`, `view_request_set_prompt_text`, `view_request_accept_dialog`, `view_request_dismiss_dialog` | No JavaScript dialogs | A native dialog card over the page. Answer with `view_alert_closed`, `view_confirm_closed`, `view_prompt_closed` (upstream reference: `JavaScriptDialog.cpp`) |
+| `view_request_before_unload`, `view_close_preflight_finished` | No "Leave page?" prompt. Closing a tab with unsaved work loses it | `view_needs_beforeunload_check`, `view_request_close_preflight`, and the prompt |
+| `view_request_file_picker` | `<input type=file>` and uploads do nothing | XDG file chooser (or Freya's own), then `view_file_picker_closed` |
+| `view_request_color_picker`, `view_request_date_picker` | Colour and date inputs do nothing | Native pickers, then `view_color_picker_update`, `view_date_picker_closed` |
+| `view_show_validation_message` | No form validation bubble | A tooltip-style bubble at the field |
+| `view_enter_tooltip_area`, `view_leave_tooltip_area` | No `title` tooltips | A tooltip at the pointer |
+| `view_request_external_url_confirmation`, `external_url_resolve_handler`, `external_url_launch`, `external_url_release_handler` | `mailto:`, `tel:` and app links do nothing | Ask, then open the system handler (upstream reference: `ExternalURLHandler.cpp`) |
+| `app_open_navigation_in_new_tab`, `app_open_navigation_in_new_window`, `app_open_urls_in_new_tabs`, `app_activate_or_open_tab_with_url` | Some new-tab opens (form posts with `target=_blank`, links from notifications, URLs passed to a running browser) are lost | Open the tab or window. Check which link paths use these |
+| `view_resize_window`, `view_reposition_window`, `view_minimize_window`, `view_maximize_window`, `view_restore_window` | `window.resizeTo` and friends do nothing (fine for tabs, needed for popups) | Apply to popup windows only |
+| `app_display_error_dialog` | Engine errors are not shown | A toast or dialog |
+| `view_request_website_issue_report` | — | See "Report Website Issue" below |
+
+## Platform features
+
+| Feature | Old fork | Now | What to do |
+| --- | --- | --- | --- |
+| Screen wake lock | Video keeps the screen on | `view_screen_wake_lock_state_changed` is ignored | Inhibit the screensaver (XDG portal) |
+| Geolocation | Location with a permission | `geolocation_*` requests are ignored | GeoClue on Linux, from Freya's adapter (upstream's reference: `GeolocationProviderQt.cpp`) |
+| Spell checking | Red underlines and suggestions | The context menu has the spelling entries, but `spell_checker_check`, `spell_checker_suggest`, `spell_checker_guesses`, `spell_checker_learn`, `spell_checker_ignore` and `spell_checker_close_document` are ignored, so nothing is underlined | Hunspell or the platform checker, then the `spell_checker_*ed` answers |
+| Page translation | Firefox Translations | `translator_*` requests are ignored, and `view_translate_to`, `view_show_original`, `view_download_translation_languages` and `view_prefer_higher_quality_translation` are not sent | A translate button in the address bar and a language menu, on Ladybird's translator |
+| IME (Chinese, Japanese, Korean input) | Works | `view_input_method_state_change` is not in the list, and `view_set_marked_text_from_input_method` and `view_commit_text_from_input_method` are not sent | Connect Freya's IME events to these |
+| Screen readers | Firefox accessibility | `view_accessibility_tree_*`, `view_accessibility_focus_changed` and `view_perform_accessibility_action` are not used | AccessKit (Freya already uses it for its own UI) fed from the page's tree |
+| Search suggestions | Address bar shows the engine's suggestions | `fetch_search_suggestions` is not sent | Add them to the address bar results |
+| Gamepads | Gamepad API | `gamepad_*` is ignored | Low priority |
+| Crash reports | Firefox crash reporter | `crash_reports_changed`, `view_crash_report_saved` and `view_crash_overlay_state_change` are ignored. `view_web_content_crashed` is handled | Show the crash overlay and the report review (upstream reference: `CrashReportReviewWidget.cpp`) |
+| Undo and Redo from the menu | Edit menu | `view_undo` and `view_redo` are not sent. Keys still reach the page | Add to the context and app menus |
+| Copy Link to Highlight | Firefox text fragments | Menu entry runs `page.copy_link_to_highlight`, which no parser knows. `view_did_make_link_to_highlight` is ignored | Wire it |
+| Look Up | macOS dictionary | `page.look_up` is unknown. `view_look_up_selected_text_at` is not sent | macOS only |
+| Content blocking state | Shield icon state | `view_content_blocking_change` is ignored | Feed the site panel and shield |
+| Reader view | Firefox's Reader View (Readability): an address bar button when a page is readable, a clean layout with font, size, width, line spacing and colour themes, reading time, read aloud (Narrate) | A rough overlay in the Automation World (`toggleReaderMode`: takes `article`, `main` or the largest text block). No address bar button, no settings, no read aloud | Run Readability (Apache-2.0) in the Automation World, show the result as Zendia's own reader page, add the address bar button (`reader-mode` icon exists) and the typography and voice controls |
+| Containers | Each space could use a Firefox container, so cookies and logins are kept apart per space | The space form has a "Profile" picker with the tooltip "Isolate cookies and logins in a container profile for this space", but nothing isolates anything | Needs cookie and storage partitions per container in the engine (upstream). Until then hide the picker, or label it as not working yet |
+| PDF viewer | Firefox's pdf.js with highlighting and annotation on, scripting off (`prefs/firefox/pdf.yaml`) | Ladybird ships pdf.js with the same editors (highlight, free text, ink, stamp, signature) and Download. Its Print button needs [Print](#print-and-save-page) | Check that annotations save, and that PDF scripting is off |
+| Clear browsing data | Firefox dialog | `app_did_clear_history_since` is ignored. History clear is a stub (see below) | A real "Clear browsing data" dialog |
+
+## Drag and drop
+
+Drags inside Zendia's own UI are ported. **Drags that cross a boundary are not:** from a web page to Zendia's panels,
+from Zendia to a web page, and between Zendia and other apps. The reason is in the engine. Ladybird only takes files
+dropped **into** a page (`view_enqueue_drag_event`, `Web::DragEvent` with `SelectedFile`s, which Freya does not send
+yet). It never tells the UI that a drag **started** in a page, so a link, image or text dragged from a page cannot
+reach the sidebar, the agent, web chat or another app. Freya can receive files from the OS (`on_file_drop`) but cannot
+start a drag that leaves the window.
+
+| Drag | Old Zendia | Now |
+| --- | --- | --- |
+| **Files from the OS → agent panel** | Dropped anywhere on the panel, attached to the composer. At most 10 files, 25 MB each (`ATTACH_MAX_FILES`, `ATTACH_MAX_BYTES`), with a notice past that. The panel shows a drag state while hovering | Done (`ui/agent/panel.rs` `on_file_drop`, `stage_attachment_paths`). Check the limits match |
+| **Files from the OS → an instruction card** | Dropped on a card, they become its file. Dropped beside the cards, they go nowhere (the browser does not open them) | Done (`ui/agent/instructions.rs`) |
+| **Image or file from a page → agent panel** | Firefox offers a dragged page image as a file, so it attached like any file | Not possible: the engine never reports drags that start in a page |
+| **Files from the OS → web chat panel** | Dropped over the chat site, they are attached **to the site's own message box** as files (at most 10, 50 MB each), with the hint "Drop to attach to {site}" that fades 400 ms after the pointer stops. Text and plain links fall through to the site's page as usual. Too large or refused: a toast (`zendia-webchat-no-file-toast`) (`ZendiaWebChatDock.sys.mjs` `#dropped`, `#attachDropped`) | Not working: the panel draws a "Drop to attach to {site}" overlay, but its `drag_over` state is never set and the panel has no drop handler. Attaching into the site also needs [Web chat Ask](#web-chat-ask)'s "attach files" request |
+| **Image from a tab → web chat panel** | The image is fetched with the source page's credentials and attached to the site as a file named after the image's URL. Hint: "Drop to attach the image to {site}". If the site refuses it: `zendia-webchat-no-attach-toast` | Not possible (engine) |
+| **Link, image or text from a page → sidebar** | Firefox's own: a link dropped on the tab list opens a new tab at that place, dropped on a tab loads it there, dropped on a space icon opens it in that space; text dropped on the address bar or new tab searches it | Not possible (engine) |
+| **Link from a page → split view** | A link (or tab) dropped at a page edge opens split left, right, above or below (`ZenViewSplitter`: "What a tab dropped at each edge of the page does") | Tabs: done (`split::DropZone`, `ui/page/page_area.rs`). Links from pages: not possible (engine) |
+| **Files from the OS → a page** | Upload areas (Gmail, Drive, any `drop` handler) take the files | Not working: `view_enqueue_drag_event` is never sent |
+| **Tabs in the sidebar** | Reorder, pin and unpin, to and from essentials, into folders, onto a space icon (switches space after a delay, `zen.tabs.dnd-switch-space-delay`), out of the window into a new window, several tabs at once with a count dot, a drag image in the space's colours (`ZenDragAndDrop.js`, `drag-and-drop-js.patch`) | Ported (`ui/chrome/sidebar/*`: move targets, essentials, folders, 1000 ms space switch, detach out of bounds). Check the behaviour against the old Zendia live, especially dragging several tabs at once (the drag image follows Zendia's design) |
+| **Library: spaces** | Drag tabs between space cards; the drag image wears the target space's theme; empty cards take the drop at their start; rows slide to their new places (`ZenLibraryDragAndDrop.mjs`) | Ported (`ui/library/sections/spaces.rs`: cross-card tab drag, card reorder). Check moving tabs between spaces live (the drag image follows Zendia's design) |
+| **Library: bookmarks** | — (Firefox's own library window) | Done (`ui/library/sections/bookmarks.rs`) |
+| **Library: history row → tab list, page or another app** | A row drags as a link (`text/x-moz-url`, `text/uri-list`, `text/plain`, copy or link) (`ZenLibraryHistorySection.mjs:651`) | Not possible: Freya cannot start a drag that leaves the window, and inside the window history rows don't drag |
+| **Library: downloads, media, preview → another app or a page** | A finished download, a media item or the open preview drags **as the file itself** to the desktop, a file manager, a chat app or a page's upload area (`application/x-moz-file` plus its file URL, copy or move) (`ZenLibraryDownloadsSection.mjs:548`, `ZenLibraryMediaSection.mjs:297`, `ZenLibraryMediaPreview.mjs:477`, `ZenLibraryWidget.sys.mjs:350`) | Not possible (Freya cannot drag out) |
+| **Files or links from the OS → downloads library** | — | Done (`ui/library/sections/downloads.rs` `on_file_drop`) |
+| **Toolbar customization** | Drag buttons between the toolbar and the palette (`ZenCustomizableUI`) | Not ported (see `toolbar.customize` in [Menu entries with no command](#menu-entries-with-no-command)) |
+
+What to build:
+
+1. **Drops into pages.** Send `view_enqueue_drag_event` for OS file drags over a page view (enter, move, leave,
+   drop), and handle `view_finish_handling_drag_event` to show whether the page accepts it.
+2. **Drags out of pages (engine seam).** When a drag starts in a page, the engine must hand the UI what is dragged
+   (a link with its title, an image with its URL and bytes, selected text, a file) and let the UI run the drag. Add
+   this as a Hub message and record it in `FORK.md`; it is what every page-to-UI row above needs. Until it exists,
+   don't fake it with the Automation World, which can't see drags the page cancels or handles itself.
+3. **A drag model in the core.** One `DragPayload` (tabs, link, image, text, files, a download, a history entry, a
+   bookmark) and drop targets that say what they accept: the tab list, tabs, space icons, folders, essentials, split
+   edges, the address bar, the agent composer, the web chat site, the downloads library, a page. Each drop is a
+   command (`tab.new`, `split.open_url`, `agent.attach`, `webchat.attach`, ...), so keys and menus can do the same.
+4. **Web chat drops.** Set the overlay's hover state, take files and images, and attach them through the Ask
+   request that writes into the site's box (step 1 of [Web chat Ask](#web-chat-ask)). Keep the old limits, hint texts,
+   timings and toasts.
+5. **Drags out of the window (platform).** Freya needs to start OS drags: XDND or the Wayland data-device on Linux,
+   `NSDraggingSession` on macOS, OLE `DoDragDrop` on Windows. With it, downloads, media items, history rows, links
+   and images can leave Zendia as files or URLs. This may be an upstream contribution to Freya or winit.
+
+## Media controls
+
+This is Zen's media card at the foot of the sidebar: it appears when you switch away from a tab that plays audio or
+video. Collapsed, it shows the site's icon (with a small note animation while playing), previous, play or pause, next
+and mute. Hovered, it grows upward over the tab list, without shifting it, and adds the title and artist (scrolling
+when too long), the time, a seek bar, picture-in-picture and close.
+
+**Now:** the card is drawn (`UI/Freya/src/ui/chrome/sidebar/media_controls.rs`: stacking up to 3, hover expansion,
+the 500 ms reveal delay) but only the gallery and `debug.sample_media` ever fill it. In the real window
+`media_sessions` stays empty, because nothing feeds it from real playback (`BrowserCore/src/media.rs`: "The Hub sends no
+media or audio messages yet").
+
+How the old Zendia behaved (`~/zendia/src/zen/media/ZenMediaController.sys.mjs`, `zen-media-controls.css`,
+`zen-media-controls.inc.xhtml`, and Zendia's `dom/media/mediacontrol/MediaController-cpp.patch`). Port all of it as
+the specification:
+
+| Behaviour | Old Zendia |
+| --- | --- |
+| When a card appears | A tab starts playing sound. The card is made at once but shown only if the media still plays **1 s** later, so notification pings never reveal it. One card per tab, however many sounds the site plays |
+| When it shows and hides | Hidden while its own tab is selected, or while the video is in picture-in-picture or fullscreen. Hides **at once** when you switch to its tab; reappears **500 ms** after you switch away |
+| Several tabs | Up to **3** cards stack, newest in front, with 2 peek levels behind it. Demoted cards slide up from behind the front card. A removed card sinks and fades while the others re-slot |
+| Icon | The tab's favicon. Clicking it focuses the media: switches to the tab and its **space** |
+| Title and artist | From the page's Media Session metadata. On hover, a label wider than the card scrolls back and forth over 10 s |
+| Time and seek | Position, duration and a seek bar while hovered. Dragging seeks. Hidden for live streams (very long durations) |
+| Buttons | Previous and next enabled only when the page supports them (`supportedKeys`: play/pause, previous track, next track). Play or pause. Mute toggles the **tab's** mute. PiP shows only when the video can go to PiP (respects `disablePictureInPicture`). Close pauses the media and removes the card |
+| Camera and microphone | A separate "sharing" card shows while a tab uses the camera or microphone, always visible, with buttons to mute the microphone and turn off the camera, and close to stop |
+| Tab closed or discarded | Its card goes away |
+| Sidebar collapsed | The card is not shown at all |
+| Notes animation | Musical notes float up from the icon while playing. Hidden on hover and with Reduce Motion |
+| Media keys | Firefox's own: the keyboard's play, pause, next and previous keys, and the desktop's now-playing widget (MPRIS on Linux), act on the playing tab |
+
+What the engine gives today:
+
+- `view_tab_indicator_change` (handled): which tab is playing audio, and muted. Enough for "a card appears, a card
+  hides", not for metadata or controls.
+- `media_session_update(Optional<MediaSessionState>)` (ignored): title, artist, album, artwork, playback state,
+  position and supported actions. **It is one global "now playing" state with no tab id**, made for the system media
+  keys and the desktop widget (`LibWebView/MediaSessionCoordinator.h`). `media_session_action` sends play, pause,
+  seek, next and previous back to it.
+
+What to build:
+
+1. **Per-tab media sessions (Hub seam).** Add a per-view variant of the update, carrying the view id, alongside the
+   global one, and route `media_session_action` per view. Record it in `FORK.md`. Pages with no Media Session metadata
+   still need a card: fall back to the tab title and favicon, and to the media element's own play state and position
+   (Automation World can read `<video>`/`<audio>` when the engine sends nothing).
+2. **Core.** The core turns these into `MediaSession`s in `media_sessions`, applies the 1 s confirm rule, removes the
+   card when the tab closes or is discarded, and handles `media.session.*` commands by sending
+   `media_session_action` to that tab. PiP goes through [Picture-in-picture](#picture-in-picture), mute through the
+   tab's mute.
+3. **Freya.** The card already exists, in Zendia's design. Check its behaviour against the table above live, side by
+   side with the old Zendia (`old-zendia-live-compare`), especially: the 1 s confirm, the hide-at-once and the 500 ms reveal, the space switch
+   on focus, labels scrolling, live streams.
+4. **Camera and microphone card.** Fed by the "in use" state from [Web APIs](#web-apis).
+5. **Media keys and the desktop widget.** Feed the global `media_session_update` to MPRIS on Linux (D-Bus
+   `org.mpris.MediaPlayer2`), `MPNowPlayingInfoCenter` on macOS and the system media controls on Windows, and route
+   their buttons to `media_session_action`.
+6. **Wake lock.** While a video plays fullscreen or visible, keep the screen on (`view_screen_wake_lock_state_changed`,
+   through the XDG Inhibit portal on Linux).
+
+## Notifications
+
+| Part | Old Zendia (Firefox 160) | Now |
+| --- | --- | --- |
+| Permission | Asked through Firefox's permission prompt, anchored to the address bar (`PermissionUI.sys.mjs`, `DesktopNotificationPermissionPrompt`). It is only shown after the user interacted with the page. Otherwise a small icon waits in the address bar. Choices: Allow, Block, and "remember" | The engine has the `Notification` API and asks for the permission (`view_request_permission`, which Freya does handle). The site panel lists "Send notifications" |
+| Showing | Through the desktop's notification service (libnotify on Linux, Notification Center on macOS, toasts on Windows). The site's name, icon, title and body | The engine sends `notification_show` and `notification_close`. Freya ignores both, so nothing appears |
+| Clicking | Brings the tab forward, switches to its space, and fires `click` in the page. `requireInteraction` notifications stay up | Not handled (`app_focus_view_from_notification`, `app_open_url_in_new_tab_from_notification` are ignored) |
+| Do not disturb | Firefox follows the system's setting | — |
+| Push and service workers | Web push delivered notifications while the site was closed | The engine has no `PushManager` and no service workers (see [Web APIs](#web-apis)) |
+
+Build: a `notifications` module in the core holds the queue and per-site settings. Freya's adapter sends it to the
+platform (freedesktop `org.freedesktop.Notifications` over D-Bus, `UNUserNotificationCenter`, Windows toasts), and
+falls back to a Zendia toast when the platform has none. The click goes through a core command that activates the tab
+and its space. Answer `notification_shown`, `notification_clicked`, `notification_closed` and `notification_failed`.
+Settings → Privacy gets a per-site notification list, and the site panel's switch already exists. Focus mode or
+fullscreen holds notifications, as downloads already do (`hold_notifications_in_fullscreen`).
+
+## Web APIs
+
+Probe results on Linux, 2026-12-06. "Old" is the old Zendia release (Firefox 160). "Engine" is Ladybird's engine as
+built here. "UI" is whether Freya answers what the engine asks.
+
+| API | Old | Engine | UI | Old Zendia's behaviour, and what to build |
+| --- | --- | --- | --- | --- |
+| Web Share (`navigator.share`, `canShare`) | No | No | — | **The old Zendia had no Web Share on Linux**: Firefox only turns it on for other platforms. Its site panel's Share copied the URL instead (`SitePanelParity.md`). Zendia can do better: the engine needs `Navigator.share`/`canShare` (an upstream seam, `FORK.md`), the Hub carries the request to the core, and Freya shows a share sheet built on the existing `share.open` surface: copy link, send to a web chat site, email (`mailto:`), QR code, and the system sheet where one exists (macOS `NSSharingServicePicker`, Windows share; Linux has no portal for it). The promise resolves when the user picks a target and rejects with `AbortError` when they close the sheet |
+| Notifications | Yes | Yes | No | See [Notifications](#notifications) |
+| Push (`PushManager`), service workers | Yes | No | — | Engine work (upstream). Without service workers, offline sites and installable web apps don't work |
+| Camera and microphone (`getUserMedia`, `enumerateDevices`) | Yes | Yes | Partly | Old: Firefox's prompt with a device picker (which camera, which microphone), and a sharing indicator in the address bar and in a floating window while in use (`webrtcUI.sys.mjs`, `browser-webrtc.js`). Here the permission prompt exists. Add the device picker to it and a "camera or microphone in use" indicator on the tab and in the address bar (`tab_microphone_in_use` already exists in the model) |
+| Screen sharing (`getDisplayMedia`) | Yes | No | — | Old: Firefox's picker (screen, window, tab) with previews, and the sharing indicator. Here the engine lacks the API (upstream), and the picker should use the XDG ScreenCast portal on Linux (PipeWire), ScreenCaptureKit on macOS. Meet, Zoom and Teams need it |
+| Video calls (`RTCPeerConnection`) | Yes | Yes | — | Check a real call live (Meet, Jitsi) once camera, microphone and screen sharing are in |
+| Passkeys and security keys (`PublicKeyCredential`, WebAuthn) | Yes | No | — | Old: Firefox's WebAuthn prompts (`WebAuthnPromptHelper.sys.mjs`): touch your key, PIN entry, pick an account, passkeys from the OS on macOS and Windows. Engine work (upstream), then Freya prompts for each step |
+| Password credentials (`PasswordCredential`) | No | Yes | — | Wire to the password store once it exists ([Profile data](#profile-data)) |
+| HTTP login prompt (Basic and Digest auth) | Yes | No | — | Old: a tab-modal dialog with username and password, "save in the password manager" (`CommonDialog.sys.mjs`, `PromptParent.sys.mjs`). The engine aborts these requests (`Fetching.cpp`: "Username/password prompt is not implemented"). Engine seam plus a Freya dialog. Routers, intranets and some APIs need it |
+| DRM (`requestMediaKeySystemAccess`) | Yes | API only | — | Old: EME on (`media.eme.enabled`, Zen's `media.yaml`). Firefox downloaded Google's Widevine module on first use (`media.gmp-widevinecdm.*`) and shipped ClearKey (`gmp-clearkey/`). Netflix, Spotify, Disney+ and Prime Video work. The engine has the API, but both ClearKey and Widevine answer `NotSupportedError`. This needs a CDM host in the engine (upstream) and a "Play DRM content" setting, which Firefox asks the user before turning on |
+| Geolocation | Yes | Yes | No | Old: the permission prompt, then GeoClue on Linux or Google's location service. Here the permission exists, but `geolocation_*` requests are ignored. Use GeoClue on Linux, Core Location on macOS, Windows Location |
+| Picture-in-picture (`requestPictureInPicture`) | Yes | Yes | No | See [Picture-in-picture](#picture-in-picture) |
+| Document picture-in-picture | Yes | No | — | Engine work. Used by Meet and some players for custom PiP windows |
+| Fullscreen and pointer lock | Yes | Yes | No | See [Fullscreen](#fullscreen) |
+| Screen wake lock (`navigator.wakeLock`) | Yes | No | No | The engine has no `navigator.wakeLock`, but sends `view_screen_wake_lock_state_changed` for playing video. Inhibit the screensaver through the portal, and add the API upstream |
+| Protocol handlers (`registerProtocolHandler`) | Yes | No | — | Old: a site (Gmail, Outlook) offers to handle `mailto:`, and the user accepts in a notification bar (`WebProtocolHandlerRegistrar.sys.mjs`); external links ask which app to use (`ContentDispatchChooser.sys.mjs`). The engine logs "Unimplemented IDL interface: Navigator.registerProtocolHandler". Engine seam, then a Freya bar and a handlers list in Settings |
+| Clipboard (`clipboard.read`, `writeText`) | Yes | Yes | Yes | Done (`app_read_clipboard_*`) |
+| Storage access (`requestStorageAccess`) | Yes | No | — | Engine work. Some embedded logins (third-party iframes) need it |
+| Origin private file system (`storage.getDirectory`) | Yes | No | — | Engine work. Web apps like Photopea use it |
+| Persistent storage (`storage.persist`) | Yes | Yes | — | The site panel already lists the permission. Check it asks |
+| MIDI (`requestMIDIAccess`) | Yes | No | — | Engine work. Low priority |
+| Serial (`navigator.serial`) | Yes | No | — | Engine work. Low priority |
+| Gamepads | Yes | Yes | No | Answer `gamepad_*`. Low priority |
+| Speech (`speechSynthesis`, `SpeechRecognition`) | Yes | Yes | — | Check that both speak and listen; Zendia's dictation uses chat sites, not this API |
+| Screen orientation lock | Yes | Yes | — | Desktop only needs the fullscreen case |
+| Print (`window.print`) | Yes | Events only | No | See [Print and Save Page](#print-and-save-page) |
+| Not in either | — | — | — | File System Access pickers, Payment Request, Bluetooth, USB, HID, `setAppBadge`, `vibrate`, Keyboard Lock, EyeDropper, Idle Detection, Window Management, WebGPU, WebXR, Contact Picker, Barcode Detector, Translator, Window Controls Overlay, FedCM. The old Zendia lacked them too, so they are not needed to match it, but they are candidates later, especially WebGPU and FedCM. **User agent:** Zendia means to present itself as Chrome **only on the Chrome Web Store**, so its "Add to Chrome" works (user, 2026-12-06); cgx-webext's `Shim/store-chrome.js` adds `chrome.webstorePrivate`, `chrome.management` and `navigator.userAgentData` on that site only. But Zendia sets no user agent of its own, so every site gets upstream Ladybird's default, which already ends in `Chrome/153.0.0.0 Safari/537.36` (`Mozilla/5.0 (X11; Linux x86_64) Ladybird/0.1.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36`; upstream's `SAD_COMPATIBILITY_HACK` in `LibWebCommon/Loader/UserAgent.h`, added because some servers serve broken pages otherwise). So sites may still assume Chrome-only APIs (File System Access, WebUSB, FedCM sign-in) and break where Firefox gets a fallback. This works well today (user, 2026-12-06), so nothing changes. Revisit it only if a site breaks because of a Chrome-only API; then a per-site user agent from the core is the tool, through a seam listed in `FORK.md` |
+
+Rules for building them, so they stay one system:
+
+- **One permission flow.** Every API that needs consent goes through the core's site permissions (the one the site
+  panel and `view_request_permission` already use), with the same prompt, the same "remember" choice and the same
+  Slash icon when blocked.
+- **One "in use" indicator.** Camera, microphone, screen sharing, location and wake lock show on the tab row and in
+  the address bar while active, with a click to stop.
+- **Engine first.** Where the engine lacks an API, add it upstream or as a small seam listed in `FORK.md`. Don't fake
+  it in the Automation World.
+
+## Profile data
+
+| Data | Old Zendia | Now | What to do |
+| --- | --- | --- | --- |
+| History | Every visit recorded and kept (Firefox's Places), shown in the Library and in address bar results | The real window starts from `sample_model`, and its `history` is a fixed sample list (ladybird.org, freyaui.dev, Nov 2025). `view_visited_page` and `view_visited_page_title_change` are ignored, so visits are never recorded. `history.clear`, `history.clear_day` and `history.forget_site` change only the in-memory sample and log "persistent history store not connected yet" | A history store in the profile, fed by `view_visited_page`, read by the Library and the address bar |
+| Session restore | The previous session restored at every start (`browser.startup.page = 3`), pinned tabs left unloaded until clicked | `session.rs` saves the open spaces and tabs (URL, title, custom title, space, kind) to `session.conf`. Restore runs only on `<leader>qs` (vim). The "Continue where you left off" setting (`spaces.continue_where_left_off`) is saved but never read at startup | **The old Zendia restored the previous session at every start by default** (`browser.startup.page = 3`), with pinned tabs left unloaded until clicked (`browser.sessionstore.restore_pinned_tabs_on_demand`). Match that: "Continue where you left off" on by default and honoured at startup, pinned and background tabs unloaded until selected. Give non-vim users a way in too (app menu, "Restore previous session"). Save folders, split groups, several windows, and each tab's back and forward list (`view_session_history_snapshot`, `view_restore_session_history_from_snapshot`) and discarded state, as Zen's `ZenSessionManager` did |
+| Closed windows | Zen reopens closed windows | Only closed tabs are kept | Add closed windows |
+| Window sync | Zen's `ZenWindowSync` keeps spaces and pinned tabs the same in every window | Each window shows the core's spaces, but nothing persists across restarts beyond `session.conf` | Check it against the fork once sessions save windows |
+| Passwords | Firefox's password manager, on by default | `passwords.open` ("Passwords" in the app menu) is unknown to every parser. No store, no save prompt, no filling, no manager | See [Passwords and autofill](#passwords-and-autofill) |
+| Form autofill | Address and payment card autofill, on by default | None | See [Passwords and autofill](#passwords-and-autofill) |
+| Bookmarks | Done (commit `2062be465f1`) | — | — |
+
+## Passwords and autofill
+
+**Must-have (user, 2026-12-06):** people need these every day, so they come first in the
+[suggested order](#suggested-order).
+
+Measured in the old Zendia release with automation's overrides off (`remote.prefs.recommended = false`): **saving
+passwords was on**, as in Firefox and Zen. Neither Zen's nor Zendia's pref files or sources change any
+`signon.*` setting. (A first measurement showed it off; that was the automation mode, which turns password saving,
+translations and the AI engine off for itself.)
+
+What Firefox's password manager did in the old Zendia (Firefox 160, `LoginManager*.sys.mjs`, `about:logins`):
+
+| Part | Behaviour (setting, value in the old Zendia) |
+| --- | --- |
+| Save | After a login form is sent, a prompt from the address bar: "Save login for {site}?" with the username and password editable, **Save**, **Not now**, and **Never save** for that site (`signon.rememberSignons`, on). It also catches logins without a `<form>` (`signon.formlessCapture.enabled`, on), username-only first steps (`signon.usernameOnlyForm.enabled`, on), fields marked `autocomplete=off` (`signon.storeWhenAutocompleteOff`, on), and offers it in private windows (`signon.privateBrowsingCapture.enabled`, on) |
+| Update | A changed password asks "Update login for {site}?" (`signon.passwordEditCapture.enabled`, on) |
+| Fill | Saved logins fill on page load when there is one match (`signon.autofillForms`, on), also in `autocomplete=off` fields (`.autocompleteOff`, on), never on plain `http` pages (`.http`, off). Focusing the username field shows a list of saved logins, with a footer "Manage passwords" (`signon.showAutoCompleteFooter`, on) and "Import from another browser" when empty (`signon.showAutoCompleteImport`). Logins of other subdomains are offered too (`signon.includeOtherSubdomainsInLookup`, on). HTTP login prompts are filled and saved the same way |
+| Generate | New-password fields offer a strong generated password, saved when used (`signon.generation.enabled`, on) |
+| Email masks | Firefox Relay masks offered in email fields for signed-in users (`signon.firefoxRelay.feature`, "available") |
+| Manager | `about:logins`: search, sort by name, view, copy username or password, edit, delete, add by hand; **breach alerts** for sites that leaked passwords after the login was saved and **vulnerable password** warnings (`signon.management.page.breach-alerts.enabled`, `.vulnerable-passwords.enabled`, on); import from a CSV or another browser, export to CSV. No OS password before revealing one on Linux (`os-auth.locked.enabled`, off) |
+| Never-save list | Sites set to Never save, managed in Settings → Passwords → Exceptions |
+| Security | Stored encrypted (`logins.json`, with the key in `key4.db`), with a backup file (`signon.backup.enabled`, on). An optional primary password locks them |
+| Sync | The passwords engine, on (`services.sync.engine.passwords`) |
+| Addresses and cards | Address and payment card autofill on (`extensions.formautofill.addresses.enabled`, `.creditCards.enabled`): offers to save an address or card after a form is sent, fills them from a dropdown, a manager in Settings, cards need the OS password before filling on some systems |
+| Form history | Off (`browser.formfill.enable: false`, `prefs/firefox/urlbar.yaml`): fields did not suggest what was typed before |
+
+**Now:** none of it. There is no password store, no save or update prompt, no filling, no generator and no manager;
+`passwords.open` is unknown to every parser.
+
+Build it the Zendia way:
+
+1. **A logins store in the core**, encrypted at rest, with its key in the OS keyring (Secret Service, Keychain,
+   Credential Manager) and an optional primary password. Use the `logins` crate from Mozilla's
+   `application-services` (MPL-2.0), the same store Firefox for Android and iOS use, so [sync](#firefox-account-and-sync)
+   works on it directly.
+2. **Capture and fill in the page** through the Automation World: find login forms (with and without `<form>`,
+   username-only steps), report a submitted login to the core, fill on load and from a dropdown under the field.
+   The prompts (save, update, never) are Freya surfaces anchored to the address bar, using the one permission and
+   prompt style of [Web APIs](#web-apis). HTTP login prompts use the same store ([Web APIs](#web-apis)).
+3. **Generator** for new-password fields, with Firefox's rules.
+4. **Manager** in the Library or Settings: search, view, copy, edit, delete, add, never-save list, import from CSV and
+   other browsers, export, breach alerts (Have I Been Pwned's breach list, as Firefox uses) and weak or reused
+   password warnings.
+5. **Addresses and cards** with the `autofill` crate, the same way.
+6. **Form history**: fields suggest what was typed in them before (search boxes, names, emails), with a dropdown,
+   delete-an-entry, and clearing with browsing data. The old Zendia had it off (`browser.formfill.enable: false`);
+   Firefox and Chrome have it on and users expect it. Include it with a switch in Settings → Privacy, on by
+   default unless the user decides otherwise. It syncs through Firefox's forms engine.
+7. Match the old defaults: saving and filling on, `http` filling off, private-window capture on.
+
+## Firefox account and sync
+
+**Goal (user, 2026-12-06):** people sign in with their Firefox (Mozilla) account and all their data syncs:
+bookmarks, history, passwords, extensions, open tabs, settings, spaces, and the rest. **Now:** Zendia has no account,
+no sync and no device features. Only the `account` and `cloud` icons exist.
+
+### What the old Zendia did
+
+It used Firefox 160's own account and sync (from the release's `omni.ja`: `FxAccounts*.sys.mjs`, `services-sync/*`),
+plus Zen's Spaces engine (`~/zendia/src/zen/sync/*`) and Zendia's patches to the sync settings.
+
+| Part | Old Zendia |
+| --- | --- |
+| Sign in | From the account button in the toolbar (kept in Zen's layout, `navigator-toolbox-js.patch`), the app menu, or Settings → Sync. It opens `accounts.firefox.com` in a tab with `context=oauth_webchannel_v1`. The page talks to the browser through Firefox's **WebChannel** (`FxAccountsWebChannel.sys.mjs`): `fxaccounts:can_link_account`, `fxaccounts:oauth_login`, `fxaccounts:fxa_status`, `fxaccounts:logout`, `fxaccounts:delete`, `fxaccounts:change_password`, `fxaccounts:sync_preferences`. It signs in as Firefox desktop's OAuth client (`5882386c6d801776`, `FxAccountsCommon.sys.mjs`). Pairing: sign in by scanning a QR code with Firefox on a phone (`FxAccountsPairing.sys.mjs`, `fxaccounts:pair_*`) |
+| Account | Avatar, name and email (`FxAccountsProfile`), the device registered with a name (`FxAccountsDevice`), keys derived after sign-in (`FxAccountsKeys`), a "needs to sign in again" state |
+| Push | Mozilla's push service (autopush) wakes the browser for incoming changes and device commands (`FxAccountsPush`) |
+| Devices | Device list. **Send Tab** to another device (`https://identity.mozilla.com/cmd/open-uri`) from the tab and link context menus and the share menu; **Close Tab** on another device (`close-uri/v1`). A received tab opens with a notification |
+| What syncs (defaults) | Bookmarks on, history on, passwords on, add-ons on, settings on, open tabs on, form history on (`services.sync.engine.*`). Addresses and payment cards did not sync by default (their autofill itself was on). Extensions' `storage.sync` data (`extension-storage`). The device list (`clients`). Open tabs skip `about:`, `resource:`, `chrome:`, `file:`, `blob:`, `moz-extension:` and `data:` URLs |
+| Add-ons | The add-ons engine syncs which **addons.mozilla.org** add-ons are installed and enabled; another device installs them from AMO |
+| Settings | Only prefs marked `services.sync.prefs.sync.*`. The old fork added Zen's: new tab placement, Ctrl+Tab rules, address bar behaviour and quick actions, space wrap-around, separate essentials, Glance rules, scroll to the selected tab, window drag from the page, the clear-tabs button, the loading indicator, the share display name (`prefs/zen/sync.yaml`, `share.yaml`) |
+| Spaces (Zen) | A Sync engine "Spaces" (collection `spaces`, version 3, priority 8) with record kinds `container`, `space`, `tab`, `folder`, `split` and `layout`. Pinned tabs and essentials sync; normal tabs only with "Sync normal tabs" (`zen.spaces-sync.normal-tabs`, off). Records are canonical JSON compared by digest against the last upload (`zen-spaces-sync.json`). Built-in containers map to fixed ids. Deleting a space remotely asks the user first. The first sync plays an animation. It was on only in Twilight builds, off in releases (`services.sync.engine.spaces: "@cond"`) |
+| When it syncs | 90 s after a change, every 10 min while active, every hour when idle (after 5 min) or with one device (`services.sync.scheduler.*`), and at once on a push |
+| Settings UI | Settings → Sync: the account, device name, "Choose what to sync" (Zendia added **Spaces** and **Sync normal tabs**, `account-sync-mjs.patch`, `syncChooseWhatToSync-*.patch`), Sync now, last synced, Disconnect with "keep or delete this device's data" (`SyncDisconnect`) |
+| Other surfaces | Tabs from other devices (Firefox View, the app menu), "Send to device" in menus, sync errors in the account menu |
+
+### Build it the Zendia way
+
+1. **A sync service.** A sandboxed Rust process, like AgentServer, holds the account, the keys and the network,
+   launched and supervised by the UI process (`Architecture.md`, "Processes"). The browser core owns the account
+   state and the commands (`account.sign_in`, `account.sign_out`, `sync.now`, `sync.set_engines`,
+   `tab.send_to_device`, `tab.close_on_device`), and Freya draws them.
+2. **Reuse Mozilla's Rust components.** `mozilla/application-services` is what Firefox for Android and iOS use:
+   `fxa-client` (sign-in, profile, devices, Send Tab and Close Tab), `sync15` and `sync_manager` (the protocol, keys,
+   scheduling), `places` (bookmarks and history), `logins` (passwords, encrypted at rest), `tabs` (open tabs on other
+   devices), `autofill` (addresses and cards), `webext-storage` (extensions' `storage.sync`) and `push` (autopush).
+   They are MPL-2.0. Used as unmodified crates they fit Zendia's BSD-2-Clause code, with their notices in the
+   About → Licenses page. Engines they lack (add-ons, prefs, Zen's Spaces) are written in Rust on `sync15`'s engine
+   interface.
+3. **Sign-in, in two phases (user, 2026-12-06): reuse Firefox's client now, register Zendia's own with Mozilla
+   later.** Mozilla's account server only accepts OAuth clients it knows.
+   - **How the old Zendia and Zen do it.** They run no servers and registered nothing. They are Firefox underneath,
+     so they sign in **as Firefox desktop** (client id `5882386c6d801776`) to Mozilla's servers
+     (`accounts.firefox.com`, the token server and Sync storage), with Firefox's own code unchanged. The flow
+     (`FxAccountsOAuth.sys.mjs`): open `accounts.firefox.com` in a tab with `context=oauth_webchannel_v1`, that
+     client id, PKCE (`code_challenge`, S256), `access_type=offline`, the scopes `profile` and
+     `https://identity.mozilla.com/apps/oldsync`, and a `keys_jwk` public key. The user signs in on Mozilla's page. The
+     page sends `fxaccounts:oauth_login` with the code and state over the WebChannel. The browser trades the code for
+     tokens, decrypts the Sync key that came wrapped for `keys_jwk`, and syncs. Zen only added its Spaces collection
+     to the same storage.
+   - **Phase 1: the same, in Rust.** `fxa-client` runs this flow (PKCE, `keys_jwk`, scoped keys) with Firefox
+     desktop's client id as configuration. Firefox's id only takes its WebChannel redirect, so Zendia must answer the
+     WebChannel on `accounts.firefox.com` only: listen for the page's `WebChannelMessageToChrome` events and reply
+     with `WebChannelMessageToContent`, from the Automation World or a small engine seam (verify that the page reads
+     replies made in another world). Also verify that Mozilla's page accepts Ladybird's user agent in this context;
+     if not, send a Firefox user agent to `accounts.firefox.com` only. The data is the same as in Firefox, Zen and the
+     old Zendia, so it all appears at once. Risk: this signs in as another product, which Mozilla tolerates for
+     Gecko forks but can block.
+   - **Phase 2: Zendia's own client.** Ask Mozilla's accounts team for an OAuth client for Zendia with the `oldsync`
+     scope and scoped keys (there is no self-serve form for Sync access that we know of). Then only configuration
+     changes: the client id, its redirect (an `oauth/success` page Zendia catches in the tab, or Zendia's own
+     WebChannel), and the device type. Users sign in once more, because tokens belong to a client id. Their data stays
+     on the account. Pairing by QR code with Firefox on a phone comes with it.
+   - **Later, optional:** self-hosted `syncstorage-rs` and an account server for people who don't want Mozilla's.
+4. **Local stores first.** Sync can only merge what exists locally. History and passwords have no store yet
+   ([Profile data](#profile-data)). Bookmarks map Zendia's folders to Places' roots (toolbar, menu, other, mobile) by
+   GUID. Each record keeps its sync GUID and change counter.
+5. **Extensions.** Firefox add-ons sync by their AMO id, and cgx-webext installs them from AMO on the other device.
+   **Chrome Web Store extensions are not in AMO**, so Firefox's add-ons engine can't carry them. Add a Zendia
+   collection (for example `zendia-extensions`) for those, and keep both lists in one "Extensions" switch. Extension
+   settings sync through `storage.sync` (`webext-storage`).
+6. **Spaces, the same format as Zen.** Write the Spaces engine to Zen's record format (collection `spaces`, version 3,
+   the six record kinds). Then one account shows the same spaces, pinned tabs, essentials, folders and splits in
+   Zendia, the old Zendia and Zen Browser. Keep the remote-delete confirmation and "Sync normal tabs" (off).
+   Containers: Zendia has none yet. Keep their records and pass them through.
+7. **Settings.** Map each Zendia setting that matches one of the synced Zen prefs to the same pref name. Put
+   Zendia-only settings in a Zendia collection, never in Firefox's prefs records, so other browsers aren't touched.
+8. **Devices and tabs.** Register the device with a name (editable in Settings). Show tabs from other devices in the
+   Library and in address bar results. Add "Send to device" to the tab and link menus and the share sheet. A received
+   tab opens in the right space with a notification ([Notifications](#notifications)). Without push, check for
+   commands on each sync.
+9. **Keys and safety.** Account tokens and sync keys live in the OS keyring (Secret Service on Linux, Keychain,
+   Credential Manager). Passwords stay encrypted at rest. Disconnect offers "keep or delete this device's data".
+   Private windows never sync.
+10. **UI.**
+    - An account button: sidebar foot, compact top bar and app menu, with the avatar.
+    - Settings → Sync: account, device name, choose what to sync (bookmarks, history, passwords, extensions, settings,
+      open tabs, spaces with normal tabs, addresses, payment cards), Sync now with last synced, devices, disconnect.
+    - Onboarding's "Move in" page gets "Sign in with your Firefox account" next to Import.
+    - Errors (signed out, needs reauth, server down) show on the account button.
+
+## Services
+
+| Service | Now | What to do |
+| --- | --- | --- |
+| PluginHost | `Services/PluginHost/src/main.rs` prints "not implemented yet" and exits. Settings still lists the stub's sample plugins "Page Notes" and "Feed Reader" (`modules.rs`), because `enable_live_modules` clears extensions and agents but not plugins | Build PluginHost and the Module API docking (`Architecture.md`, "Plugins"). Until then, hide the sample plugins in the real window |
+| InputServer | Placeholder, exits at once. The vim engine runs in the UI process | Tracked in `VimParity.md` and `Architecture.md` |
+| Extension compatibility (from the old fork's patches) | The old fork made extensions see a normal Firefox: `runtime.getBrowserInfo` answered "Firefox" with the Firefox version (`ext-runtime-js.patch`), AMO compatibility and the blocklist checked the Firefox version (`AddonManager-sys-mjs.patch`, `Blocklist-sys-mjs.patch`), `tabs.query` saw the tabs of **every space**, not only the open one, and skipped Zen's empty tabs (`ext-browser-js.patch`, `ext-tabs-base-js.patch`), and only signed add-ons installed (`xpinstall.signatures.required`) | Check cgx-webext does the same: the browser info it reports, tabs in all spaces, no placeholder tabs, signature checks for AMO add-ons |
+| ExtensionServer and uBlock | ExtensionServer hosts cgx-webext. The old fork installed uBlock Origin from AMO on first run (`ublock/ZendiaUblock.sys.mjs`: updates from AMO, the user may disable or remove it, and once removed it stays removed). Nothing installs it now. `shield.set_enabled` logs "uBlock Origin engine hook not connected yet" | Install uBlock on first run the same way, and make the Shield switch (onboarding and settings) enable or disable it |
+| Share | `share.open` and `share.confirm` make a deterministic stub link (`share.rs`: "until a real share service is wired up"). Zen's `ZenShareClient` talked to a share server | Decide whether Zendia has a share server. If not, keep only "Copy link" |
+
+## Menu entries with no command
+
+Each of these is in a built-in menu, but no parser knows its command name. Clicking it logs "stub backend does not
+handle command".
+
+| Entry | Command | Menu | What it should do |
+| --- | --- | --- | --- |
+| Developer Tools | `devtools.toggle` | App menu | See [Developer tools](#developer-tools) |
+| Task Manager | `task_manager.open` | App menu | See [Developer tools](#developer-tools) |
+| Passwords | `passwords.open` | App menu | See [Profile data](#profile-data) |
+| Keyboard Shortcuts | `help.shortcuts` | App menu | Open the shortcuts list (which-key "all keys" for vim, a shortcuts page for standard keys) |
+| Release Notes | `help.release_notes` | App menu | Open Zendia's release notes page |
+| Report Website Issue… | `page.report_issue` | App menu, page context menu | Upstream's report review (`WebCompatReportReview.cpp`, `view_report_website_issue`, `post_report`) or a Zendia issue form |
+| Customize Toolbar... | `toolbar.customize` | App menu | Toolbar editing (Zen's customizable UI). No port plan yet |
+| Take Screenshot... | `page.take_screenshot` | Page context menu | Open the screenshot tool. It exists as `site.screenshot` (`ViewRequest::ScreenshotOpen`), so the menu only needs to use that command |
+| Look Up | `page.look_up` | Selection context menu | macOS dictionary |
+| Copy Link to Highlight | `page.copy_link_to_highlight` | Selection context menu | See [Platform features](#platform-features) |
+
+## Zen features with no plan
+
+These were in the old fork but are not in `FreyaUIPort.md`'s inventory.
+
+| Zen module | What it did | Now | Suggestion |
+| --- | --- | --- | --- |
+| `live-folders` (2,069 lines: `ZenLiveFoldersManager`, `RssLiveFolder`, `GithubLiveFolder`) | Folders in the sidebar that fill themselves from an RSS feed or GitHub (issues, PRs) and refresh | Nothing | Port as a folder kind in the core. The RSS fetcher in `downloads/rss.rs` can be shared |
+| `sync` (2,027 lines: `ZenSpacesSync*`) | Synced spaces, pinned tabs and essentials through Firefox Sync | Nothing. There is no sync at all | See [Firefox account and sync](#firefox-account-and-sync) |
+| `kbs` (`ZenKeyboardShortcuts`) | Settings page to see and change every shortcut | Nothing. The keymaps are files (`Base/res/keyboard/*.toml`) | A "Keyboard Shortcuts" settings group that edits the user's standard keymap. It also gives `help.shortcuts` a target |
+| `migration` (`ZenProfileMigrators`) and Firefox's importers | Import bookmarks, history, passwords and cookies from other browsers | The onboarding "Move in" page calls `import.start`, which logs "browser migrator not connected yet" | Importers for Firefox, Chrome, Chromium, Brave, Edge, Opera, Vivaldi, Arc and Dia (the old fork added Dia, `ChromeMigrationUtils-sys-mjs.patch`) and Zen profiles **with their spaces** (`ZenMigrationUtils`, `ZEN_SPACES`), picking which profile, plus bookmark HTML and password CSV files. The old fork imported bookmarks as pinned folders, up to 250 tabs (`zen.migration.bookmarks-as-pinned-folders`) |
+| Default browser | Firefox's default browser check and setting | `import.set_default_browser` logs "OS default browser integration not connected yet". `default_browser_*` Hub messages are ignored | `xdg-settings` on Linux (upstream reference: `DefaultBrowserLinux.cpp`), plus the platform calls |
+| `common/ZenUpdates.mjs` | **The old Zendia had no updater**: it was built with `--disable-updater` (`configs/common/mozconfig`: "Zendia has no update server yet"). Zen's module only showed a sidebar notification after the version changed, linking to the release notes (`zen.updates.last-version`, `zen.updates.show-update-notification`) | `about_update_status` is fixed to "Up to date"; the sidebar notification is drawn but only the gallery fills it | Match the old: the "updated to {version}" notification with release notes after an upgrade. A real updater is new work that users need: packages update themselves (Flatpak, distribution packages), and macOS and Windows need an updater with signed updates; see [macOS, Windows and packaging](#macos-windows-and-packaging) |
+| `mods` | Zen mods (CSS for the browser UI) and their marketplace | Nothing | Open decision in `FreyaUIPort.md`: cover with theme overrides and plugins, drop the marketplace |
+| `urlbar/ZenUBResultsLearner` | Address bar learns which result you pick | Nothing | Rank results by what was picked before |
+| `library/ZenLibraryDragAndDrop` | Drag between Library sections | Check against the fork | Add to the Library parity checks |
+| Window drag (`window-drag/nsZenWindowDragUtils`) | Native window moving from Zen's chrome | Freya's own window drag | No gap known. Check on macOS and Windows |
+
+## Ladybird internal pages
+
+`FreyaUIPort.md` keeps Ladybird's internal pages as upstream ships them. Some of them only work when the UI answers
+them as web UI pages. Upstream's Qt registers `history`, `downloads`, `bookmarks` and `version` (`register_page` in
+`UI/Qt/Application.cpp` and `Bookmarks.cpp`), and serves them through `web_ui_opened`, `web_ui_message`, `web_ui_closed`,
+`add_web_ui_page`, `send_web_ui_message` and `web_ui_consume_user_activation`. Freya handles none of these, so those
+pages load without data.
+
+`about:settings`, `about:newtab`, `about:certificate`, `about:crashes` and `about:support` are served inside the Hub
+(`Libraries/LibWebView/WebUI`) and should work. Check them live.
+
+What to do: redirect `about:history`, `about:downloads` and `about:bookmarks` to the matching Library section, or answer
+them as web UI pages from the core. `about:version` can point to the About dialog.
+
+## Settings
+
+Zendia's settings window has these groups: Look and Feel, Tab Management, Spaces, Glance, Vim, Agents, Web Chat,
+Downloads, Plugins, Extensions. Compared with the old fork, none of these exist yet:
+
+- **General and startup.** Restore the previous session (the key exists but is unused), home page, new tab page,
+  language, fonts and default zoom.
+- **Search.** Default engine, the engine list, suggestions on or off. `search_engine` exists in the model with no
+  settings page.
+- **Privacy and security.** Cookies and site data, clear on exit, tracking protection (Ladybird's content blocker),
+  HTTPS-only, DNS over HTTPS, permissions per site (the site panel covers only the current site), certificates.
+- **Passwords and autofill.** See [Profile data](#profile-data).
+- **Keyboard shortcuts.** See [Zen features with no plan](#zen-features-with-no-plan).
+- **Updates and default browser.** See above.
+- **Sync.** The Firefox account, what to sync and devices. See [Firefox account and sync](#firefox-account-and-sync).
+
+Ladybird's `about:settings` has some of these (search engine, autoplay, DNS, privacy). Decide whether Zendia links to it
+for now or draws them natively. The native-UI rule in `FreyaUIPort.md` suggests drawing them natively.
+
+## Icons
+
+Many of these features are new surfaces (dialogs, windows, panels, prompts) and need icons the set does not have yet.
+They follow `IconGuide.md`: name the meanings before UI work (section 9, rule 1), never borrow an icon that means
+something else (rule 2), use a text label where no picture is clear, and keep menus to section 5. The More Tools and
+Help groups of the app menu have no icons, so "Developer Tools", "Task Manager" and "Keyboard Shortcuts" stay text
+there. Their windows, panels and settings headers need icons. Brand marks (uBlock, GitHub, chat sites, other browsers
+in Import) are logos, never redrawn. Opposites mirror each other; blocked or off states use the Slash variant.
+
+The set has 169 meanings (2026-12-06, `Meta/icons/interface.py`). "Reuse" means the meaning already exists and is the
+same meaning. "New" is to be drawn.
+
+| Feature | Reuse | New meanings | Notes |
+| --- | --- | --- | --- |
+| Developer tools | `code` (View Source: "Source code"), `storage`, `cookies`, `eyedropper`, `screenshot`, `close`, `settings` | `developer-tools` (the tools: banner, panel tab, settings header), `inspect` (pick an element: pointer over a dashed box; `pointer` is the Vim pointer and must not be borrowed), `console`, `network` (requests), `performance` (a pulse line; must differ in shape from `speed-limit`), `compositor-layers` (stacked sheets; the space icon `layers` must not be borrowed), `task-manager`, `system-process` (a browser process that isn't a page, in the Task Manager list) | `network` animates while recording, and is shared with the agent's network tool steps. Debug dumps live in a menu and need none |
+| Print and Save Page | `print`, `save`, `document`, `chevron-left`, `chevron-right` | `orientation-portrait`, `orientation-landscape` (a mirrored pair), `pdf` (the Save to PDF destination; also an attachment kind beside `document` and `archive`) | Paper size, margins, scale, copies, two-sided: text controls |
+| Fullscreen | `fullscreen`, `fullscreen-exit` | — | The "press Esc" notice uses the site's favicon and text |
+| Picture-in-picture | `picture-in-picture`, `play`, `pause`, `previous`, `next`, `sound`, `sound-off`, `close`, `fullscreen` | `picture-in-picture-exit` (mirrors `picture-in-picture`, for "Exit Picture in Picture" and the media card while in PiP), `back-to-tab` (the PiP window's "back to tab"; not `pop-out`, which is its opposite), `captions` (with Slash when off; no "CC" letters), `seek-back`, `seek-forward` (a mirrored pair; no digits), `playback-speed`, `minimize-pip` only if the PiP window's Minimize must differ from close (otherwise reuse `minimize`) | The hover toggle over videos uses `picture-in-picture` as a glass icon |
+| Media controls | `play`, `pause`, `previous`, `next`, `sound`, `sound-off`, `picture-in-picture`, `close`, `camera`, `microphone` and their Slash variants | `now-playing` (the musical notes rising from the card's icon), drawn as an animated icon with Reduce Motion support | The card's icon is the tab's favicon |
+| Notifications | `notifications`, `notifications-blocked`, `settings` | `do-not-disturb` (holding notifications in focus mode or fullscreen) | The notification itself shows the site's own icon |
+| Web APIs and permissions | `camera`, `microphone`, `screen-share`, `location`, `notifications`, `storage`, `midi`, `serial-port`, `open-app`, `key` and their Slash variants | `in-use` indicator states are the same icons, animated (a soft pulse) while active; `passkey` (WebAuthn: a key with a person), `security-key` (a USB key, for "touch your key"), `share-sheet` is **not** needed: Web Share uses `share`; `drm` (protected content: a play mark with a lock; not the plain `lock`), `wake-lock` only if it gets a visible indicator, `gamepad` (the permission row), `protocol-handler` (a site handles links of a kind, e.g. mailto) | Every permission prompt and the site panel use the same icon per permission |
+| Page dialogs and pickers | `info`, `warning`, `error`, `success`, `eyedropper`, `folder`, `document`, `image` | `calendar` (date and time inputs), `clock` only if time inputs need one apart from `schedule` ("Scheduled for later") | JavaScript dialogs show the site's favicon and no extra icon. Tooltips and validation bubbles use none, or `warning` |
+| HTTP login prompt and passwords | `key`, `copy`, `account`, `lock` | `show-password` (an eye; its Slash variant hides), `generate-password`, `autofill` (fill a form), `address-card`, `payment-card` | Sparkles stay for AI only, so `generate-password` is not sparkles |
+| History, sessions, clearing data | `history`, `delete`, `cookies`, `storage`, `downloads`, `key` | `restore-session` (not `restore`, which is the window's size, nor `reload`), `reopen-closed` (one meaning for a closed tab or window), `cache` (cached files, in "Clear browsing data") | — |
+| Main agent | `capture-full-page`, `capture-visible`, `tool`, `restart`, `error` | `capture-region` (completes the capture family), `network` (shared with developer tools) | AgentServer down: `error` with Restart |
+| Web chat Ask | `web-chat`, `put-back`, `account`, `attach`, `image`, `send` | `tabs` (several tabs, for "Ask about tabs"; `tab` is one tab). A replying state for each site in the strip: an animation of `web-chat`, not a new drawing | The Ask submenus use the chat sites' logos |
+| Spell checking, translation, languages | `translate` | `spelling` (settings), `languages` (the settings header; `translate` means translating a page) | The address bar's translate button uses `translate` with an active state |
+| Crashes | `reload`, `retry`, `error` | `page-crashed` (the crash overlay and the crash reports list) | — |
+| Services | `plugin`, `extension`, `tracking-protection` (Slash when the shield is off), `share`, `link`, `copy` | — | uBlock shows its own logo |
+| Zen features | `feed`, `folder`, `keyboard`, `import`, `update`, `restart`, `whats-new`, `cloud`, `account`, `reset`, `warning` | `live-folder` (a folder that fills itself: a folder with a feed wave cut out), `refresh-feed` (fetch new items now; `reload` is for the page only), `sync` (two arrows in a circle, turning while syncing; Slash or `warning` on errors), `send-to-device`, `device-desktop`, `device-phone`, `device-tablet` (the device list and Send Tab), `synced-tabs` (tabs from other devices), `record-shortcut` (the shortcuts editor's "press keys"), `default-browser` | GitHub and other browsers are brand logos |
+| Settings headers | `search`, `key`, `keyboard`, `update`, `home` | `general`, `startup`, `privacy` (distinct from `tracking-protection` and `lock`), `languages`, `accessibility`, `sync`, `developer-tools` | IconGuide section 9 already asks for "each settings page's header" |
+
+About 45 new meanings in all. Add them to `IconGuide.md`'s "Meanings to create" table when each feature's plan
+starts, draw them in `interface.py`, and check them in the gallery's Icons section (metaphor test with labels hidden,
+on glass, at 12 to 32 px).
+
+## macOS, Windows and packaging
+
+**Decision (user, 2026-12-06): build and release for Linux only for now; Windows likely comes next, once the features
+are good on Linux; macOS after that. Design every platform-facing feature for all three, as the old Zendia had them.** Each feature that talks to the OS goes through one interface in the core or
+the UI adapter, with the Linux backend built now and the macOS and Windows backends added later without changing
+the feature. The interfaces this document calls for:
+
+| Interface | Linux backend now | macOS and Windows later (as in the old Zendia) |
+| --- | --- | --- |
+| Window backdrop | Compositor blur behind a transparent window, opaque fallback | `NSVisualEffectView` material; Mica or Acrylic |
+| Notifications | freedesktop `org.freedesktop.Notifications` (D-Bus), Zendia toast fallback | `UNUserNotificationCenter`; Windows toasts |
+| Media keys and Now Playing | MPRIS (`org.mpris.MediaPlayer2`) | `MPNowPlayingInfoCenter` and remote commands; System Media Transport Controls |
+| Keyring (sync tokens, password key) | Secret Service | Keychain; Credential Manager |
+| Default browser and URL handlers | `xdg-settings`, `.desktop` `MimeType`, `xdg-open` for external links | Launch Services; Windows default apps and registry |
+| Screen sharing picker | XDG ScreenCast portal (PipeWire) | ScreenCaptureKit; Windows Graphics Capture |
+| Geolocation | GeoClue | Core Location; Windows Location |
+| Screen wake lock | XDG Inhibit portal | IOPMAssertion; `SetThreadExecutionState` |
+| Spell checker | Hunspell or Enchant | `NSSpellChecker`; Windows spell checking API |
+| Dictionary Look Up | — (no system service) | macOS dictionary panel |
+| File and save pickers | XDG FileChooser portal | `NSOpenPanel`/`NSSavePanel`; `IFileDialog` |
+| Print | CUPS or the XDG Print portal, Save to PDF | `NSPrintOperation`; Windows print dialog |
+| Drag out of the window | XDND and the Wayland data-device | `NSDraggingSession`; OLE `DoDragDrop` |
+| Touchpad gestures | libinput pan and pinch (Wayland pointer gestures, XInput 2.4 on X11) | native swipe and magnify events, with Zen's override of the system's swipe; Precision Touchpad |
+| Web Share sheet | Zendia's own sheet (Linux has no share portal) | `NSSharingServicePicker`; Windows Share |
+| Packaging and updates | Install with `.desktop` and icons, Flatpak, AppImage | Signed and notarised app; installer with signing; signed updates |
+
+Everything above was measured on Linux. The old Zendia also shipped for macOS and Windows (`~/zendia/configs/{linux,macos,windows}`),
+with these platform parts:
+
+| Part | Old Zendia | Now |
+| --- | --- | --- |
+| Window backdrop | macOS: the window is an `NSVisualEffectView` with a chosen material (`zen.widget.macos.window-vibrancy` on, `window-material` 1, Zendia's `nsCocoaWindow-mm.patch`, `VibrancyManager-mm.patch`). Windows: Mica behind the window (`widget.windows.mica` on, `toplevel-backdrop` 2) | Zendia's window glass shows the desktop through a transparent window and relies on the compositor's blur (tested on Hyprland, `LiquidGlassPort.md`). Nothing asks macOS or Windows for a blurred backdrop, so there the desktop would show through sharp. Ask the platform for it (macOS `NSVisualEffectView`, Windows Mica or Acrylic; the `window-vibrancy` crate does both), or fall back to the opaque window (`ZENDIA_WINDOW_GLASS=0`) |
+| macOS swipe gestures | Zen took the two-finger swipe from the system so the browser's own back and forward and space swipes win (`zen.widget.macos.override-system-swipe-gestures` on) | See [Touchpad gestures](#touchpad-gestures); macOS needs the same override |
+| macOS native popovers | Panels drawn as native popovers (`widget.macos.native-popovers` on) | Zendia draws its own menus and panels in Freya by design; no change |
+| Platform services | Notifications, media keys and Now Playing, keychain, default browser, dictionary Look Up, spell checker, screen capture picker on each platform | Covered in their sections; each needs its macOS and Windows backend as well as Linux's |
+| Windows accessibility | A patch to Firefox's IAccessible2 layer (`ia2AccessibleComponent-cpp.patch`) | See screen readers in [Platform features](#platform-features) |
+| Packaging | Linux: a local install into `~/.local/opt/zendia` with a `.desktop` file registered for `http`, `https` and HTML (`scripts/release-local.sh`), Flatpak (`build/flatpak`, `scripts/prepare-flatpak-release.py`) and AppImage (`build/AppDir`). macOS: a signed app with the hardened runtime (`security/mac/hardenedruntime/*.patch`, `tools/signing/macos`). Windows: an NSIS installer and uninstaller with signing (`browser/installer/windows/nsis/*.patch`, `build/windows`, `build/signing`). Update files (MAR) signed (`scripts/mar_sign.sh`), though the updater itself was off | `Meta/zendia.py` only builds, runs, opens the gallery and checks. No install, no `.desktop` file, no Flatpak, AppImage, macOS app or Windows installer, no signing |
+| Upstream Ladybird on macOS and Windows | — | Not checked here: whether upstream's engine and Hub, and Zendia's services, build and run on macOS and Windows today. Check before planning those releases |
+
+What to build: now, a `package` command in `Meta/zendia.py` for Linux (install with `.desktop` and icons, Flatpak,
+AppImage) and the updater for it. Next, Windows (installer with default-browser registration, signing, updates), behind the
+interfaces above; then macOS (app bundle, signing, notarisation). Before the Windows work starts, check that upstream's
+engine, Hub and Zendia's services build and run on Windows.
+
+## Firefox's AI features
+
+**The old Zendia used none of them.** It switched every one off (`~/zendia/prefs/firefox/ai.yaml`:
+`browser.ml.enable`, `browser.ml.chat.enabled`, `.sidebar`, `.menu`, `.shortcuts`, `.shortcuts.custom`,
+`browser.ml.linkPreview.enabled` and the AI settings page `browser.preferences.aiControls`, all false). Its own agent
+and web chat panel did that work instead. Here is what Firefox 160 offers, for the record:
+
+| Firefox feature | What it does | In the old Zendia | Zendia's own equivalent |
+| --- | --- | --- | --- |
+| AI chatbot sidebar (`browser.ml.chat`) | A chat site (ChatGPT, Claude, Gemini, Copilot, Le Chat) in the sidebar, an "Ask AI" button on selected text, and "Ask an AI chatbot" in the context menu (summarize, explain, simplify, quiz) | Off | The web chat panel and the Ask menus (see [Web chat Ask](#web-chat-ask)) |
+| Link previews (`browser.ml.linkPreview`) | Long-press or Shift+Alt over a link shows a card with the page's title, picture and three key points written by an on-device model | Off | Glance previews the page itself, without AI key points |
+| Smart tab groups (`browser.tabs.groups.smart`) | Suggests a name for a tab group and which tabs belong in it, with an on-device model | Off: Firefox's tab groups were off (`browser.tabs.groups.enabled`) because Zen has spaces and folders | Spaces, folders, space routing |
+| Smart Window (`browser.smartwindow`) | A newer AI window: chat beside the page, memories from history, automatic tab groups, smart form filling, answers in search | Off (off in Firefox too) | The agent |
+| Page Assist (`browser.ml.pageAssist`) | Asks questions about the current page | Off | The agent and web chat Ask |
+| PDF alt text (`pdfjs.enableAltText`) | Writes alt text for images added to a PDF, with an on-device model | The editor's option was on, but the AI engine it needs was off | — |
+| ML API for extensions (`extensions.ml.enabled`) | Lets extensions run Firefox's on-device models | No effect without the AI engine | — |
+
+**Recommendation:** don't port these. Every one was off in the old Zendia, and its agent and web chat cover the
+same ground. Link previews with key points are the one idea Zendia lacks; if wanted, it would be a new agent
+feature on top of Glance, not a port. Translation is a separate engine and stays in
+[Platform features](#platform-features).
+
+## Profiles
+
+| Part | Old Zendia | Now |
+| --- | --- | --- |
+| Profiles | Firefox's classic profiles: `-P` or `--ProfileManager` opens the profile picker (create, rename, delete, pick at start, "use without asking"), `-profile <dir>` runs a given folder, and `about:profiles`. The old fork named the first profile "Default (release)" (`nsToolkitProfileService-cpp.patch`) | The engine takes `--profile <name>` and `--profile-path <dir>` (Freya passes the Hub its arguments). **But Zendia's own data does not follow the profile:** the layout, session, bookmarks, onboarding, yank ring, downloads and settings files all live in one fixed `$XDG_CONFIG_HOME/zendia/` (`session.rs`, `shell_layout.rs`, `yank_webchat_actions.rs`, ...). Two profiles would share them. There is no profile picker |
+| Firefox's newer profile switcher | Off in the old fork (`browser.profiles.enabled: false`): profiles in the app menu with avatars and colours (`SelectableProfileService`) | — |
+
+What to build: one profile directory in the core that every store takes its path from (engine data, Zendia's
+files, the sync service's state), set by `--profile`/`--profile-path` or the picker. A small Freya profile picker
+for `-P` and when a second profile exists (create, rename, delete, pick, "use without asking"). Running a second
+copy on the same profile hands the URLs to the running one, as the Hub already does.
+
+## Already ported
+
+Every other module of the old fork has a counterpart. Differences in look and behaviour are tracked in the documents
+named at the top, not here.
+
+| Old fork | Now |
+| --- | --- |
+| `ui/` (dock frame, agent panel, follow, motion, model card, instructions, agent tables and pages, agents panel, buttons, web chat panel and menu, statusline, mascot, which-key, explorer, toolbar focus, region picker, window mode, picker, hints, markdown, theme, tab motion, library keys) | `UI/Freya/src/ui/*`, phases 0 to 13 of `FreyaUIPort.md` |
+| `agent/` (detect, harness, tools, server, network, loop, work, handoff, instructions, log, roster, UI pages) | `Services/AgentServer`, `UI/Freya/src/agents.rs`, `ui/agent/*`. Gaps in [Main agent](#main-agent) |
+| `webchat/ZendiaWebChats`, `Icons`, `Dictation`, `actors/ZendiaDictation*` | `BrowserCore/src/webchat.rs`, `UI/Freya/src/dictation.rs`, `ui/agent/dictation_ui.rs` |
+| `webchat/ZendiaWebChatAsk`, `Prompts`, `actors/ZendiaWebChatChild` | Menus and prompts only. See [Web chat Ask](#web-chat-ask) |
+| `captcha/ZendiaCaptchaWatch*`, `core/ZendiaCaptcha` | `BrowserCore/src/captcha.rs`, `automation_world.js` |
+| `core/*`, `config/*`, `plugins/*`, `actors/ZendiaKeys*`, `actors/ZendiaPopup*`, `Zendia.sys.mjs` (vim engine, keymaps, jump labels, text objects, yank, panes, windows, scroll, visual) | `Libraries/Keymap`, `BrowserCore/src/*_actions.rs`, `vim_keys.rs`, `automation_world.js`. Gaps in `VimParity.md` |
+| `actors/ZendiaUiChild` (bridge for agent HTML pages) | `AgentHtmlPageCard` and `ui_bridge_prompt` in `agents.rs` |
+| `ublock/ZendiaUblock` | Not ported. See [Services](#services) |
+| Zen `common` (UI manager, toolbars, sidebar, menubar, toasts, sidebar notification) | `ui/chrome/*`, `toasts.rs`. The sidebar's update notification is drawn, but only the gallery fills it, because there is no update check (see [Zen features with no plan](#zen-features-with-no-plan)) |
+| Zen `tabs`, `folders`, `spaces`, `split-view`, `glance`, `compact-mode`, `space-routing`, `library`, `media` (UI), `downloads` (arc), `urlbar`, `welcome`, `about` | `ui/chrome/sidebar`, `ui/spaces`, `ui/page`, `ui/library`, `ui/chrome/address_bar`, `ui/onboarding`, `ui/chrome/about.rs` |
+| Zen `drag-and-drop` (tab dragging) and `window-drag` | Freya sidebar and window drag. Dropping into pages is in [Platform features](#platform-features) |
+| Zen `sessionstore` | Partly. See [Profile data](#profile-data) |
+| Zen `share` (confirm popup) | UI done. The service is a stub (see [Services](#services)) |
+
+## Suggested order
+
+**Must-have** comes first (user, 2026-12-06): what people need every day to use Zendia as their only browser.
+
+Must-have:
+
+1. Page dialogs (`alert`, `confirm`, `prompt`, "Leave page?"), the file picker for uploads, colour and date pickers.
+2. Passwords: save, update, fill, generate, the manager, import. Address and card autofill. Form history. The HTTP
+   login prompt.
+3. History recording, and session restore at startup (on by default, as in the old Zendia).
+4. New Window and New Private Window.
+5. Notifications, and camera, microphone and location with a device picker and the in-use indicator.
+6. Fullscreen: page fullscreen, and the chrome hidden in F11 fullscreen.
+7. Touchpad gestures: two-finger swipe back and forward, pinch zoom, scroll phases.
+8. Media controls on real playback, media keys, wake lock. Picture-in-picture.
+9. Import from other browsers (bookmarks, history, passwords, Zen spaces), and default browser.
+10. Firefox account and sync: sign in as Firefox first (phase 1), every engine including passwords and Spaces in Zen's
+    format, devices and Send Tab.
+11. Spell checking, external URL handlers (`mailto:`), tooltips, validation bubbles, drops of files onto pages.
+12. Print and Save Page.
+13. Engine work, upstream or as seams: screen sharing, passkeys, DRM, service workers and push, Web Share, protocol
+    handlers, storage access, wake lock.
+14. Linux packaging and updates (Windows next once Linux is good, then macOS, behind cross-platform interfaces), the missing settings groups (privacy, search, passwords, startup, shortcuts), profiles.
+15. IME (Chinese, Japanese, Korean input), screen reader support, page translation (on by default in the old Zendia).
+
+Zendia's own features:
+
+16. Web chat Ask, end to end (fill, send, read, put the reply back, every site).
+17. The rest of the main agent: region capture, the onboarding choice, a real network feed.
+18. Drag and drop across boundaries: page to agent, web chat and sidebar; out to other apps.
+19. uBlock on first run, and the Shield switch.
+20. The menu entries with no command, and the sample plugins hidden.
+21. Live folders, the shortcuts editor.
+
+Developers and the rest:
+
+22. Developer tools, upstream's way (toggle, banner, client, Inspect Element, Task Manager, Developer submenu, keys).
+23. Reader view (Firefox's reader with its typography and read aloud), containers (needs engine partitions).
