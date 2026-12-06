@@ -339,9 +339,22 @@ impl SidebarViewState {
             .peek()
             .as_ref()
             .is_some_and(|d| !d.is_preview && d.target != Some(target));
-        if should_update && let Some(current) = drag.write().as_mut() {
-            current.target = Some(target);
+        if should_update {
+            if let Some(current) = drag.write().as_mut() {
+                current.target = Some(target);
+            }
+            // A new place to drop disarms a split armed over a tab: releasing goes where the pointer is now.
+            self.cancel_split_merge();
         }
+    }
+
+    /// Disarms the split a dragged tab offers over another tab, and any dwell still counting towards one.
+    pub fn cancel_split_merge(&self) {
+        let mut merge = self.split_merge_target;
+        merge.set_if_modified(None);
+        let mut dwell = self.split_dwell_seq;
+        let next = dwell.peek().wrapping_add(1);
+        dwell.set(next);
     }
 }
 

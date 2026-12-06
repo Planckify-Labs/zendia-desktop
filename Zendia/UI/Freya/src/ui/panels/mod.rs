@@ -1755,8 +1755,9 @@ struct SlideHandleEntry {
     title: String,
     side: SidePanelSide,
     accent: Color,
-    upper_half: bool,
-    lower_half: bool,
+    /// The share of the edge's height this handle takes, in percent: every closed Slide panel on the same edge gets
+    /// an equal share.
+    share: f32,
     unseen: bool,
     running: bool,
 }
@@ -1798,17 +1799,7 @@ impl Component for DockSlideHandleItem {
         let bar_h = 56.0 + 32.0 * t;
         let bar_opacity = 0.6 + 0.4 * t;
 
-        let pos = match (self.entry.side, self.entry.lower_half) {
-            (SidePanelSide::Right, false) => Position::new_absolute().right(0.0).top(0.0),
-            (SidePanelSide::Left, false) => Position::new_absolute().left(0.0).top(0.0),
-            (SidePanelSide::Right, true) => Position::new_absolute().right(0.0).bottom(0.0),
-            (SidePanelSide::Left, true) => Position::new_absolute().left(0.0).bottom(0.0),
-        };
-        let height = if self.entry.lower_half || self.entry.upper_half {
-            Size::percent(50.0)
-        } else {
-            Size::percent(100.0)
-        };
+        let height = Size::percent(self.entry.share);
 
         let pid_enter = self.entry.panel_id.clone();
         let pid_leave = self.entry.panel_id.clone();
@@ -1838,7 +1829,6 @@ impl Component for DockSlideHandleItem {
             .height(height)
             .width(Size::px(SLIDE_HANDLE_WIDTH))
             .layer(Layer::OverlayLevel(DOCK_OVERLAY_LEVEL))
-            .position(pos)
             // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
             .child(
                 rect()
@@ -1967,42 +1957,56 @@ pub fn build_dock_slide_handles(
             title,
             side: prefs.side,
             accent,
-            upper_half: false,
-            lower_half: false,
+            share: 100.0,
             unseen,
             running,
         });
     }
 
-    // DF-11: If Web Chat shares a side with another closed Slide handle (e.g. Agent), partition that edge into upper
-    // and lower halves so both handles remain independently hoverable and clickable without overlapping.
-    let sides_with_non_webchat: Vec<SidePanelSide> = raw
-        .iter()
-        .filter(|e| e.panel_id.0 != WEBCHAT_PANEL_ID)
-        .map(|e| e.side)
-        .collect();
-    let sides_with_webchat: Vec<SidePanelSide> = raw
-        .iter()
-        .filter(|e| e.panel_id.0 == WEBCHAT_PANEL_ID)
-        .map(|e| e.side)
-        .collect();
-    for entry in &mut raw {
-        if entry.panel_id.0 == WEBCHAT_PANEL_ID && sides_with_non_webchat.contains(&entry.side) {
-            entry.lower_half = true;
-        } else if entry.panel_id.0 != WEBCHAT_PANEL_ID && sides_with_webchat.contains(&entry.side) {
-            entry.upper_half = true;
-        }
-    }
-
-    raw.into_iter()
-        .map(|entry| {
-            let key = format!("slide-handle:{}", entry.panel_id.0);
-            DockSlideHandleItem {
-                entry,
-                key: DiffKey::None,
+    // DF-11: closed Slide panels on the same edge share it, one equal segment each, so every handle stays its own to
+    // hover and click whichever sides the panels are moved to: from the top, the Agents roster, the Agent chat, Web
+    // Chat, then plugin panels in the order they were contributed.
+    let rank = |id: &SidePanelId| match id.0.as_str() {
+        AGENTS_PANEL_ID => 0,
+        AGENT_PANEL_ID => 1,
+        WEBCHAT_PANEL_ID => 2,
+        _ => 3,
+    };
+    raw.sort_by_key(|entry| rank(&entry.panel_id));
+    [SidePanelSide::Left, SidePanelSide::Right]
+        .into_iter()
+        .filter_map(|side| {
+            let mut on_side: Vec<SlideHandleEntry> = raw.iter().filter(|e| e.side == side).cloned().collect();
+            if on_side.is_empty() {
+                return None;
             }
-            .key(key)
-            .into_element()
+            let share = 100.0 / on_side.len() as f32;
+            for entry in &mut on_side {
+                entry.share = share;
+            }
+            let position = match side {
+                SidePanelSide::Left => Position::new_absolute().left(0.0).top(0.0),
+                SidePanelSide::Right => Position::new_absolute().right(0.0).top(0.0),
+            };
+            // Only as wide as the handles, so the page takes clicks everywhere else.
+            Some(
+                rect()
+                    .key(format!("slide-handles:{side:?}"))
+                    .position(position)
+                    .layer(Layer::OverlayLevel(DOCK_OVERLAY_LEVEL))
+                    .width(Size::px(SLIDE_HANDLE_WIDTH))
+                    .height(Size::percent(100.0))
+                    .children(on_side.into_iter().map(|entry| {
+                        let key = format!("slide-handle:{}", entry.panel_id.0);
+                        DockSlideHandleItem {
+                            entry,
+                            key: DiffKey::None,
+                        }
+                        .key(key)
+                        .into_element()
+                    }))
+                    .into_element(),
+            )
         })
         .collect()
 }

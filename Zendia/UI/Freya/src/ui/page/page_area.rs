@@ -34,7 +34,10 @@ use zendia_browser_core::split_actions::SplitAction;
 
 /// Space between split panes, as in Zen.
 pub const SPLIT_GAP: f32 = 6.0;
-const PANE_RADIUS: f32 = 8.0;
+/// Px along the page's edges where a dragged tab offers no split.
+const PAGE_SPLIT_MARGIN: f32 = 32.0;
+/// A split pane's corners: rounder than a lone page's, so panes read as cards side by side.
+const PANE_RADIUS: f32 = 12.0;
 const ACTIVE_RING_WIDTH: f32 = 2.0;
 const HANDLE_HIT: f32 = 10.0;
 const DOUBLE_CLICK_MS: Duration = Duration::from_millis(350);
@@ -531,7 +534,10 @@ impl Component for PageArea {
             let (ox, oy, w, h) = *area.peek();
             let px = e.global_location().x as f32 - ox;
             let py = e.global_location().y as f32 - oy;
-            let inside = w > 0.0 && h > 0.0 && (0.0..=w).contains(&px) && (0.0..=h).contains(&py);
+            // A margin along the page's edges offers no split, so a tab dragged a little past the sidebar (on its way
+            // to a folder, or back) isn't split by accident: a split asks for the pointer well onto the page.
+            let m = PAGE_SPLIT_MARGIN;
+            let inside = w > 2.0 * m && h > 2.0 * m && (m..=w - m).contains(&px) && (m..=h - m).contains(&py);
             let next = inside
                 .then(|| {
                     drag_panes.iter().find_map(|pane| {
@@ -1010,7 +1016,9 @@ impl Component for SplitPaneView {
             pane = pane
                 .padding(Gaps::new_all(ACTIVE_RING_WIDTH))
                 .corner_radius(CornerRadius::new_all(PANE_RADIUS))
-                .border(ring);
+                .border(ring)
+                // Each pane casts its own shadow, as a lone page's card does.
+                .shadow(Shadow::new().y(3.0).blur(8.0).color(Color::from_argb(61, 0, 0, 0)));
         }
 
         // Lifted above `PageSurface`'s `image(frame)` via `Layer::Relative(12)` so it stays visible over live Hub pages.

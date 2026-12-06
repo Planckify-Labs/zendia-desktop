@@ -86,6 +86,9 @@ impl Component for VerticalTabRow {
         let sidebar_state = try_use_sidebar_state();
         let address_bar_state = try_use_address_bar_state();
         let mut hovered = use_state(|| false);
+        // Where a dragged tab's pointer came to rest over this row, and whether a split dwell is counting.
+        let mut dwell_anchor = use_state(|| (f32::NAN, f32::NAN));
+        let mut dwell_started = use_state(|| false);
         let mut close_hovered = use_state(|| false);
         let mut audio_hovered = use_state(|| false);
         let mut last_click = use_state(|| None::<Instant>);
@@ -134,13 +137,15 @@ impl Component for VerticalTabRow {
             }
         });
 
-        let (is_being_dragged, is_drop_before) = match sidebar_state.and_then(|s| s.drag_state.read().clone()) {
-            Some(drag) => (
-                drag.tab_id == tab_id,
-                drag.tab_id != tab_id && drag.target == Some(drop_target),
-            ),
-            None => (false, false),
-        };
+        let (is_being_dragged, is_drop_before, drag_active) =
+            match sidebar_state.and_then(|s| s.drag_state.read().clone()) {
+                Some(drag) => (
+                    drag.tab_id == tab_id,
+                    drag.tab_id != tab_id && drag.target == Some(drop_target),
+                    !drag.is_preview,
+                ),
+                None => (false, false, false),
+            };
         let is_split_merge_target = sidebar_state.is_some_and(|s| *s.split_merge_target.read() == Some(tab_id));
 
         let new_tab_urlbar_open = address_bar_state.is_some_and(|s| s.is_new_tab_open());
@@ -494,7 +499,8 @@ impl Component for VerticalTabRow {
         } else {
             title.clone()
         };
-        let tooltip_enabled = !is_renaming && !is_being_dragged;
+        // No tooltips while a tab is being dragged: they'd cover the rows it's dropped on.
+        let tooltip_enabled = !is_renaming && !is_being_dragged && !drag_active;
 
         let mut fb_enter = feedback.on_pointer_over();
         let mut fb_leave = feedback.on_pointer_out();
@@ -853,28 +859,34 @@ impl Component for VerticalTabRow {
                 };
                 state.set_drag_target(adjusted_target);
 
-                let in_center_band = (0.25..=0.75).contains(&rel) && tab_kind == TabKind::Normal;
-                if in_center_band {
-                    if *state.split_merge_target.peek() != Some(tab_id) {
-                        let mut dwell_seq = state.split_dwell_seq;
-                        let seq = dwell_seq.peek().wrapping_add(1);
-                        dwell_seq.set(seq);
-                        let mut merge = state.split_merge_target;
-                        spawn(async move {
-                            timer(Duration::from_millis(300)).await;
-                            if *dwell_seq.peek() == seq
-                                && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
-                            {
-                                merge.set_if_modified(Some(tab_id));
-                            }
-                        });
+                // DND-03: a split is offered only to a hand held still over the middle of a tab (SPLIT_DWELL), so
+                // passing over tabs on the way to a folder or a place in the list never arms one. Moving more than a
+                // few px disarms it, and the drop label says which is coming.
+                let in_center_band = (0.3..=0.7).contains(&rel) && tab_kind == TabKind::Normal;
+                let here = (e.global_location().x as f32, e.global_location().y as f32);
+                let (ax, ay) = *dwell_anchor.peek();
+                let (dx, dy) = (here.0 - ax, here.1 - ay);
+                let moved = dx * dx + dy * dy > SPLIT_DWELL_SLOP * SPLIT_DWELL_SLOP;
+                if !in_center_band {
+                    if state.split_merge_target.peek().is_some() || moved {
+                        state.cancel_split_merge();
                     }
-                } else if *state.split_merge_target.peek() == Some(tab_id) {
+                    dwell_anchor.set(here);
+                } else if moved || (state.split_merge_target.peek().is_none() && !*dwell_started.peek()) {
+                    state.cancel_split_merge();
+                    dwell_anchor.set(here);
+                    dwell_started.set(true);
+                    let dwell_seq = state.split_dwell_seq;
+                    let seq = *dwell_seq.peek();
                     let mut merge = state.split_merge_target;
-                    merge.set_if_modified(None);
-                    let mut dwell_seq = state.split_dwell_seq;
-                    let next = dwell_seq.peek().wrapping_add(1);
-                    dwell_seq.set(next);
+                    let mut started = dwell_started;
+                    spawn(async move {
+                        timer(SPLIT_DWELL).await;
+                        started.set(false);
+                        if *dwell_seq.peek() == seq && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview) {
+                            merge.set_if_modified(Some(tab_id));
+                        }
+                    });
                 }
             })
             .on_pointer_out(move |e| {
@@ -883,11 +895,12 @@ impl Component for VerticalTabRow {
                 close_hovered.set_if_modified(false);
                 audio_hovered.set_if_modified(false);
                 fb_leave(e);
+                // Leaving the tab disarms its split, and stops a dwell still counting towards one.
+                dwell_started.set(false);
                 if let Some(state) = sidebar_state
-                    && *state.split_merge_target.peek() == Some(tab_id)
+                    && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
                 {
-                    let mut merge = state.split_merge_target;
-                    merge.set_if_modified(None);
+                    state.cancel_split_merge();
                 }
             })
             .on_pointer_down(on_pointer_down)
@@ -1274,8 +1287,11 @@ pub struct DragGhostOverlay {
 impl Component for DragGhostOverlay {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let core = use_core();
         let palette = ChromePalette::for_scheme(theme.scheme);
         let sidebar_state = try_use_sidebar_state();
+        let split_with = sidebar_state.and_then(|s| *s.split_merge_target.read());
+        let chip_width = use_state(|| 160.0f32);
         let selected_count = sidebar_state
             .map(|s| {
                 let list = s.selected_tabs.read();
@@ -1380,6 +1396,31 @@ impl Component for DragGhostOverlay {
                 .maybe_child(count_badge),
         );
 
+        // What releasing here will do, beside the dragged tab (to its right, or to its left where the window ends),
+        // so a drop into a folder or a split never comes as a surprise. A solid chip in the accent reads over any row.
+        let intent = drop_intent(&self.drag, &core.model().read(), split_with);
+        let window = *Platform::get().current_window().root_size.read();
+        let window_w = if window.width > 1.0 { window.width } else { f32::MAX };
+        let chip_w = *chip_width.read();
+        let ghost_left = (self.drag.pointer_x - 24.0).clamp(4.0, (window_w - ghost_width - 4.0).max(4.0));
+        let ghost_top = (self.drag.pointer_y - TAB_ROW_HEIGHT * 0.5).max(4.0);
+        let right = ghost_left + ghost_width + DROP_CHIP_GAP;
+        let chip_left = if right + chip_w <= window_w - 4.0 {
+            right
+        } else {
+            (ghost_left - DROP_CHIP_GAP - chip_w).max(4.0)
+        };
+        let chip_top = ghost_top + (TAB_ROW_HEIGHT - DROP_CHIP_HEIGHT) / 2.0;
+        let chip = intent.map(|(icon, text)| {
+            DropIntentChip {
+                icon,
+                text: text.clone(),
+                width: chip_width,
+                key: DiffKey::None,
+            }
+            .key(format!("drop-intent:{icon}:{text}"))
+        });
+
         if self.drag.is_preview {
             rect()
                 .position(
@@ -1389,21 +1430,155 @@ impl Component for DragGhostOverlay {
                 )
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
                 .interactive(false)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(DROP_CHIP_GAP)
                 .child(pill)
+                .maybe_child(chip)
                 .into_element()
         } else {
             rect()
-                .position(
-                    Position::new_global()
-                        .left((self.drag.pointer_x - 24.0).max(4.0))
-                        .top((self.drag.pointer_y - TAB_ROW_HEIGHT * 0.5).max(4.0)),
-                )
-                .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
                 .interactive(false)
-                .child(pill)
+                .child(
+                    rect()
+                        .position(Position::new_global().left(ghost_left).top(ghost_top))
+                        .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                        .interactive(false)
+                        .child(pill),
+                )
+                .maybe_child(chip.map(|chip| {
+                    rect()
+                        .position(Position::new_global().left(chip_left).top(chip_top))
+                        .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                        .interactive(false)
+                        .child(chip)
+                }))
                 .into_element()
         }
     }
+}
+
+/// How long a dragged tab must be held still over the middle of another before a split with it is offered.
+const SPLIT_DWELL: Duration = Duration::from_millis(650);
+/// How far (px) the pointer may drift while held still before the dwell starts over.
+const SPLIT_DWELL_SLOP: f32 = 6.0;
+
+/// Px between the dragged tab and the label of what dropping it does.
+const DROP_CHIP_GAP: f32 = 8.0;
+/// The drop label's height.
+const DROP_CHIP_HEIGHT: f32 = 26.0;
+
+/// The label of what dropping a dragged tab does: a solid accent chip that pops in on glass's spring each time the
+/// outcome changes (it's keyed by it), and reports its width so it can flip to the dragged tab's other side.
+#[derive(Clone, PartialEq)]
+struct DropIntentChip {
+    icon: &'static str,
+    text: String,
+    width: State<f32>,
+    key: DiffKey,
+}
+
+impl KeyExt for DropIntentChip {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl Component for DropIntentChip {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let reduce_motion = crate::ui::liquid_glass::appearance::use_glass_appearance().reduce_motion;
+        let mut pop = crate::ui::liquid_glass::spring::use_spring_spec(
+            if reduce_motion { 1.0 } else { 0.85 },
+            crate::ui::liquid_glass::motion::tokens::MORPH_OPEN,
+        );
+        if pop.peek().target != 1.0 {
+            pop.set(1.0, reduce_motion, None);
+        }
+        let mut width = self.width;
+        rect()
+            .height(Size::px(DROP_CHIP_HEIGHT))
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .spacing(6.0)
+            .padding(Gaps::new(0.0, 11.0, 0.0, 9.0))
+            .corner_radius(CornerRadius::new_all(999.0))
+            .background(theme.color(ThemeRole::Accent))
+            .shadow(Shadow::new().y(3.0).blur(10.0).color(Color::from_argb(70, 0, 0, 0)))
+            .scale(pop.value())
+            .on_sized(move |e: Event<SizedEventData>| {
+                width.set_if_modified(e.area.width());
+            })
+            .child(Icon::new(self.icon).size(IconSize::Small).role(ThemeRole::TextOnAccent))
+            .child(
+                label()
+                    .text(self.text.clone())
+                    .font_size(12.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .color(theme.color(ThemeRole::TextOnAccent))
+                    .max_lines(1)
+                    .max_width(Size::px(260.0))
+                    .text_overflow(TextOverflow::Ellipsis),
+            )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+/// What releasing a dragged tab does now, as an icon and a few words, in the order the drop handler decides it: a
+/// split with the tab it's held over, a split on the page, then the move its target makes.
+fn drop_intent(
+    drag: &SidebarDragState,
+    model: &zendia_browser_core::model::BrowserModel,
+    split_with: Option<TabId>,
+) -> Option<(&'static str, String)> {
+    let short = |title: String| {
+        let mut chars = title.chars();
+        let head: String = chars.by_ref().take(28).collect();
+        if chars.next().is_some() {
+            format!("{head}…")
+        } else {
+            head
+        }
+    };
+    if let Some(other) = split_with.filter(|other| *other != drag.tab_id) {
+        let title = model.tab(other).map(|t| t.display_title()).unwrap_or_default();
+        return Some(("split", format!("Split with {}", short(title))));
+    }
+    if let Some(page_drop) = drag.page_drop {
+        use zendia_browser_core::split::DropZone;
+        let side = match page_drop.zone {
+            DropZone::Left => "left",
+            DropZone::Right => "right",
+            DropZone::Top => "top",
+            DropZone::Bottom => "bottom",
+        };
+        return Some(("split", format!("Split view, on the {side}")));
+    }
+    let dragged = model.tab(drag.tab_id)?;
+    let intent = match drag.target? {
+        TabMoveTarget::Folder { folder_id, .. } => {
+            if dragged.folder_id == Some(folder_id) {
+                ("move", "Move here".to_string())
+            } else {
+                let name = model.folder(folder_id).map(|f| f.name.clone()).unwrap_or_default();
+                ("folder", format!("Move to {}", short(name)))
+            }
+        }
+        TabMoveTarget::Essential { .. } if dragged.kind != TabKind::Essential => {
+            ("add-to-essentials", "Add to Essentials".to_string())
+        }
+        TabMoveTarget::Normal { .. } | TabMoveTarget::Pinned { .. } if dragged.kind == TabKind::Essential => {
+            ("remove-from-essentials", "Remove from Essentials".to_string())
+        }
+        TabMoveTarget::Pinned { .. } if dragged.kind != TabKind::Pinned => ("pin", "Pin".to_string()),
+        TabMoveTarget::Normal { .. } if dragged.kind == TabKind::Pinned => ("unpin", "Unpin".to_string()),
+        TabMoveTarget::Normal { .. } if dragged.folder_id.is_some() => ("move", "Move out of the folder".to_string()),
+        _ => ("move", "Move here".to_string()),
+    };
+    Some(intent)
 }
 
 /// `+ New Tab` row rendered directly below the pinned separator.

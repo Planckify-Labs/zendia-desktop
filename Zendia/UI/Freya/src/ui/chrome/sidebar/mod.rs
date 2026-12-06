@@ -1136,6 +1136,50 @@ impl Component for SidebarFrame {
                 )
         });
 
+        // Dragging a tab out of a folder (folders sit above the separator): the separator line means "the top of the
+        // tabs below it", and the sidebar's empty space below the list means "the end of the list", so a release
+        // there takes the tab out of its folder instead of keeping the last target the pointer passed (the folder).
+        let normal_head_target = TabMoveTarget::Normal {
+            space_id: active_space_id,
+            index: 0,
+        };
+        let head_targeted = active_drag
+            .as_ref()
+            .is_some_and(|d| d.target == Some(normal_head_target));
+        let separator = rect()
+            .width(Size::fill())
+            .on_pointer_over(move |_| {
+                if is_tab_dragging && let Some(state) = sidebar_state {
+                    state.set_drag_target(normal_head_target);
+                }
+            })
+            .child(separator)
+            .maybe_child(
+                (is_tab_dragging && head_targeted)
+                    .then_some(crate::ui::chrome::sidebar::tab_row::DropIndicatorBar { indent: 0.0 }),
+            );
+        let end_target = TabMoveTarget::Normal {
+            space_id: active_space_id,
+            index: normal_count,
+        };
+        let empty_below = (self.interactive_window_controls || is_tab_dragging).then(|| {
+            let filler = rect()
+                .width(Size::fill())
+                .min_height(Size::px(48.0))
+                .height(Size::flex(1.0))
+                .on_pointer_over(move |_| {
+                    if is_tab_dragging && let Some(state) = sidebar_state {
+                        state.set_drag_target(end_target);
+                    }
+                });
+            // WIN-04: Empty sidebar space below tabs is window-draggable.
+            if self.interactive_window_controls {
+                filler.window_drag()
+            } else {
+                filler
+            }
+        });
+
         let incoming_space_pane = swipe_incoming_space.map(|(sp, p_tabs, n_tabs)| {
             let incoming_x = if swipe.offset_x < 0.0 {
                 track_width + swipe_strip_offset
@@ -1222,6 +1266,10 @@ impl Component for SidebarFrame {
                                         .child(
                                             rect()
                                                 .width(Size::fill())
+                                                // At least as tall as the sidebar shows, so the empty space below
+                                                // the tabs is all one drop target (and window-draggable).
+                                                .min_height(Size::px(*tab_viewport_h.read()))
+                                                .content(Content::Flex)
                                                 .padding(Gaps::new(4.0, 0.0, 4.0, 0.0))
                                                 .spacing(TAB_ROW_GAP)
                                                 .cross_align(if is_collapsed_visual {
@@ -1237,14 +1285,7 @@ impl Component for SidebarFrame {
                                                 .children(normal_rows)
                                                 .maybe_child(normal_tail_drop)
                                                 .maybe_child(new_tab_row_bottom)
-                                                .maybe_child(self.interactive_window_controls.then(|| {
-                                                    // WIN-04: Empty sidebar space below tabs is window-draggable.
-                                                    rect()
-                                                        .width(Size::fill())
-                                                        .min_height(Size::px(48.0))
-                                                        .height(Size::flex(1.0))
-                                                        .window_drag()
-                                                })),
+                                                .maybe_child(empty_below),
                                         ),
                                 )
                                 .maybe_child(scroll_to_tab_pill),
