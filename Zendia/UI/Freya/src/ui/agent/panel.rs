@@ -28,10 +28,13 @@ use crate::ui::agent::{
     chevron_right_icon, colored_icon, dashed_rounded_box_fill, paperclip_icon, try_use_agent_ui_views,
 };
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     AnimatedIcon, Icon, IconButton, IconSize, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField,
     classify_list_key, focus_ring_border, mix_color, use_interactive_feedback,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::panels::{
     DictationState, DockLayoutControls, ResolvedDockPanel, active_agent_accent, try_use_dock_state,
 };
@@ -2383,38 +2386,44 @@ impl Component for StepGroupView {
                 }
             })
             .child(
-                rect()
-                    .a11y_id(head_a11y)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt("Toggle agent steps")
-                    .max_width(Size::percent(100.0))
+                crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
                     .height(Size::px(26.0))
-                    .overflow(Overflow::Clip)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .border(head_border)
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(head_fb.on_pointer_over())
-                    .on_pointer_out(head_fb.on_pointer_out())
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        chosen.set(Some(!is_open));
-                    })
-                    .child(
-                        RollingText::new(header_text)
-                            .font_size(12.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .max_width(head_max_w)
-                            .color(head_col),
-                    )
+                    .width(Size::auto())
+                    // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                     .child(
                         rect()
-                            .opacity(0.55)
-                            .rotate(chevron_rot)
-                            .child(chevron_right_icon(IconSize::Small, head_col)),
+                            .a11y_id(head_a11y)
+                            .a11y_focusable(true)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt("Toggle agent steps")
+                            .max_width(Size::percent(100.0))
+                            .height(Size::fill())
+                            .overflow(Overflow::Clip)
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .corner_radius(CornerRadius::new_all(6.0))
+                            .border(head_border)
+                            .cursor(CursorIcon::Pointer)
+                            .on_pointer_over(head_fb.on_pointer_over())
+                            .on_pointer_out(head_fb.on_pointer_out())
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                chosen.set(Some(!is_open));
+                            })
+                            .child(
+                                RollingText::new(header_text)
+                                    .font_size(12.0)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .max_width(head_max_w)
+                                    .color(head_col),
+                            )
+                            .child(
+                                rect()
+                                    .opacity(0.55)
+                                    .rotate(chevron_rot)
+                                    .child(chevron_right_icon(IconSize::Small, head_col)),
+                            ),
                     ),
             )
             .maybe_child(fold_section)
@@ -2693,34 +2702,39 @@ impl Component for UserMessageBubble {
                                     .opacity(copy_opacity)
                                     .child(
                                         KitTooltip::new(if is_copied { "Copied" } else { "Copy" }).child(
-                                            rect()
-                                                .a11y_role(AccessibilityRole::Button)
-                                                .a11y_alt("Copy")
-                                                .padding(Gaps::new_all(3.0))
-                                                .corner_radius(CornerRadius::new_all(6.0))
-                                                .background(copy_bg)
-                                                .cursor(CursorIcon::Pointer)
-                                                .on_pointer_over(copy_fb.on_pointer_over())
-                                                .on_pointer_out(copy_fb.on_pointer_out())
-                                                .on_press(move |e: Event<PressEventData>| {
-                                                    e.stop_propagation();
-                                                    copy_to_clipboard(&copy_text);
-                                                    copied.set(true);
-                                                    spawn(async move {
-                                                        timer(Duration::from_millis(1400)).await;
-                                                        copied.set(false);
-                                                    });
-                                                })
+                                            crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
+                                                .width(Size::auto())
+                                                // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                                                 .child(
-                                                    Icon::new(if is_copied { "check" } else { "copy" })
-                                                        .size(IconSize::Regular)
-                                                        .role(if is_copied {
-                                                            ThemeRole::Success
-                                                        } else if copy_fb.is_hovered() {
-                                                            ThemeRole::Text
-                                                        } else {
-                                                            ThemeRole::TextMuted
-                                                        }),
+                                                    rect()
+                                                        .a11y_role(AccessibilityRole::Button)
+                                                        .a11y_alt("Copy")
+                                                        .padding(Gaps::new_all(3.0))
+                                                        .corner_radius(CornerRadius::new_all(6.0))
+                                                        .background(copy_bg)
+                                                        .cursor(CursorIcon::Pointer)
+                                                        .on_pointer_over(copy_fb.on_pointer_over())
+                                                        .on_pointer_out(copy_fb.on_pointer_out())
+                                                        .on_press(move |e: Event<PressEventData>| {
+                                                            e.stop_propagation();
+                                                            copy_to_clipboard(&copy_text);
+                                                            copied.set(true);
+                                                            spawn(async move {
+                                                                timer(Duration::from_millis(1400)).await;
+                                                                copied.set(false);
+                                                            });
+                                                        })
+                                                        .child(
+                                                            Icon::new(if is_copied { "check" } else { "copy" })
+                                                                .size(IconSize::Regular)
+                                                                .role(if is_copied {
+                                                                    ThemeRole::Success
+                                                                } else if copy_fb.is_hovered() {
+                                                                    ThemeRole::Text
+                                                                } else {
+                                                                    ThemeRole::TextMuted
+                                                                }),
+                                                        ),
                                                 ),
                                         ),
                                     )
@@ -2801,40 +2815,45 @@ impl Component for AnswerMessageView {
                     .margin(Gaps::new(0.0, 0.0, 0.0, -5.0))
                     .opacity(opacity_anim.get().value().clamp(0.55, 1.0))
                     .child(
-                        rect()
-                            .a11y_id(btn_a11y)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt("Copy answer")
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(5.0)
-                            .padding(Gaps::new(2.0, 7.0, 2.0, 5.0))
-                            .corner_radius(CornerRadius::new_all(6.0))
-                            .background(btn_bg)
-                            .border(btn_border)
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(btn_fb.on_pointer_over())
-                            .on_pointer_out(btn_fb.on_pointer_out())
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                copy_to_clipboard(&copy_text);
-                                copied.set(true);
-                                spawn(async move {
-                                    timer(Duration::from_millis(1400)).await;
-                                    copied.set(false);
-                                });
-                            })
+                        crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
+                            .width(Size::auto())
+                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                             .child(
-                                Icon::new(if is_copied { "check" } else { "copy" })
-                                    .size(IconSize::Regular)
-                                    .role(btn_role),
-                            )
-                            .child(
-                                label()
-                                    .text(if is_copied { "Copied" } else { "Copy" })
-                                    .font_size(11.0)
-                                    .color(theme.color(btn_role)),
+                                rect()
+                                    .a11y_id(btn_a11y)
+                                    .a11y_focusable(true)
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .a11y_alt("Copy answer")
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .spacing(5.0)
+                                    .padding(Gaps::new(2.0, 7.0, 2.0, 5.0))
+                                    .corner_radius(CornerRadius::new_all(6.0))
+                                    .background(btn_bg)
+                                    .border(btn_border)
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_pointer_over(btn_fb.on_pointer_over())
+                                    .on_pointer_out(btn_fb.on_pointer_out())
+                                    .on_press(move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        copy_to_clipboard(&copy_text);
+                                        copied.set(true);
+                                        spawn(async move {
+                                            timer(Duration::from_millis(1400)).await;
+                                            copied.set(false);
+                                        });
+                                    })
+                                    .child(
+                                        Icon::new(if is_copied { "check" } else { "copy" })
+                                            .size(IconSize::Regular)
+                                            .role(btn_role),
+                                    )
+                                    .child(
+                                        label()
+                                            .text(if is_copied { "Copied" } else { "Copy" })
+                                            .font_size(11.0)
+                                            .color(theme.color(btn_role)),
+                                    ),
                             ),
                     )
             }))
@@ -2869,6 +2888,7 @@ impl Component for AgentChipButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -2885,40 +2905,43 @@ impl Component for AgentChipButton {
         let on_press = self.on_press.clone();
 
         KitTooltip::new("Switch agent").child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Switch agent")
-                .padding(Gaps::new(3.0, 9.0, 3.0, 5.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(fb.background(rest_bg, hover_bg, press_bg))
-                .border(border)
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .spacing(7.0)
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(agent_badge_emblem(&self.agent_id, 20.0, 13.0, 999.0, false))
-                .child(
-                    label()
-                        .text(self.agent_name.clone())
-                        .font_size(12.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(theme.color(ThemeRole::Text))
-                        .max_lines(1)
-                        .max_width(Size::px(self.max_label_width))
-                        .text_overflow(TextOverflow::Ellipsis),
-                )
-                .child(
-                    rect()
-                        .opacity(0.55)
-                        .child(chevron_down_icon(IconSize::Small, theme.color(ThemeRole::Text))),
-                ),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(3.0, 9.0, 3.0, 5.0)))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Switch agent")
+                    .padding(Gaps::new(3.0, 9.0, 3.0, 5.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(fb.background(rest_bg, hover_bg, press_bg))
+                    .border(border)
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(7.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(agent_badge_emblem(&self.agent_id, 20.0, 13.0, 999.0, false))
+                    .child(
+                        label()
+                            .text(self.agent_name.clone())
+                            .font_size(12.5)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(theme.color(ThemeRole::Text))
+                            .max_lines(1)
+                            .max_width(Size::px(self.max_label_width))
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )
+                    .child(
+                        rect()
+                            .opacity(0.55)
+                            .child(chevron_down_icon(IconSize::Small, theme.color(ThemeRole::Text))),
+                    ),
+                Some(fb),
+            ),
         )
     }
 
@@ -2945,6 +2968,7 @@ impl Component for OtherChatsButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -2987,24 +3011,27 @@ impl Component for OtherChatsButton {
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let on_press = self.on_press.clone();
 
-        let mut stack = rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(tip.clone())
-            .height(Size::px(24.0))
-            .padding(Gaps::new(0.0, 6.0, 0.0, 4.0))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(bg)
-            .border(border)
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e));
+        let mut stack = fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(0.0, 6.0, 0.0, 4.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(tip.clone())
+                .height(Size::px(24.0))
+                .padding(Gaps::new(0.0, 6.0, 0.0, 4.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(bg)
+                .border(border)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e)),
+            Some(fb),
+        );
 
         let cutout_col = theme.color(ThemeRole::Surface);
         for (idx, other) in self.others.iter().take(2).enumerate() {
@@ -3077,7 +3104,7 @@ impl KeyExt for AgentSwitcherPopover {
 
 impl Component for AgentSwitcherPopover {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let _theme = use_theme();
         let mut cursor = use_state(|| 0usize);
         let mut was_open = use_state(|| false);
 
@@ -3099,11 +3126,6 @@ impl Component for AgentSwitcherPopover {
         let on_select_key = self.on_select.clone();
         let on_close_key = self.on_close.clone();
 
-        let picker_bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(248, 30, 34, 52),
-            ResolvedScheme::Light => Color::from_argb(252, 249, 250, 255),
-        };
-        let border_col = theme.color(ThemeRole::BorderSubtle);
         let active_cursor = *cursor.read();
 
         let mut rows = rect().width(Size::fill()).spacing(2.0);
@@ -3131,81 +3153,75 @@ impl Component for AgentSwitcherPopover {
             .position(Position::new_absolute().top(44.0).left(10.0))
             .child(
                 PopupPresence::inline(self.open).child(
-                    rect()
-                        .width(Size::px(236.0))
-                        .padding(Gaps::new_all(6.0))
-                        .corner_radius(CornerRadius::new_all(12.0))
-                        .overflow(Overflow::Clip)
-                        .background(picker_bg)
-                        .border(
-                            Border::new()
-                                .width(1.0)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(border_col),
-                        )
-                        .shadow(theme.shadows.card.to_shadow())
-                        .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                        .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                            if !is_open {
-                                return;
-                            }
-                            let selectable: Vec<usize> = agents_for_key
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, a)| a.available)
-                                .map(|(i, _)| i)
-                                .collect();
-                            match classify_list_key(&e, ListNavConfig::menu()) {
-                                Some(ListNavAction::MoveNext) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
-                                        cursor.set(selectable[(pos + 1) % selectable.len()]);
-                                    } else if let Some(&first) = selectable.first() {
-                                        cursor.set(first);
+                    surface_glass(14.0).child(
+                        rect()
+                            .width(Size::px(236.0))
+                            .padding(Gaps::new_all(6.0))
+                            .corner_radius(CornerRadius::new_all(12.0))
+                            .overflow(Overflow::Clip)
+                            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                                if !is_open {
+                                    return;
+                                }
+                                let selectable: Vec<usize> = agents_for_key
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, a)| a.available)
+                                    .map(|(i, _)| i)
+                                    .collect();
+                                match classify_list_key(&e, ListNavConfig::menu()) {
+                                    Some(ListNavAction::MoveNext) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
+                                            cursor.set(selectable[(pos + 1) % selectable.len()]);
+                                        } else if let Some(&first) = selectable.first() {
+                                            cursor.set(first);
+                                        }
                                     }
-                                }
-                                Some(ListNavAction::MovePrev) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
-                                        cursor.set(selectable[(pos + selectable.len() - 1) % selectable.len()]);
-                                    } else if let Some(&last) = selectable.last() {
-                                        cursor.set(last);
+                                    Some(ListNavAction::MovePrev) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
+                                            cursor.set(selectable[(pos + selectable.len() - 1) % selectable.len()]);
+                                        } else if let Some(&last) = selectable.last() {
+                                            cursor.set(last);
+                                        }
                                     }
-                                }
-                                Some(ListNavAction::First) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    if let Some(&first) = selectable.first() {
-                                        cursor.set(first);
+                                    Some(ListNavAction::First) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        if let Some(&first) = selectable.first() {
+                                            cursor.set(first);
+                                        }
                                     }
-                                }
-                                Some(ListNavAction::Last) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    if let Some(&last) = selectable.last() {
-                                        cursor.set(last);
+                                    Some(ListNavAction::Last) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        if let Some(&last) = selectable.last() {
+                                            cursor.set(last);
+                                        }
                                     }
-                                }
-                                Some(ListNavAction::Activate) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    if let Some(ag) = agents_for_key.get(*cursor.peek())
-                                        && ag.available
-                                    {
-                                        on_select_key.call(ag.id.clone());
+                                    Some(ListNavAction::Activate) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        if let Some(ag) = agents_for_key.get(*cursor.peek())
+                                            && ag.available
+                                        {
+                                            on_select_key.call(ag.id.clone());
+                                        }
                                     }
+                                    Some(ListNavAction::Dismiss) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        on_close_key.call(());
+                                    }
+                                    _ => {}
                                 }
-                                Some(ListNavAction::Dismiss) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    on_close_key.call(());
-                                }
-                                _ => {}
-                            }
-                        })
-                        .child(rows),
+                            })
+                            .child(rows),
+                    ),
                 ),
             )
     }
@@ -3236,6 +3252,7 @@ impl Component for AgentSwitcherRow {
         let theme = use_theme();
         let enabled = self.agent.available;
         let fb = use_interactive_feedback(enabled);
+        let fb_liquid = use_liquid_press(enabled);
 
         let rest_bg = if self.highlighted {
             theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color()
@@ -3249,87 +3266,90 @@ impl Component for AgentSwitcherRow {
         let bg = fb.background(rest_bg, hover_bg, press_bg);
         let on_press = self.on_press.clone();
 
-        let row = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_enabled(enabled)
-            .a11y_alt(format!("Switch to {}", self.agent.name))
-            .width(Size::fill())
-            .height(Size::px(32.0))
-            .padding(Gaps::new(0.0, 9.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(bg)
-            .opacity(if enabled { 1.0 } else { 0.48 })
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .main_align(Alignment::SpaceBetween)
-            .spacing(8.0)
-            .cursor(if enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                if enabled {
-                    on_press.call(e);
-                }
-            })
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .overflow(Overflow::Clip)
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .child(agent_badge_emblem(&self.agent.id.0, 20.0, 12.5, 999.0, false))
-                    .child(
-                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
-                            label()
-                                .width(Size::fill())
-                                .text(self.agent.name.clone())
-                                .font_size(12.0)
-                                .font_weight(if self.is_current {
-                                    FontWeight::SEMI_BOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .color(theme.color(ThemeRole::Text))
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ),
-                    ),
-            )
-            .maybe_child(if self.is_current {
-                Some(
+        let row = fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(8.0), Gaps::new(0.0, 9.0, 0.0, 8.0)))
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_enabled(enabled)
+                .a11y_alt(format!("Switch to {}", self.agent.name))
+                .width(Size::fill())
+                .height(Size::px(32.0))
+                .padding(Gaps::new(0.0, 9.0, 0.0, 8.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(bg)
+                .opacity(if enabled { 1.0 } else { 0.48 })
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .main_align(Alignment::SpaceBetween)
+                .spacing(8.0)
+                .cursor(if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    if enabled {
+                        on_press.call(e);
+                    }
+                })
+                .child(
                     rect()
+                        .width(Size::flex(1.0))
+                        .overflow(Overflow::Clip)
                         .direction(Direction::Horizontal)
+                        .content(Content::Flex)
                         .cross_align(Alignment::center())
-                        .spacing(5.0)
+                        .spacing(8.0)
+                        .child(agent_badge_emblem(&self.agent.id.0, 20.0, 12.5, 999.0, false))
                         .child(
-                            label()
-                                .text("current")
-                                .font_size(10.5)
-                                .color(theme.color(ThemeRole::TextMuted)),
-                        )
-                        .child(Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent))
-                        .into_element(),
+                            rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                                label()
+                                    .width(Size::fill())
+                                    .text(self.agent.name.clone())
+                                    .font_size(12.0)
+                                    .font_weight(if self.is_current {
+                                        FontWeight::SEMI_BOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .color(theme.color(ThemeRole::Text))
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                        ),
                 )
-            } else if !enabled {
-                Some(
-                    label()
-                        .text("not installed")
-                        .font_size(10.5)
-                        .color(theme.color(ThemeRole::TextMuted))
-                        .into_element(),
-                )
-            } else {
-                None
-            });
+                .maybe_child(if self.is_current {
+                    Some(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(5.0)
+                            .child(
+                                label()
+                                    .text("current")
+                                    .font_size(10.5)
+                                    .color(theme.color(ThemeRole::TextMuted)),
+                            )
+                            .child(Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent))
+                            .into_element(),
+                    )
+                } else if !enabled {
+                    Some(
+                        label()
+                            .text("not installed")
+                            .font_size(10.5)
+                            .color(theme.color(ThemeRole::TextMuted))
+                            .into_element(),
+                    )
+                } else {
+                    None
+                }),
+            Some(fb),
+        );
 
         if !enabled {
             let cmd = self
@@ -3383,11 +3403,6 @@ impl Component for OtherChatsPopover {
             was_open.set(false);
         }
 
-        let picker_bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(248, 30, 34, 52),
-            ResolvedScheme::Light => Color::from_argb(252, 249, 250, 255),
-        };
-        let border_col = theme.color(ThemeRole::BorderSubtle);
         let is_open = self.open;
         let convs_for_key = self.convs.clone();
         let on_sel_key = self.on_select.clone();
@@ -3488,64 +3503,58 @@ impl Component for OtherChatsPopover {
             .position(Position::new_absolute().top(44.0).left(100.0))
             .child(
                 PopupPresence::inline(self.open).child(
-                    rect()
-                        .width(Size::px(270.0))
-                        .padding(Gaps::new_all(6.0))
-                        .corner_radius(CornerRadius::new_all(12.0))
-                        .overflow(Overflow::Clip)
-                        .background(picker_bg)
-                        .border(
-                            Border::new()
-                                .width(1.0)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(border_col),
-                        )
-                        .shadow(theme.shadows.card.to_shadow())
-                        .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                        .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                            if !is_open || convs_for_key.is_empty() {
-                                return;
-                            }
-                            let len = convs_for_key.len();
-                            match classify_list_key(&e, ListNavConfig::menu()) {
-                                Some(ListNavAction::MoveNext) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    let next = (*cursor.peek() + 1) % len;
-                                    cursor.set(next);
+                    surface_glass(14.0).child(
+                        rect()
+                            .width(Size::px(270.0))
+                            .padding(Gaps::new_all(6.0))
+                            .corner_radius(CornerRadius::new_all(12.0))
+                            .overflow(Overflow::Clip)
+                            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                                if !is_open || convs_for_key.is_empty() {
+                                    return;
                                 }
-                                Some(ListNavAction::MovePrev) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    let prev = (*cursor.peek() + len - 1) % len;
-                                    cursor.set(prev);
-                                }
-                                Some(ListNavAction::First) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    cursor.set(0);
-                                }
-                                Some(ListNavAction::Last) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    cursor.set(len - 1);
-                                }
-                                Some(ListNavAction::Activate) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    if let Some(c) = convs_for_key.get(*cursor.peek()) {
-                                        on_sel_key.call(c.id);
+                                let len = convs_for_key.len();
+                                match classify_list_key(&e, ListNavConfig::menu()) {
+                                    Some(ListNavAction::MoveNext) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        let next = (*cursor.peek() + 1) % len;
+                                        cursor.set(next);
                                     }
+                                    Some(ListNavAction::MovePrev) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        let prev = (*cursor.peek() + len - 1) % len;
+                                        cursor.set(prev);
+                                    }
+                                    Some(ListNavAction::First) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        cursor.set(0);
+                                    }
+                                    Some(ListNavAction::Last) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        cursor.set(len - 1);
+                                    }
+                                    Some(ListNavAction::Activate) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        if let Some(c) = convs_for_key.get(*cursor.peek()) {
+                                            on_sel_key.call(c.id);
+                                        }
+                                    }
+                                    Some(ListNavAction::Dismiss) => {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        on_close_key.call(());
+                                    }
+                                    _ => {}
                                 }
-                                Some(ListNavAction::Dismiss) => {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    on_close_key.call(());
-                                }
-                                _ => {}
-                            }
-                        })
-                        .child(list_el),
+                            })
+                            .child(list_el),
+                    ),
                 ),
             )
     }
@@ -3579,6 +3588,7 @@ impl Component for OtherChatRow {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let bg = if self.highlighted {
             fb.background(
                 theme.rgba(ThemeRole::Accent).with_alpha(0.14).to_color(),
@@ -3594,67 +3604,70 @@ impl Component for OtherChatRow {
         let mut fb_enter = fb.on_pointer_over();
         let show_dismiss = self.can_dismiss && self.highlighted;
 
-        rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.title.clone())
-            .width(Size::fill())
-            .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(bg)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |e: Event<PointerEventData>| {
-                fb_enter(e);
-                on_hover.call(());
-            })
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(agent_badge_emblem(&self.agent_id, 20.0, 12.5, 999.0, false))
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .overflow(Overflow::Clip)
-                    .spacing(1.0)
-                    .child(
-                        label()
-                            .width(Size::fill())
-                            .text(self.title.clone())
-                            .font_size(12.0)
-                            .font_weight(if self.is_current {
-                                FontWeight::SEMI_BOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .color(theme.color(ThemeRole::Text))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    )
-                    .child(
-                        label()
-                            .width(Size::fill())
-                            .text(self.detail.clone())
-                            .font_size(10.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    ),
-            )
-            .maybe_child(
-                self.is_current
-                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
-            )
-            .maybe_child(show_dismiss.then(|| {
-                IconButton::new("close", "Remove chat")
-                    .tooltip("Remove chat")
-                    .size(20.0)
-                    .icon_size(IconSize::Small)
-                    .on_press(move |e: Event<PressEventData>| on_dismiss.call(e))
-            }))
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(8.0), Gaps::new(6.0, 8.0, 6.0, 8.0)))
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.title.clone())
+                .width(Size::fill())
+                .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(bg)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .spacing(8.0)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(move |e: Event<PointerEventData>| {
+                    fb_enter(e);
+                    on_hover.call(());
+                })
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(agent_badge_emblem(&self.agent_id, 20.0, 12.5, 999.0, false))
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .overflow(Overflow::Clip)
+                        .spacing(1.0)
+                        .child(
+                            label()
+                                .width(Size::fill())
+                                .text(self.title.clone())
+                                .font_size(12.0)
+                                .font_weight(if self.is_current {
+                                    FontWeight::SEMI_BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .color(theme.color(ThemeRole::Text))
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        )
+                        .child(
+                            label()
+                                .width(Size::fill())
+                                .text(self.detail.clone())
+                                .font_size(10.5)
+                                .color(theme.color(ThemeRole::TextMuted))
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                )
+                .maybe_child(
+                    self.is_current
+                        .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                )
+                .maybe_child(show_dismiss.then(|| {
+                    IconButton::new("close", "Remove chat")
+                        .tooltip("Remove chat")
+                        .size(20.0)
+                        .icon_size(IconSize::Small)
+                        .on_press(move |e: Event<PressEventData>| on_dismiss.call(e))
+                })),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -3753,19 +3766,25 @@ impl Component for StagedMediaTile {
                         .position(Position::new_absolute().top(4.0).right(4.0))
                         .child(
                             KitTooltip::new(format!("Remove {}", self.file.name)).child(
-                                rect()
-                                    .a11y_role(AccessibilityRole::Button)
-                                    .a11y_alt(format!("Remove {}", self.file.name))
-                                    .width(Size::px(20.0))
+                                crate::ui::kit::PressWrap::new(Corners::Capsule)
                                     .height(Size::px(20.0))
-                                    .corner_radius(CornerRadius::new_all(999.0))
-                                    .background(remove_bg)
-                                    .center()
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(remove_fb.on_pointer_over())
-                                    .on_pointer_out(remove_fb.on_pointer_out())
-                                    .on_press(move |e: Event<PressEventData>| on_remove.call(e))
-                                    .child(colored_icon("close", IconSize::Small, Color::WHITE)),
+                                    .width(Size::px(20.0))
+                                    // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                                    .child(
+                                        rect()
+                                            .a11y_role(AccessibilityRole::Button)
+                                            .a11y_alt(format!("Remove {}", self.file.name))
+                                            .width(Size::fill())
+                                            .height(Size::fill())
+                                            .corner_radius(CornerRadius::new_all(999.0))
+                                            .background(remove_bg)
+                                            .center()
+                                            .cursor(CursorIcon::Pointer)
+                                            .on_pointer_over(remove_fb.on_pointer_over())
+                                            .on_pointer_out(remove_fb.on_pointer_out())
+                                            .on_press(move |e: Event<PressEventData>| on_remove.call(e))
+                                            .child(colored_icon("close", IconSize::Small, Color::WHITE)),
+                                    ),
                             ),
                         ),
                 ),
@@ -3834,26 +3853,32 @@ impl Component for StagedFileChip {
                 )
                 .child(
                     KitTooltip::new(format!("Remove {}", self.file.name)).child(
-                        rect()
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt(format!("Remove {}", self.file.name))
-                            .width(Size::px(18.0))
+                        crate::ui::kit::PressWrap::new(Corners::Capsule)
                             .height(Size::px(18.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(x_bg)
-                            .center()
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(remove_fb.on_pointer_over())
-                            .on_pointer_out(remove_fb.on_pointer_out())
-                            .on_press(move |e: Event<PressEventData>| on_remove.call(e))
+                            .width(Size::px(18.0))
+                            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                             .child(
-                                Icon::new("close")
-                                    .size(IconSize::Small)
-                                    .role(if remove_fb.is_hovered() {
-                                        ThemeRole::Text
-                                    } else {
-                                        ThemeRole::TextMuted
-                                    }),
+                                rect()
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .a11y_alt(format!("Remove {}", self.file.name))
+                                    .width(Size::fill())
+                                    .height(Size::fill())
+                                    .corner_radius(CornerRadius::new_all(999.0))
+                                    .background(x_bg)
+                                    .center()
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_pointer_over(remove_fb.on_pointer_over())
+                                    .on_pointer_out(remove_fb.on_pointer_out())
+                                    .on_press(move |e: Event<PressEventData>| on_remove.call(e))
+                                    .child(
+                                        Icon::new("close")
+                                            .size(IconSize::Small)
+                                            .role(if remove_fb.is_hovered() {
+                                                ThemeRole::Text
+                                            } else {
+                                                ThemeRole::TextMuted
+                                            }),
+                                    ),
                             ),
                     ),
                 ),
@@ -4083,6 +4108,7 @@ impl Component for SmallActionButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -4118,37 +4144,39 @@ impl Component for SmallActionButton {
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, base_border);
         let on_press = self.on_press.clone();
 
-        let btn = rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.label.clone())
-            .padding(Gaps::new(3.0, 10.0, 3.0, 10.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(bg)
-            .border(border)
-            .scale(fb.scale())
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .font_size(12.0)
-                    .font_weight(if self.primary {
-                        FontWeight::SEMI_BOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .color(fg)
-                    .max_lines(1)
-                    .max_width(Size::px(self.max_label_width))
-                    .text_overflow(TextOverflow::Ellipsis),
-            );
+        let btn = fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(8.0), Gaps::new(3.0, 10.0, 3.0, 10.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.label.clone())
+                .padding(Gaps::new(3.0, 10.0, 3.0, 10.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(bg)
+                .border(border)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(12.0)
+                        .font_weight(if self.primary {
+                            FontWeight::SEMI_BOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .color(fg)
+                        .max_lines(1)
+                        .max_width(Size::px(self.max_label_width))
+                        .text_overflow(TextOverflow::Ellipsis),
+                ),
+            Some(fb),
+        );
 
         if let Some(tip) = &self.tooltip {
             KitTooltip::new(tip.clone()).child(btn).into_element()
@@ -4182,6 +4210,7 @@ impl Component for ComposerAttachButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -4199,25 +4228,27 @@ impl Component for ComposerAttachButton {
         let on_press = self.on_press.clone();
 
         KitTooltip::new("Attach file").child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Attach file")
-                .width(Size::px(32.0))
-                .height(Size::px(32.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .border(border)
-                .scale(fb.scale())
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(paperclip_icon(IconSize::Large, icon_col)),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift(Corners::Capsule))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Attach file")
+                    .width(Size::px(32.0))
+                    .height(Size::px(32.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(border)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(paperclip_icon(IconSize::Large, icon_col)),
+                Some(fb),
+            ),
         )
     }
 
@@ -4249,6 +4280,7 @@ impl Component for ComposerModelChip {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -4281,51 +4313,54 @@ impl Component for ComposerModelChip {
         let model_max_w = (self.max_width - 39.0 - effort_reserve - dot_reserve).max(32.0);
 
         KitTooltip::new(tip).child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Select model and effort")
-                .height(Size::px(32.0))
-                .max_width(Size::px(self.max_width))
-                .overflow(Overflow::Clip)
-                .padding(Gaps::new(0.0, 10.0, 0.0, 7.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .border(border)
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .spacing(6.0)
-                .cursor(CursorIcon::Pointer)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    on_sized.call((e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height()));
-                })
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(agent_badge_emblem(&self.agent_id, 16.0, 10.5, 999.0, false))
-                .child(
-                    RollingText::new(self.model_name.clone())
-                        .font_size(12.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .max_width(model_max_w)
-                        .color(text_col),
-                )
-                .maybe_child(self.effort_label.as_ref().map(|eff| {
-                    RollingText::new(eff.clone())
-                        .font_size(12.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(theme.color(ThemeRole::TextMuted))
-                }))
-                .maybe_child(self.text_only.then(|| {
-                    rect()
-                        .width(Size::px(6.0))
-                        .height(Size::px(6.0))
-                        .corner_radius(CornerRadius::new_all(999.0))
-                        .background(theme.color(ThemeRole::Warning))
-                })),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(0.0, 10.0, 0.0, 7.0)))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Select model and effort")
+                    .height(Size::px(32.0))
+                    .max_width(Size::px(self.max_width))
+                    .overflow(Overflow::Clip)
+                    .padding(Gaps::new(0.0, 10.0, 0.0, 7.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(border)
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(6.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        on_sized.call((e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height()));
+                    })
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(agent_badge_emblem(&self.agent_id, 16.0, 10.5, 999.0, false))
+                    .child(
+                        RollingText::new(self.model_name.clone())
+                            .font_size(12.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .max_width(model_max_w)
+                            .color(text_col),
+                    )
+                    .maybe_child(self.effort_label.as_ref().map(|eff| {
+                        RollingText::new(eff.clone())
+                            .font_size(12.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .color(theme.color(ThemeRole::TextMuted))
+                    }))
+                    .maybe_child(self.text_only.then(|| {
+                        rect()
+                            .width(Size::px(6.0))
+                            .height(Size::px(6.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(theme.color(ThemeRole::Warning))
+                    })),
+                Some(fb),
+            ),
         )
     }
 
@@ -4352,6 +4387,7 @@ impl Component for ComposerInstructionsButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -4382,25 +4418,27 @@ impl Component for ComposerInstructionsButton {
         let on_press = self.on_press.clone();
 
         KitTooltip::new(tip.clone()).child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(tip)
-                .width(Size::px(32.0))
-                .height(Size::px(32.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .border(border)
-                .scale(fb.scale())
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(Icon::new("sparkles").size(IconSize::Regular).role(icon_role)),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift(Corners::Capsule))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(tip)
+                    .width(Size::px(32.0))
+                    .height(Size::px(32.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(border)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(Icon::new("sparkles").size(IconSize::Regular).role(icon_role)),
+                Some(fb),
+            ),
         )
     }
 
@@ -4428,6 +4466,7 @@ impl Component for ComposerMicButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -4532,32 +4571,34 @@ impl Component for ComposerMicButton {
                 .height(Size::px(32.0))
                 .maybe_child(pulse_ring)
                 .child(
-                    rect()
-                        .a11y_id(a11y_id)
-                        .a11y_focusable(true)
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt(tip)
-                        .width(Size::px(32.0))
-                        .height(Size::px(32.0))
-                        .corner_radius(CornerRadius::new_all(999.0))
-                        .background(bg)
-                        .border(border)
-                        .opacity(opacity)
-                        .scale(fb.scale())
-                        .center()
-                        .cursor(CursorIcon::Pointer)
-                        .on_pointer_over(fb.on_pointer_over())
-                        .on_pointer_out(fb.on_pointer_out())
-                        .on_pointer_down(fb.on_pointer_down())
-                        .on_global_pointer_up(fb.on_pointer_up())
-                        .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                        // Dictation's bars move while it listens (IconGuide.md, section 6: activity).
-                        .child(
-                            AnimatedIcon::new("dictation")
-                                .size(IconSize::Large)
-                                .color(icon_col)
-                                .active(is_listening),
-                        ),
+                    fb_liquid.attach(
+                        rect()
+                            // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                            .child(fb_liquid.lift(Corners::Capsule))
+                            .a11y_id(a11y_id)
+                            .a11y_focusable(true)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(tip)
+                            .width(Size::px(32.0))
+                            .height(Size::px(32.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(bg)
+                            .border(border)
+                            .opacity(opacity)
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_pointer_over(fb.on_pointer_over())
+                            .on_pointer_out(fb.on_pointer_out())
+                            .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                            // Dictation's bars move while it listens (IconGuide.md, section 6: activity).
+                            .child(
+                                AnimatedIcon::new("dictation")
+                                    .size(IconSize::Large)
+                                    .color(icon_col)
+                                    .active(is_listening),
+                            ),
+                        Some(fb),
+                    ),
                 ),
         )
     }
@@ -4588,6 +4629,7 @@ impl Component for ComposerSendButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(self.enabled);
+        let fb_liquid = use_liquid_press(self.enabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -4640,35 +4682,37 @@ impl Component for ComposerSendButton {
         };
 
         KitTooltip::new(tip).maybe_shortcut(shortcut.map(str::to_string)).child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_enabled(enabled)
-                .a11y_focusable(enabled)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(tip)
-                .width(Size::px(32.0))
-                .height(Size::px(32.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .border(border)
-                .opacity(opacity)
-                .scale(fb.scale())
-                .center()
-                .cursor(if enabled {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Default
-                })
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| {
-                    if enabled {
-                        on_press.call(e);
-                    }
-                })
-                .child(inner),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift(Corners::Capsule))
+                    .a11y_id(a11y_id)
+                    .a11y_enabled(enabled)
+                    .a11y_focusable(enabled)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(tip)
+                    .width(Size::px(32.0))
+                    .height(Size::px(32.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(border)
+                    .opacity(opacity)
+                    .center()
+                    .cursor(if enabled {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    })
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
+                        if enabled {
+                            on_press.call(e);
+                        }
+                    })
+                    .child(inner),
+                Some(fb),
+            ),
         )
     }
 

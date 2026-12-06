@@ -53,7 +53,7 @@ impl Component for SettingsSearchResults {
                         )
                         .center()
                         .spacing(10.0)
-                        .child(Icon::new("search").size(IconSize::Display(32)).role(ThemeRole::TextMuted))
+                        .child(Icon::new("search").size(IconSize::Display(32)).duotone(true).role(ThemeRole::TextMuted))
                         .child(
                             label()
                                 .text(format!("No settings match \"{}\"", self.query.trim()))

@@ -10,12 +10,15 @@
 
 use crate::ui::chrome::menus::state::{AnchorRect, compute_popup_origin_above_or_below, use_menu_state};
 use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, ListNavAction, ListNavConfig, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
     TypeaheadState, anchor_popup_origin, classify_list_key, focus_ring_border, max_popup_height, moved_index,
     scroll_item_into_view, use_interactive_feedback, use_last_some,
 };
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, use_theme};
+use crate::ui::liquid_glass::Corners;
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
@@ -39,17 +42,6 @@ fn menu_height(count: usize, max_height: f32) -> f32 {
         ROW_HEIGHT * count as f32
     };
     (HEADER_HEIGHT + body + FOOTER_HEIGHT + 12.0).min(max_height)
-}
-
-fn panel_background(theme: &ResolvedTheme) -> Color {
-    if theme.scheme.is_dark() {
-        theme
-            .rgba(ThemeRole::Surface)
-            .mix(theme.rgba(ThemeRole::SurfaceRaised), 0.35)
-            .to_color()
-    } else {
-        theme.color(ThemeRole::Surface)
-    }
 }
 
 /// The line under an extension's name.
@@ -389,7 +381,9 @@ impl Component for ExtensionsMenuPanel {
                 .bytes()
                 .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
             rect()
-                .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                // A level above the menu it opens from: Freya paints by depth, and the menu's own text is deeper
+                // than this overlay would be on the menu's level.
+                .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
                 .position(Position::new_global().left(ox).top(oy))
                 .child(
                     PopupPresence::inline(options_open)
@@ -399,32 +393,26 @@ impl Component for ExtensionsMenuPanel {
                 )
         });
 
-        let card = rect()
-            .a11y_role(AccessibilityRole::Menu)
-            .a11y_alt("Extensions")
-            .width(Size::px(MENU_WIDTH))
-            .max_height(Size::px(max_h))
-            .padding(Gaps::new(6.0, 0.0, 6.0, 0.0))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(panel_background(&theme))
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::Border)),
-            )
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .on_mouse_down(move |e: Event<MouseEventData>| {
-                e.stop_propagation();
-                row_menu.set_if_modified(None);
-            })
-            .child(header)
-            .child(body)
-            .child(footer)
-            .maybe_child(open_options_overlay);
+        let card = surface_glass(16.0).child(
+            rect()
+                .a11y_role(AccessibilityRole::Menu)
+                .a11y_alt("Extensions")
+                .width(Size::px(MENU_WIDTH))
+                .max_height(Size::px(max_h))
+                .padding(Gaps::new(6.0, 0.0, 6.0, 0.0))
+                .corner_radius(CornerRadius::new_all(10.0))
+                .on_mouse_down(move |e: Event<MouseEventData>| {
+                    e.stop_propagation();
+                    row_menu.set_if_modified(None);
+                })
+                .child(header)
+                .child(body)
+                .child(footer)
+                .maybe_child(open_options_overlay),
+        );
 
         if self.capture_keys {
-            card.on_global_key_down(handle_key).into_element()
+            rect().on_global_key_down(handle_key).child(card).into_element()
         } else {
             card.into_element()
         }
@@ -456,7 +444,9 @@ impl Component for ExtensionMenuRow {
         let mut row_menu_anchor = self.row_menu_anchor;
         let usable = ext.enabled && !self.paused;
         let row_fb = use_interactive_feedback(usable);
+        let row_fb_liquid = use_liquid_press(usable);
         let more_fb = use_interactive_feedback(true);
+        let more_fb_liquid = use_liquid_press(true);
         let mut more_area = use_state(AnchorRect::default);
         let row_a11y = use_a11y();
         let more_a11y = use_a11y();
@@ -579,77 +569,81 @@ impl Component for ExtensionMenuRow {
             );
 
         let menu_open = self.menu_open;
-        let more_button = rect()
-            .a11y_id(more_a11y)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("{} options", ext.name))
-            .width(Size::px(28.0))
-            .height(Size::px(28.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .center()
-            .background(more_fb.background(if self.menu_open { hover } else { Color::TRANSPARENT }, hover, pressed))
-            .scale(more_fb.scale())
-            .border(focus_ring_border(
-                more_focus() == Focus::Keyboard,
-                &theme,
-                Border::new(),
-            ))
-            .on_sized(move |e: Event<SizedEventData>| {
-                let anchor = AnchorRect::from_area(e.area);
-                more_area.set_if_modified(anchor);
-                if menu_open {
-                    row_menu_anchor.set_if_modified(Some(anchor));
-                }
-            })
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_pointer_over(more_fb.on_pointer_over())
-            .on_pointer_out(more_fb.on_pointer_out())
-            .on_pointer_down(more_fb.on_pointer_down())
-            .on_global_pointer_up(more_fb.on_pointer_up())
-            .cursor(CursorIcon::Pointer)
-            .on_press(toggle_row_menu)
-            .child(
-                label()
-                    .text("···")
-                    .font_size(14.0)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            );
+        let more_button = more_fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(more_fb_liquid.lift(Corners::Fixed(6.0)))
+                .a11y_id(more_a11y)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(format!("{} options", ext.name))
+                .width(Size::px(28.0))
+                .height(Size::px(28.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .center()
+                .background(more_fb.background(if self.menu_open { hover } else { Color::TRANSPARENT }, hover, pressed))
+                .border(focus_ring_border(
+                    more_focus() == Focus::Keyboard,
+                    &theme,
+                    Border::new(),
+                ))
+                .on_sized(move |e: Event<SizedEventData>| {
+                    let anchor = AnchorRect::from_area(e.area);
+                    more_area.set_if_modified(anchor);
+                    if menu_open {
+                        row_menu_anchor.set_if_modified(Some(anchor));
+                    }
+                })
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_pointer_over(more_fb.on_pointer_over())
+                .on_pointer_out(more_fb.on_pointer_out())
+                .cursor(CursorIcon::Pointer)
+                .on_press(toggle_row_menu)
+                .child(
+                    label()
+                        .text("···")
+                        .font_size(14.0)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                ),
+            Some(more_fb),
+        );
 
         rect().width(Size::fill()).padding(Gaps::new(0.0, 6.0, 0.0, 6.0)).child(
-            rect()
-                .a11y_id(row_a11y)
-                .a11y_focusable(usable)
-                .a11y_role(AccessibilityRole::MenuItem)
-                .a11y_alt(ext.name.clone())
-                .width(Size::fill())
-                .height(Size::px(ROW_HEIGHT))
-                .padding(Gaps::new(0.0, 6.0, 0.0, 10.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .cross_align(Alignment::Center)
-                .spacing(10.0)
-                .background(row_fb.background(
-                    if self.highlighted { hover } else { Color::TRANSPARENT },
-                    hover,
-                    pressed,
-                ))
-                .scale(row_fb.scale())
-                .border(focus_ring_border(row_focus() == Focus::Keyboard, &theme, Border::new()))
-                .on_pointer_over(row_fb.on_pointer_over())
-                .on_pointer_out(row_fb.on_pointer_out())
-                .on_pointer_down(row_fb.on_pointer_down())
-                .on_global_pointer_up(row_fb.on_pointer_up())
-                .cursor(if usable {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Default
-                })
-                .on_press(run_action)
-                .child(icon)
-                .child(texts)
-                .child(more_button),
+            row_fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(row_fb_liquid.lift_in(Corners::Fixed(8.0), Gaps::new(0.0, 6.0, 0.0, 10.0)))
+                    .a11y_id(row_a11y)
+                    .a11y_focusable(usable)
+                    .a11y_role(AccessibilityRole::MenuItem)
+                    .a11y_alt(ext.name.clone())
+                    .width(Size::fill())
+                    .height(Size::px(ROW_HEIGHT))
+                    .padding(Gaps::new(0.0, 6.0, 0.0, 10.0))
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
+                    .spacing(10.0)
+                    .background(row_fb.background(
+                        if self.highlighted { hover } else { Color::TRANSPARENT },
+                        hover,
+                        pressed,
+                    ))
+                    .border(focus_ring_border(row_focus() == Focus::Keyboard, &theme, Border::new()))
+                    .on_pointer_over(row_fb.on_pointer_over())
+                    .on_pointer_out(row_fb.on_pointer_out())
+                    .cursor(if usable {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    })
+                    .on_press(run_action)
+                    .child(icon)
+                    .child(texts)
+                    .child(more_button),
+                Some(row_fb),
+            ),
         )
     }
 
@@ -668,7 +662,7 @@ struct ExtensionRowOptions {
 impl Component for ExtensionRowOptions {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let _theme = use_theme();
         let menu_state = crate::ui::chrome::menus::try_use_menu_state();
         let mut row_menu = self.row_menu;
         let id = self.ext.id.clone();
@@ -738,23 +732,17 @@ impl Component for ExtensionRowOptions {
             }
         };
 
-        rect()
-            .width(Size::px(ROW_MENU_WIDTH))
-            .padding(Gaps::new_all(4.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(panel_background(&theme))
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::Border)),
-            )
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .child(pin)
-            .maybe_child(options)
-            .child(manage)
-            .child(remove)
+        surface_glass(12.0).child(
+            rect()
+                .width(Size::px(ROW_MENU_WIDTH))
+                .padding(Gaps::new_all(4.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .child(pin)
+                .maybe_child(options)
+                .child(manage)
+                .child(remove),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -776,6 +764,7 @@ impl Component for MenuItemRow {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_press = self.on_press.clone();
@@ -784,32 +773,34 @@ impl Component for MenuItemRow {
             .rgba(ThemeRole::Hover)
             .mix(theme.rgba(ThemeRole::Text), 0.06)
             .to_color();
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::MenuItem)
-            .a11y_alt(self.title)
-            .width(Size::fill())
-            .height(Size::px(self.height))
-            .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-            .corner_radius(CornerRadius::new_all(7.0))
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::Center)
-            .spacing(10.0)
-            .background(feedback.background(Color::TRANSPARENT, hover, pressed))
-            .scale(feedback.scale())
-            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .cursor(CursorIcon::Pointer)
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_press.call(());
-            })
-            .child(Icon::new(self.icon).size(IconSize::Regular).role(self.role))
-            .child(label().text(self.title).font_size(13.0).color(theme.color(self.role)))
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Fixed(7.0), Gaps::new(0.0, 10.0, 0.0, 10.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::MenuItem)
+                .a11y_alt(self.title)
+                .width(Size::fill())
+                .height(Size::px(self.height))
+                .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
+                .corner_radius(CornerRadius::new_all(7.0))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::Center)
+                .spacing(10.0)
+                .background(feedback.background(Color::TRANSPARENT, hover, pressed))
+                .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    on_press.call(());
+                })
+                .child(Icon::new(self.icon).size(IconSize::Regular).role(self.role))
+                .child(label().text(self.title).font_size(13.0).color(theme.color(self.role))),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

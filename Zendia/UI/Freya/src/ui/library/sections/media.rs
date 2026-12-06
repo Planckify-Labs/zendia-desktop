@@ -14,6 +14,7 @@ use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::{Icon, IconSize, KitChip};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use std::path::PathBuf;
@@ -168,6 +169,7 @@ impl Component for MediaSection {
                 .child(
                     Icon::new("camera")
                         .size(IconSize::Display(32))
+                        .duotone(true)
                         .role(ThemeRole::TextMuted),
                 )
                 .child(
@@ -304,22 +306,28 @@ fn render_opt_in_state(
     let button_fg = Color::WHITE;
     let show_button = LibraryCursorRing::new(
         button_focused,
-        rect()
-            .width(Size::fill())
+        crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
             .height(Size::px(40.0))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(button_bg)
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_press(move |_| {
-                enable_core.invoke_or_log(Command::LibraryMediaSetEnabled { enabled: true });
-            })
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text("Show Media")
-                    .font_size(14.0)
-                    .font_weight(FontWeight::BOLD)
-                    .color(button_fg),
+                rect()
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .background(button_bg)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |_| {
+                        enable_core.invoke_or_log(Command::LibraryMediaSetEnabled { enabled: true });
+                    })
+                    .child(
+                        label()
+                            .text("Show Media")
+                            .font_size(14.0)
+                            .font_weight(FontWeight::BOLD)
+                            .color(button_fg),
+                    ),
             ),
     )
     .corner_radius(10.0)
@@ -456,34 +464,40 @@ impl Component for MediaTile {
 
         let inner_media = render_tile_media(item, &theme);
 
-        let tile = rect()
-            .width(Size::px(TILE_SIZE))
+        let tile = crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
             .height(Size::px(TILE_SIZE))
-            .corner_radius(CornerRadius::new_all(16.0))
-            .background(tile_bg)
-            .padding(Gaps::new_all(12.0))
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set(true))
-            .on_pointer_out(move |_| hovered.set(false))
-            .on_mouse_down(on_mouse_down)
-            .on_press(on_press)
-            .child(inner_media)
-            .maybe_child(is_hovered.then(|| {
+            .width(Size::px(TILE_SIZE))
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+            .child(
                 rect()
-                    .position(Position::new_absolute().bottom(6.0).left(6.0).right(6.0))
-                    .padding(Gaps::new(2.0, 6.0, 2.0, 6.0))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .background(Color::from_argb(185, 16, 18, 26))
-                    .child(
-                        label()
-                            .text(item.name.clone())
-                            .font_size(10.5)
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(Color::WHITE),
-                    )
-            }));
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .corner_radius(CornerRadius::new_all(16.0))
+                    .background(tile_bg)
+                    .padding(Gaps::new_all(12.0))
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set(true))
+                    .on_pointer_out(move |_| hovered.set(false))
+                    .on_mouse_down(on_mouse_down)
+                    .on_press(on_press)
+                    .child(inner_media)
+                    .maybe_child(is_hovered.then(|| {
+                        rect()
+                            .position(Position::new_absolute().bottom(6.0).left(6.0).right(6.0))
+                            .padding(Gaps::new(2.0, 6.0, 2.0, 6.0))
+                            .corner_radius(CornerRadius::new_all(6.0))
+                            .background(Color::from_argb(185, 16, 18, 26))
+                            .child(
+                                label()
+                                    .text(item.name.clone())
+                                    .font_size(10.5)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(Color::WHITE),
+                            )
+                    })),
+            );
 
         rect().width(Size::px(TILE_SIZE)).height(Size::px(TILE_SIZE)).child(
             LibraryCursorRing::new(self.focused, tile)
@@ -534,6 +548,7 @@ fn render_tile_media(item: &LibraryMediaItem, theme: &crate::ui::theme::Resolved
                     .child(
                         Icon::new("camera")
                             .size(IconSize::Display(32))
+                            .duotone(true)
                             .role(ThemeRole::TextMuted),
                     )
                     .into_element()
@@ -613,6 +628,7 @@ fn render_tile_media(item: &LibraryMediaItem, theme: &crate::ui::theme::Resolved
             .child(
                 Icon::new("document")
                     .size(IconSize::Display(32))
+                    .duotone(true)
                     .role(ThemeRole::TextMuted),
             )
             .child(

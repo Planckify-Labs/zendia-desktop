@@ -10,6 +10,7 @@
 
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField};
 use crate::ui::spaces::icon_catalog::{filter_emojis, filter_svg_icons};
 use crate::ui::spaces::state::SpaceEditingState;
@@ -272,20 +273,23 @@ impl Component for SpaceCreationForm {
         });
 
         // CRF-01: Floating dismissible profile menu popover (does NOT push layout, closes on outside click & Escape).
-        let profile_overlay = profile_menu_open.then(|| {
+        // Kept mounted while it closes, so its glass dematerializes (it pops in when it opens).
+        let profile_mounted = crate::ui::kit::liquid::use_glass_linger(profile_menu_open);
+        let profile_overlay = profile_mounted.then(|| {
             let (px, py, pw) = *profile_btn_area.read();
             let root_size = *Platform::get().current_window().root_size.read();
             let clamped_x = px.clamp(8.0, (root_size.width - pw - 8.0).max(8.0));
             let clamped_y = py.clamp(8.0, (root_size.height - 170.0).max(8.0));
-            let menu_bg = match theme.scheme {
-                ResolvedScheme::Dark => Rgba::from_rgb_alpha(30, 31, 38, 0.98).to_color(),
-                ResolvedScheme::Light => Rgba::from_rgb_alpha(250, 250, 252, 0.98).to_color(),
-            };
             rect()
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
                 .position(Position::new_global().left(0.0).top(0.0))
                 .width(Size::window_percent(100.0))
                 .height(Size::window_percent(100.0))
+                .interactive(if profile_menu_open {
+                    Interactive::Yes
+                } else {
+                    Interactive::No
+                })
                 .on_global_key_down(move |e: Event<KeyboardEventData>| {
                     if matches!(e.key, Key::Named(NamedKey::Escape)) {
                         e.stop_propagation();
@@ -306,28 +310,25 @@ impl Component for SpaceCreationForm {
                 .child(
                     rect()
                         .position(Position::new_global().left(clamped_x).top(clamped_y))
-                        .width(Size::px(pw))
-                        .padding(Gaps::new_all(4.0))
-                        .spacing(2.0)
-                        .corner_radius(CornerRadius::new_all(8.0))
-                        .background(menu_bg)
-                        .border(
-                            Border::new()
-                                .width(1.0)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(theme.color(ThemeRole::BorderSubtle)),
-                        )
-                        .shadow(Shadow::new().y(8.0).blur(20.0).color(Color::from_argb(95, 0, 0, 0)))
-                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                        .children(SPACE_PROFILES.iter().map(|profile_name| {
-                            ProfileOptionRow {
-                                name: (*profile_name).to_string(),
-                                selected: current_profile == *profile_name,
-                                state: editing,
-                                key: DiffKey::from(profile_name),
-                            }
-                            .into_element()
-                        })),
+                        .child(
+                            surface_glass(12.0).shown(profile_menu_open).child(
+                                rect()
+                                    .width(Size::px(pw))
+                                    .padding(Gaps::new_all(4.0))
+                                    .spacing(2.0)
+                                    .corner_radius(CornerRadius::new_all(8.0))
+                                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                                    .children(SPACE_PROFILES.iter().map(|profile_name| {
+                                        ProfileOptionRow {
+                                            name: (*profile_name).to_string(),
+                                            selected: current_profile == *profile_name,
+                                            state: editing,
+                                            key: DiffKey::from(profile_name),
+                                        }
+                                        .into_element()
+                                    })),
+                            ),
+                        ),
                 )
         });
 
@@ -652,10 +653,6 @@ impl Component for DraftIconPickerPopover {
         let search_a11y = use_hook(AccessibilityId::new_unique);
         let editing = self.state;
 
-        let panel_bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(26, 28, 38, 0.98).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(252, 252, 255, 0.98).to_color(),
-        };
         let input_bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.06).to_color(),
             ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.05).to_color(),
@@ -806,74 +803,63 @@ impl Component for DraftIconPickerPopover {
                     }),
             )
             .child(
-                rect()
-                    .position(Position::new_global().left(x).top(y))
-                    .width(Size::px(picker_w))
-                    .padding(Gaps::new_all(10.0))
-                    .spacing(8.0)
-                    .corner_radius(CornerRadius::new_all(12.0))
-                    .background(panel_bg)
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(theme.color(ThemeRole::BorderSubtle)),
-                    )
-                    .shadow(
-                        Shadow::new()
-                            .x(0.0)
-                            .y(10.0)
-                            .blur(24.0)
-                            .color(Color::from_argb(95, 0, 0, 0)),
-                    )
-                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                    .child(
+                rect().position(Position::new_global().left(x).top(y)).child(
+                    surface_glass(14.0).child(
                         rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .spacing(6.0)
+                            .width(Size::px(picker_w))
+                            .padding(Gaps::new_all(10.0))
+                            .spacing(8.0)
+                            .corner_radius(CornerRadius::new_all(12.0))
+                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                             .child(
                                 rect()
-                                    .width(Size::flex(1.0))
-                                    .padding(Gaps::new_all(2.0))
+                                    .width(Size::fill())
                                     .direction(Direction::Horizontal)
                                     .content(Content::Flex)
+                                    .cross_align(Alignment::center())
+                                    .spacing(6.0)
+                                    .child(
+                                        rect()
+                                            .width(Size::flex(1.0))
+                                            .padding(Gaps::new_all(2.0))
+                                            .direction(Direction::Horizontal)
+                                            .content(Content::Flex)
+                                            .corner_radius(CornerRadius::new_all(7.0))
+                                            .background(input_bg)
+                                            .child(tab_pill("Emoji", !is_svg, false))
+                                            .child(tab_pill("Icons", is_svg, true)),
+                                    )
+                                    .child(clear_button),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::px(30.0))
+                                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                                    .spacing(6.0)
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::center())
                                     .corner_radius(CornerRadius::new_all(7.0))
                                     .background(input_bg)
-                                    .child(tab_pill("Emoji", !is_svg, false))
-                                    .child(tab_pill("Icons", is_svg, true)),
+                                    .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                    .child(
+                                        TextField::new(search_query)
+                                            .a11y_id(search_a11y)
+                                            .placeholder(if is_svg { "Search icons..." } else { "Search emojis..." })
+                                            .width(Size::flex(1.0))
+                                            .color(palette.text)
+                                            .placeholder_color(palette.text_muted),
+                                    ),
                             )
-                            .child(clear_button),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(30.0))
-                            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                            .spacing(6.0)
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .corner_radius(CornerRadius::new_all(7.0))
-                            .background(input_bg)
-                            .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(
-                                TextField::new(search_query)
-                                    .a11y_id(search_a11y)
-                                    .placeholder(if is_svg { "Search icons..." } else { "Search emojis..." })
-                                    .width(Size::flex(1.0))
-                                    .color(palette.text)
-                                    .placeholder_color(palette.text_muted),
+                                ScrollView::new()
+                                    .width(Size::fill())
+                                    .height(Size::px(210.0))
+                                    .child(rect().spacing(4.0).children(rows)),
                             ),
-                    )
-                    .child(
-                        ScrollView::new()
-                            .width(Size::fill())
-                            .height(Size::px(210.0))
-                            .child(rect().spacing(4.0).children(rows)),
                     ),
+                ),
             )
     }
 }
@@ -985,10 +971,6 @@ impl Component for SpaceIconPickerOverlay {
         let search_query = use_state(String::new);
         let search_a11y = use_hook(AccessibilityId::new_unique);
 
-        let panel_bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(26, 28, 38, 0.98).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(252, 252, 255, 0.98).to_color(),
-        };
         let input_bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.06).to_color(),
             ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.05).to_color(),
@@ -1156,79 +1138,74 @@ impl Component for SpaceIconPickerOverlay {
                     .on_mouse_down(move |_| editing.close_live_icon_picker()),
             )
             .child(
-                rect()
-                    .position(Position::new_global().left(x).top(y))
-                    .width(Size::px(picker_w))
-                    .padding(Gaps::new_all(10.0))
-                    .spacing(8.0)
-                    .corner_radius(CornerRadius::new_all(12.0))
-                    .background(panel_bg)
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(theme.color(ThemeRole::BorderSubtle)),
-                    )
-                    .shadow(Shadow::new().y(10.0).blur(24.0).color(Color::from_argb(95, 0, 0, 0)))
-                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                    .child(
+                rect().position(Position::new_global().left(x).top(y)).child(
+                    surface_glass(14.0).child(
                         rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .spacing(6.0)
+                            .width(Size::px(picker_w))
+                            .padding(Gaps::new_all(10.0))
+                            .spacing(8.0)
+                            .corner_radius(CornerRadius::new_all(12.0))
+                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                             .child(
                                 rect()
-                                    .width(Size::flex(1.0))
-                                    .padding(Gaps::new_all(2.0))
+                                    .width(Size::fill())
                                     .direction(Direction::Horizontal)
                                     .content(Content::Flex)
+                                    .cross_align(Alignment::center())
+                                    .spacing(6.0)
+                                    .child(
+                                        rect()
+                                            .width(Size::flex(1.0))
+                                            .padding(Gaps::new_all(2.0))
+                                            .direction(Direction::Horizontal)
+                                            .content(Content::Flex)
+                                            .corner_radius(CornerRadius::new_all(7.0))
+                                            .background(input_bg)
+                                            .child(tab_pill("Emoji", !is_svg, false))
+                                            .child(tab_pill("Icons", is_svg, true)),
+                                    )
+                                    .child(clear_button),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::px(30.0))
+                                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                                    .spacing(6.0)
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::center())
                                     .corner_radius(CornerRadius::new_all(7.0))
                                     .background(input_bg)
-                                    .child(tab_pill("Emoji", !is_svg, false))
-                                    .child(tab_pill("Icons", is_svg, true)),
+                                    .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                    .child(
+                                        TextField::new(search_query)
+                                            .a11y_id(search_a11y)
+                                            .auto_focus(true)
+                                            .placeholder(if is_svg { "Search icons..." } else { "Search emojis..." })
+                                            .width(Size::flex(1.0))
+                                            .color(palette.text)
+                                            .placeholder_color(palette.text_muted)
+                                            .on_pre_key_down(move |e: Event<KeyboardEventData>| {
+                                                if matches!(e.key, Key::Named(NamedKey::Escape)) {
+                                                    e.stop_propagation();
+                                                    e.prevent_default();
+                                                    editing.close_live_icon_picker();
+                                                    false
+                                                } else {
+                                                    true
+                                                }
+                                            }),
+                                    ),
                             )
-                            .child(clear_button),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(30.0))
-                            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                            .spacing(6.0)
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .corner_radius(CornerRadius::new_all(7.0))
-                            .background(input_bg)
-                            .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(
-                                TextField::new(search_query)
-                                    .a11y_id(search_a11y)
-                                    .auto_focus(true)
-                                    .placeholder(if is_svg { "Search icons..." } else { "Search emojis..." })
-                                    .width(Size::flex(1.0))
-                                    .color(palette.text)
-                                    .placeholder_color(palette.text_muted)
-                                    .on_pre_key_down(move |e: Event<KeyboardEventData>| {
-                                        if matches!(e.key, Key::Named(NamedKey::Escape)) {
-                                            e.stop_propagation();
-                                            e.prevent_default();
-                                            editing.close_live_icon_picker();
-                                            false
-                                        } else {
-                                            true
-                                        }
-                                    }),
+                                ScrollView::new()
+                                    .width(Size::fill())
+                                    .height(Size::px(210.0))
+                                    .child(rect().spacing(4.0).children(rows)),
                             ),
-                    )
-                    .child(
-                        ScrollView::new()
-                            .width(Size::fill())
-                            .height(Size::px(210.0))
-                            .child(rect().spacing(4.0).children(rows)),
                     ),
+                ),
             )
             .into_element()
     }
@@ -1247,7 +1224,7 @@ impl Component for SpaceDeleteConfirmOverlay {
             return rect().into_element();
         };
         let core = use_core();
-        let theme = use_theme();
+        let _theme = use_theme();
         let confirm_core = core.clone();
         let key_core = core;
         let plural = if tab_count == 1 { "tab" } else { "tabs" };
@@ -1290,24 +1267,24 @@ impl Component for SpaceDeleteConfirmOverlay {
                 }
             })
             .child(
-                rect()
-                    .width(Size::px(380.0))
-                    .padding(Gaps::new_all(6.0))
-                    .corner_radius(CornerRadius::new_all(14.0))
-                    .background(theme.color(ThemeRole::SurfaceRaised))
-                    .shadow(Shadow::new().y(12.0).blur(32.0).color(Color::from_argb(110, 0, 0, 0)))
-                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                    .child(
-                        crate::ui::kit::ConfirmationCard::new(format!("Delete \"{space_name}\"?"), body)
-                            .confirm_label("Delete Space")
-                            .cancel_label("Cancel")
-                            .danger(true)
-                            .on_confirm(move |_| {
-                                editing.close_delete_confirm();
-                                confirm_core.invoke_or_log(Command::SpaceDelete { space_id });
-                            })
-                            .on_cancel(move |_| editing.close_delete_confirm()),
-                    ),
+                surface_glass(16.0).child(
+                    rect()
+                        .width(Size::px(380.0))
+                        .padding(Gaps::new_all(6.0))
+                        .corner_radius(CornerRadius::new_all(14.0))
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .child(
+                            crate::ui::kit::ConfirmationCard::new(format!("Delete \"{space_name}\"?"), body)
+                                .confirm_label("Delete Space")
+                                .cancel_label("Cancel")
+                                .danger(true)
+                                .on_confirm(move |_| {
+                                    editing.close_delete_confirm();
+                                    confirm_core.invoke_or_log(Command::SpaceDelete { space_id });
+                                })
+                                .on_cancel(move |_| editing.close_delete_confirm()),
+                        ),
+                ),
             )
             .into_element()
     }

@@ -92,6 +92,7 @@ impl PageInfoWindowHost {
                 section_rx,
             };
             let config = WindowConfig::new_app(app)
+                .with_transparency(crate::ui::chrome::window_glass_enabled())
                 // Freya keeps window titles as `&'static str`; one short title per window opened.
                 .with_title(Box::leak(format!("Page Info — {url}").into_boxed_str()))
                 .with_size(WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -209,14 +210,21 @@ impl App for PageInfoApp {
             }
         });
 
-        PageInfoView {
-            url: self.url.clone(),
-            adapter: self.adapter.clone(),
-            section,
-            facts,
-            usage,
-            tls,
-        }
+        let glass = crate::ui::chrome::window_glass_enabled();
+        use_provide_context(|| PageInfoGlass(glass));
+        let tokens = crate::ui::theme::glass_tokens_for(use_theme().scheme);
+        rect()
+            .width(Size::fill())
+            .height(Size::fill())
+            .child(PageInfoView {
+                url: self.url.clone(),
+                adapter: self.adapter.clone(),
+                section,
+                facts,
+                usage,
+                tls,
+            })
+            .maybe_child(glass.then(|| crate::ui::liquid_glass::WindowGlass::new(tokens)))
     }
 }
 
@@ -332,8 +340,24 @@ fn side_bottom() -> BorderWidth {
     }
 }
 
+/// Whether the Page Info window is glass over the desktop (as the main window is): its window and tab strip then let
+/// the glass through, and its views are a whiter frost over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PageInfoGlass(bool);
+
 fn use_palette() -> Palette {
-    palette(use_theme().scheme.is_dark())
+    let scheme = use_theme().scheme;
+    let mut p = palette(scheme.is_dark());
+    if try_consume_context::<PageInfoGlass>().is_some_and(|glass| glass.0) {
+        let appearance = crate::ui::liquid_glass::use_glass_appearance();
+        let tokens = crate::ui::theme::glass_tokens_for(scheme);
+        let chrome = (crate::ui::liquid_glass::window_glass_alpha(&tokens, &appearance) * 255.0).round() as u8;
+        let pane = (crate::ui::liquid_glass::window_pane_alpha(&appearance) * 255.0).round() as u8;
+        p.window = p.window.with_a(chrome);
+        p.strip = Color::TRANSPARENT;
+        p.view = p.view.with_a(pane);
+    }
+    p
 }
 
 /// A label with its access key underlined, as the fork's XUL labels.

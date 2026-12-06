@@ -10,7 +10,13 @@ use crate::ui::kit::IconSize;
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::{mix_color, use_interactive_feedback};
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::tooltip::KitTooltip;
+use crate::ui::liquid_glass::appearance::use_glass_appearance;
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::motion::{SpringSpec, rubber_clamp};
+use crate::ui::liquid_glass::spring::use_spring_spec;
+use crate::ui::liquid_glass::{Corners, Glass, GlassSlider, use_glass_tokens, use_provide_glass_tokens};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -139,6 +145,7 @@ impl Component for IconButton {
         let theme = use_theme();
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
+        let liquid = use_liquid_press(enabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -180,7 +187,6 @@ impl Component for IconButton {
             .corner_radius(CornerRadius::new_all(theme.radii.sm))
             .background(bg)
             .border(border)
-            .scale(feedback.scale())
             .opacity(if enabled { 1.0 } else { 0.42 })
             .center()
             .cursor(if enabled {
@@ -190,8 +196,6 @@ impl Component for IconButton {
             })
             .on_pointer_over(feedback.on_pointer_over())
             .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
             .on_press(move |e| {
                 if enabled && let Some(handler) = &on_press {
                     handler.call(e);
@@ -206,7 +210,10 @@ impl Component for IconButton {
                     e.stop_propagation();
                 }
             })
+            // Lifts into glass while it's pressed (LiquidGlassEverywhere.md).
+            .child(liquid.lift(Corners::Fixed(theme.radii.sm)))
             .child(Icon::new(self.icon.clone()).size(self.icon_size).role(icon_role));
+        let button = liquid.attach(button, Some(feedback));
 
         let tooltip_text = self.tooltip.as_deref().unwrap_or(self.label.as_str());
         if self.tooltip.is_some() || self.shortcut.is_some() {
@@ -287,6 +294,7 @@ impl Component for KitChip {
         let theme = use_theme();
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
+        let feedback_liquid = use_liquid_press(enabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -338,56 +346,58 @@ impl Component for KitChip {
         let on_press_key = self.on_press.clone();
         let interactive = enabled && self.on_press.is_some();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_enabled(enabled)
-            .a11y_focusable(interactive)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.label.clone())
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .main_align(Alignment::center())
-            .spacing(5.0)
-            .padding(Gaps::new(4.0, 10.0, 4.0, 10.0))
-            .corner_radius(CornerRadius::new_all(theme.radii.pill))
-            .background(bg)
-            .border(border)
-            .scale(if interactive { feedback.scale() } else { 1.0 })
-            .opacity(if enabled { 1.0 } else { 0.45 })
-            .cursor(if interactive {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                if enabled && let Some(handler) = &on_press {
-                    handler.call(e);
-                }
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if enabled
-                    && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
-                    && on_press_key.is_some()
-                {
-                    e.stop_propagation();
-                }
-            })
-            .maybe_child(
-                self.icon
-                    .as_ref()
-                    .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(text_role)),
-            )
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .font_size(theme.font_sizes.sm)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(theme.color(text_role)),
-            )
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Capsule, Gaps::new(4.0, 10.0, 4.0, 10.0)))
+                .a11y_id(a11y_id)
+                .a11y_enabled(enabled)
+                .a11y_focusable(interactive)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.label.clone())
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .main_align(Alignment::center())
+                .spacing(5.0)
+                .padding(Gaps::new(4.0, 10.0, 4.0, 10.0))
+                .corner_radius(CornerRadius::new_all(theme.radii.pill))
+                .background(bg)
+                .border(border)
+                .opacity(if enabled { 1.0 } else { 0.45 })
+                .cursor(if interactive {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    if enabled && let Some(handler) = &on_press {
+                        handler.call(e);
+                    }
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if enabled
+                        && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
+                        && on_press_key.is_some()
+                    {
+                        e.stop_propagation();
+                    }
+                })
+                .maybe_child(
+                    self.icon
+                        .as_ref()
+                        .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(text_role)),
+                )
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(theme.font_sizes.sm)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(theme.color(text_role)),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -440,63 +450,85 @@ impl KitSwitch {
 
 impl Component for KitSwitch {
     fn render(&self) -> impl IntoElement {
+        // Liquid glass's switch (LiquidGlassEverywhere.md): the thumb is a capsule that swells into a clear glass lens
+        // while it's held, follows a drag (rubber-banding past the ends), and springs across with a little bounce,
+        // stretching along its travel with its speed. With Reduce Motion it slides without bounce or stretch.
         let theme = use_theme();
+        let reduce_motion = use_glass_appearance().reduce_motion;
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let checked = self.checked;
 
-        let thumb_anim = use_animation_with_dependencies(&checked, move |conf, is_on| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            let (from, to) = if *is_on { (0.0, 16.0) } else { (16.0, 0.0) };
-            AnimNum::new(from, to)
-                .duration(motion::SWITCH_THUMB)
-                .ease(Ease::Out)
-                .function(motion::switch_spring_fn())
-        });
-        let bg_anim = use_animation_with_dependencies(&checked, move |conf, is_on| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            let (from, to) = if *is_on { (0.0, 1.0) } else { (1.0, 0.0) };
-            AnimNum::new(from, to)
-                .duration(motion::SWITCH_BG)
-                .ease(Ease::Out)
-                .function(motion::ease_out_fn())
-        });
+        let travel = SWITCH_WIDTH - SWITCH_THUMB_WIDTH - 2.0 * SWITCH_INSET;
+        let rest = if checked { travel } else { 0.0 };
+        let mut thumb = use_spring_spec(rest, SWITCH_SPRING);
+        let mut lift = use_spring_spec(0.0, glass_motion::THUMB_LIFT);
+        let mut on = use_spring_spec(if checked { 1.0 } else { 0.0 }, glass_motion::MOVE);
+        // Where a drag began (pointer x, thumb x), and whether it has moved past the slop.
+        let mut drag = use_state(|| None::<(f32, f32, bool)>);
+        // Whether the last press was a drag, so the click that ends it doesn't toggle again.
+        let mut dragged = use_state(|| false);
 
-        let track_off = theme.rgba(ThemeRole::Text).with_alpha(0.22).to_color();
-        let track_on = theme.color(ThemeRole::Accent);
-        let track_bg = mix_color(track_off, track_on, bg_anim.get().value().clamp(0.0, 1.0));
-        let thumb_off = if theme.scheme.is_dark() {
-            theme.color(ThemeRole::Text)
+        let spec = SWITCH_SPRING.motion(reduce_motion);
+        thumb.spec(spec);
+        if reduce_motion {
+            thumb.jelly(None, 1.0);
         } else {
-            Color::WHITE
-        };
-        let thumb_on = theme.color(ThemeRole::TextOnAccent);
-        let thumb_bg = mix_color(thumb_off, thumb_on, bg_anim.get().value().clamp(0.0, 1.0));
-        let thumb_x = thumb_anim.get().value();
+            thumb.jelly(Some(glass_motion::JELLY), 1.0);
+        }
+        if drag.peek().is_none() && thumb.peek().target != rest {
+            thumb.set(rest, false, None);
+        }
+        let on_target = if checked { 1.0 } else { 0.0 };
+        if on.peek().target != on_target {
+            on.spec(glass_motion::MOVE.motion(reduce_motion));
+            on.set(on_target, false, None);
+        }
+        let held = feedback.is_pressed() || drag.read().is_some();
+        let lift_target = if held && enabled && !reduce_motion { 1.0 } else { 0.0 };
+        if lift.peek().target != lift_target {
+            lift.spec(if lift_target > 0.0 {
+                glass_motion::THUMB_LIFT
+            } else {
+                glass_motion::RELEASE
+            });
+            lift.set(lift_target, false, None);
+        }
+
+        let on_t = on.value().clamp(0.0, 1.0);
+        let lifted = lift.value().clamp(0.0, 1.2);
+        let track_off = theme.rgba(ThemeRole::Text).with_alpha(0.2).to_color();
+        let track_on = theme.color(ThemeRole::Accent);
+        let track_bg = mix_color(track_off, track_on, on_t);
+
+        // The thumb: white at rest; held, it grows and turns to clear glass, letting the track show through.
+        let stretch = thumb.stretch().clamp(-0.25, 0.4);
+        let grow = 1.0 + 0.32 * lifted;
+        let thumb_w = SWITCH_THUMB_WIDTH * grow * (1.0 + stretch);
+        let thumb_h = SWITCH_THUMB_HEIGHT * grow / (1.0 + stretch * 0.5);
+        let thumb_x = SWITCH_INSET + thumb.value() + (SWITCH_THUMB_WIDTH - thumb_w) / 2.0;
+        let thumb_y = (SWITCH_HEIGHT - thumb_h) / 2.0;
+        let fill = 1.0 - 0.88 * lifted.clamp(0.0, 1.0);
 
         let on_toggle_press = self.on_toggle.clone();
         let on_toggle_key = self.on_toggle.clone();
+        let on_toggle_drag = self.on_toggle.clone();
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
 
-        let switch = rect()
+        let mut track = rect()
             .a11y_id(a11y_id)
             .a11y_enabled(enabled)
             .a11y_focusable(enabled)
             .a11y_role(AccessibilityRole::Switch)
             .a11y_alt(self.label.clone().unwrap_or_else(|| "Toggle switch".to_string()))
-            .width(Size::px(36.0))
-            .height(Size::px(20.0))
+            .width(Size::px(SWITCH_WIDTH))
+            .height(Size::px(SWITCH_HEIGHT))
             .corner_radius(CornerRadius::new_all(999.0))
             .background(track_bg)
             .border(border)
-            .scale(feedback.scale())
             .opacity(if enabled { 1.0 } else { 0.45 })
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
             .cursor(if enabled {
                 CursorIcon::Pointer
             } else {
@@ -504,10 +536,59 @@ impl Component for KitSwitch {
             })
             .on_pointer_over(feedback.on_pointer_over())
             .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
+            .on_pointer_down(move |e: Event<PointerEventData>| {
+                if !enabled {
+                    return;
+                }
+                let mut pressed = feedback.pressed;
+                pressed.set_if_modified(true);
+                dragged.set_if_modified(false);
+                drag.set(Some((e.global_location().x as f32, thumb.peek().value, false)));
+            })
+            .on_global_pointer_move(move |e: Event<PointerEventData>| {
+                let Some((x0, from, moved)) = *drag.peek() else {
+                    return;
+                };
+                let dx = e.global_location().x as f32 - x0;
+                let moved = moved || dx.abs() > glass_motion::DRAG_SLOP;
+                if moved {
+                    dragged.set_if_modified(true);
+                    let to = rubber_clamp(from + dx, 0.0, travel, SWITCH_THUMB_WIDTH);
+                    thumb.spec(glass_motion::FOLLOW);
+                    thumb.set(to, false, None);
+                }
+                drag.set(Some((x0, from, moved)));
+            })
+            .on_global_pointer_up(move |_| {
+                let mut pressed = feedback.pressed;
+                pressed.set_if_modified(false);
+                let Some((_, _, moved)) = *drag.peek() else {
+                    return;
+                };
+                drag.set(None);
+                thumb.spec(spec);
+                if moved {
+                    // A drag decides by where the thumb was let go, carrying its speed into the spring.
+                    let now = thumb.peek();
+                    let lands_on = now.value + now.velocity * 0.08 > travel / 2.0;
+                    let velocity = Some(now.velocity);
+                    thumb.set(if lands_on { travel } else { 0.0 }, false, velocity);
+                    if lands_on != checked
+                        && let Some(handler) = &on_toggle_drag
+                    {
+                        handler.call(lands_on);
+                    }
+                } else {
+                    thumb.set(rest, false, None);
+                }
+            })
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
+                // A drag already decided; a click toggles.
+                if *dragged.peek() {
+                    dragged.set(false);
+                    return;
+                }
                 if enabled && let Some(handler) = &on_toggle_press {
                     handler.call(!checked);
                 }
@@ -521,16 +602,37 @@ impl Component for KitSwitch {
                     e.prevent_default();
                     handler.call(!checked);
                 }
-            })
+            });
+
+        let thumb_el = rect()
+            .position(Position::new_absolute().left(thumb_x).top(thumb_y))
+            .width(Size::px(thumb_w))
+            .height(Size::px(thumb_h))
+            .interactive(Interactive::No)
+            .maybe_child((lifted > 0.01).then(|| {
+                Glass::new()
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .optical(true)
+                    .adaptive(false)
+                    .presence(lifted.clamp(0.0, 1.0))
+                    .into_element()
+            }))
             .child(
                 rect()
-                    .position(Position::new_absolute().left(2.0 + thumb_x).top(2.0))
-                    .width(Size::px(16.0))
-                    .height(Size::px(16.0))
+                    .position(Position::new_absolute().left(0.0).top(0.0))
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
                     .corner_radius(CornerRadius::new_all(999.0))
-                    .background(thumb_bg)
-                    .shadow(Shadow::new().y(1.0).blur(3.0).color(Color::from_argb(64, 0, 0, 0))),
+                    .background(Color::from_argb((255.0 * fill) as u8, 255, 255, 255))
+                    .shadow(Shadow::new().y(1.0).blur(3.0 + 4.0 * lifted).color(Color::from_argb(
+                        (60.0 * fill + 20.0) as u8,
+                        0,
+                        0,
+                        0,
+                    ))),
             );
+        track = track.child(thumb_el);
 
         if let Some(text) = &self.label {
             let on_label_toggle = self.on_toggle.clone();
@@ -549,7 +651,7 @@ impl Component for KitSwitch {
                         handler.call(!checked);
                     }
                 })
-                .child(switch)
+                .child(track)
                 .child(
                     label()
                         .text(text.clone())
@@ -562,7 +664,7 @@ impl Component for KitSwitch {
                 )
                 .into_element()
         } else {
-            switch.into_element()
+            track.into_element()
         }
     }
 
@@ -570,6 +672,14 @@ impl Component for KitSwitch {
         self.key.clone().or(self.default_key())
     }
 }
+
+const SWITCH_WIDTH: f32 = 38.0;
+const SWITCH_HEIGHT: f32 = 22.0;
+const SWITCH_INSET: f32 = 2.0;
+const SWITCH_THUMB_WIDTH: f32 = 22.0;
+const SWITCH_THUMB_HEIGHT: f32 = 18.0;
+/// The thumb springing across: quick, with the bounce glass's controls have.
+const SWITCH_SPRING: SpringSpec = SpringSpec::new(0.32, 0.22);
 
 /// Native Zendia checkbox (`16×16`, `4px` radius, `TextOnAccent` checkmark) matching Zen's settings checkboxes.
 #[derive(Clone, PartialEq)]
@@ -619,6 +729,7 @@ impl Component for KitCheckbox {
         let theme = use_theme();
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
+        let feedback_liquid = use_liquid_press(enabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let checked = self.checked;
@@ -657,46 +768,48 @@ impl Component for KitCheckbox {
         let on_toggle_press = self.on_toggle.clone();
         let on_toggle_key = self.on_toggle.clone();
 
-        let checkbox_box = rect()
-            .a11y_id(a11y_id)
-            .a11y_enabled(enabled)
-            .a11y_focusable(enabled)
-            .a11y_role(AccessibilityRole::CheckBox)
-            .a11y_alt(self.label.clone().unwrap_or_else(|| "Checkbox".to_string()))
-            .width(Size::px(16.0))
-            .height(Size::px(16.0))
-            .corner_radius(CornerRadius::new_all(4.0))
-            .background(box_bg)
-            .border(box_border)
-            .scale(feedback.scale())
-            .opacity(if enabled { 1.0 } else { 0.45 })
-            .center()
-            .cursor(if enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                if enabled && let Some(handler) = &on_toggle_press {
-                    handler.call(!checked);
-                }
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if enabled
-                    && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
-                    && let Some(handler) = &on_toggle_key
-                {
+        let checkbox_box = feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift(Corners::Fixed(4.0)))
+                .a11y_id(a11y_id)
+                .a11y_enabled(enabled)
+                .a11y_focusable(enabled)
+                .a11y_role(AccessibilityRole::CheckBox)
+                .a11y_alt(self.label.clone().unwrap_or_else(|| "Checkbox".to_string()))
+                .width(Size::px(16.0))
+                .height(Size::px(16.0))
+                .corner_radius(CornerRadius::new_all(4.0))
+                .background(box_bg)
+                .border(box_border)
+                .opacity(if enabled { 1.0 } else { 0.45 })
+                .center()
+                .cursor(if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    e.prevent_default();
-                    handler.call(!checked);
-                }
-            })
-            .maybe_child(checked.then(|| Icon::new("check").size(IconSize::Small).role(ThemeRole::TextOnAccent)));
+                    if enabled && let Some(handler) = &on_toggle_press {
+                        handler.call(!checked);
+                    }
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if enabled
+                        && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
+                        && let Some(handler) = &on_toggle_key
+                    {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        handler.call(!checked);
+                    }
+                })
+                .maybe_child(checked.then(|| Icon::new("check").size(IconSize::Small).role(ThemeRole::TextOnAccent))),
+            Some(feedback),
+        );
 
         if let Some(text) = &self.label {
             let on_label_toggle = self.on_toggle.clone();
@@ -813,35 +926,32 @@ impl KitSlider {
 
 impl Component for KitSlider {
     fn render(&self) -> impl IntoElement {
+        // Liquid glass's slider (glisse's, LiquidGlassMotion.md): its thumb lifts into a glass lens while held, follows
+        // the pointer, rubber-bands past the ends and glides on after a throw. Filled with the theme's accent.
         let theme = use_theme();
-        let min = self.min;
-        let max = self.max;
-        let step = self.step;
+        let mut tokens = use_glass_tokens();
+        let accent = theme.rgba(self.accent_role);
+        tokens.fill = crate::ui::liquid_glass::tokens::rgba(
+            accent.r as f32,
+            accent.g as f32,
+            accent.b as f32,
+            accent.a as f32 / 255.0,
+        );
+        use_provide_glass_tokens(tokens);
         let on_change = self.on_change.clone();
+        let step = self
+            .step
+            .unwrap_or(((self.max - self.min) / 100.0).abs().max(f32::EPSILON));
 
-        let pct = normalize_slider_value(self.value, min, max);
-        let mut slider = Slider::new(move |next_pct: f64| {
-            let next_value = denormalize_slider_value(next_pct, min, max, step);
-            if let Some(handler) = &on_change {
-                handler.call(next_value);
-            }
-        })
-        .value(pct)
-        .size(self.width.clone())
-        .enabled(!self.disabled)
-        .background(theme.rgba(ThemeRole::Border).with_alpha(0.45).to_color())
-        .thumb_background(theme.color(ThemeRole::SurfaceRaised))
-        .thumb_inner_background(theme.color(self.accent_role))
-        .border_fill(theme.color(ThemeRole::FocusRing))
-        .cursor(if self.disabled {
-            CursorIcon::Default
-        } else {
-            CursorIcon::Pointer
-        });
-
-        if let Some(step_pct) = slider_step_percent(min, max, step) {
-            slider = slider.step(step_pct);
-        }
+        let slider = GlassSlider::new(self.value)
+            .range(self.min, self.max)
+            .step(step)
+            .disabled(self.disabled)
+            .on_change(move |next: f32| {
+                if let Some(handler) = &on_change {
+                    handler.call(next);
+                }
+            });
 
         let opacity = if self.disabled { 0.45 } else { 1.0 };
 

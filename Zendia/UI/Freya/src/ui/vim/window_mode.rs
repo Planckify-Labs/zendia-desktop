@@ -8,7 +8,9 @@
 //! and split edge, and the WINDOW orange ring on the active pane.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
+use crate::ui::liquid_glass::GlassVariant;
 use crate::ui::page::page_area::SPLIT_GAP;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::hints::inline_hint_badge;
@@ -226,7 +228,7 @@ impl Component for PaneChip {
         let chip_scale = 0.96 + 0.04 * t;
         let chip_offset_y = -4.0 * (1.0 - t);
 
-        let (chip_bg, chip_border, chip_shadow, btn_hover_bg) = match theme.scheme {
+        let (_chip_bg, _chip_border, _chip_shadow, btn_hover_bg) = match theme.scheme {
             ResolvedScheme::Dark => (
                 if *hovered.read() {
                     Rgba::from_rgb_alpha(38, 42, 60, 0.96).to_color()
@@ -314,68 +316,64 @@ impl Component for PaneChip {
 
         rect()
             .position(Position::new_absolute().left(chip_left).top(chip_top))
-            .width(Size::px(estimated_width))
-            .height(Size::px(CHIP_HEIGHT))
-            .padding(Gaps::new_all(3.0))
-            .spacing(2.0)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(9.0))
-            .background(chip_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(chip_border),
-            )
-            .shadow(chip_shadow)
-            .opacity(t)
             .offset_y(chip_offset_y)
             .scale((chip_scale, chip_scale))
-            .overflow(Overflow::Clip)
-            .cursor(CursorIcon::Pointer)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Pane {}: {}", self.pane_number, self.title))
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_focus.call(());
-            })
-            .maybe_child(hint_badge)
             .child(
-                rect()
-                    .width(Size::px(18.0))
-                    .height(Size::px(24.0))
-                    .center()
-                    .opacity(0.65)
-                    .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                surface_glass(9.0).variant(GlassVariant::Regular).presence(t).child(
+                    rect()
+                        .width(Size::px(estimated_width))
+                        .height(Size::px(CHIP_HEIGHT))
+                        .padding(Gaps::new_all(3.0))
+                        .spacing(2.0)
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .corner_radius(CornerRadius::new_all(9.0))
+                        .overflow(Overflow::Clip)
+                        .cursor(CursorIcon::Pointer)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(format!("Pane {}: {}", self.pane_number, self.title))
+                        .on_pointer_over(move |_| hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| hovered.set_if_modified(false))
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            on_focus.call(());
+                        })
+                        .maybe_child(hint_badge)
+                        .child(
+                            rect()
+                                .width(Size::px(18.0))
+                                .height(Size::px(24.0))
+                                .center()
+                                .opacity(0.65)
+                                .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                        )
+                        .child(
+                            rect()
+                                .margin(Gaps::new(0.0, 4.0, 0.0, 2.0))
+                                .center()
+                                .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Text)),
+                        )
+                        .child(
+                            label()
+                                .text(self.title.clone())
+                                .width(Size::flex(1.0))
+                                .font_size(12.0)
+                                .font_weight(if self.active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .color(theme.rgba(ThemeRole::Text).with_alpha(0.85).to_color())
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        )
+                        .maybe_child(zoom_btn)
+                        .maybe_child(detach_btn)
+                        .child(close_btn),
+                ),
             )
-            .child(
-                rect()
-                    .margin(Gaps::new(0.0, 4.0, 0.0, 2.0))
-                    .center()
-                    .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Text)),
-            )
-            .child(
-                label()
-                    .text(self.title.clone())
-                    .width(Size::flex(1.0))
-                    .font_size(12.0)
-                    .font_weight(if self.active {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .color(theme.rgba(ThemeRole::Text).with_alpha(0.85).to_color())
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
-            .maybe_child(zoom_btn)
-            .maybe_child(detach_btn)
-            .child(close_btn)
     }
 
     fn render_key(&self) -> DiffKey {

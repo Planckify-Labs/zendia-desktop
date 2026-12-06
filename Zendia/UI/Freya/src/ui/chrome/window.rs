@@ -26,6 +26,7 @@ use crate::ui::chrome::toasts::ToastHost;
 use crate::ui::chrome::toolbar::{CompactTopBar, TopToolbar, WindowControls};
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::ExtensionInstallCard;
+use crate::ui::kit::surface_glass;
 use crate::ui::library::{LIBRARY_SLIDE_DURATION, Library, try_use_library_state};
 use crate::ui::liquid_glass::{GlassTokens, WindowGlass, use_glass_appearance, window_glass_alpha, window_pane_alpha};
 use crate::ui::panels::{
@@ -52,8 +53,6 @@ const COMPACT_EDGE: f32 = 8.0;
 const COMPACT_SLACK: f32 = 24.0;
 /// Corner radius of the floating compact sidebar (`--zen-native-inner-radius`).
 const COMPACT_RADIUS: f32 = 8.0;
-/// Backdrop blur for the acrylic floating compact sidebar (`zen-compact-mode.css:38`).
-const COMPACT_SIDEBAR_BLUR: f32 = 42.0;
 /// Opacity of the vim mode tint on the floating compact sidebar, as the acrylic surface's `0.80`, a little more so the
 /// mode's color holds over a busy page.
 const COMPACT_TINT_ALPHA: f32 = 0.88;
@@ -533,7 +532,9 @@ impl Component for WindowShell {
         };
         let window_focused =
             !self.interactive_window_controls || *Platform::get().current_window().is_app_focused.read();
-        let inactive_dim = !window_focused && settings.grey_out_inactive_windows;
+        // A glass window keeps its colour (the space's, or the vim mode's) when another window takes focus: the user
+        // wants the window to look the same whether it's focused or not.
+        let inactive_dim = !window_focused && settings.grey_out_inactive_windows && !window_glass;
         let backdrop = if inactive_dim {
             let grey = match theme.scheme {
                 ResolvedScheme::Dark => Rgba::rgb(34, 34, 38),
@@ -885,25 +886,26 @@ impl Component for WindowShell {
                 ResolvedScheme::Dark => Color::from_argb(38, 255, 255, 255),
                 ResolvedScheme::Light => Color::from_argb(30, 0, 0, 0),
             };
-            let card = rect()
-                .height(Size::fill())
-                .corner_radius(CornerRadius::new_all(COMPACT_RADIUS))
-                .overflow(Overflow::Clip);
-            let mut card = match compact_card_tint.clone() {
-                Some(tint) => card.background(tint),
-                None => card.background(acrylic_bg),
-            }
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(compact_border),
-            )
-            .shadow(Shadow::new().y(3.0).blur(8.0).color(Color::from_argb(61, 0, 0, 0)))
-            .child(sidebar.clone());
-            if theme.glass.blur > 0.0 {
-                card = card.backdrop_blur(COMPACT_SIDEBAR_BLUR);
-            }
+            // The sidebar sliding over the page in compact mode is liquid glass (LiquidGlassEverywhere.md), tinted by
+            // the vim mode's colour when vim is on.
+            let tint_layer = compact_card_tint.clone().map(|tint| {
+                rect()
+                    .position(Position::new_absolute().top(0.0).left(0.0))
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .corner_radius(CornerRadius::new_all(COMPACT_RADIUS))
+                    .background(tint)
+                    .interactive(Interactive::No)
+            });
+            let _ = (acrylic_bg, compact_border);
+            let card = surface_glass(COMPACT_RADIUS).pops_in(false).height(Size::fill()).child(
+                rect()
+                    .height(Size::fill())
+                    .corner_radius(CornerRadius::new_all(COMPACT_RADIUS))
+                    .overflow(Overflow::Clip)
+                    .maybe_child(tint_layer)
+                    .child(sidebar.clone()),
+            );
             rect()
                 .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
                 .position(position)
@@ -921,29 +923,21 @@ impl Component for WindowShell {
         // WIN-05: top-right hover window controls in Single + Left layout.
         let top_controls_t = top_controls_anim.get().value().clamp(0.0, 1.0);
         let floating_window_controls = (needs_hover_window_controls && top_controls_t > 0.01).then(|| {
-            let pill_bg = match theme.scheme {
-                ResolvedScheme::Dark => Color::from_argb(215, 24, 25, 34),
-                ResolvedScheme::Light => Color::from_argb(225, 242, 244, 248),
-            };
             rect()
                 .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
                 .position(Position::new_absolute().right(ELEMENT_SEPARATION).top(4.0))
-                .padding(Gaps::new(2.0, 4.0, 2.0, 4.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(pill_bg)
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(palette.page_card_border),
-                )
-                .opacity(top_controls_t)
                 .offset_y(-6.0 * (1.0 - top_controls_t))
-                .shadow(Shadow::new().y(2.0).blur(8.0).color(Color::from_argb(50, 0, 0, 0)))
-                .child(WindowControls {
-                    interactive: self.interactive_window_controls,
-                    compact: true,
-                })
+                .child(
+                    surface_glass(10.0).presence(top_controls_t).child(
+                        rect()
+                            .padding(Gaps::new(2.0, 4.0, 2.0, 4.0))
+                            .corner_radius(CornerRadius::new_all(8.0))
+                            .child(WindowControls {
+                                interactive: self.interactive_window_controls,
+                                compact: true,
+                            }),
+                    ),
+                )
         });
 
         // XIX-04: offset toasts clear of any open side panels on the toast's corner side so panel header buttons stay clickable.

@@ -64,7 +64,18 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
     }
 
     use_provide_context(|| ThemeContext { theme });
+    // Every piece of glass in the window takes the theme's light or dark material (LiquidGlassPort.md).
+    let scheme = theme.read().scheme;
+    crate::ui::liquid_glass::use_provide_glass_tokens(glass_tokens_for(scheme));
     theme
+}
+
+/// The glass material for a theme's scheme.
+pub fn glass_tokens_for(scheme: ResolvedScheme) -> crate::ui::liquid_glass::GlassTokens {
+    match scheme {
+        ResolvedScheme::Light => crate::ui::liquid_glass::GlassTokens::LIGHT,
+        ResolvedScheme::Dark => crate::ui::liquid_glass::GlassTokens::DARK,
+    }
 }
 
 /// Provides a caller-managed [`State<ResolvedTheme>`] into Freya context (useful for standalone views and galleries).

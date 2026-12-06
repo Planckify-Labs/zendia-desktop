@@ -15,6 +15,7 @@ use crate::ui::kit::{
     GlassPanel, Icon, IconButton, IconSize, KitChip, Pill, PopupPresence, TextField, clamp_popup_origin,
     max_popup_height, use_last_some,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, use_theme};
 use freya::animation::*;
 use freya::engine::prelude::{
@@ -973,17 +974,22 @@ impl Component for DownloadDetailsCard {
                             .color(theme.color(ThemeRole::Text)),
                     )
                     .maybe_child((total_logs > 3).then(|| {
-                        rect()
-                            .cursor(CursorIcon::Pointer)
-                            .on_press(move |_| {
-                                let next = !*log_expanded.peek();
-                                log_expanded.set(next);
-                            })
+                        crate::ui::kit::PressWrap::new(Corners::Fixed(0.0))
+                            .width(Size::auto())
+                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                             .child(
-                                label()
-                                    .text(if is_log_expanded { "Show less" } else { "Expand" })
-                                    .font_size(10.5)
-                                    .color(theme.color(ThemeRole::Accent)),
+                                rect()
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_press(move |_| {
+                                        let next = !*log_expanded.peek();
+                                        log_expanded.set(next);
+                                    })
+                                    .child(
+                                        label()
+                                            .text(if is_log_expanded { "Show less" } else { "Expand" })
+                                            .font_size(10.5)
+                                            .color(theme.color(ThemeRole::Accent)),
+                                    ),
                             )
                     })),
             )

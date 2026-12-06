@@ -22,6 +22,7 @@
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/BrowsingContext.h>
+#include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/Internals/ExtensionBridge.h>
 #include <LibWeb/Internals/ExtensionWorld.h>
@@ -183,6 +184,17 @@ static bool stage_reached(DOM::Document const& document, StringView run_at)
 
 void ExtensionBridge::run_injection(DOM::Document& document, String const& extension_id, String const& setup_program, Injection injection)
 {
+    auto window = document.window();
+    if (!window)
+        return;
+    auto& global = HTML::relevant_realm(*window).global_object();
+    HTML::queue_global_task(HTML::Task::Source::PostedMessage, global, GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { document }, extension_id, setup_program, move(injection.kind), move(injection.code), move(injection.binding), move(injection.run_at), move(injection.world), injection.token), [](DOM::Document& document, String const& extension_id, String const& setup_program, String& kind, String& code, String& binding, String& run_at, String& world, u64 token) {
+        run_injection_now(document, extension_id, setup_program, { .kind = move(kind), .code = move(code), .binding = move(binding), .run_at = move(run_at), .world = move(world), .token = token });
+    }));
+}
+
+void ExtensionBridge::run_injection_now(DOM::Document& document, String const& extension_id, String const& setup_program, Injection injection)
+{
     if (is_extension_origin(document.origin()) || extension_id.is_empty())
         return;
     auto bridge = document.extension_bridge(document_key(extension_id, Kind::ContentScripts));
@@ -278,7 +290,7 @@ void ExtensionBridge::run_content_script_stage(DOM::Document& document, StringVi
 void ExtensionBridge::run_stage(StringView stage)
 {
     if (m_kind != Kind::MainScripts) {
-        deliver(MUST(String::formatted("{{\"kind\":\"run\",\"stage\":\"{}\"}}", stage)));
+        deliver_now(MUST(String::formatted("{{\"kind\":\"run\",\"stage\":\"{}\"}}", stage)));
         return;
     }
     if (!m_stage_runner)
@@ -399,6 +411,13 @@ void ExtensionBridge::set_message_handler(WebIDL::CallbackType& handler)
 
 void ExtensionBridge::complete_call(u64 request_id, bool ok, String const& json)
 {
+    HTML::queue_global_task(HTML::Task::Source::PostedMessage, HTML::relevant_realm(window()).global_object(), GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }, request_id, ok, json), [](ExtensionBridge& self, u64 request_id, bool ok, String const& json) {
+        self.complete_call_now(request_id, ok, json);
+    }));
+}
+
+void ExtensionBridge::complete_call_now(u64 request_id, bool ok, String const& json)
+{
     auto promise = m_pending_calls.take(request_id);
     if (!promise.has_value())
         return;
@@ -412,6 +431,13 @@ void ExtensionBridge::complete_call(u64 request_id, bool ok, String const& json)
 }
 
 void ExtensionBridge::deliver(String const& json)
+{
+    HTML::queue_global_task(HTML::Task::Source::PostedMessage, HTML::relevant_realm(window()).global_object(), GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }, json), [](ExtensionBridge& self, String const& json) {
+        self.deliver_now(json);
+    }));
+}
+
+void ExtensionBridge::deliver_now(String const& json)
 {
     if (!m_message_handler)
         return;

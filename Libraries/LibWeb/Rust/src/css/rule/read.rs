@@ -52,6 +52,21 @@ pub extern "C" fn rust_rule_view_type(view: &NativeRuleView<'_>) -> NativeRuleTy
     view.rule.rule_type()
 }
 
+/// As rust_rule_may_hold_font_rules(), for the rule a view shows.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_rule_view_may_hold_font_rules(view: &NativeRuleView<'_>) -> bool {
+    fn walk(rule: RuleRef<'_>) -> ControlFlow<()> {
+        if matches!(
+            rule.rule_type(),
+            NativeRuleType::FontFace | NativeRuleType::FontFeatureValues | NativeRuleType::Import
+        ) {
+            return ControlFlow::Break(());
+        }
+        rule.visit_children(&mut walk)
+    }
+    walk(view.rule).is_break()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_rule_list_has_implicit_scope(list: &NativeRuleList) -> bool {
     list.visit_descendant_rules(&mut |rule| {

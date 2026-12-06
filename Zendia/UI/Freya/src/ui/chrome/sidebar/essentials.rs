@@ -167,10 +167,20 @@ impl Component for EssentialTile {
             None => (false, false),
         };
 
+        // The active essential stands on a piece of liquid glass, tinted as its tile was, that materializes when it
+        // becomes active and dissolves when it stops (LiquidGlassEverywhere.md).
+        let active_tint = match theme.scheme {
+            ResolvedScheme::Dark => crate::ui::liquid_glass::tokens::rgba(68.0, 64.0, 72.0, 0.85),
+            ResolvedScheme::Light => crate::ui::liquid_glass::tokens::rgba(255.0, 255.0, 255.0, 0.88),
+        };
+        let mut plate_mounted = use_state(|| self.active);
+        if self.active && !*plate_mounted.peek() {
+            plate_mounted.set(true);
+        }
         let (tile_bg, tile_border) = match theme.scheme {
             ResolvedScheme::Dark => {
                 let bg = if self.active {
-                    Rgba::from_rgb_alpha(68, 64, 72, 0.85).to_color()
+                    Color::TRANSPARENT
                 } else if hovered() {
                     Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color()
                 } else {
@@ -187,7 +197,7 @@ impl Component for EssentialTile {
             }
             ResolvedScheme::Light => {
                 let bg = if self.active {
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.88).to_color()
+                    Color::TRANSPARENT
                 } else if hovered() {
                     Rgba::from_rgb_alpha(255, 255, 255, 0.62).to_color()
                 } else {
@@ -434,7 +444,24 @@ impl Component for EssentialTile {
             1.0
         };
 
+        // The tile has no padding: the plate covers it as laid out.
+        let active_plate = crate::ui::kit::full_box(Gaps::new_all(0.0))
+            .interactive(Interactive::No)
+            .layer(crate::ui::kit::liquid::UNDER_CONTENT)
+            .maybe_child((*plate_mounted.read()).then(|| {
+                crate::ui::kit::surface_glass(radius)
+                    .elevated(false)
+                    .variant(crate::ui::liquid_glass::GlassVariant::Default)
+                    .tint(active_tint)
+                    .optical(true)
+                    .adaptive(false)
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .pops_in(false)
+                    .shown(self.active)
+            }));
         let tile = rect()
+            .child(active_plate)
             .a11y_id(a11y_id)
             .a11y_focusable(true)
             .a11y_role(AccessibilityRole::Tab)

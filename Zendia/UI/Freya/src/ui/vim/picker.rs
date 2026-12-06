@@ -9,6 +9,7 @@
 
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{PickerGrid, PickerItem as KitPickerItem, PickerList};
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
@@ -556,12 +557,6 @@ impl Component for VimPickerCard {
             PickerLayout::Grid => 500.0,
         });
 
-        let glass_bg = if theme.glass.float_blur > 0.0 {
-            theme.glass.float_tint.to_color()
-        } else {
-            theme.glass.float_solid.to_color()
-        };
-        let outline_color = theme.glass.outline.to_color();
         let text_muted = theme
             .rgba(ThemeRole::Text)
             .with_alpha(theme.glass.muted_opacity)
@@ -600,89 +595,63 @@ impl Component for VimPickerCard {
             ResolvedScheme::Light => Rgba::from_rgb_alpha(255, 255, 255, 0.30).to_color(),
         };
 
-        let card = rect()
-            .a11y_role(AccessibilityRole::Dialog)
-            .a11y_alt(self.request.title.clone())
-            .width(Size::px(card_width))
-            .corner_radius(CornerRadius::new_all(theme.radii.float))
-            .overflow(Overflow::Clip)
-            .background(glass_bg)
-            .border(
-                Border::new()
-                    .width(0.5)
-                    .alignment(BorderAlignment::Outer)
-                    .fill(outline_color),
-            )
-            .shadow(theme.shadows.float_highlight.to_shadow())
-            .shadow(theme.shadows.float_ambient.to_shadow())
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_global_key_down(handle_global_key)
-            .child(
-                rect()
-                    .position(Position::new_absolute().top(0.0).left(0.0))
-                    .width(Size::percent(100.0))
-                    .height(Size::px(48.0))
-                    .background(sheen_gradient)
-                    .interactive(Interactive::No),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new_all(7.0))
-                    .corner_radius(CornerRadius::new_all(theme.radii.float))
-                    .border(
-                        Border::new()
-                            .width(0.5)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(inner_ring_color),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(6.0, 10.0, 8.0, 10.0))
-                            .child(
-                                label()
-                                    .text(self.request.title.clone())
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(text_muted)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            ),
-                    )
-                    .child(body)
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
-                            .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .height(Size::px(0.5))
-                                    .background(divider_color),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(8.0, 10.0, 2.0, 10.0))
-                                    .child(
-                                        label()
-                                            .text(hint_text)
-                                            .font_size(11.0)
-                                            .color(text_muted)
-                                            .max_lines(1)
-                                            .text_overflow(TextOverflow::Ellipsis),
-                                    ),
-                            ),
-                    ),
-            );
+        let card = surface_glass(theme.radii.float).child(
+            rect()
+                .a11y_role(AccessibilityRole::Dialog)
+                .a11y_alt(self.request.title.clone())
+                .width(Size::px(card_width))
+                .corner_radius(CornerRadius::new_all(theme.radii.float))
+                .overflow(Overflow::Clip)
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_global_key_down(handle_global_key)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new_all(7.0))
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(6.0, 10.0, 8.0, 10.0))
+                                .child(
+                                    label()
+                                        .text(self.request.title.clone())
+                                        .font_size(13.0)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(text_muted)
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
+                        )
+                        .child(body)
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .height(Size::px(0.5))
+                                        .background(divider_color),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .padding(Gaps::new(8.0, 10.0, 2.0, 10.0))
+                                        .child(
+                                            label()
+                                                .text(hint_text)
+                                                .font_size(11.0)
+                                                .color(text_muted)
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis),
+                                        ),
+                                ),
+                        ),
+                ),
+        );
 
-        if theme.glass.float_blur > 0.0 {
-            card.backdrop_blur(theme.glass.float_blur)
-        } else {
-            card
-        }
+        let _ = (sheen_gradient, inner_ring_color);
+        card
     }
 
     fn render_key(&self) -> DiffKey {

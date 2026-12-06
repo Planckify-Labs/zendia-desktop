@@ -73,12 +73,16 @@ pub use appearance::{
 pub use content::{Emphasis, GlassIcon, GlassText, IconSize};
 pub use corners::{ContainerCorner, Corners, concentric, control_radius, use_provide_glass_corners};
 pub use field::ShapeField;
-pub use glass::{Glass, GlassMaterial, GlassTune, GlassVariant, RimLit, paint_glass, paint_shaped_glass};
+pub use glass::{
+    Glass, GlassMaterial, GlassPresence, GlassTune, GlassVariant, InsideGlass, RimLit, paint_glass, paint_shaped_glass,
+    use_inherited_presence, use_inside_glass, use_provide_glass_presence,
+};
 pub use group::{GlassGroup, GroupShape};
 pub use motion::{SpringSpec, VelocityTracker};
 pub use picture::{
     GlassBackdrop, GlassPicture, backdrop_picture, picture, try_use_glass_backdrop, use_provide_glass_backdrop,
 };
+pub use press::{Press, use_press};
 pub use scroll_edge::{ScrollEdge, ScrollEdgeSide, ScrollEdgeStyle};
 pub use sheet::GlassSheet;
 pub use slider::GlassSlider;

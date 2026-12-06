@@ -12,7 +12,9 @@ use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::focus_trap::handle_modal_tab_key;
 use crate::ui::kit::popup_presence::use_last_some;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconButton, IconSize};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -146,10 +148,6 @@ impl Component for MediaPreviewOverlay {
         let backdrop_color = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb((125.0 * progress).round() as u8, 0, 0, 0),
             ResolvedScheme::Light => Color::from_argb((148.0 * progress).round() as u8, 255, 255, 255),
-        };
-        let panel_bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_rgb(28, 30, 34),
-            ResolvedScheme::Light => Color::from_rgb(245, 246, 249),
         };
         let stage_bg = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb(80, 0, 0, 0),
@@ -337,24 +335,29 @@ impl Component for MediaPreviewOverlay {
                     })
             })
             .child(
-                rect()
-                    .a11y_id(open_btn_id)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::Button)
-                    .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .background(open_pill_bg)
-                    .cursor(CursorIcon::Pointer)
-                    .on_press(move |_| {
-                        open_core.invoke_or_log(Command::LibraryMediaOpen { media_id });
-                    })
+                crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
+                    .width(Size::auto())
+                    // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                     .child(
-                        label()
-                            .text(opener_label)
-                            .font_size(12.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .max_lines(1)
-                            .color(theme.color(ThemeRole::Text)),
+                        rect()
+                            .a11y_id(open_btn_id)
+                            .a11y_focusable(true)
+                            .a11y_role(AccessibilityRole::Button)
+                            .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
+                            .corner_radius(CornerRadius::new_all(8.0))
+                            .background(open_pill_bg)
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |_| {
+                                open_core.invoke_or_log(Command::LibraryMediaOpen { media_id });
+                            })
+                            .child(
+                                label()
+                                    .text(opener_label)
+                                    .font_size(12.5)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .max_lines(1)
+                                    .color(theme.color(ThemeRole::Text)),
+                            ),
                     ),
             );
 
@@ -386,34 +389,46 @@ impl Component for MediaPreviewOverlay {
             })
             .child(stage_media)
             .maybe_child(has_prev.then(|| {
-                rect()
-                    .position(Position::new_absolute().left(14.0).top((stage_height - 38.0) * 0.5))
-                    .width(Size::px(38.0))
+                crate::ui::kit::PressWrap::new(Corners::Fixed(19.0))
                     .height(Size::px(38.0))
-                    .corner_radius(CornerRadius::new_all(19.0))
-                    .background(Color::from_argb(140, 0, 0, 0))
-                    .center()
-                    .cursor(CursorIcon::Pointer)
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        stage_prev_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: -1 });
-                    })
-                    .child(white_icon("chevron-left", IconSize::Regular))
+                    .width(Size::px(38.0))
+                    .position(Position::new_absolute().left(14.0).top((stage_height - 38.0) * 0.5))
+                    // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .corner_radius(CornerRadius::new_all(19.0))
+                            .background(Color::from_argb(140, 0, 0, 0))
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                stage_prev_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: -1 });
+                            })
+                            .child(white_icon("chevron-left", IconSize::Regular)),
+                    )
             }))
             .maybe_child(has_next.then(|| {
-                rect()
-                    .position(Position::new_absolute().right(14.0).top((stage_height - 38.0) * 0.5))
-                    .width(Size::px(38.0))
+                crate::ui::kit::PressWrap::new(Corners::Fixed(19.0))
                     .height(Size::px(38.0))
-                    .corner_radius(CornerRadius::new_all(19.0))
-                    .background(Color::from_argb(140, 0, 0, 0))
-                    .center()
-                    .cursor(CursorIcon::Pointer)
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        stage_next_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: 1 });
-                    })
-                    .child(white_icon("chevron-right", IconSize::Regular))
+                    .width(Size::px(38.0))
+                    .position(Position::new_absolute().right(14.0).top((stage_height - 38.0) * 0.5))
+                    // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .corner_radius(CornerRadius::new_all(19.0))
+                            .background(Color::from_argb(140, 0, 0, 0))
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                stage_next_core.invoke_or_log(Command::LibraryMediaPreviewStep { delta: 1 });
+                            })
+                            .child(white_icon("chevron-right", IconSize::Regular)),
+                    )
             }));
 
         let mut detail_parts = vec![kind_badge, format_bytes(item.size_bytes)];
@@ -448,78 +463,75 @@ impl Component for MediaPreviewOverlay {
                     .cross_align(Alignment::center())
                     .spacing(8.0)
                     .child(
-                        rect()
-                            .a11y_id(show_btn_id)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .padding(Gaps::new(4.0, 9.0, 4.0, 9.0))
-                            .corner_radius(CornerRadius::new_all(7.0))
-                            .background(open_pill_bg)
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(5.0)
-                            .cursor(CursorIcon::Pointer)
-                            .on_press(move |_| {
-                                show_core.invoke_or_log(Command::LibraryMediaShowInFolder { media_id });
-                            })
-                            .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                        crate::ui::kit::PressWrap::new(Corners::Fixed(7.0))
+                            .width(Size::auto())
+                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                             .child(
-                                label()
-                                    .text("Show in Folder")
-                                    .font_size(12.0)
-                                    .color(theme.color(ThemeRole::Text)),
+                                rect()
+                                    .a11y_id(show_btn_id)
+                                    .a11y_focusable(true)
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .padding(Gaps::new(4.0, 9.0, 4.0, 9.0))
+                                    .corner_radius(CornerRadius::new_all(7.0))
+                                    .background(open_pill_bg)
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .spacing(5.0)
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_press(move |_| {
+                                        show_core.invoke_or_log(Command::LibraryMediaShowInFolder { media_id });
+                                    })
+                                    .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                    .child(
+                                        label()
+                                            .text("Show in Folder")
+                                            .font_size(12.0)
+                                            .color(theme.color(ThemeRole::Text)),
+                                    ),
                             ),
                     )
                     .child(
-                        rect()
-                            .a11y_id(copy_btn_id)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .padding(Gaps::new(4.0, 9.0, 4.0, 9.0))
-                            .corner_radius(CornerRadius::new_all(7.0))
-                            .background(open_pill_bg)
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(5.0)
-                            .cursor(CursorIcon::Pointer)
-                            .on_press(move |_| {
-                                copy_core.invoke_or_log(Command::LibraryMediaCopy { media_id });
-                            })
-                            .child(Icon::new("copy").size(IconSize::Regular).role(ThemeRole::TextMuted))
-                            .child(label().text("Copy").font_size(12.0).color(theme.color(ThemeRole::Text))),
+                        crate::ui::kit::PressWrap::new(Corners::Fixed(7.0))
+                            .width(Size::auto())
+                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+                            .child(
+                                rect()
+                                    .a11y_id(copy_btn_id)
+                                    .a11y_focusable(true)
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .padding(Gaps::new(4.0, 9.0, 4.0, 9.0))
+                                    .corner_radius(CornerRadius::new_all(7.0))
+                                    .background(open_pill_bg)
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .spacing(5.0)
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_press(move |_| {
+                                        copy_core.invoke_or_log(Command::LibraryMediaCopy { media_id });
+                                    })
+                                    .child(Icon::new("copy").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                    .child(label().text("Copy").font_size(12.0).color(theme.color(ThemeRole::Text))),
+                            ),
                     ),
             );
 
         let panel_offset_y = (1.0 - progress) * 10.0;
         let panel_scale = 0.94 + 0.06 * progress;
-        let panel_shadow =
-            Shadow::new()
-                .x(0.0)
-                .y(24.0)
-                .blur(60.0)
-                .color(Color::from_argb((125.0 * progress).round() as u8, 0, 0, 0));
 
-        let panel = rect()
-            .width(Size::px(panel_width))
-            .corner_radius(CornerRadius::new_all(18.0))
-            .overflow(Overflow::Clip)
-            .background(panel_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(hairline),
-            )
-            .shadow(panel_shadow)
-            .opacity(progress)
-            .offset_y(panel_offset_y)
-            .scale(panel_scale)
-            .on_mouse_down(|e: Event<MouseEventData>| {
-                e.stop_propagation();
-            })
-            .child(header)
-            .child(stage)
-            .child(footer);
+        let panel = rect().offset_y(panel_offset_y).scale(panel_scale).child(
+            surface_glass(18.0).presence(progress).child(
+                rect()
+                    .width(Size::px(panel_width))
+                    .corner_radius(CornerRadius::new_all(18.0))
+                    .overflow(Overflow::Clip)
+                    .on_mouse_down(|e: Event<MouseEventData>| {
+                        e.stop_propagation();
+                    })
+                    .child(header)
+                    .child(stage)
+                    .child(footer),
+            ),
+        );
 
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
@@ -579,6 +591,7 @@ fn render_stage_media(
                     .child(
                         Icon::new("camera")
                             .size(IconSize::Display(36))
+                            .duotone(true)
                             .role(ThemeRole::TextMuted),
                     )
                     .child(
@@ -686,6 +699,7 @@ fn render_stage_media(
             .child(
                 Icon::new("document")
                     .size(IconSize::Display(72))
+                    .duotone(true)
                     .role(ThemeRole::TextMuted),
             )
             .child(

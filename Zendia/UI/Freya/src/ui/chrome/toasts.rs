@@ -11,6 +11,7 @@
 
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::focus_ring_border;
+use crate::ui::kit::surface_glass;
 use crate::ui::theme::{Rgba, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -204,7 +205,7 @@ impl Component for ToastCard {
         let combined_opacity = (pop_val.clamp(0.0, 1.0) * exit_val).clamp(0.0, 1.0);
 
         // Zen's toast pill gradient (`zen-popup.css:343`): deep charcoal in dark mode, royal indigo-purple in light mode.
-        let (grad_top, grad_bottom, border_color) = if theme.scheme.is_dark() {
+        let (grad_top, grad_bottom, _border_color) = if theme.scheme.is_dark() {
             (
                 Rgba::rgb(26, 26, 30),
                 Rgba::rgb(18, 18, 22),
@@ -218,17 +219,12 @@ impl Component for ToastCard {
                 Rgba::from_rgb_alpha(0, 0, 0, 0.08).to_color(),
             )
         };
-        let gradient = LinearGradient::new()
+        let _gradient = LinearGradient::new()
             .angle(180.0)
             .stop((grad_top.to_color(), 0.0))
             .stop((grad_bottom.to_color(), 100.0));
         let fg = Color::from_rgb(245, 245, 248);
         let desc_fg = Color::from_argb(185, 255, 255, 255);
-        let shadow_color = if theme.scheme.is_dark() {
-            Color::from_argb(102, 0, 0, 0)
-        } else {
-            Color::from_argb(38, 0, 0, 0)
-        };
 
         let action = self.toast.action.clone().map(|action| {
             let run_action = {
@@ -313,40 +309,43 @@ impl Component for ToastCard {
         let dismissing = self.dismissing;
         let leave_core = core.clone();
 
-        rect()
-            .scale((combined_scale, combined_scale))
-            .opacity(combined_opacity)
-            .interactive(if dismissing { Interactive::No } else { Interactive::Yes })
-            .min_height(Size::px(42.0))
-            .padding(Gaps::new(6.0, 14.0, 6.0, 14.0))
-            .corner_radius(CornerRadius::new_all(14.0))
-            .background(gradient)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_color),
-            )
-            .shadow(Shadow::new().x(0.0).y(0.0).blur(22.0).spread(2.0).color(shadow_color))
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .a11y_role(AccessibilityRole::Alert)
-            .a11y_alt(self.toast.message.clone())
-            .on_pointer_over(move |_| {
-                hovered.set_if_modified(true);
-                // Cancel any pending dismiss timer while the pointer rests over the toast.
-                let next_gen = timer_gen.peek().wrapping_add(1);
-                timer_gen.set(next_gen);
-            })
-            .on_pointer_out(move |_| {
-                hovered.set_if_modified(false);
-                if !dismissing {
-                    schedule_toast_dismiss(timer_gen, hovered, leave_core.clone(), toast_id, timeout);
-                }
-            })
-            .child(text_col)
-            .maybe_child(action)
+        rect().scale((combined_scale, combined_scale)).child(
+            surface_glass(16.0)
+                // Glass tinted with Zen's toast colour, so its white text reads in both themes.
+                .tint(crate::ui::liquid_glass::tokens::rgba(
+                    grad_top.r as f32,
+                    grad_top.g as f32,
+                    grad_top.b as f32,
+                    0.82,
+                ))
+                .presence(combined_opacity)
+                .child(
+                    rect()
+                        .interactive(if dismissing { Interactive::No } else { Interactive::Yes })
+                        .min_height(Size::px(42.0))
+                        .padding(Gaps::new(6.0, 14.0, 6.0, 14.0))
+                        .corner_radius(CornerRadius::new_all(14.0))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .a11y_role(AccessibilityRole::Alert)
+                        .a11y_alt(self.toast.message.clone())
+                        .on_pointer_over(move |_| {
+                            hovered.set_if_modified(true);
+                            // Cancel any pending dismiss timer while the pointer rests over the toast.
+                            let next_gen = timer_gen.peek().wrapping_add(1);
+                            timer_gen.set(next_gen);
+                        })
+                        .on_pointer_out(move |_| {
+                            hovered.set_if_modified(false);
+                            if !dismissing {
+                                schedule_toast_dismiss(timer_gen, hovered, leave_core.clone(), toast_id, timeout);
+                            }
+                        })
+                        .child(text_col)
+                        .maybe_child(action),
+                ),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

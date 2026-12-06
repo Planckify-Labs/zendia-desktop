@@ -22,7 +22,9 @@ pub mod sections;
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::IconSize;
+use crate::ui::kit::SelectionPlate;
 use crate::ui::kit::icons::Icon;
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::engine::prelude::{Canvas, Color as SkColor, Paint, PaintCap, PaintStyle, PathBuilder, Point as SkPoint};
@@ -289,6 +291,9 @@ impl Component for Library {
         let theme = use_theme();
         let state = try_use_library_state();
 
+        // Where each rail tile and the rail's column were laid out, for the gliding lens.
+        let rail_areas = use_state(std::collections::HashMap::<&'static str, (f32, f32)>::new);
+        let rail_column_top = use_state(|| 0.0f32);
         let active = state.map(|s| *s.section.read()).unwrap_or(LibrarySection::DEFAULT);
         let customizing = state.is_some_and(|s| *s.customizing.read());
         let hidden = state.map(|s| s.hidden_sections.read().clone()).unwrap_or_default();
@@ -340,6 +345,8 @@ impl Component for Library {
             .collect();
         let can_hide_more = LibrarySection::ALL.len().saturating_sub(hidden.len()) > MIN_VISIBLE_SECTIONS;
 
+        // The rail reads as a glass tab bar: one lens of glass glides to the selected section on the selection spring,
+        // stretching with its speed (LiquidGlassEverywhere.md), rather than a plate per tile.
         let mut tabs_column = rect().width(Size::fill()).cross_align(Alignment::center()).spacing(8.0);
         for section in visible_sections {
             let is_hidden = hidden.contains(&section);
@@ -347,7 +354,13 @@ impl Component for Library {
             let active_progress = (section == LibrarySection::Downloads)
                 .then_some(download_progress)
                 .flatten();
+            let mut areas = rail_areas;
             tabs_column = tabs_column.child(RailTabButton {
+                on_area: Some(EventHandler::new(move |area: (f32, f32)| {
+                    if areas.peek().get(section.id()) != Some(&area) {
+                        areas.write().insert(section.id(), area);
+                    }
+                })),
                 section,
                 title_override,
                 selected: section == active,
@@ -414,6 +427,34 @@ impl Component for Library {
             row
         };
 
+        let column_top = *rail_column_top.read();
+        let lens_target = rail_areas
+            .read()
+            .get(active.id())
+            .map(|(top, height)| (top - column_top, *height))
+            .filter(|_| !customizing);
+        // The rail's own selection colours, now carried by the gliding glass.
+        let lens_tint = match theme.scheme {
+            ResolvedScheme::Dark => crate::ui::liquid_glass::tokens::rgba(255.0, 255.0, 255.0, 0.13),
+            ResolvedScheme::Light => crate::ui::liquid_glass::tokens::rgba(0.0, 0.0, 0.0, 0.1),
+        };
+        let mut column_top_state = rail_column_top;
+        let tabs_column = rect()
+            .width(Size::fill())
+            .on_sized(move |e: Event<SizedEventData>| {
+                let top = e.area.min_y();
+                if (*column_top_state.peek() - top).abs() > 0.5 {
+                    column_top_state.set(top);
+                }
+            })
+            .child(
+                SelectionPlate::new(lens_target, Color::TRANSPARENT)
+                    .glass(lens_tint)
+                    .corner_radius(10.0)
+                    .inset(8.0)
+                    .key("rail-lens"),
+            )
+            .child(tabs_column);
         let rail = rect()
             .width(Size::px(RAIL_WIDTH))
             .height(Size::fill())
@@ -480,6 +521,8 @@ impl Component for Library {
 
 #[derive(Clone, PartialEq)]
 struct RailTabButton {
+    /// Where it was laid out: its top (window px) and height, for the rail's lens.
+    on_area: Option<EventHandler<(f32, f32)>>,
     section: LibrarySection,
     title_override: Option<&'static str>,
     selected: bool,
@@ -499,11 +542,11 @@ impl Component for RailTabButton {
         let menu_state = try_use_menu_state();
         let mut hovered = use_state(|| false);
 
+        // The rail's gliding glass lens marks the selected section (see `Library`).
+        let tile_padding = Gaps::new(15.0, 4.0, 15.0, 4.0);
+        let on_area = self.on_area.clone();
         let bg = if self.selected {
-            match theme.scheme {
-                ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.11).to_color(),
-                ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.09).to_color(),
-            }
+            Color::TRANSPARENT
         } else if *hovered.read() {
             match theme.scheme {
                 ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.05).to_color(),
@@ -574,46 +617,60 @@ impl Component for RailTabButton {
                 ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color(),
                 ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.15).to_color(),
             };
-            rect()
+            crate::ui::kit::PressWrap::new(Corners::Capsule)
+                .height(Size::px(18.0))
+                .width(Size::px(18.0))
                 .position(Position::new_absolute().top(-5.0).left(-5.0))
                 .layer(Layer::Relative(4))
-                .width(Size::px(18.0))
-                .height(Size::px(18.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(badge_bg)
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(badge_border),
-                )
-                .shadow(Shadow::new().y(1.0).blur(4.0).color(Color::from_argb(64, 0, 0, 0)))
-                .main_align(Alignment::center())
-                .cross_align(Alignment::center())
-                .opacity(if can_hide { 1.0 } else { 0.45 })
-                .cursor(if can_hide {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Default
-                })
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    if can_hide && let Some(lib) = state {
-                        lib.toggle_section_hidden(section);
-                    }
-                })
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                 .child(
-                    Icon::new(if hidden_tab { "plus" } else { "close" })
-                        .size(IconSize::Small)
-                        .role(ThemeRole::Text),
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .background(badge_bg)
+                        .border(
+                            Border::new()
+                                .width(1.0)
+                                .alignment(BorderAlignment::Inner)
+                                .fill(badge_border),
+                        )
+                        .shadow(Shadow::new().y(1.0).blur(4.0).color(Color::from_argb(64, 0, 0, 0)))
+                        .main_align(Alignment::center())
+                        .cross_align(Alignment::center())
+                        .opacity(if can_hide { 1.0 } else { 0.45 })
+                        .cursor(if can_hide {
+                            CursorIcon::Pointer
+                        } else {
+                            CursorIcon::Default
+                        })
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            if can_hide && let Some(lib) = state {
+                                lib.toggle_section_hidden(section);
+                            }
+                        })
+                        .child(
+                            Icon::new(if hidden_tab { "plus" } else { "close" })
+                                .size(IconSize::Small)
+                                .role(ThemeRole::Text),
+                        ),
                 )
         });
 
-        rect()
+        let tile_liquid = crate::ui::kit::use_liquid_press(!self.customizing);
+        let tile = rect()
+            .on_sized(move |e: Event<SizedEventData>| {
+                if let Some(on_area) = &on_area {
+                    on_area.call((e.area.min_y(), e.area.height()));
+                }
+            })
+            // Lifts into glass when pressed (not while customizing, when its corner badge takes the clicks).
+            .child(tile_liquid.lift_in(crate::ui::liquid_glass::Corners::Fixed(10.0), tile_padding))
             .a11y_role(AccessibilityRole::Tab)
             .a11y_alt(title_text)
             .width(Size::px(RAIL_WIDTH - 16.0))
-            .padding(Gaps::new(15.0, 4.0, 15.0, 4.0))
+            .padding(tile_padding)
             .corner_radius(CornerRadius::new_all(10.0))
             .background(bg)
             .border(
@@ -666,7 +723,8 @@ impl Component for RailTabButton {
                     .text_overflow(TextOverflow::Ellipsis)
                     .color(theme.color(ThemeRole::Text)),
             )
-            .maybe_child(toggle_badge)
+            .maybe_child(toggle_badge);
+        tile_liquid.attach(tile, None)
     }
 
     fn render_key(&self) -> DiffKey {
@@ -703,21 +761,27 @@ impl Component for FooterIconButton {
         };
 
         let on_press = self.on_press.clone();
-        rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.alt)
-            .width(Size::px(28.0))
+        crate::ui::kit::PressWrap::new(crate::ui::liquid_glass::Corners::Fixed(6.0))
             .height(Size::px(28.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .main_align(Alignment::center())
-            .cross_align(Alignment::center())
-            .cursor(CursorIcon::Pointer)
-            .opacity(if self.active || *hovered.read() { 0.95 } else { 0.72 })
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| on_press.call(()))
-            .child(Icon::new(self.icon).size(IconSize::Regular).role(ThemeRole::Text))
+            .width(Size::px(28.0))
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+            .child(
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(self.alt)
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .corner_radius(CornerRadius::new_all(6.0))
+                    .background(bg)
+                    .main_align(Alignment::center())
+                    .cross_align(Alignment::center())
+                    .cursor(CursorIcon::Pointer)
+                    .opacity(if self.active || *hovered.read() { 0.95 } else { 0.72 })
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| on_press.call(()))
+                    .child(Icon::new(self.icon).size(IconSize::Regular).role(ThemeRole::Text)),
+            )
     }
 
     fn render_key(&self) -> DiffKey {

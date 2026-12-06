@@ -109,11 +109,13 @@ impl OnboardingPalette {
     /// Bright pastel Voronoi mode cell color (luminous in both light and dark themes).
     pub fn mode_pastel(mode: InputMode) -> Rgba {
         match mode {
-            InputMode::Normal | InputMode::Window => Rgba::rgb(0xfc, 0xa7, 0xea),
-            InputMode::Insert => Rgba::rgb(0xc3, 0xe8, 0x8d),
+            // As the mascot shows them: Normal green (Zendia's primary), Insert pink, Explorer orange (the secondary),
+            // Toolbar blue.
+            InputMode::Normal | InputMode::Window => Rgba::rgb(0xc3, 0xe8, 0x8d),
+            InputMode::Insert => Rgba::rgb(0xfc, 0xa7, 0xea),
             InputMode::Visual => Rgba::rgb(0xc0, 0x99, 0xff),
-            InputMode::Explorer => Rgba::rgb(0x82, 0xaa, 0xff),
-            InputMode::Toolbar => Rgba::rgb(0xff, 0xc7, 0x77),
+            InputMode::Explorer => Rgba::rgb(0xff, 0xc7, 0x77),
+            InputMode::Toolbar => Rgba::rgb(0x82, 0xaa, 0xff),
             InputMode::Library => Rgba::rgb(0x4f, 0xd6, 0xbe),
         }
     }
@@ -121,16 +123,16 @@ impl OnboardingPalette {
     /// High-contrast theme-aware mode accent for text, focus rings, and selected borders.
     pub fn mode_accent(&self, mode: InputMode) -> Rgba {
         match mode {
-            InputMode::Normal | InputMode::Window => self.pink,
-            InputMode::Insert => self.green,
+            InputMode::Normal | InputMode::Window => self.green,
+            InputMode::Insert => self.pink,
             InputMode::Visual => self.purple,
-            InputMode::Explorer => self.blue,
-            InputMode::Toolbar => self.yellow,
+            InputMode::Explorer => self.yellow,
+            InputMode::Toolbar => self.blue,
             InputMode::Library => self.teal,
         }
     }
 
-    /// Primary button background: luminous pink pastel in dark mode (matching the dark reference), night ink in light mode.
+    /// Primary button background: Zendia's luminous green pastel in dark mode (matching the dark reference), night ink in light mode.
     pub fn primary_bg(&self, _mode: InputMode) -> Rgba {
         if self.dark {
             Self::mode_pastel(InputMode::Normal)

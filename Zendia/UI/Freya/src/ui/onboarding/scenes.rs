@@ -7,7 +7,10 @@
 //! The Living Emblem Start scene, the framed chapter `StageShell`, and all six chapter 2D scenes (`VimScene`,
 //! `AgentScene`, `ShieldScene`, `MoveInScene`, `AppsScene`, `GoScene`) matching the fork's `scenes/*.jsx`.
 
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{use_interactive_feedback, use_last_some};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::onboarding::audio;
 use crate::ui::onboarding::browser_scene::{
     BrowserSceneParams, EssentialTileSpec, WhichKeyPage, draw_circle_fill, draw_dashed_quad, draw_dashed_rrect_stroke,
@@ -240,6 +243,7 @@ impl Component for ModePillButton {
         let theme = use_theme();
         let pal = OnboardingPalette::for_scheme(theme.scheme);
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let is_hovered = fb.is_hovered();
@@ -271,57 +275,60 @@ impl Component for ModePillButton {
         let lift_y = -1.5 * hover_t + 1.0 * press_t;
         let scale = 1.0 - 0.03 * press_t;
 
-        let inner = rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("{} mode", mode_name(mode)))
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .main_align(Alignment::center())
-            .min_height(Size::px(32.0))
-            .padding(Gaps::new(6.0, 13.0, 6.0, 12.0))
-            .spacing(6.0)
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(bg.to_color())
-            .border(
-                Border::new()
-                    .width(1.5)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border.to_color()),
-            )
-            .offset_y(lift_y)
-            .scale(scale)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |e| {
-                fb_enter(e);
-                if !active {
+        let inner = fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(6.0, 13.0, 6.0, 12.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(format!("{} mode", mode_name(mode)))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .main_align(Alignment::center())
+                .min_height(Size::px(32.0))
+                .padding(Gaps::new(6.0, 13.0, 6.0, 12.0))
+                .spacing(6.0)
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(bg.to_color())
+                .border(
+                    Border::new()
+                        .width(1.5)
+                        .alignment(BorderAlignment::Inner)
+                        .fill(border.to_color()),
+                )
+                .offset_y(lift_y)
+                .scale(scale)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(move |e| {
+                    fb_enter(e);
+                    if !active {
+                        audio::play_mode(mode);
+                        on_enter_pick.call(mode);
+                    }
+                })
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |_| {
                     audio::play_mode(mode);
-                    on_enter_pick.call(mode);
-                }
-            })
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |_| {
-                audio::play_mode(mode);
-                on_click_pick.call(mode);
-            })
-            .child(
-                rect()
-                    .width(Size::px(8.0))
-                    .height(Size::px(8.0))
-                    .corner_radius(CornerRadius::new_all(4.0))
-                    .background(swatch.to_color()),
-            )
-            .child(
-                label()
-                    .text(mode_name(mode))
-                    .font_size(11.0)
-                    .font_weight(FontWeight::BOLD)
-                    .font_family("monospace")
-                    .color(if is_hovered { pal.text.to_color() } else { fg.to_color() }),
-            );
+                    on_click_pick.call(mode);
+                })
+                .child(
+                    rect()
+                        .width(Size::px(8.0))
+                        .height(Size::px(8.0))
+                        .corner_radius(CornerRadius::new_all(4.0))
+                        .background(swatch.to_color()),
+                )
+                .child(
+                    label()
+                        .text(mode_name(mode))
+                        .font_size(11.0)
+                        .font_weight(FontWeight::BOLD)
+                        .font_family("monospace")
+                        .color(if is_hovered { pal.text.to_color() } else { fg.to_color() }),
+                ),
+            Some(fb),
+        );
 
         let focused = focus() == Focus::Keyboard;
         rect()
@@ -371,6 +378,7 @@ impl Component for StageShell {
         let theme = use_theme();
         let pal = OnboardingPalette::for_scheme(theme.scheme);
         let pause_fb = use_interactive_feedback(true);
+        let pause_fb_liquid = use_liquid_press(true);
         let pause_a11y_id = use_a11y();
         let pause_focus = use_focus(pause_a11y_id);
 
@@ -410,111 +418,99 @@ impl Component for StageShell {
         let press_t = pause_fb.press_progress();
         let on_toggle = self.on_toggle_pause.clone();
 
-        let shadow = if pal.dark {
-            Shadow::new().y(18.0).blur(44.0).color(Color::from_argb(92, 0, 0, 0))
-        } else {
-            Shadow::new()
-                .y(12.0)
-                .blur(32.0)
-                .color(Color::from_argb(20, 0x1a, 0x1b, 0x26))
-        };
-
         let pad = if self.compact { 14.0 } else { 20.0 };
 
-        rect()
-            .width(Size::fill())
-            .height(Size::fill())
-            .corner_radius(CornerRadius::new_all(26.0))
-            .background(pal.stage_bg.to_color())
-            .border(
-                Border::new()
-                    .width(1.5)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(pal.border_subtle.to_color()),
-            )
-            .shadow(shadow)
-            .overflow(Overflow::Clip)
-            .child(
-                // Backdrop radial glow + hairline Voronoi arcs
-                rect()
-                    .position(Position::new_absolute().top(0.0).left(0.0))
-                    .width(Size::percent(100.0))
-                    .height(Size::percent(100.0))
-                    .background(Fill::Callback(backdrop_cb)),
-            )
-            .child(
-                // Foreground content + optional caption
-                rect()
-                    .width(Size::fill())
-                    .height(Size::fill())
-                    .padding(Gaps::new_all(pad))
-                    .content(Content::Flex)
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::flex(1.0))
-                            .center()
-                            .overflow(Overflow::Clip)
-                            .child(self.content.clone()),
-                    )
-                    .maybe_child(self.caption.clone().map(|cap| {
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(12.0, 0.0, 0.0, 0.0))
-                            .cross_align(Alignment::center())
-                            .child(cap)
-                    })),
-            )
-            .maybe_child(show_pause.then(|| {
-                let btn_bg = pal.surface.with_alpha(0.86).to_color();
-                let btn_border = pal.border_subtle.mix(accent, hover_t);
-                let btn_fg = pal.muted.mix(pal.text, hover_t);
-                let btn_scale = 1.0 + 0.05 * hover_t - 0.08 * press_t;
-                let focused = pause_focus() == Focus::Keyboard;
-                rect()
-                    .position(Position::new_absolute().top(11.0).right(11.0))
-                    .layer(Layer::Relative(6))
-                    .padding(Gaps::new_all(3.0))
-                    .corner_radius(CornerRadius::new_all(13.0))
-                    .border(if focused {
-                        Border::new()
-                            .width(2.5)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(accent.to_color())
-                    } else {
-                        Border::new()
-                    })
-                    .child(
-                        rect()
-                            .a11y_id(pause_a11y_id)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt(if paused { "Play preview" } else { "Pause preview" })
-                            .width(Size::px(34.0))
-                            .height(Size::px(34.0))
-                            .corner_radius(CornerRadius::new_all(10.0))
-                            .background(btn_bg)
-                            .border(
-                                Border::new()
-                                    .width(1.5)
-                                    .alignment(BorderAlignment::Inner)
-                                    .fill(btn_border.to_color()),
-                            )
-                            .scale(btn_scale)
-                            .center()
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(pause_fb.on_pointer_over())
-                            .on_pointer_out(pause_fb.on_pointer_out())
-                            .on_pointer_down(pause_fb.on_pointer_down())
-                            .on_global_pointer_up(pause_fb.on_pointer_up())
-                            .on_press(move |_| {
-                                if let Some(cb) = &on_toggle {
-                                    cb.call(());
-                                }
-                            })
-                            .child(playback_icon(paused, 13.0, btn_fg.to_color())),
-                    )
-            }))
+        surface_glass(26.0).width(Size::fill()).height(Size::fill()).child(
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .corner_radius(CornerRadius::new_all(26.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    // Backdrop radial glow + hairline Voronoi arcs
+                    rect()
+                        .position(Position::new_absolute().top(0.0).left(0.0))
+                        .width(Size::percent(100.0))
+                        .height(Size::percent(100.0))
+                        .background(Fill::Callback(backdrop_cb)),
+                )
+                .child(
+                    // Foreground content + optional caption
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .padding(Gaps::new_all(pad))
+                        .content(Content::Flex)
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::flex(1.0))
+                                .center()
+                                .overflow(Overflow::Clip)
+                                .child(self.content.clone()),
+                        )
+                        .maybe_child(self.caption.clone().map(|cap| {
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(12.0, 0.0, 0.0, 0.0))
+                                .cross_align(Alignment::center())
+                                .child(cap)
+                        })),
+                )
+                .maybe_child(show_pause.then(|| {
+                    let btn_bg = pal.surface.with_alpha(0.86).to_color();
+                    let btn_border = pal.border_subtle.mix(accent, hover_t);
+                    let btn_fg = pal.muted.mix(pal.text, hover_t);
+                    let btn_scale = 1.0 + 0.05 * hover_t - 0.08 * press_t;
+                    let focused = pause_focus() == Focus::Keyboard;
+                    rect()
+                        .position(Position::new_absolute().top(11.0).right(11.0))
+                        .layer(Layer::Relative(6))
+                        .padding(Gaps::new_all(3.0))
+                        .corner_radius(CornerRadius::new_all(13.0))
+                        .border(if focused {
+                            Border::new()
+                                .width(2.5)
+                                .alignment(BorderAlignment::Inner)
+                                .fill(accent.to_color())
+                        } else {
+                            Border::new()
+                        })
+                        .child(
+                            pause_fb_liquid.attach(
+                                rect()
+                                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                                    .child(pause_fb_liquid.lift(Corners::Fixed(10.0)))
+                                    .a11y_id(pause_a11y_id)
+                                    .a11y_focusable(true)
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .a11y_alt(if paused { "Play preview" } else { "Pause preview" })
+                                    .width(Size::px(34.0))
+                                    .height(Size::px(34.0))
+                                    .corner_radius(CornerRadius::new_all(10.0))
+                                    .background(btn_bg)
+                                    .border(
+                                        Border::new()
+                                            .width(1.5)
+                                            .alignment(BorderAlignment::Inner)
+                                            .fill(btn_border.to_color()),
+                                    )
+                                    .scale(btn_scale)
+                                    .center()
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_pointer_over(pause_fb.on_pointer_over())
+                                    .on_pointer_out(pause_fb.on_pointer_out())
+                                    .on_press(move |_| {
+                                        if let Some(cb) = &on_toggle {
+                                            cb.call(());
+                                        }
+                                    })
+                                    .child(playback_icon(paused, 13.0, btn_fg.to_color())),
+                                Some(pause_fb),
+                            ),
+                        )
+                })),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -1957,7 +1953,6 @@ impl Component for AppsScene {
         let theme = use_theme();
         let pal = OnboardingPalette::for_scheme(theme.scheme);
         let green_pastel = OnboardingPalette::mode_pastel(InputMode::Insert);
-        let win_border = mix_rgba(pal.border, green_pastel, 0.55);
 
         let sidebar_tabs = [
             ("Project roadmap", pal.pink, true),
@@ -2031,200 +2026,185 @@ impl Component for AppsScene {
                 .collect()
         };
 
-        let shadow = if pal.dark {
-            Shadow::new().y(18.0).blur(44.0).color(Color::from_argb(96, 0, 0, 0))
-        } else {
-            Shadow::new()
-                .y(12.0)
-                .blur(32.0)
-                .color(Color::from_argb(24, 0x1a, 0x1b, 0x26))
-        };
-
         rect()
             .width(Size::fill())
             .max_width(Size::px(560.0))
             .padding(Gaps::new_all(8.0))
             .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(384.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .corner_radius(CornerRadius::new_all(20.0))
-                    .background(pal.surface.to_color())
-                    .border(
-                        Border::new()
-                            .width(1.5)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(win_border.to_color()),
-                    )
-                    .shadow(shadow)
-                    .overflow(Overflow::Clip)
-                    .child(
-                        // Left Zen sidebar closeup
-                        rect()
-                            .width(Size::px(224.0))
-                            .height(Size::fill())
-                            .padding(Gaps::new_all(14.0))
-                            .spacing(12.0)
-                            .background(pal.raised.to_color())
-                            .child(
-                                // Window traffic dots
-                                rect()
-                                    .direction(Direction::Horizontal)
-                                    .spacing(6.0)
-                                    .child(win_dot(Rgba::rgb(0xff, 0x75, 0x7f)))
-                                    .child(win_dot(Rgba::rgb(0xff, 0xc7, 0x77)))
-                                    .child(win_dot(Rgba::rgb(0xc3, 0xe8, 0x8d))),
-                            )
-                            .child(
-                                // Zen pill urlbar
-                                rect()
-                                    .width(Size::fill())
-                                    .height(Size::px(28.0))
-                                    .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(8.0)
-                                    .corner_radius(CornerRadius::new_all(999.0))
-                                    .background(pal.surface.to_color())
-                                    .border(
-                                        Border::new()
-                                            .width(1.0)
-                                            .alignment(BorderAlignment::Inner)
-                                            .fill(pal.border_subtle.to_color()),
-                                    )
-                                    .child(
-                                        rect()
-                                            .width(Size::px(7.0))
-                                            .height(Size::px(7.0))
-                                            .corner_radius(CornerRadius::new_all(4.0))
-                                            .background(green_pastel.to_color()),
-                                    )
-                                    .child(
-                                        rect()
-                                            .width(Size::px(72.0))
-                                            .height(Size::px(5.0))
-                                            .corner_radius(CornerRadius::new_all(3.0))
-                                            .background(pal.muted.with_alpha(0.45).to_color()),
-                                    ),
-                            )
-                            .child(rect().width(Size::fill()).spacing(8.0).children(tile_rows))
-                            .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .height(Size::px(1.0))
-                                    .background(pal.border_subtle.to_color()),
-                            )
-                            .child(rect().width(Size::fill()).spacing(6.0).children(
-                                sidebar_tabs.into_iter().enumerate().map(|(i, (title, dot, active))| {
-                                    let mut row = rect()
-                                        .key(i)
+                surface_glass(20.0).width(Size::fill()).child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(384.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .corner_radius(CornerRadius::new_all(20.0))
+                        .overflow(Overflow::Clip)
+                        .child(
+                            // Left Zen sidebar closeup
+                            rect()
+                                .width(Size::px(224.0))
+                                .height(Size::fill())
+                                .padding(Gaps::new_all(14.0))
+                                .spacing(12.0)
+                                .background(pal.raised.to_color())
+                                .child(
+                                    // Window traffic dots
+                                    rect()
+                                        .direction(Direction::Horizontal)
+                                        .spacing(6.0)
+                                        .child(win_dot(Rgba::rgb(0xff, 0x75, 0x7f)))
+                                        .child(win_dot(Rgba::rgb(0xff, 0xc7, 0x77)))
+                                        .child(win_dot(Rgba::rgb(0xc3, 0xe8, 0x8d))),
+                                )
+                                .child(
+                                    // Zen pill urlbar
+                                    rect()
                                         .width(Size::fill())
+                                        .height(Size::px(28.0))
+                                        .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
                                         .direction(Direction::Horizontal)
                                         .cross_align(Alignment::center())
-                                        .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
-                                        .spacing(9.0)
-                                        .corner_radius(CornerRadius::new_all(10.0));
-                                    if active {
-                                        row = row.background(pal.surface.to_color()).shadow(
-                                            Shadow::new().y(1.0).blur(2.0).color(Color::from_argb(16, 0, 0, 0)),
-                                        );
-                                    }
-                                    row.child(
-                                        rect()
-                                            .width(Size::px(7.0))
-                                            .height(Size::px(7.0))
-                                            .corner_radius(CornerRadius::new_all(4.0))
-                                            .background(dot.to_color()),
-                                    )
-                                    .child(
-                                        label()
-                                            .text(title)
-                                            .font_size(12.5)
-                                            .font_weight(FontWeight::SEMI_BOLD)
-                                            .max_lines(1)
-                                            .text_overflow(TextOverflow::Ellipsis)
-                                            .color(if active {
-                                                pal.text.to_color()
-                                            } else {
-                                                pal.muted.to_color()
-                                            }),
-                                    )
-                                }),
-                            )),
-                    )
-                    .child(
-                        // Crisp 1px right divider between sidebar and page peek (matches fork `border-inline-end`)
-                        rect()
-                            .width(Size::px(1.0))
-                            .height(Size::fill())
-                            .background(pal.border_subtle.to_color()),
-                    )
-                    .child(
-                        // Right page peek
-                        rect()
-                            .width(Size::flex(1.0))
-                            .height(Size::fill())
-                            .padding(Gaps::new(24.0, 22.0, 24.0, 22.0))
-                            .spacing(12.0)
-                            .background(pal.surface.to_color())
-                            .child(
-                                rect()
-                                    .width(Size::px(68.0))
-                                    .height(Size::px(12.0))
-                                    .corner_radius(CornerRadius::new_all(6.0))
-                                    .background(green_pastel.with_alpha(0.26).to_color()),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::percent(82.0))
-                                    .height(Size::px(16.0))
-                                    .corner_radius(CornerRadius::new_all(6.0))
-                                    .background(pal.text.with_alpha(0.80).to_color()),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::percent(58.0))
-                                    .height(Size::px(12.0))
-                                    .corner_radius(CornerRadius::new_all(5.0))
-                                    .background(pal.muted.with_alpha(0.45).to_color()),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .margin(Gaps::new(8.0, 0.0, 0.0, 0.0))
-                                    .padding(Gaps::new_all(18.0))
-                                    .spacing(10.0)
-                                    .corner_radius(CornerRadius::new_all(16.0))
-                                    .background(pal.raised.to_color())
-                                    .child(
-                                        rect()
-                                            .width(Size::percent(86.0))
-                                            .height(Size::px(8.0))
-                                            .corner_radius(CornerRadius::new_all(4.0))
-                                            .background(pal.muted.with_alpha(0.40).to_color()),
-                                    )
-                                    .child(
-                                        rect()
-                                            .width(Size::percent(52.0))
-                                            .height(Size::px(8.0))
-                                            .corner_radius(CornerRadius::new_all(4.0))
-                                            .background(pal.muted.with_alpha(0.40).to_color()),
-                                    ),
-                            )
-                            .maybe_child(self.vim.then(|| {
-                                rect()
-                                    .position(Position::new_absolute().right(14.0).bottom(14.0))
-                                    .width(Size::px(48.0))
-                                    .height(Size::px(48.0))
-                                    .child(
-                                        OnboardingMascot::new(InputMode::Insert, 48.0)
-                                            .still(self.still)
-                                            .blink(false),
-                                    )
-                            })),
-                    ),
+                                        .spacing(8.0)
+                                        .corner_radius(CornerRadius::new_all(999.0))
+                                        .background(pal.surface.to_color())
+                                        .border(
+                                            Border::new()
+                                                .width(1.0)
+                                                .alignment(BorderAlignment::Inner)
+                                                .fill(pal.border_subtle.to_color()),
+                                        )
+                                        .child(
+                                            rect()
+                                                .width(Size::px(7.0))
+                                                .height(Size::px(7.0))
+                                                .corner_radius(CornerRadius::new_all(4.0))
+                                                .background(green_pastel.to_color()),
+                                        )
+                                        .child(
+                                            rect()
+                                                .width(Size::px(72.0))
+                                                .height(Size::px(5.0))
+                                                .corner_radius(CornerRadius::new_all(3.0))
+                                                .background(pal.muted.with_alpha(0.45).to_color()),
+                                        ),
+                                )
+                                .child(rect().width(Size::fill()).spacing(8.0).children(tile_rows))
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .height(Size::px(1.0))
+                                        .background(pal.border_subtle.to_color()),
+                                )
+                                .child(rect().width(Size::fill()).spacing(6.0).children(
+                                    sidebar_tabs.into_iter().enumerate().map(|(i, (title, dot, active))| {
+                                        let mut row = rect()
+                                            .key(i)
+                                            .width(Size::fill())
+                                            .direction(Direction::Horizontal)
+                                            .cross_align(Alignment::center())
+                                            .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
+                                            .spacing(9.0)
+                                            .corner_radius(CornerRadius::new_all(10.0));
+                                        if active {
+                                            row = row.background(pal.surface.to_color()).shadow(
+                                                Shadow::new().y(1.0).blur(2.0).color(Color::from_argb(16, 0, 0, 0)),
+                                            );
+                                        }
+                                        row.child(
+                                            rect()
+                                                .width(Size::px(7.0))
+                                                .height(Size::px(7.0))
+                                                .corner_radius(CornerRadius::new_all(4.0))
+                                                .background(dot.to_color()),
+                                        )
+                                        .child(
+                                            label()
+                                                .text(title)
+                                                .font_size(12.5)
+                                                .font_weight(FontWeight::SEMI_BOLD)
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis)
+                                                .color(if active {
+                                                    pal.text.to_color()
+                                                } else {
+                                                    pal.muted.to_color()
+                                                }),
+                                        )
+                                    }),
+                                )),
+                        )
+                        .child(
+                            // Crisp 1px right divider between sidebar and page peek (matches fork `border-inline-end`)
+                            rect()
+                                .width(Size::px(1.0))
+                                .height(Size::fill())
+                                .background(pal.border_subtle.to_color()),
+                        )
+                        .child(
+                            // Right page peek
+                            rect()
+                                .width(Size::flex(1.0))
+                                .height(Size::fill())
+                                .padding(Gaps::new(24.0, 22.0, 24.0, 22.0))
+                                .spacing(12.0)
+                                .background(pal.surface.to_color())
+                                .child(
+                                    rect()
+                                        .width(Size::px(68.0))
+                                        .height(Size::px(12.0))
+                                        .corner_radius(CornerRadius::new_all(6.0))
+                                        .background(green_pastel.with_alpha(0.26).to_color()),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::percent(82.0))
+                                        .height(Size::px(16.0))
+                                        .corner_radius(CornerRadius::new_all(6.0))
+                                        .background(pal.text.with_alpha(0.80).to_color()),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::percent(58.0))
+                                        .height(Size::px(12.0))
+                                        .corner_radius(CornerRadius::new_all(5.0))
+                                        .background(pal.muted.with_alpha(0.45).to_color()),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .margin(Gaps::new(8.0, 0.0, 0.0, 0.0))
+                                        .padding(Gaps::new_all(18.0))
+                                        .spacing(10.0)
+                                        .corner_radius(CornerRadius::new_all(16.0))
+                                        .background(pal.raised.to_color())
+                                        .child(
+                                            rect()
+                                                .width(Size::percent(86.0))
+                                                .height(Size::px(8.0))
+                                                .corner_radius(CornerRadius::new_all(4.0))
+                                                .background(pal.muted.with_alpha(0.40).to_color()),
+                                        )
+                                        .child(
+                                            rect()
+                                                .width(Size::percent(52.0))
+                                                .height(Size::px(8.0))
+                                                .corner_radius(CornerRadius::new_all(4.0))
+                                                .background(pal.muted.with_alpha(0.40).to_color()),
+                                        ),
+                                )
+                                .maybe_child(self.vim.then(|| {
+                                    rect()
+                                        .position(Position::new_absolute().right(14.0).bottom(14.0))
+                                        .width(Size::px(48.0))
+                                        .height(Size::px(48.0))
+                                        .child(
+                                            OnboardingMascot::new(InputMode::Insert, 48.0)
+                                                .still(self.still)
+                                                .blink(false),
+                                        )
+                                })),
+                        ),
+                ),
             )
     }
 

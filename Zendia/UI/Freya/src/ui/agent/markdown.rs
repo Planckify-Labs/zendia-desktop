@@ -15,7 +15,9 @@
 //! (`MD-04`), horizontally scrolling Markdown tables (`MD-05`), and exact fork heading/blockquote styling (`MD-06`).
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedTheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -549,6 +551,7 @@ impl Component for MarkdownLinkChip {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -561,36 +564,38 @@ impl Component for MarkdownLinkChip {
         let on_press = self.on_press.clone();
 
         KitTooltip::new(self.href.clone()).child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(format!("Open {}", self.href))
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .spacing(4.0)
-                .padding(Gaps::new(2.0, 7.0, 2.0, 6.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .border(border)
-                .scale(fb.scale())
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(Icon::new("link").size(IconSize::Small).role(ThemeRole::MdLink))
-                .child(
-                    label()
-                        .text(self.label.clone())
-                        .font_size(11.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(theme.color(ThemeRole::MdLink))
-                        .max_lines(1)
-                        .max_width(Size::px(220.0))
-                        .text_overflow(TextOverflow::Ellipsis),
-                ),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(2.0, 7.0, 2.0, 6.0)))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Open {}", self.href))
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(4.0)
+                    .padding(Gaps::new(2.0, 7.0, 2.0, 6.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(border)
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(Icon::new("link").size(IconSize::Small).role(ThemeRole::MdLink))
+                    .child(
+                        label()
+                            .text(self.label.clone())
+                            .font_size(11.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .color(theme.color(ThemeRole::MdLink))
+                            .max_lines(1)
+                            .max_width(Size::px(220.0))
+                            .text_overflow(TextOverflow::Ellipsis),
+                    ),
+                Some(fb),
+            ),
         )
     }
 
@@ -861,34 +866,39 @@ impl Component for MarkdownCodeBlock {
                     .opacity(copy_opacity)
                     .child(
                         KitTooltip::new(if is_copied { "Copied" } else { "Copy code" }).child(
-                            rect()
-                                .a11y_role(AccessibilityRole::Button)
-                                .a11y_alt("Copy code")
-                                .padding(Gaps::new_all(3.0))
-                                .corner_radius(CornerRadius::new_all(6.0))
-                                .background(copy_bg)
-                                .cursor(CursorIcon::Pointer)
-                                .on_pointer_over(copy_fb.on_pointer_over())
-                                .on_pointer_out(copy_fb.on_pointer_out())
-                                .on_press(move |e: Event<PressEventData>| {
-                                    e.stop_propagation();
-                                    copy_to_clipboard(&code_for_copy);
-                                    copied.set(true);
-                                    spawn(async move {
-                                        timer(Duration::from_millis(1500)).await;
-                                        copied.set(false);
-                                    });
-                                })
+                            crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
+                                .width(Size::auto())
+                                // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                                 .child(
-                                    AnimatedIcon::new(if is_copied { "check" } else { "copy" })
-                                        .size(IconSize::Regular)
-                                        .role(if is_copied {
-                                            ThemeRole::Success
-                                        } else if copy_fb.is_hovered() {
-                                            ThemeRole::Text
-                                        } else {
-                                            ThemeRole::TextMuted
-                                        }),
+                                    rect()
+                                        .a11y_role(AccessibilityRole::Button)
+                                        .a11y_alt("Copy code")
+                                        .padding(Gaps::new_all(3.0))
+                                        .corner_radius(CornerRadius::new_all(6.0))
+                                        .background(copy_bg)
+                                        .cursor(CursorIcon::Pointer)
+                                        .on_pointer_over(copy_fb.on_pointer_over())
+                                        .on_pointer_out(copy_fb.on_pointer_out())
+                                        .on_press(move |e: Event<PressEventData>| {
+                                            e.stop_propagation();
+                                            copy_to_clipboard(&code_for_copy);
+                                            copied.set(true);
+                                            spawn(async move {
+                                                timer(Duration::from_millis(1500)).await;
+                                                copied.set(false);
+                                            });
+                                        })
+                                        .child(
+                                            AnimatedIcon::new(if is_copied { "check" } else { "copy" })
+                                                .size(IconSize::Regular)
+                                                .role(if is_copied {
+                                                    ThemeRole::Success
+                                                } else if copy_fb.is_hovered() {
+                                                    ThemeRole::Text
+                                                } else {
+                                                    ThemeRole::TextMuted
+                                                }),
+                                        ),
                                 ),
                         ),
                     )

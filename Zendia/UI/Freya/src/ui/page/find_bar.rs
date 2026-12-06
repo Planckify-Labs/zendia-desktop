@@ -10,6 +10,7 @@
 //! whether the bar is open and its text are this window's.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::text_field::TextField;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -211,59 +212,53 @@ impl Component for FindBar {
             .cross_align(Alignment::center())
             .layer(Layer::Relative(12))
             .child(
-                rect()
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .padding(Gaps::new(6.0, 8.0, 6.0, 10.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .background(theme.color(ThemeRole::SurfaceRaised))
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(theme.rgba(ThemeRole::BorderSubtle).to_color()),
-                    )
-                    .shadow(Shadow::new().y(4.0).blur(16.0).color(Color::from_argb(56, 0, 0, 0)))
-                    .child(
-                        TextField::new(state.query)
-                            .a11y_id(state.field)
-                            .auto_focus(true)
-                            .select_all_seq(*state.opened.read())
-                            .placeholder("Find in page")
-                            .width(Size::px(220.0))
-                            .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
-                            .corner_radius(CornerRadius::new_all(6.0))
-                            .background(theme.color(ThemeRole::Surface))
-                            .focus_background(theme.color(ThemeRole::Surface))
-                            .color(theme.color(ThemeRole::Text))
-                            .placeholder_color(theme.color(ThemeRole::TextMuted))
-                            .on_change(on_change)
-                            .on_submit(on_submit)
-                            .on_pre_key_down(on_pre_key_down),
-                    )
-                    .child(hl_pill)
-                    .child(case_pill)
-                    .child(word_pill)
-                    .child(
-                        label()
-                            .text(status)
-                            .font_size(12.0)
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
-                    )
-                    .child(
-                        rect()
-                            .padding(Gaps::new(2.0, 6.0, 2.0, 6.0))
-                            .corner_radius(CornerRadius::new_all(4.0))
-                            .on_mouse_up(on_close)
-                            .child(
-                                label()
-                                    .text("\u{2715}")
-                                    .font_size(12.0)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
-                    ),
+                surface_glass(14.0).child(
+                    rect()
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(6.0)
+                        .padding(Gaps::new(6.0, 8.0, 6.0, 10.0))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .child(
+                            TextField::new(state.query)
+                                .a11y_id(state.field)
+                                .auto_focus(true)
+                                .select_all_seq(*state.opened.read())
+                                .placeholder("Find in page")
+                                .width(Size::px(220.0))
+                                .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
+                                .corner_radius(CornerRadius::new_all(6.0))
+                                .background(theme.color(ThemeRole::Surface))
+                                .focus_background(theme.color(ThemeRole::Surface))
+                                .color(theme.color(ThemeRole::Text))
+                                .placeholder_color(theme.color(ThemeRole::TextMuted))
+                                .on_change(on_change)
+                                .on_submit(on_submit)
+                                .on_pre_key_down(on_pre_key_down),
+                        )
+                        .child(hl_pill)
+                        .child(case_pill)
+                        .child(word_pill)
+                        .child(
+                            label()
+                                .text(status)
+                                .font_size(12.0)
+                                .color(theme.color(ThemeRole::TextMuted))
+                                .max_lines(1),
+                        )
+                        .child(
+                            rect()
+                                .padding(Gaps::new(2.0, 6.0, 2.0, 6.0))
+                                .corner_radius(CornerRadius::new_all(4.0))
+                                .on_mouse_up(on_close)
+                                .child(
+                                    label()
+                                        .text("\u{2715}")
+                                        .font_size(12.0)
+                                        .color(theme.color(ThemeRole::TextMuted)),
+                                ),
+                        ),
+                ),
             )
             .into_element()
     }

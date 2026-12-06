@@ -11,6 +11,8 @@
 //! whole page view via `region.capture`; pressing Escape (or right-clicking) cancels via `region.cancel`.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
+use crate::ui::liquid_glass::GlassVariant;
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -385,12 +387,6 @@ impl Component for RegionPickerSurface {
                 )
                 .into_element()
         } else {
-            let banner_shadow = Shadow::new()
-                .x(0.0)
-                .y(2.0)
-                .blur(10.0)
-                .color(Color::from_argb(76, 0, 0, 0));
-
             rect()
                 .width(Size::percent(100.0))
                 .height(Size::percent(100.0))
@@ -402,18 +398,18 @@ impl Component for RegionPickerSurface {
                         .direction(Direction::Horizontal)
                         .main_align(Alignment::center())
                         .child(
-                            rect()
-                                .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
-                                .corner_radius(CornerRadius::new_all(999.0))
-                                .background(theme.color(ThemeRole::Surface))
-                                .shadow(banner_shadow)
-                                .child(
-                                    label()
-                                        .text(REGION_PICKER_HINT)
-                                        .font_size(12.0)
-                                        .color(theme.color(ThemeRole::Text))
-                                        .max_lines(1),
-                                ),
+                            surface_glass(999.0).variant(GlassVariant::Regular).child(
+                                rect()
+                                    .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
+                                    .corner_radius(CornerRadius::new_all(999.0))
+                                    .child(
+                                        label()
+                                            .text(REGION_PICKER_HINT)
+                                            .font_size(12.0)
+                                            .color(theme.color(ThemeRole::Text))
+                                            .max_lines(1),
+                                    ),
+                            ),
                         ),
                 )
                 .into_element()

@@ -184,6 +184,20 @@ impl GlassMaterial {
         let busy = adaptation.busy.clamp(0.0, 1.0);
         self.tint.a += (1.0 - self.tint.a) * 0.22 * busy;
         self.blur += 4.0 * busy;
+        if !adaptation.flips {
+            // Glass that keeps its light or dark over content of the other (a light menu over a dark page): its
+            // tint thickens so what's on it keeps its contrast, Apple's "tint and dynamic range shift" for large glass.
+            let glass_light = self.lens_shine < 0.0;
+            let against = if glass_light {
+                1.0 - adaptation.light
+            } else {
+                adaptation.light
+            };
+            let t = ((against - 0.45) / 0.4).clamp(0.0, 1.0);
+            let t = t * t * (3.0 - 2.0 * t);
+            // Enough to keep text legible, not so much that the glass turns into a solid card.
+            self.tint.a += (0.66f32.max(self.tint.a) - self.tint.a) * t;
+        }
         self
     }
 }
@@ -322,8 +336,10 @@ pub fn backdrop_under(
     Some((picture, visual.local(placed)))
 }
 
-// Glass above this area, in px, frosts what's behind it and keeps its painted rim, but doesn't bend (glisse's VAST).
-const VAST: f32 = 80_000.0;
+// Glass above this area, in px, frosts what's behind it and keeps its painted rim, but doesn't bend. glisse stops at
+// 80,000 px² to spare browsers; on Skia the bend is one displacement over a map drawn once per shape, and its bevel is
+// capped at 36px, so a menu, a panel or the URL bar bends at its rim as small glass does. Only a whole window doesn't.
+const VAST: f32 = 2_500_000.0;
 
 /// Draws glass of `shape` (its own size) on the canvas, which is set at its top left and clipped to it, as it stands
 /// on screen. Returns the box it was drawn in.
@@ -455,11 +471,13 @@ pub fn paint_backdrop_filtered(
         None
     };
     let scale = drawn.0.min(drawn.1) / shape.shorter().max(0.001);
-    let lens = filters::fit(shape, &GLASS, &input).and_then(|fit| {
+    let fit = filters::fit(shape, &GLASS, &input);
+    // The backdrop `source` gives, displaced through the lens at the rim.
+    let bend = |source: Option<ImageFilter>| -> Option<ImageFilter> {
+        let fit = fit.as_ref()?;
         if fit.reach <= 0.0 {
-            return frost.clone();
+            return None;
         }
-        // The bent backdrop: what the blur gives, displaced through the lens.
         let placed = Placed {
             x: 0.0,
             y: 0.0,
@@ -470,13 +488,46 @@ pub fn paint_backdrop_filtered(
             blur: 0.0,
             light: 1.0,
         };
-        let graph = filters::build(&[LensOver { fit: &fit, placed }], drawn.0, drawn.1, false)?;
-        Some(compose(graph, frost.clone()))
-    });
+        let graph = filters::build(&[LensOver { fit, placed }], drawn.0, drawn.1, false)?;
+        Some(compose(graph, source))
+    };
+    let large = shape.shorter() > super::adapt::SMALL_GLASS && blur > 4.0;
+    let lens = if large && bends {
+        // Large frosted glass, as Apple's: frosted through its body, while along the rim, within its bevel, the lens
+        // bends a barely softened backdrop, so what's behind is refracted and sharp at the edge rather than lost in
+        // the frost. The two meet through a soft band.
+        let band = (depth_of(shape, &GLASS) as f32).max(8.0);
+        let rim = bend(image_filters::blur(
+            (1.2 * presence, 1.2 * presence),
+            skia_safe::TileMode::Clamp,
+            None,
+            None,
+        ));
+        match (rim, rim_band_mask(shape, band, density)) {
+            (Some(rim), Some(mask)) => {
+                let region = SkRect::from_wh(drawn.0, drawn.1);
+                let mut matrix =
+                    skia_safe::Matrix::scale((drawn.0 / mask.width() as f32, drawn.1 / mask.height() as f32));
+                matrix.pre_translate((0.0, 0.0));
+                let mask_filter = mask
+                    .to_shader(
+                        (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
+                        skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None),
+                        &matrix,
+                    )
+                    .and_then(|shader| image_filters::shader(shader, region));
+                let ring = image_filters::blend(skia_safe::BlendMode::SrcIn, mask_filter, Some(rim), region);
+                image_filters::blend(skia_safe::BlendMode::SrcOver, frost.clone(), ring, region)
+            }
+            _ => frost.clone(),
+        }
+    } else {
+        bend(frost.clone()).or_else(|| frost.clone())
+    };
     let filter = filters::finish(
         1.0 + (material.gain - 1.0) * presence,
         1.0 + (material.saturate - 1.0) * presence,
-        lens.or(frost),
+        lens,
     );
     let Some(filter) = filter else {
         return;
@@ -485,6 +536,49 @@ pub fn paint_backdrop_filtered(
     let rec = SaveLayerRec::default().bounds(&bounds).backdrop(&filter);
     canvas.save_layer(&rec);
     canvas.restore();
+}
+
+/// The rim band of large glass as an alpha image at the shape's own size (times `density`): opaque at the edge,
+/// fading out `band` px in, where the frosted body takes over.
+fn rim_band_mask(shape: &Shape, band: f32, density: f32) -> Option<skia_safe::Image> {
+    let (width, height) = (shape.width, shape.height);
+    if width < 2.0 || height < 2.0 {
+        return None;
+    }
+    let key = format!("rimband|{}|{band:.1}|{density}", shape.key());
+    cached_image(&key, || {
+        let size = ((width * density).ceil() as i32, (height * density).ceil() as i32);
+        let info = skia_safe::ImageInfo::new_a8(size);
+        let mut surface = skia_safe::surfaces::raster(&info, None, None)?;
+        let canvas = surface.canvas();
+        canvas.scale((density, density));
+        let radius = shape.radius.min(width.min(height) / 2.0);
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        canvas.draw_rrect(
+            skia_safe::RRect::new_rect_xy(SkRect::from_wh(width, height), radius, radius),
+            &paint,
+        );
+        // The body, cut out with a soft edge so the bent rim fades into the frost.
+        let inset = band * 0.75;
+        let inner = SkRect::from_xywh(
+            inset,
+            inset,
+            (width - 2.0 * inset).max(0.0),
+            (height - 2.0 * inset).max(0.0),
+        );
+        let inner_radius = (radius - inset).max(2.0);
+        let mut cut = Paint::default();
+        cut.set_anti_alias(true);
+        cut.set_blend_mode(skia_safe::BlendMode::DstOut);
+        cut.set_mask_filter(skia_safe::MaskFilter::blur(
+            skia_safe::BlurStyle::Normal,
+            band * 0.3,
+            false,
+        ));
+        canvas.draw_rrect(skia_safe::RRect::new_rect_xy(inner, inner_radius, inner_radius), &cut);
+        Some(surface.image_snapshot())
+    })
 }
 
 /// `outer` reading what `inner` gives as its source.
@@ -517,6 +611,12 @@ pub struct Glass {
     backdrop: Option<GlassBackdrop>,
     scale: (f32, f32),
     padding: Gaps,
+    press: Option<super::press::Press>,
+    presence: f32,
+    flips: bool,
+    elevated: bool,
+    clarity: f32,
+    pops_in: bool,
     children: Vec<Element>,
     key: DiffKey,
 }
@@ -604,6 +704,12 @@ impl Glass {
             backdrop: None,
             scale: (1.0, 1.0),
             padding: Gaps::new_all(0.0),
+            press: None,
+            presence: 1.0,
+            flips: true,
+            elevated: false,
+            clarity: 1.0,
+            pops_in: false,
             children: Vec::new(),
             key: DiffKey::None,
         }
@@ -707,10 +813,75 @@ impl Glass {
         self.padding = padding.into();
         self
     }
+
+    /// Whether small glass flips light and dark with what's behind it (the default). Turn it off for glass whose
+    /// content is drawn in the theme's own colours rather than the glass's ([`super::GlassText`], [`super::GlassIcon`]):
+    /// it keeps the theme's material, still adapting its frost and shadow.
+    pub fn flips(mut self, flips: bool) -> Self {
+        self.flips = flips;
+        self
+    }
+
+    /// How much clearer than its variant's the glass is: its tint's opacity is scaled by this before the person's
+    /// transparency setting applies, so a large surface can let more of what's behind it through, frosted.
+    pub fn clarity(mut self, clarity: f32) -> Self {
+        self.clarity = clarity.clamp(0.2, 1.0);
+        self
+    }
+
+    /// Whether it pops in when it's mounted: it materializes as it grows from 90% on glass's opening spring, a little
+    /// past full size and back (`MORPH_OPEN`), as a menu growing out of its button does; with Reduce Motion it only
+    /// fades in. For floating glass that appears by being mounted.
+    pub fn pops_in(mut self, pops_in: bool) -> Self {
+        self.pops_in = pops_in;
+        self
+    }
+
+    /// Glass that floats above everything else (a menu, a popover, a panel, a dialog): its shadow never falls below
+    /// a floating surface's, so its edge still reads over a plain white page, where adaptive glass would otherwise
+    /// let its shadow fade.
+    pub fn elevated(mut self, elevated: bool) -> Self {
+        self.elevated = elevated;
+        self
+    }
+
+    /// Answers a press its control owns (see [`super::press::use_press`]): the control takes the pointer and the
+    /// glass flexes, grows and lights with it. For a control that lifts into glass only while it's pressed.
+    pub fn pressed_by(mut self, press: super::press::Press) -> Self {
+        self.press = Some(press);
+        self.interactive = true;
+        self
+    }
+
+    /// How far it's there, 0 to 1, on top of [`Glass::shown`] and the container's: for glass that comes and goes
+    /// with something it follows, as a control's lifted glass follows its press.
+    pub fn presence(mut self, presence: f32) -> Self {
+        self.presence = presence.clamp(0.0, 1.0);
+        self
+    }
 }
 
-/// Room around glass for what it draws outside its edge: Clear glass's local dimming and the darkened edge.
-const HALO: f32 = 24.0;
+/// How far the container glass stands in has materialized, 0 to 1: a popup, a menu or a sheet that comes and goes
+/// provides it, so every piece of glass in it bends light in and out with it instead of fading (Freya draws an
+/// element that fades into a layer of its own, where a backdrop filter would find nothing to frost).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassPresence(pub f32);
+
+/// Provides how far the glass inside has materialized (see [`GlassPresence`]).
+pub fn use_provide_glass_presence(presence: f32) {
+    let presence = GlassPresence(presence.clamp(0.0, 1.0));
+    let mut state = use_provide_context(|| State::create(presence));
+    if *state.peek() != presence {
+        state.set(presence);
+    }
+}
+
+/// How far the nearest container that comes and goes has materialized; 1 when there's none.
+pub fn use_inherited_presence() -> f32 {
+    try_consume_context::<State<GlassPresence>>()
+        .map(|state| state.read().0)
+        .unwrap_or(1.0)
+}
 
 /// How far glass has materialized, 0 to 1: in over 0.38s, out over 0.26s.
 fn use_presence(shown: bool) -> f32 {
@@ -750,6 +921,7 @@ fn glass_shadow(
     shorter: f32,
     appearance: &GlassAppearance,
     presence: f32,
+    elevated: bool,
 ) -> Option<Shadow> {
     let (alpha, y, blur) = if adaptation.active {
         let depth = ((shorter - 40.0) / 160.0).clamp(0.0, 1.0);
@@ -758,6 +930,13 @@ fn glass_shadow(
         (alpha, 1.0 + 5.0 * depth, 3.0 + 21.0 * depth)
     } else {
         (tokens.drop.a, 1.0, 3.0)
+    };
+    // A floating surface keeps a floating surface's shadow: deeper in a dark theme, where shadows read less.
+    let (alpha, y, blur) = if elevated {
+        let least = if tokens.is_light() { 0.14 } else { 0.38 };
+        (alpha.max(least), y.max(8.0), blur.max(28.0))
+    } else {
+        (alpha, y, blur)
     };
     let alpha = alpha * presence * if appearance.window_focused { 1.0 } else { 0.45 };
     (alpha > 0.002).then(|| {
@@ -776,8 +955,21 @@ impl Component for Glass {
         let provided = try_use_glass_backdrop();
         let backdrop = self.backdrop.clone().or(provided);
         let motion = !appearance.reduce_motion;
-        let press = use_press(self.interactive, motion);
-        let presence = use_presence(self.shown);
+        let own_press = use_press(self.interactive && self.press.is_none(), motion);
+        let owned = self.press.is_some();
+        let press = self.press.unwrap_or(own_press);
+        // Popping in: a spring from 0 to 1 started on mount, overshooting a little. Glass in a popup that comes and
+        // goes already moves with it.
+        let pops_in = self.pops_in && try_consume_context::<State<GlassPresence>>().is_none();
+        let mut pop = super::spring::use_spring_spec(
+            if pops_in { 0.0 } else { 1.0 },
+            super::motion::tokens::MORPH_OPEN.motion(!motion),
+        );
+        if pops_in && pop.peek().target != 1.0 {
+            pop.set(1.0, false, None);
+        }
+        let popped = pop.value();
+        let presence = use_presence(self.shown) * use_inherited_presence() * self.presence * popped.clamp(0.0, 1.0);
         let mut measured = use_state(|| (0.0f32, 0.0f32));
 
         let width = px_of(&self.width).unwrap_or(measured.read().0);
@@ -789,7 +981,7 @@ impl Component for Glass {
         // Clear glass doesn't flip: what's on it is always bold and bright, over its dimming layer.
         let (probe, adaptation) = use_adaptation(
             self.adaptive && !self.optical,
-            small && !clear,
+            small && !clear && self.flips,
             given.scheme,
             &appearance,
         );
@@ -805,6 +997,7 @@ impl Component for Glass {
         let mut material = self
             .material
             .unwrap_or_else(|| GlassMaterial::of(&tokens, self.variant, self.tint));
+        material.tint.a *= self.clarity;
         material = self.tune.apply(material);
         // Pressed, interactive glass takes the active glass at once, and lets it go over 200ms.
         if self.interactive && self.tint.is_none() && self.material.is_none() {
@@ -816,7 +1009,11 @@ impl Component for Glass {
         }
         material = material
             .with_appearance(&appearance, &tokens, self.variant, self.optical)
-            .adapted(&adaptation);
+            // Clear glass dims instead of thickening (its content is always light).
+            .adapted(&Adaptation {
+                flips: adaptation.flips || clear,
+                ..adaptation
+            });
         let dim = if clear && adaptation.active {
             clear_dimming(adaptation.light)
         } else {
@@ -863,30 +1060,63 @@ impl Component for Glass {
                 }
             })
         };
+        // What glass shows around its edge (the darkened edge, Clear glass's local dimming), as shadows of its face:
+        // drawn outside it without taking any room. An element sized from the glass's measurement would, and an
+        // auto-sized glass then grows a little more each frame (a right-anchored popover drifted left).
         let presence_drawn = material.presence;
-        let around = RenderCallback::new(move |ctx| {
-            let shape = shape_of(ctx.size.width - 2.0 * HALO, ctx.size.height - 2.0 * HALO);
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_halo(canvas, &shape, halo, presence_drawn);
-            }
-        });
+        let mut around: Vec<Shadow> = Vec::new();
+        if presence_drawn > 0.0 && halo.edge > 0.0 {
+            around.push(
+                Shadow::new()
+                    .spread(1.0)
+                    .color(rgb(0.0, 0.0, 0.0).with_alpha(halo.edge * presence_drawn).color()),
+            );
+            around.push(
+                Shadow::new()
+                    .spread(1.5)
+                    .blur(3.0)
+                    .color(rgb(0.0, 0.0, 0.0).with_alpha(halo.edge * 0.35 * presence_drawn).color()),
+            );
+        }
+        if presence_drawn > 0.0 && halo.dim > 0.0 {
+            around.push(
+                Shadow::new()
+                    .spread(6.0)
+                    .blur(14.0)
+                    .color(rgb(0.0, 0.0, 0.0).with_alpha(halo.dim * presence_drawn).color()),
+            );
+        }
 
-        let (sx, sy) = press.scale(self.scale);
-        // Materializing, it grows the last few percent into place.
+        // A control that owns the press moves itself, glass and all.
+        let (sx, sy) = if owned { self.scale } else { press.scale(self.scale) };
+        // Materializing, it grows the last few percent into place; popping in, from 90% with the spring's overshoot.
         let grow = if motion { 0.94 + 0.06 * presence } else { 1.0 };
+        let grow = if motion && pops_in {
+            grow * (0.9 + 0.1 * popped)
+        } else {
+            grow
+        };
         let (sx, sy) = (sx * grow, sy * grow);
-        let (tx, ty) = press.translate();
+        let (tx, ty) = if owned { (0.0, 0.0) } else { press.translate() };
         // Freya's clip is the corner radius; past half the shorter side it's a capsule.
         let clip = match self.corners {
             Corners::Capsule => 1.0e4,
             _ => radius_of(width.max(1.0), height.max(1.0)),
         };
         let gone = presence <= 0.0 && !self.shown;
-        let shadow = glass_shadow(&tokens, &adaptation, shorter, &appearance, material.presence);
+        let shadow = glass_shadow(
+            &tokens,
+            &adaptation,
+            shorter,
+            &appearance,
+            material.presence,
+            self.elevated,
+        );
         let fill_width = px_of(&self.width).is_some() || !matches!(self.width, Size::Inner);
         let fill_height = px_of(&self.height).is_some() || !matches!(self.height, Size::Inner);
 
         let surface = GlassSurface {
+            around,
             width: if fill_width { Size::fill() } else { Size::auto() },
             height: if fill_height { Size::fill() } else { Size::auto() },
             radius: clip,
@@ -924,21 +1154,15 @@ impl Component for Glass {
                     measured.set(next);
                 }
             })
-            .child(
-                // Sized from the glass as laid out (an auto-sized parent gives an absolute child the space around
-                // it, not its own size).
-                rect()
-                    .position(Position::new_absolute().left(-HALO).top(-HALO))
-                    .width(Size::px(if width > 0.0 { width + 2.0 * HALO } else { 0.0 }))
-                    .height(Size::px(if height > 0.0 { height + 2.0 * HALO } else { 0.0 }))
-                    .interactive(false)
-                    .background(Fill::Callback(around)),
-            )
             .child(surface);
         if (sx, sy) != (1.0, 1.0) {
             glass = glass.scale((sx, sy));
         }
         if gone {
+            return glass.interactive(false);
+        }
+        if owned {
+            // Its control takes the pointer.
             return glass.interactive(false);
         }
         press.attach(glass)
@@ -953,6 +1177,7 @@ impl Component for Glass {
 /// glass inside can be concentric).
 #[derive(Clone, PartialEq)]
 struct GlassSurface {
+    around: Vec<Shadow>,
     width: Size,
     height: Size,
     radius: f32,
@@ -966,8 +1191,19 @@ struct GlassSurface {
     children: Vec<Element>,
 }
 
+/// Says that what's inside stands on glass: controls there use fills and vibrancy rather than glass of their own
+/// (never glass on glass).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InsideGlass(pub bool);
+
+/// Whether this stands on a piece of glass ([`Glass`]'s face), rather than on the window.
+pub fn use_inside_glass() -> bool {
+    try_consume_context::<InsideGlass>().is_some_and(|inside| inside.0)
+}
+
 impl Component for GlassSurface {
     fn render(&self) -> impl IntoElement {
+        use_provide_context(|| InsideGlass(true));
         use_provide_glass_tokens(self.tokens);
         use_provide_glass_corners(self.corner);
         let mut face = rect()
@@ -998,6 +1234,9 @@ impl Component for GlassSurface {
         if let Some(shadow) = &self.shadow {
             face = face.shadow(shadow.clone());
         }
+        for shadow in &self.around {
+            face = face.shadow(shadow.clone());
+        }
         if let Some(border) = self.border {
             face = face.border(
                 Border::new()
@@ -1008,44 +1247,6 @@ impl Component for GlassSurface {
         }
         face
     }
-}
-
-/// Draws what glass of `shape` shows around its edge, the shape standing [`HALO`] px in from the canvas's top left.
-fn paint_halo(canvas: &Canvas, shape: &Shape, halo: Halo, presence: f32) {
-    if presence <= 0.0 || (halo.dim <= 0.0 && halo.edge <= 0.0) || shape.width <= 0.0 || shape.height <= 0.0 {
-        return;
-    }
-    let rect = SkRect::from_xywh(HALO, HALO, shape.width, shape.height);
-    let rrect = skia_safe::RRect::new_rect_xy(rect, shape.radius, shape.radius);
-    let count = canvas.save();
-    canvas.clip_rrect(rrect, skia_safe::ClipOp::Difference, true);
-    if halo.dim > 0.0 {
-        // Small Clear glass dims locally: a soft shade about it.
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(rgb(0.0, 0.0, 0.0).with_alpha(halo.dim * presence).sk());
-        paint.set_mask_filter(skia_safe::MaskFilter::blur(skia_safe::BlurStyle::Normal, 7.0, false));
-        let grown = rrect.rect().with_outset((6.0, 6.0));
-        canvas.draw_rrect(
-            skia_safe::RRect::new_rect_xy(grown, shape.radius + 6.0, shape.radius + 6.0),
-            &paint,
-        );
-    }
-    if halo.edge > 0.0 {
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(skia_safe::PaintStyle::Stroke);
-        // A hairline just outside the rim, and a soft shade beyond it.
-        let line = super::skia::spread_rrect(&rrect, 0.5);
-        paint.set_stroke_width(1.0);
-        paint.set_color(rgb(0.0, 0.0, 0.0).with_alpha(halo.edge * presence).sk());
-        canvas.draw_rrect(line, &paint);
-        paint.set_stroke_width(3.0);
-        paint.set_mask_filter(skia_safe::MaskFilter::blur(skia_safe::BlurStyle::Normal, 1.5, false));
-        paint.set_color(rgb(0.0, 0.0, 0.0).with_alpha(halo.edge * 0.35 * presence).sk());
-        canvas.draw_rrect(super::skia::spread_rrect(&rrect, 1.5), &paint);
-    }
-    canvas.restore_to_count(count);
 }
 
 /// The light under a pressed control (`.lg-glass::after`): a radial glow about the pointer, faded in and out.

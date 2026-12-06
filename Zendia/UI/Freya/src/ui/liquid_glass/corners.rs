@@ -45,7 +45,8 @@ impl Corners {
 
     /// The radius for glass `width` by `height` px inside `container`.
     pub fn radius(&self, width: f32, height: f32, container: Option<ContainerCorner>) -> f32 {
-        let most = width.min(height) / 2.0;
+        // A box not laid out yet (or a halo around one) can come out negative.
+        let most = (width.min(height) / 2.0).max(0.0);
         match *self {
             Corners::Fixed(radius) => radius.clamp(0.0, most),
             Corners::Capsule => most,

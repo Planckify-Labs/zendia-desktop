@@ -185,6 +185,21 @@ pub fn default_palette_pairs() -> BTreeMap<String, ColorPair> {
             "pink",
             ColorPair::new(Rgba::rgb(0xb0, 0x30, 0x7f), Rgba::rgb(0xfc, 0xa7, 0xea)),
         ),
+        // Zendia's own colours: the primary is the Normal mode's green, the secondary the Explorer mode's orange
+        // (the mascot's), each deepened on a light page so white text and thin marks on them stay legible.
+        (
+            "primary",
+            ColorPair::new(Rgba::rgb(0x3d, 0x7a, 0x1f), Rgba::rgb(0xc3, 0xe8, 0x8d)),
+        ),
+        (
+            "secondary",
+            ColorPair::new(Rgba::rgb(0x9a, 0x64, 0x10), Rgba::rgb(0xff, 0xc7, 0x77)),
+        ),
+        // Text on the primary: white on the deep green, ink on the pale one.
+        (
+            "on-primary",
+            ColorPair::new(Rgba::rgb(0xff, 0xff, 0xff), Rgba::rgb(0x1a, 0x1b, 0x26)),
+        ),
         (
             "red",
             ColorPair::new(Rgba::rgb(0xc8, 0x17, 0x4c), Rgba::rgb(0xff, 0x75, 0x7f)),
@@ -224,18 +239,20 @@ pub fn default_palette_pairs() -> BTreeMap<String, ColorPair> {
 /// Default role specifications, matching Zendia's semantic mapping onto Tokyonight.
 fn default_role_specs() -> BTreeMap<String, ThemeRoleOverride> {
     let entries: &[(&str, &str)] = &[
-        ("accent", "pink"),
-        ("mode-n", "pink"),
-        ("mode-i", "green"),
+        ("accent", "primary"),
+        ("accent-secondary", "secondary"),
+        // As the mascot shows them: Normal green, Insert pink, Explorer orange, Toolbar blue.
+        ("mode-n", "green"),
+        ("mode-i", "pink"),
         ("mode-v", "purple"),
-        ("mode-e", "blue"),
-        ("mode-t", "yellow"),
+        ("mode-e", "yellow"),
+        ("mode-t", "blue"),
         ("mode-l", "teal"),
         ("mode-w", "orange"),
         ("statusline-background", "night"),
         ("statusline-text", "snow"),
-        ("hint", "#a25772"),
-        ("hint-text", "#eef5ff"),
+        ("hint", "primary"),
+        ("hint-text", "on-primary"),
         ("which-key-key", "orange"),
         ("which-key-group", "purple"),
         ("success", "green"),
@@ -256,7 +273,7 @@ fn default_role_specs() -> BTreeMap<String, ThemeRoleOverride> {
         ("md-code", "teal"),
         ("md-code-background", "raised"),
         ("md-quote", "purple"),
-        ("md-bullet", "pink"),
+        ("md-bullet", "primary"),
         ("md-rule", "border"),
         ("md-table-head", "blue"),
         ("agent-surface", "base"),
@@ -691,7 +708,7 @@ impl ResolvedTheme {
         let text = pick_role("agent-text", "text");
         let text_muted = pick_role("agent-muted", "muted");
         let border = pick_role("agent-border", "border");
-        let accent = pick_role("accent", "pink");
+        let accent = pick_role("accent", "primary");
 
         let glass = match scheme {
             ResolvedScheme::Light => GlassSpec {
@@ -752,16 +769,16 @@ impl ResolvedTheme {
             info: pick_role("info", "blue"),
             statusline_background: pick_role("statusline-background", "night"),
             statusline_text: pick_role("statusline-text", "snow"),
-            hint: pick_role("hint", "pink"),
+            hint: pick_role("hint", "primary"),
             hint_text: pick_role("hint-text", "snow"),
             which_key_key: pick_role("which-key-key", "orange"),
             which_key_group: pick_role("which-key-group", "purple"),
             scrollbar: pick_role("scrollbar", "pink"),
-            mode_n: pick_role("mode-n", "pink"),
-            mode_i: pick_role("mode-i", "green"),
+            mode_n: pick_role("mode-n", "green"),
+            mode_i: pick_role("mode-i", "pink"),
             mode_v: pick_role("mode-v", "purple"),
-            mode_e: pick_role("mode-e", "blue"),
-            mode_t: pick_role("mode-t", "yellow"),
+            mode_e: pick_role("mode-e", "yellow"),
+            mode_t: pick_role("mode-t", "blue"),
             mode_l: pick_role("mode-l", "teal"),
             mode_w: pick_role("mode-w", "orange"),
             md_h1: pick_role("md-h1", "blue"),
@@ -1045,7 +1062,7 @@ mod tests {
         );
         assert_eq!(light.scheme, ResolvedScheme::Light);
         assert_eq!(light.rgba(ThemeRole::Surface), Rgba::rgb(0xf5, 0xf6, 0xfa));
-        assert_eq!(light.rgba(ThemeRole::Accent), Rgba::rgb(0xb0, 0x30, 0x7f));
+        assert_eq!(light.rgba(ThemeRole::Accent), Rgba::rgb(0x3d, 0x7a, 0x1f));
         assert_eq!(light.rgba(ThemeRole::TextOnAccent), Rgba::rgb(255, 255, 255));
 
         let dark = ResolvedTheme::resolve(
@@ -1057,7 +1074,7 @@ mod tests {
         );
         assert_eq!(dark.scheme, ResolvedScheme::Dark);
         assert_eq!(dark.rgba(ThemeRole::Surface), Rgba::rgb(0x1e, 0x20, 0x30));
-        assert_eq!(dark.rgba(ThemeRole::Accent), Rgba::rgb(0xfc, 0xa7, 0xea));
+        assert_eq!(dark.rgba(ThemeRole::Accent), Rgba::rgb(0xc3, 0xe8, 0x8d));
         assert_eq!(dark.rgba(ThemeRole::TextOnAccent), Rgba::rgb(0x1b, 0x1d, 0x2b));
 
         let system_dark = ResolvedTheme::resolve(&ThemeSettings::default(), true);
@@ -1070,13 +1087,13 @@ mod tests {
     fn palette_and_chained_role_overrides_propagate() {
         let mut overrides = ThemeOverrides::default();
         overrides.palette.insert(
-            "pink".to_string(),
+            "primary".to_string(),
             ThemeColorOverride::Pair {
                 light: "#aa1155".to_string(),
                 dark: "#ff79c6".to_string(),
             },
         );
-        // `scrollbar` defaults to `accent` which defaults to `pink`.
+        // `scrollbar` defaults to `accent` which defaults to `primary`.
         let dark = ResolvedTheme::resolve(
             &ThemeSettings {
                 scheme: ThemeScheme::Dark,
@@ -1125,7 +1142,7 @@ mod tests {
             true,
         );
         // Falls back to default Tokyonight Moon values without panicking or recursing infinitely.
-        assert_eq!(resolved.rgba(ThemeRole::Accent), Rgba::rgb(0xfc, 0xa7, 0xea));
+        assert_eq!(resolved.rgba(ThemeRole::Accent), Rgba::rgb(0xc3, 0xe8, 0x8d));
         assert_eq!(resolved.rgba(ThemeRole::Warning), Rgba::rgb(0xff, 0xc7, 0x77));
     }
 

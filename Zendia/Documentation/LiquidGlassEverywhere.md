@@ -1,0 +1,162 @@
+# Liquid glass across the UI
+
+Since 2026-12-06 every surface of Zendia's UI is liquid glass, with glass's motion. This document says what is glass,
+which building block makes it, and the rules a new surface follows. The material itself is in `LiquidGlassPort.md`,
+its motion in `LiquidGlassMotion.md`, and the reasons behind the rules in `LiquidGlassResearch.md`.
+
+The main window stays glass over the desktop everywhere, as it already was (`LiquidGlassPort.md`, "In the
+browser"), including the sidebar and tab list that the research would have left plain: the user decided so.
+
+## Building blocks (`ui/kit/liquid.rs`, `ui/kit/selection_plate.rs`)
+
+| Block | What it is | Use it for |
+| --- | --- | --- |
+| `surface_glass(radius)` | Regular glass, fixed corners, *elevated* (a floating surface's shadow floor, so its edge reads over a white page) and *not flipping* (its content keeps the theme's colours) | Every menu, popover, panel, dialog, toast, card that floats |
+| `.elevated(false)` on it | The same glass without the floating shadow | Glass inside the chrome: the toolbar's URL field, the active tab's plate, sidebar cards, pills |
+| `chip_glass()` | Small Default glass that flips light and dark with what's behind it | Floating glass whose content is `GlassText` / `GlassIcon` |
+| `use_liquid_press(enabled)` + `.attach(rect, Some(feedback))` + `.lift(corners)` | A control's press as glass answers one: it lifts into glass while held (lit under the pointer, grows up to 16%, stretches along a drag), and springs back past rest | Every clickable control: icon buttons, toolbar buttons, chips, pills, rows |
+| `SelectionPlate::new(Some((top, height)), colour)` | A highlight that glides from row to row on glass's selection spring, stretching with its speed | Menus and lists with a highlighted row |
+| `PopupPresence` | Popups grow out of where they were opened on `MORPH_OPEN` (bounce 0.15) and go back on `MORPH_CLOSE`; the glass in them materializes with them through `GlassPresence` | Every popup (it is the default) |
+| `use_interactive_feedback` | Hover and press colours; its `scale()` now runs on glass's press and release springs | Anything that had it; unchanged API |
+| `KitSwitch`, `KitSlider` | The glass switch (the thumb swells into a clear lens while held, can be dragged, springs across with a bounce and a gel stretch) and glisse's slider (the thumb lifts into a lens over the magnified track, rubber-bands, glides after a throw) | Every switch and slider |
+
+What the material gained for this (`ui/liquid_glass/glass.rs`):
+
+- `GlassPresence` (`use_provide_glass_presence`, `use_inherited_presence`): glass inside something that comes and goes
+  materializes with it. **Never fade a glass's parent with `opacity`**: Freya draws a faded element into a layer of
+  its own, where the backdrop filter finds nothing to frost. Use `.presence(t)` on the glass instead, as the
+  helpers do.
+- `Glass::pressed_by(press)`: the control owns the pointer and moves itself; the glass only lights and flexes.
+- `Glass::presence(f32)`, `Glass::flips(bool)`, `Glass::elevated(bool)`.
+- `InsideGlass` / `use_inside_glass()`: a control can tell it stands on glass. The neutral `Pill` is glass on its own
+  and a fill inside glass (never glass on glass).
+- Large glass that keeps its scheme over content of the other brightness (a light menu over a black page) thickens
+  its tint so what's on it keeps its contrast; Clear glass dims instead.
+
+### Freya traps met here
+
+- **Paint order is depth.** A glass face is drawn four levels below the element that holds it, so glass laid
+  *under* a control's content goes in a wrapper at `UNDER_CONTENT` (`Layer::Relative(-5)`), which puts the face at
+  the control's own background layer. Without it the glass covered the active tab's title and a pressed button's
+  icon.
+- **One handler per event.** `LiquidPress::attach` sets pointer down, global move and global up; the control's size
+  is measured by `lift`'s own `on_sized`, so controls keep theirs (toolbar anchors, menu anchors).
+- **Absolute children don't take part in `spacing`**, so the lift layer doesn't move a control's content.
+
+## Tuning after the first live look (2026-12-06, the user's feedback)
+
+- **Like the main window, not a white card.** Floating glass keeps 45% of its variant's tint (`SURFACE_CLARITY`)
+  and frosts at 10px, so at the default transparency it is a light wash of about the window's 0.45, showing the
+  colours behind it. Over content of the opposite brightness its tint rises only to 0.66, enough for its text.
+- **It bends at the rim.** glisse stops bending glass above 80,000 px² (a browser guard), so menus, panels and the
+  URL bar only frosted. They now bend too, and large frosted glass draws a *rim band*: within its bevel (at most
+  36px) the lens bends a barely softened backdrop, fading through a soft mask into the frosted body, so what's
+  behind is refracted and sharp at the edge (`paint_backdrop_filtered`, `rim_band_mask`).
+- **Sheets that cover text** (the agent's Instructions) keep a full tint and a 22px frost: they must hide what's
+  under them.
+- **Colours.** Zendia's primary is the Normal mode's green (`#c3e88d`, deepened to `#3d7a1f` on light pages), the
+  secondary the Explorer mode's orange (`#ffc777` / `#9a6410`): the theme's `accent` and `accent-secondary` roles,
+  palette `primary`, `secondary`, `on-primary`. The theme's mode roles, the About ring, onboarding's mode colours and
+  the Vim hint labels follow the mascot's mapping (Normal green, Insert pink, Explorer orange, Toolbar blue). Pink
+  stays only as Insert's colour and in content.
+- **`PressLift`** (`ui/kit/liquid.rs`): the press lift as a child component, for controls built in loops; a
+  transparent layer over the control takes the press and the glass is drawn under its content. `full_box(padding)`:
+  Freya lays absolute children inside the parent's padding, so every lift and plate reaches back out by it (the
+  active tab's plate was inset before).
+- **Library**: keeps its original layout (no glass cards around the body or the rail: the user found them wrong).
+  The selected rail tile is marked by one lens of glass that glides between tiles (`SelectionPlate::glass`), and
+  every row, rail tile and footer button lifts when pressed.
+- The site panel's ≡ menu and the identity popup were missed by the first pass (no shadow to find them by); both are
+  glass now, the menu with the gliding highlight. The folder header draws the set's filled `folder`, its layers
+  animating open, instead of an inline outline drawing.
+
+## Every popup moves (2026-12-06, the user's feedback: menus "just jump")
+
+- **Opening:** `surface_glass` pops in when it's mounted (`Glass::pops_in`): it materializes while growing from 90%
+  on `MORPH_OPEN`, a little past full size and back. Glass inside a `PopupPresence` moves with the popup instead.
+- **Closing:** a popup mounted only while open stays mounted, inert, while its glass dematerializes:
+  `use_last_some` (context menu, `<select>` dropdown) or `use_glass_linger(open)` (sidebar popovers, folder popup,
+  the space form's profile menu), with `.shown(open)` on the glass. The site panel's ≡ menu goes through
+  `PopupPresence`. Nothing fades a whole overlay with `opacity` any more.
+- **Context menu icons:** items show the set's icon for their command (`menu_item_icon`): new tab, window, private
+  window, copy link/image, download, save, split, Glance, screenshot, page source, back, forward, reload, video,
+  full screen, picture in picture, translate. The edit group (cut, copy, paste, select all) stays without, as the
+  icon guide's section 5 says; so do Inspect Element and Report Website Issue (no interface meaning fits).
+
+## Sizing the press glass (2026-12-06, a bug the user hit)
+
+An absolute child of an auto-sized parent is laid out against the parent's *available* space, not its size, so a
+lift glass sized by percent or by `ctx.parent` stretched down the rest of a list when an auto-height row was pressed.
+Now the glass is sized from a measurement:
+- `LiquidPress::attach` measures the control itself (keeping any size handler it had, through
+  `freya_core`'s handler map) and `lift_in` sizes the glass in px.
+- `PressWrap` wraps an auto-height row: it measures itself, takes the press as it bubbles up (buttons inside keep
+  working) and draws the glass under the row. `PressLift` is only for fixed-height controls.
+- Plates (`full_box`) are only used where the control's height is fixed (tab rows, essential tiles).
+- **A wrapper takes over everything that places its control:** `PressWrap` carries the control's `position`,
+  `layer` and `margin`, and its width and height *whatever they are* (a variable may hold a percentage), while the
+  control fills it. A wrapper that left them on the control put an absolutely placed control (the panel's slide
+  handle) into the flow and resolved percentages against itself; that moved the handle to the bottom of the page.
+  `PressLift` is gone: every press lift is `PressWrap` or `LiquidPress`.
+- Selection glass (the active tab's plate, an essential's, the Library rail's lens) is `optical`: it keeps its own
+  faint tint, since the transparency setting, which thickens surfaces, turned it into a grey slab.
+
+## Two more layout traps (2026-12-06)
+
+- **Glass's outer edge takes no room.** The darkened edge and Clear glass's local dimming used to be an extra element
+  sized from the glass's measured size; on glass sized by its content that element widened the glass a little every
+  frame. They are shadows of the glass's face now (Freya draws shadows outside an element without laying them out).
+- **A right-anchored popup isn't wrapped in `PopupPresence::inline`**: once its spring settled, it was placed against
+  the wrong edge (the Agents panel's new-agent menu showed up off to the left first). Such a popup moves with its
+  glass instead (`pops_in`, `use_glass_linger`, `.shown(open)`). Every other inline popup is left-anchored.
+- **The main window looks the same focused or not**: with window glass, "grey out inactive windows" no longer
+  replaces the space's or the vim mode's colour, and the window's glass, rim and sheen don't change on focus loss
+  (the user's choice).
+
+## What is glass now
+
+| Area | Surfaces |
+| --- | --- |
+| Menus | App menu, context menus (every level, with the gliding highlight), extensions menu and its row menu, `<select>` popup (gliding highlight), web chat accounts menu, sidebar popovers and overflow, folder popup |
+| Address bar | The floating URL bar and command palette (gliding highlight in the results), site panel and its remove dialog, bookmark panel and its folder list, clear-data dialog, the toolbar's URL field (glisse's field glass, lightening on hover and focus, focus ring kept) |
+| Vim | Which-key (materializes with its entrance), pickers, typed-keys pill, window-mode pane chips, region picker banner |
+| Page | Find bar, split pane chips and the tab handle nub, hovered-link status, Glance's buttons, the download box, the video download button (Clear glass over dark video, Regular over light) and its quality menu |
+| Chrome | Toasts (tinted with Zen's toast colour so their white text reads in both themes), tooltips (small glass that flips, materializing instead of fading), the compact sidebar sliding over the page, the floating window controls, the dock pills, scroll-to-active pill, sidebar media card, notification card, tab drag ghost and hover preview, the active tab's plate (materializes on the new tab, dissolves on the old) |
+| Panels | Every side panel (agent, agents, web chat, plugins) springs in on `MORPH_OPEN` as glass; the agent's model card and submenu, agent and permission pickers, dictation consent and listening cards, follow button, agents roster card |
+| Windows | Settings and Page Info are glass windows over the desktop like the main window: the sidebar is the window's glass, the content a whiter frost pane, with the window's rim and sheen |
+| Dialogs | About, share confirm and receive, space creation and its pickers, gradient editor, extension popup, library media preview, space routing and spaces pickers, download dialogs and popovers (`GlassPanel`) |
+| Onboarding | The welcome deck and the stage cards |
+| Controls | Every icon button, toolbar button, chip, pill, checkbox, row and onboarding button lifts into glass when pressed; switches and sliders are glass controls |
+
+Icons: empty states and large file-type icons are duotone (`IconGuide.md` section 3); everything small stays mono.
+
+Content stays content: confirmation cards inside panels, settings cards, the agent conversation and web pages are
+not glass (glass never sits on glass, and content is never glass).
+
+## Adding a surface
+
+1. A floating surface: `surface_glass(radius)` around its content; drop its background, border and shadow; move its
+   `position`, `layer`, `offset` and `scale` to a wrapper; turn its `opacity` into `.presence(..)`.
+2. Inside the chrome rather than floating: `.elevated(false)`.
+3. A control: `use_liquid_press`, `.attach(..)` and `.lift(..)` first among its children.
+4. A list with a highlight: a `SelectionPlate` first in the box its rows are laid out in, rows without their own
+   highlight fill.
+5. Check it in the gallery in both themes, over the busiest backdrop, and pressed.
+
+## QA (2026-12-06)
+
+- Gallery: all 276 states screenshotted in dark and light under Xvfb before and after; no panics (the five Library
+  → Spaces states that panicked before, on a duplicate sibling key, were fixed along the way). Key states compared
+  side by side.
+- Gestures driven with XTEST in the gallery: a held switch lifts its thumb into a lens and toggles on release; a
+  dragged slider lifts into the lens over the magnified track; the context menu's highlight lands on each hovered
+  row.
+- The real browser (release build, isolated profile, a local test page with a colourful header, coloured cards, text
+  and a black section) under Xvfb with the software renderer: URL bar, command palette, context menus over the
+  header and over the black section, app menu, which-key, site panel, in light and in dark (switched through the
+  palette's "Switch to Dark Mode"). Over Xvfb there is no compositor, so the window's own see-through glass shows the
+  black root behind it; on Hyprland it shows the blurred desktop.
+- `cargo clippy -p zendia --all-targets` clean, `cargo fmt --check` clean, icon check clean, 162 unit tests pass.
+
+Not checked here: GPU rendering and the compositor's blur on real hardware, and frame timing with many glass
+surfaces open at once (each is one backdrop filter; adaptive glass reads back its backdrop at most every 80ms).

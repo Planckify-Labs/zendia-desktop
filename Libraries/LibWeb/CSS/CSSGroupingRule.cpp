@@ -102,7 +102,10 @@ void web_css_grouping_rule_inserted(void* cell, NativeRule const* inserted)
     else
         record_style_rule_inserted(RustRule { inserted }, *sheet);
     sheet->invalidate_owners();
-    sheet->synchronize_fonts_after_rule_change();
+    // AD-HOC: Zendia: A rule that holds no font rule leaves the fonts of the document as they are (see
+    //         StyleSheetState::rule_inserted()).
+    if (RustRule { inserted }.may_hold_font_rules())
+        sheet->synchronize_fonts_after_rule_change();
 }
 
 void web_css_grouping_rule_removed(void* cell, NativeRule const* removed)
@@ -116,7 +119,8 @@ void web_css_grouping_rule_removed(void* cell, NativeRule const* removed)
     else
         record_style_rule_removed(*sheet, RustRule { removed });
     sheet->invalidate_owners();
-    sheet->synchronize_fonts_after_rule_change();
+    if (RustRule { removed }.may_hold_font_rules())
+        sheet->synchronize_fonts_after_rule_change();
 }
 
 }

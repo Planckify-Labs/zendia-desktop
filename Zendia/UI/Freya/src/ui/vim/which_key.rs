@@ -15,6 +15,7 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::popup_presence::use_last_some;
+use crate::ui::kit::surface_glass;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::statusline::{STATUSLINE_CORNER_GAP, try_use_vim_statusline_state};
 use freya::animation::*;
@@ -507,28 +508,12 @@ impl Component for WhichKeyPopup {
         };
 
         let report_width = is_visible;
-        let mut panel = rect()
+        // Liquid glass (LiquidGlassEverywhere.md): which-key materializes with its entrance rather than fading, so the
+        // glass has the page to frost all the way in.
+        let panel = rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(position)
-            .min_width(Size::px(min_w))
-            .max_width(Size::px(max_w))
-            .width(Size::px(panel_width))
-            .padding(Gaps::new_all(7.0))
-            .corner_radius(CornerRadius::new_all(theme.radii.float))
-            .background(glass_bg)
-            .border(
-                Border::new()
-                    .width(0.5)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_color),
-            )
-            .shadow(theme.shadows.float_highlight.to_shadow())
-            .shadow(Shadow::new().inset().spread(0.5).color(inner_ring_color))
-            .shadow(theme.shadows.float_ambient.to_shadow())
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .overflow(Overflow::Clip)
             .interactive(if is_visible { Interactive::Yes } else { Interactive::No })
-            .opacity(opacity)
             .offset_y(offset_y)
             .scale(scale)
             .a11y_role(AccessibilityRole::Tooltip)
@@ -540,40 +525,37 @@ impl Component for WhichKeyPopup {
                 }
             })
             .child(
-                // Top specular sheen matching `--zendia-float-sheen`.
-                rect()
-                    .position(Position::new_absolute().top(0.0).left(0.0))
-                    .width(Size::percent(100.0))
-                    .height(Size::px(96.0))
-                    .background(sheen_gradient)
-                    .interactive(Interactive::No),
-            )
-            .child(
-                rect().padding(Gaps::new(4.0, 8.0, 8.0, 8.0)).child(
-                    label()
-                        .text(title)
-                        .font_size(13.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .max_lines(1)
-                        .text_overflow(TextOverflow::Ellipsis)
-                        .color(muted_color),
-                ),
-            )
-            .child(list_body)
-            .child(
-                rect().padding(Gaps::new(8.0, 8.0, 2.0, 8.0)).child(
-                    label()
-                        .text("ESC close · BS back")
-                        .font_size(11.0)
-                        .max_lines(1)
-                        .color(muted_color),
-                ),
+                surface_glass(theme.radii.float)
+                    .presence(opacity)
+                    .width(Size::px(panel_width.clamp(min_w, max_w)))
+                    .padding(Gaps::new_all(7.0))
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .child(
+                                rect().padding(Gaps::new(4.0, 8.0, 8.0, 8.0)).child(
+                                    label()
+                                        .text(title)
+                                        .font_size(13.0)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis)
+                                        .color(muted_color),
+                                ),
+                            )
+                            .child(list_body)
+                            .child(
+                                rect().padding(Gaps::new(8.0, 8.0, 2.0, 8.0)).child(
+                                    label()
+                                        .text("ESC close · BS back")
+                                        .font_size(11.0)
+                                        .max_lines(1)
+                                        .color(muted_color),
+                                ),
+                            ),
+                    ),
             );
-
-        let effective_blur = theme.glass.float_blur * opacity;
-        if effective_blur >= 0.5 {
-            panel = panel.backdrop_blur(effective_blur);
-        }
+        let _ = (glass_bg, border_color, inner_ring_color, sheen_gradient);
         panel
     }
 

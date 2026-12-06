@@ -7,7 +7,9 @@
 //! Zendia-specific settings groups: Vim Mode, Agents, and Web Chat.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{KeyLabel, Pill, TextField, focus_ring_border, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
     ServiceStatusBanner, SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, section_heading,
     settings_card, subsection_heading,
@@ -504,6 +506,7 @@ impl Component for AgentSelectCard {
         let theme = use_theme();
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_select = self.on_select.clone();
@@ -525,63 +528,65 @@ impl Component for AgentSelectCard {
                 .fill(if self.selected { accent } else { palette.card_border }),
         );
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Select {} agent", self.agent.name))
-            .width(Size::px(280.0))
-            .padding(Gaps::new(12.0, 14.0, 12.0, 14.0))
-            .spacing(6.0)
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(bg)
-            .border(border)
-            .scale(feedback.scale())
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |_| on_select.call(()))
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
-                    e.stop_propagation();
-                }
-            })
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::SpaceBetween)
-                    .cross_align(Alignment::center())
-                    .child(
-                        rect()
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(8.0)
-                            .child(
-                                rect()
-                                    .width(Size::px(10.0))
-                                    .height(Size::px(10.0))
-                                    .corner_radius(CornerRadius::new_all(999.0))
-                                    .background(accent),
-                            )
-                            .child(
-                                label()
-                                    .text(self.agent.name.clone())
-                                    .font_size(13.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(theme.color(ThemeRole::Text)),
-                            ),
-                    )
-                    .maybe_child(self.selected.then(|| Pill::new("Default").tone(UiTone::Accent))),
-            )
-            .child(
-                label()
-                    .text(self.agent.description.clone())
-                    .font_size(12.0)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            )
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Fixed(10.0), Gaps::new(12.0, 14.0, 12.0, 14.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(format!("Select {} agent", self.agent.name))
+                .width(Size::px(280.0))
+                .padding(Gaps::new(12.0, 14.0, 12.0, 14.0))
+                .spacing(6.0)
+                .corner_radius(CornerRadius::new_all(10.0))
+                .background(bg)
+                .border(border)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |_| on_select.call(()))
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+                        e.stop_propagation();
+                    }
+                })
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .main_align(Alignment::SpaceBetween)
+                        .cross_align(Alignment::center())
+                        .child(
+                            rect()
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(8.0)
+                                .child(
+                                    rect()
+                                        .width(Size::px(10.0))
+                                        .height(Size::px(10.0))
+                                        .corner_radius(CornerRadius::new_all(999.0))
+                                        .background(accent),
+                                )
+                                .child(
+                                    label()
+                                        .text(self.agent.name.clone())
+                                        .font_size(13.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(theme.color(ThemeRole::Text)),
+                                ),
+                        )
+                        .maybe_child(self.selected.then(|| Pill::new("Default").tone(UiTone::Accent))),
+                )
+                .child(
+                    label()
+                        .text(self.agent.description.clone())
+                        .font_size(12.0)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

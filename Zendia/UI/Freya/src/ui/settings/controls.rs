@@ -8,11 +8,13 @@
 //! preferences palette, checkboxes, inline dropdown `menulist`, and smooth interactive feedback.
 
 use crate::ui::chrome::menus::AnchorRect;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{
     GlassPanel, Icon, IconSize, KitCheckbox, KitChip, KitSwitch, ListNavAction, ListNavConfig, Pill,
     PopupHorizontalAlign, PopupPresence, TypeaheadState, anchor_popup_origin, classify_list_key, focus_ring_border,
     use_interactive_feedback,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
@@ -220,61 +222,68 @@ impl Component for SettingsCheckboxRow {
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
+        let feedback_liquid = use_liquid_press(enabled);
         let checked = self.checked;
         let on_toggle = self.on_toggle.clone();
         let on_row_toggle = self.on_toggle.clone();
 
         let bg = feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg);
 
-        rect()
-            .width(Size::fill())
-            .padding(Gaps::new(5.0, 8.0, 5.0, if self.indent { 28.0 } else { 4.0 }))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::start())
-            .spacing(10.0)
-            .opacity(if enabled { 1.0 } else { 0.5 })
-            .cursor(if enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |_| {
-                if enabled {
-                    on_row_toggle.call(!checked);
-                }
-            })
-            .child(
-                rect().padding(Gaps::new(2.0, 0.0, 0.0, 0.0)).child(
-                    KitCheckbox::new(checked)
-                        .disabled(!enabled)
-                        .on_toggle(move |next| on_toggle.call(next)),
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(
+                    Corners::Fixed(6.0),
+                    Gaps::new(5.0, 8.0, 5.0, if self.indent { 28.0 } else { 4.0 }),
+                ))
+                .width(Size::fill())
+                .padding(Gaps::new(5.0, 8.0, 5.0, if self.indent { 28.0 } else { 4.0 }))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(bg)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::start())
+                .spacing(10.0)
+                .opacity(if enabled { 1.0 } else { 0.5 })
+                .cursor(if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |_| {
+                    if enabled {
+                        on_row_toggle.call(!checked);
+                    }
+                })
+                .child(
+                    rect().padding(Gaps::new(2.0, 0.0, 0.0, 0.0)).child(
+                        KitCheckbox::new(checked)
+                            .disabled(!enabled)
+                            .on_toggle(move |next| on_toggle.call(next)),
+                    ),
+                )
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .spacing(2.0)
+                        .child(
+                            label()
+                                .text(self.title.clone())
+                                .font_size(13.0)
+                                .font_weight(FontWeight::NORMAL)
+                                .color(theme.color(ThemeRole::Text)),
+                        )
+                        .maybe_child(self.description.as_ref().map(|desc| {
+                            label()
+                                .text(desc.clone())
+                                .font_size(11.5)
+                                .color(theme.color(ThemeRole::TextMuted))
+                        })),
                 ),
-            )
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .spacing(2.0)
-                    .child(
-                        label()
-                            .text(self.title.clone())
-                            .font_size(13.0)
-                            .font_weight(FontWeight::NORMAL)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .maybe_child(self.description.as_ref().map(|desc| {
-                        label()
-                            .text(desc.clone())
-                            .font_size(11.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                    })),
-            )
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -335,60 +344,67 @@ impl Component for SettingsToggleRow {
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
+        let feedback_liquid = use_liquid_press(enabled);
         let checked = self.checked;
         let on_toggle = self.on_toggle.clone();
         let on_row_toggle = self.on_toggle.clone();
 
         let bg = feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg);
 
-        rect()
-            .width(Size::fill())
-            .padding(Gaps::new(6.0, 8.0, 6.0, if self.indent { 28.0 } else { 8.0 }))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(bg)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .main_align(Alignment::SpaceBetween)
-            .cross_align(Alignment::center())
-            .spacing(12.0)
-            .opacity(if enabled { 1.0 } else { 0.5 })
-            .cursor(if enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |_| {
-                if enabled {
-                    on_row_toggle.call(!checked);
-                }
-            })
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .spacing(2.0)
-                    .child(
-                        label()
-                            .text(self.title.clone())
-                            .font_size(13.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .maybe_child(self.description.as_ref().map(|desc| {
-                        label()
-                            .text(desc.clone())
-                            .font_size(11.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                    })),
-            )
-            .child(
-                KitSwitch::new(checked)
-                    .disabled(!enabled)
-                    .on_toggle(move |next| on_toggle.call(next)),
-            )
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(
+                    Corners::Fixed(8.0),
+                    Gaps::new(6.0, 8.0, 6.0, if self.indent { 28.0 } else { 8.0 }),
+                ))
+                .width(Size::fill())
+                .padding(Gaps::new(6.0, 8.0, 6.0, if self.indent { 28.0 } else { 8.0 }))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(bg)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .main_align(Alignment::SpaceBetween)
+                .cross_align(Alignment::center())
+                .spacing(12.0)
+                .opacity(if enabled { 1.0 } else { 0.5 })
+                .cursor(if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |_| {
+                    if enabled {
+                        on_row_toggle.call(!checked);
+                    }
+                })
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .spacing(2.0)
+                        .child(
+                            label()
+                                .text(self.title.clone())
+                                .font_size(13.0)
+                                .font_weight(FontWeight::MEDIUM)
+                                .color(theme.color(ThemeRole::Text)),
+                        )
+                        .maybe_child(self.description.as_ref().map(|desc| {
+                            label()
+                                .text(desc.clone())
+                                .font_size(11.5)
+                                .color(theme.color(ThemeRole::TextMuted))
+                        })),
+                )
+                .child(
+                    KitSwitch::new(checked)
+                        .disabled(!enabled)
+                        .on_toggle(move |next| on_toggle.call(next)),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -442,6 +458,7 @@ impl Component for SettingsDropdownRow {
         let theme = use_theme();
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -605,60 +622,62 @@ impl Component for SettingsDropdownRow {
                 rect()
                     .on_sized(move |e: Event<SizedEventData>| trigger_area.set_if_modified(Some(e.area)))
                     .child(
-                        rect()
-                            .a11y_id(a11y_id)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::ComboBox)
-                            .a11y_alt(format!("{}: {}", self.title, current_label))
-                            .min_width(Size::px(220.0))
-                            .max_width(Size::px(320.0))
-                            .min_height(Size::px(32.0))
-                            .padding(Gaps::new(6.0, 10.0, 6.0, 12.0))
-                            .corner_radius(CornerRadius::new_all(5.0))
-                            .background(btn_bg)
-                            .border(btn_border)
-                            .scale(feedback.scale())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .main_align(Alignment::SpaceBetween)
-                            .cross_align(Alignment::center())
-                            .spacing(10.0)
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(feedback.on_pointer_over())
-                            .on_pointer_out(feedback.on_pointer_out())
-                            .on_pointer_down(feedback.on_pointer_down())
-                            .on_global_pointer_up(feedback.on_pointer_up())
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                toggle_open();
-                            })
-                            .on_key_down(move |e: Event<KeyboardEventData>| {
-                                if !*open.peek()
-                                    && matches!(
-                                        e.key,
-                                        Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::ArrowUp)
-                                    )
-                                {
+                        feedback_liquid.attach(
+                            rect()
+                                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                                .child(feedback_liquid.lift_in(Corners::Fixed(5.0), Gaps::new(6.0, 10.0, 6.0, 12.0)))
+                                .a11y_id(a11y_id)
+                                .a11y_focusable(true)
+                                .a11y_role(AccessibilityRole::ComboBox)
+                                .a11y_alt(format!("{}: {}", self.title, current_label))
+                                .min_width(Size::px(220.0))
+                                .max_width(Size::px(320.0))
+                                .min_height(Size::px(32.0))
+                                .padding(Gaps::new(6.0, 10.0, 6.0, 12.0))
+                                .corner_radius(CornerRadius::new_all(5.0))
+                                .background(btn_bg)
+                                .border(btn_border)
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .main_align(Alignment::SpaceBetween)
+                                .cross_align(Alignment::center())
+                                .spacing(10.0)
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(feedback.on_pointer_over())
+                                .on_pointer_out(feedback.on_pointer_out())
+                                .on_press(move |e: Event<PressEventData>| {
                                     e.stop_propagation();
-                                    e.prevent_default();
-                                    toggle_key();
-                                }
-                            })
-                            .child(
-                                label()
-                                    .width(Size::flex(1.0))
-                                    .text(current_label)
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(theme.color(ThemeRole::Text))
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            )
-                            .child(
-                                Icon::new("chevron-down")
-                                    .size(IconSize::Regular)
-                                    .role(ThemeRole::TextMuted),
-                            ),
+                                    toggle_open();
+                                })
+                                .on_key_down(move |e: Event<KeyboardEventData>| {
+                                    if !*open.peek()
+                                        && matches!(
+                                            e.key,
+                                            Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::ArrowUp)
+                                        )
+                                    {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        toggle_key();
+                                    }
+                                })
+                                .child(
+                                    label()
+                                        .width(Size::flex(1.0))
+                                        .text(current_label)
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                )
+                                .child(
+                                    Icon::new("chevron-down")
+                                        .size(IconSize::Regular)
+                                        .role(ThemeRole::TextMuted),
+                                ),
+                            Some(feedback),
+                        ),
                     ),
             )
             .child(
@@ -906,6 +925,7 @@ impl Component for SettingsButton {
         let theme = use_theme();
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
+        let feedback_liquid = use_liquid_press(enabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_press = self.on_press.clone();
@@ -958,57 +978,60 @@ impl Component for SettingsButton {
                 .fill(border_col),
         );
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_enabled(enabled)
-            .a11y_focusable(enabled)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.label.clone())
-            .height(Size::px(30.0))
-            .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .border(border)
-            .scale(if enabled { feedback.scale() } else { 1.0 })
-            .opacity(if enabled { 1.0 } else { 0.45 })
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .main_align(Alignment::center())
-            .spacing(6.0)
-            .cursor(if enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                if enabled {
-                    on_press.call(());
-                }
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if enabled && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
-                {
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Fixed(6.0), Gaps::new(0.0, 12.0, 0.0, 12.0)))
+                .a11y_id(a11y_id)
+                .a11y_enabled(enabled)
+                .a11y_focusable(enabled)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.label.clone())
+                .height(Size::px(30.0))
+                .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(bg)
+                .border(border)
+                .opacity(if enabled { 1.0 } else { 0.45 })
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .main_align(Alignment::center())
+                .spacing(6.0)
+                .cursor(if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                }
-            })
-            .maybe_child(
-                self.icon
-                    .as_ref()
-                    .map(|icon_name| Icon::new(icon_name.clone()).size(IconSize::Regular).role(icon_role)),
-            )
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .font_size(12.5)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(fg)
-                    .max_lines(1),
-            )
+                    if enabled {
+                        on_press.call(());
+                    }
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if enabled
+                        && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
+                    {
+                        e.stop_propagation();
+                    }
+                })
+                .maybe_child(
+                    self.icon
+                        .as_ref()
+                        .map(|icon_name| Icon::new(icon_name.clone()).size(IconSize::Regular).role(icon_role)),
+                )
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(12.5)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(fg)
+                        .max_lines(1),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

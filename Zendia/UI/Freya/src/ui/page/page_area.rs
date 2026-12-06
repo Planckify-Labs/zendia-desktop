@@ -14,6 +14,7 @@ use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::{PageDrop, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::page::glance::{GlanceLayer, GlancePhase};
 use crate::ui::page::glance_motion::{self as gm, Box2, Spring, ease_in_out};
@@ -1134,47 +1135,41 @@ impl Component for SplitPaneTopHandle {
         let nub = (nub_t > 0.01 && !expanded).then(|| {
             let menu_core = core.clone();
             let nub_scale = 0.85 + 0.15 * nub_t;
-            rect()
-                .width(Size::px(30.0))
-                .height(Size::px(11.0))
-                .scale(nub_scale)
-                .opacity(nub_t)
-                .corner_radius(CornerRadius::new_all(6.0))
-                .background(theme.rgba(ThemeRole::SurfaceRaised).with_alpha(0.92).to_color())
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(theme.color(ThemeRole::BorderSubtle)),
-                )
-                .shadow(Shadow::new().y(1.0).blur(4.0).color(Color::from_argb(55, 0, 0, 0)))
-                .cursor(CursorIcon::Pointer)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Split pane options")
-                .direction(Direction::Horizontal)
-                .main_align(Alignment::center())
-                .cross_align(Alignment::center())
-                .spacing(3.0)
-                .on_mouse_down(move |e: Event<MouseEventData>| {
-                    e.stop_propagation();
-                    if e.button == Some(MouseButton::Right) {
-                        if let Some(menu_state) = &menu_state {
-                            let model = menu_core.model().peek().clone();
-                            let position = (e.global_location.x as f32, e.global_location.y as f32);
-                            open_tab_context_menu(menu_state, &model, tab_id, position);
-                        }
-                    } else {
-                        chip_expanded.set(true);
-                    }
-                })
-                .children((0..3).map(|_| {
+            rect().scale(nub_scale).child(
+                surface_glass(6.0).presence(nub_t).child(
                     rect()
-                        .width(Size::px(3.2))
-                        .height(Size::px(3.2))
-                        .corner_radius(CornerRadius::new_all(2.0))
-                        .background(dot_color)
-                        .into_element()
-                }))
+                        .width(Size::px(30.0))
+                        .height(Size::px(11.0))
+                        .corner_radius(CornerRadius::new_all(6.0))
+                        .cursor(CursorIcon::Pointer)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("Split pane options")
+                        .direction(Direction::Horizontal)
+                        .main_align(Alignment::center())
+                        .cross_align(Alignment::center())
+                        .spacing(3.0)
+                        .on_mouse_down(move |e: Event<MouseEventData>| {
+                            e.stop_propagation();
+                            if e.button == Some(MouseButton::Right) {
+                                if let Some(menu_state) = &menu_state {
+                                    let model = menu_core.model().peek().clone();
+                                    let position = (e.global_location.x as f32, e.global_location.y as f32);
+                                    open_tab_context_menu(menu_state, &model, tab_id, position);
+                                }
+                            } else {
+                                chip_expanded.set(true);
+                            }
+                        })
+                        .children((0..3).map(|_| {
+                            rect()
+                                .width(Size::px(3.2))
+                                .height(Size::px(3.2))
+                                .corner_radius(CornerRadius::new_all(2.0))
+                                .background(dot_color)
+                                .into_element()
+                        })),
+                ),
+            )
         });
 
         let chip = (chip_t > 0.01 || expanded).then(|| {
@@ -1187,88 +1182,81 @@ impl Component for SplitPaneTopHandle {
             let chip_y = -4.0 * (1.0 - chip_t);
             let max_title_w = (self.pane_width - 150.0).clamp(40.0, 180.0);
 
-            rect()
-                .offset_y(chip_y)
-                .scale(chip_scale)
-                .opacity(chip_t)
-                .padding(Gaps::new_all(3.0))
-                .spacing(2.0)
-                .corner_radius(CornerRadius::new_all(9.0))
-                .background(theme.color(ThemeRole::SurfaceRaised))
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(theme.color(ThemeRole::Border)),
-                )
-                .shadow(Shadow::new().y(2.0).blur(10.0).color(Color::from_argb(65, 0, 0, 0)))
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                .child(
+            rect().offset_y(chip_y).scale(chip_scale).child(
+                surface_glass(10.0).presence(chip_t).child(
                     rect()
-                        .width(Size::px(20.0))
-                        .height(Size::px(24.0))
-                        .corner_radius(CornerRadius::new_all(6.0))
-                        .center()
-                        .cursor(CursorIcon::Grab)
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt("Drag to rearrange pane")
-                        .on_pointer_down(move |e: Event<PointerEventData>| {
-                            e.stop_propagation();
-                            drag_state.set(Some(tab_id));
-                        })
-                        .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
-                )
-                .child(
-                    Icon::new(self.favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                        .size(IconSize::Regular)
-                        .role(ThemeRole::Text),
-                )
-                .child(
-                    rect()
-                        .max_width(Size::px(max_title_w))
-                        .padding(Gaps::new(0.0, 5.0, 0.0, 3.0))
+                        .padding(Gaps::new_all(3.0))
+                        .spacing(2.0)
+                        .corner_radius(CornerRadius::new_all(9.0))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                         .child(
-                            label()
-                                .text(self.title.clone())
-                                .font_size(12.0)
-                                .color(theme.color(ThemeRole::Text))
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ),
-                )
-                .child(SplitChipButton {
-                    icon: if zoomed { "fullscreen-exit" } else { "fullscreen" },
-                    label: if zoomed {
-                        "Show all panes"
-                    } else {
-                        "Fill the view with this pane"
-                    },
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        zoom_core.invoke_or_log(Command::Splits(SplitAction::Zoom { tab_id: Some(tab_id) }));
-                    }),
-                })
-                .maybe_child(self.can_unsplit.then(|| SplitChipButton {
-                    icon: "pop-out",
-                    label: "Move to own tab",
-                    danger: false,
-                    on_press: EventHandler::new(move |_| {
-                        detach_core.invoke_or_log(Command::SplitRemoveTab { tab_id });
-                    }),
-                }))
-                .child(SplitChipButton {
-                    icon: "close",
-                    label: "Close pane",
-                    danger: true,
-                    on_press: EventHandler::new(move |_| {
-                        close_core.invoke_or_log(Command::TabClose {
-                            tab_id: Some(tab_id),
-                            force: false,
-                        });
-                    }),
-                })
+                            rect()
+                                .width(Size::px(20.0))
+                                .height(Size::px(24.0))
+                                .corner_radius(CornerRadius::new_all(6.0))
+                                .center()
+                                .cursor(CursorIcon::Grab)
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Drag to rearrange pane")
+                                .on_pointer_down(move |e: Event<PointerEventData>| {
+                                    e.stop_propagation();
+                                    drag_state.set(Some(tab_id));
+                                })
+                                .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                        )
+                        .child(
+                            Icon::new(self.favicon.clone().unwrap_or_else(|| "globe".to_string()))
+                                .size(IconSize::Regular)
+                                .role(ThemeRole::Text),
+                        )
+                        .child(
+                            rect()
+                                .max_width(Size::px(max_title_w))
+                                .padding(Gaps::new(0.0, 5.0, 0.0, 3.0))
+                                .child(
+                                    label()
+                                        .text(self.title.clone())
+                                        .font_size(12.0)
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
+                        )
+                        .child(SplitChipButton {
+                            icon: if zoomed { "fullscreen-exit" } else { "fullscreen" },
+                            label: if zoomed {
+                                "Show all panes"
+                            } else {
+                                "Fill the view with this pane"
+                            },
+                            danger: false,
+                            on_press: EventHandler::new(move |_| {
+                                zoom_core.invoke_or_log(Command::Splits(SplitAction::Zoom { tab_id: Some(tab_id) }));
+                            }),
+                        })
+                        .maybe_child(self.can_unsplit.then(|| SplitChipButton {
+                            icon: "pop-out",
+                            label: "Move to own tab",
+                            danger: false,
+                            on_press: EventHandler::new(move |_| {
+                                detach_core.invoke_or_log(Command::SplitRemoveTab { tab_id });
+                            }),
+                        }))
+                        .child(SplitChipButton {
+                            icon: "close",
+                            label: "Close pane",
+                            danger: true,
+                            on_press: EventHandler::new(move |_| {
+                                close_core.invoke_or_log(Command::TabClose {
+                                    tab_id: Some(tab_id),
+                                    force: false,
+                                });
+                            }),
+                        }),
+                ),
+            )
         });
 
         let zone_w = if expanded {

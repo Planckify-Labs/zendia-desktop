@@ -9,11 +9,14 @@
 
 use crate::ui::chrome::menus::state::{AnchorRect, compute_app_menu_origin, invoke_menu_command, use_menu_state};
 use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, KitSwitch, KitTooltip, ListNavAction, ListNavConfig, PopupContent, PopupPresence, StaggeredRow,
     TypeaheadState, classify_list_key, first_selectable, last_selectable, max_popup_height, page_step_selectable,
     scroll_item_into_view, step_selectable, use_interactive_feedback,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedTheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -65,22 +68,6 @@ fn row_y_offset(items: &[ResolvedMenuItem], target_index: usize) -> f32 {
         };
     }
     y
-}
-
-fn app_menu_panel_bg(theme: &ResolvedTheme) -> Color {
-    if theme.scheme.is_dark() {
-        Color::from_rgb(0x1f, 0x1f, 0x1f)
-    } else {
-        Color::from_rgb(0xf4, 0xf4, 0xf4)
-    }
-}
-
-fn app_menu_border_color(theme: &ResolvedTheme) -> Color {
-    if theme.scheme.is_dark() {
-        Color::from_rgb(0x36, 0x36, 0x36)
-    } else {
-        Color::from_rgb(0xd4, 0xd4, 0xd4)
-    }
 }
 
 fn app_menu_separator_color(theme: &ResolvedTheme) -> Color {
@@ -547,6 +534,7 @@ impl Component for AppMenuInteractive {
         let current_sub_active = *submenu_active_index.read();
         let stagger_trigger = self.stagger_trigger;
         let back_fb = use_interactive_feedback(true);
+        let back_fb_liquid = use_liquid_press(true);
 
         // APP-03: In-panel PanelMultiView slide transition between main view and active subview.
         let subview_slide = use_animation_with_dependencies(&current_submenu, move |conf, sub| {
@@ -606,30 +594,32 @@ impl Component for AppMenuInteractive {
                 })
                 .collect();
 
-            let back_btn = rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Back to main menu")
-                .width(Size::px(28.0))
-                .height(Size::px(28.0))
-                .corner_radius(CornerRadius::new_all(6.0))
-                .background(back_fb.background(
-                    Color::TRANSPARENT,
-                    theme.color(ThemeRole::Hover),
-                    theme.color(ThemeRole::Hover),
-                ))
-                .scale(back_fb.scale())
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(back_fb.on_pointer_over())
-                .on_pointer_out(back_fb.on_pointer_out())
-                .on_pointer_down(back_fb.on_pointer_down())
-                .on_global_pointer_up(back_fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    open_submenu_index.set(None);
-                    submenu_active_index.set(None);
-                })
-                .child(Icon::new("chevron-left").size(IconSize::Regular).role(ThemeRole::Text));
+            let back_btn = back_fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(back_fb_liquid.lift(Corners::Fixed(6.0)))
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Back to main menu")
+                    .width(Size::px(28.0))
+                    .height(Size::px(28.0))
+                    .corner_radius(CornerRadius::new_all(6.0))
+                    .background(back_fb.background(
+                        Color::TRANSPARENT,
+                        theme.color(ThemeRole::Hover),
+                        theme.color(ThemeRole::Hover),
+                    ))
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(back_fb.on_pointer_over())
+                    .on_pointer_out(back_fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        open_submenu_index.set(None);
+                        submenu_active_index.set(None);
+                    })
+                    .child(Icon::new("chevron-left").size(IconSize::Regular).role(ThemeRole::Text)),
+                Some(back_fb),
+            );
 
             let sub_header = rect()
                 .width(Size::fill())
@@ -760,25 +750,19 @@ impl Component for AppMenuInteractive {
                 .into_element()
         };
 
-        rect()
-            .a11y_role(AccessibilityRole::Menu)
-            .width(Size::px(APP_MENU_WIDTH))
-            .max_height(Size::px(max_h))
-            .overflow(Overflow::Clip)
-            .padding(Gaps::new(6.0, 6.0, 6.0, 6.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(app_menu_panel_bg(&theme))
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(app_menu_border_color(&theme)),
-            )
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_global_key_down(handle_key)
-            .child(panel_body)
-            .into_element()
+        surface_glass(14.0).child(
+            rect()
+                .a11y_role(AccessibilityRole::Menu)
+                .width(Size::px(APP_MENU_WIDTH))
+                .max_height(Size::px(max_h))
+                .overflow(Overflow::Clip)
+                .padding(Gaps::new(6.0, 6.0, 6.0, 6.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_global_key_down(handle_key)
+                .child(panel_body)
+                .into_element(),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

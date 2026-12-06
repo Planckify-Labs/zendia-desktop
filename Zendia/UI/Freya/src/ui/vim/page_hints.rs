@@ -11,7 +11,7 @@
 //!   `rgba(255, 199, 119, 0.8)` area boxes, `1 px` `rgba(162, 87, 114, 0.55)` grid/board cells, `1 px` amber ruler
 //!   lines with alternating `14 px` tag rows, `#232136` `10/13` tags with `#ffc777` typed prefix, `16 px`/`22 px`
 //!   amber cursor ring + SVG arrow pointer, and `#232136` `13/20` prompt bar.
-//! - Visual mode's cursor (`2 px` `#fca7ea` bar) and yank/put flashes.
+//! - Visual mode's cursor (`2 px` `#c3e88d` bar) and yank/put flashes.
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize};
@@ -27,8 +27,8 @@ use zendia_browser_core::model::{
 };
 use zendia_browser_core::page_actions::{PageAction, PageHintItem, PageHintSession};
 
-/// The browser's own label color (`#a25772`), and a blue for paragraphs (`#3d59a1`).
-const LABEL_BACKGROUND: Color = Color::from_rgb(0xa2, 0x57, 0x72);
+/// Zendia's primary green, deepened so the labels' light text reads (`#3d7a1f`), and a blue for paragraphs (`#3d59a1`).
+const LABEL_BACKGROUND: Color = Color::from_rgb(0x3d, 0x7a, 0x1f);
 const PARAGRAPH_BACKGROUND: Color = Color::from_rgb(0x3d, 0x59, 0xa1);
 const LABEL_TEXT: Color = Color::from_rgb(0xee, 0xf5, 0xff);
 /// `rgba(0, 0, 0, 0.4)` shadow for badges (`0 1px 3px`) and prompts (`0 2px 8px`).
@@ -39,11 +39,11 @@ const TYPED_TEXT: Color = Color::from_rgb(0x1b, 0x1d, 0x2b);
 /// `rgba(255, 199, 119, 0.4)` tint on typed text matches.
 const MATCH_BACKGROUND: Color = Color::from_argb(102, 0xff, 0xc7, 0x77);
 /// `rgba(162, 87, 114, 0.55)` 1 px outline around labeled controls and cursor grid cells.
-const TARGET_OUTLINE: Color = Color::from_argb(140, 0xa2, 0x57, 0x72);
+const TARGET_OUTLINE: Color = Color::from_argb(140, 0x3d, 0x7a, 0x1f);
 /// Keyboard cursor (`PointerPad`) palette (`ZendiaPointerContent.sys.mjs:23-29`).
 const PAD_BACKGROUND: Color = Color::from_rgb(0x23, 0x21, 0x36);
 const PAD_FINE_BACKGROUND: Color = Color::from_argb(198, 0x23, 0x21, 0x36);
-const PAD_FINE_OUTLINE: Color = Color::from_argb(96, 0xa2, 0x57, 0x72);
+const PAD_FINE_OUTLINE: Color = Color::from_argb(96, 0x3d, 0x7a, 0x1f);
 const PAD_TYPED_TEXT: Color = Color::from_rgb(0xff, 0xc7, 0x77);
 const PAD_AREA_OUTLINE: Color = Color::from_argb(204, 0xff, 0xc7, 0x77);
 const PAD_RULER_SHADOW: Color = Color::from_argb(89, 0x23, 0x21, 0x36);
@@ -59,8 +59,8 @@ const POINTER_OUTLINE: Color = Color::WHITE;
 /// Where the pointer's tip sits in its drawing, as a share of the icon's size (`Meta/icons/interface.py`).
 const POINTER_TIP: (f32, f32) = (5.0 / 24.0, 2.5 / 24.0);
 
-/// The cursor has the pink of NORMAL (`#fca7ea`).
-const CURSOR_COLOR: Color = Color::from_rgb(0xfc, 0xa7, 0xea);
+/// The cursor has NORMAL's green (`#c3e88d`), Zendia's primary.
+const CURSOR_COLOR: Color = Color::from_rgb(0xc3, 0xe8, 0x8d);
 /// Visual yank flash: `rgba(255, 199, 119, 0.55)`, radius `2 px` (`YNK-05`).
 const YANK_FLASH_COLOR: Color = Color::from_argb(140, 0xff, 0xc7, 0x77);
 /// Field put flash: `rgba(255, 199, 119, 0.45)`, radius `3 px` (`YNK-05`).

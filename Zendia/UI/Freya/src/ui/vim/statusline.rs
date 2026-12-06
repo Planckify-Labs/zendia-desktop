@@ -12,6 +12,8 @@
 
 use crate::ui::chrome::layout::BackdropEndpoints;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
+use crate::ui::liquid_glass::GlassVariant;
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::mascot::{
     MASCOT_FULL_SIZE, MASCOT_REST_SCALE, SPRING_WHOLE, VimMascot, mascot_mode_color, spring_response,
@@ -829,32 +831,25 @@ impl Component for VimStatusline {
                 .bottom(STATUSLINE_CORNER_GAP + dodge_y)
         };
 
-        let pill_bg = theme.color(ThemeRole::StatuslineBackground);
         let pill_fg = theme.color(ThemeRole::StatuslineText);
-        let pill_border = theme.palette.ink.to_color();
 
         let keys_pill = has_typing.then(|| {
-            rect()
-                .padding(Gaps::new(1.0, 8.0, 1.0, 8.0))
-                .margin(Gaps::new(0.0, 0.0, 2.0, 0.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(pill_bg)
-                .border(
-                    Border::new()
-                        .width(2.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(pill_border),
-                )
-                .opacity(pop_t)
-                .child(
-                    label()
-                        .text(typed)
-                        .font_size(12.0)
-                        .font_weight(FontWeight::BOLD)
-                        .font_family("monospace")
-                        .max_lines(1)
-                        .color(pill_fg),
-                )
+            rect().margin(Gaps::new(0.0, 0.0, 2.0, 0.0)).child(
+                surface_glass(8.0).variant(GlassVariant::Regular).presence(pop_t).child(
+                    rect()
+                        .padding(Gaps::new(1.0, 8.0, 1.0, 8.0))
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .child(
+                            label()
+                                .text(typed)
+                                .font_size(12.0)
+                                .font_weight(FontWeight::BOLD)
+                                .font_family("monospace")
+                                .max_lines(1)
+                                .color(pill_fg),
+                        ),
+                ),
+            )
         });
 
         // Visually-hidden accessible live-region announcer for mode switches (`VIM-SL-09`, `SL-05`: no visible announcement pill).

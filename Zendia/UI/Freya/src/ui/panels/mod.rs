@@ -28,7 +28,13 @@ pub mod state;
 pub use state::{DictationState, DockHostState, try_use_dock_state, use_provide_dock_state};
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{DeclaredUi, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::appearance::use_glass_appearance;
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -276,6 +282,7 @@ impl Component for DockControlButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_hook(AccessibilityId::new_unique);
         let focus = use_focus(a11y_id);
 
@@ -291,34 +298,36 @@ impl Component for DockControlButton {
         let on_press_cb = self.on_activate.clone();
         let on_key_cb = self.on_activate.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.a11y_alt.clone())
-            .a11y_focusable(true)
-            .width(Size::px(24.0))
-            .height(Size::px(24.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .border(border)
-            .scale(feedback.scale())
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_press_cb.call(());
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift(Corners::Fixed(6.0)))
+                .a11y_id(a11y_id)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.a11y_alt.clone())
+                .a11y_focusable(true)
+                .width(Size::px(24.0))
+                .height(Size::px(24.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(bg)
+                .border(border)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    on_key_cb.call(());
-                }
-            })
-            .child(Icon::new(self.icon_name).size(IconSize::Regular).role(self.icon_role))
+                    on_press_cb.call(());
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
+                        e.stop_propagation();
+                        on_key_cb.call(());
+                    }
+                })
+                .child(Icon::new(self.icon_name).size(IconSize::Regular).role(self.icon_role)),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -511,33 +520,27 @@ impl Component for DockFrame {
         let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
 
         // DF-01: 360ms spring entrance and 180ms ease-in exit.
-        let presence_anim = use_animation_with_dependencies(&open_target, move |conf, is_open| {
-            if static_snapshot {
-                conf.on_creation(OnCreation::Finish);
-            } else {
-                conf.on_creation(OnCreation::Run);
-            }
-            conf.on_change(OnChange::Rerun);
-            if *is_open {
-                AnimNum::new(0.0, 1.0)
-                    .duration(if static_snapshot {
-                        Duration::ZERO
+        // Liquid glass motion (LiquidGlassMotion.md): the panel springs in with a little bounce (`MORPH_OPEN`) and
+        // back out without (`MORPH_CLOSE`); with Reduce Motion, no bounce.
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let mut presence_spring = use_spring_spec(
+            if static_snapshot && open_target { 1.0 } else { 0.0 },
+            glass_motion::MORPH_OPEN,
+        );
+        {
+            let target = if open_target { 1.0 } else { 0.0 };
+            if presence_spring.peek().target != target {
+                presence_spring.spec(
+                    if open_target {
+                        glass_motion::MORPH_OPEN
                     } else {
-                        motion::DOCK_OPEN
-                    })
-                    .ease(Ease::Out)
-                    .function(motion::spring_fn())
-            } else {
-                AnimNum::new(1.0, 0.0)
-                    .duration(if static_snapshot {
-                        Duration::ZERO
-                    } else {
-                        motion::DOCK_CLOSE
-                    })
-                    .ease(Ease::In)
-                    .function(motion::ease_in_fn())
+                        glass_motion::MORPH_CLOSE
+                    }
+                    .motion(reduce_motion),
+                );
+                presence_spring.set(target, static_snapshot, None);
             }
-        });
+        }
 
         // DF-02: 2px inner accent ring fading over 150ms ease-out when focused.
         let focus_ring_anim = use_animation_with_dependencies(&focused, move |conf, is_focused| {
@@ -563,7 +566,7 @@ impl Component for DockFrame {
                 .function(motion::ease_out_fn())
         });
 
-        let presence_val = presence_anim.get().value();
+        let presence_val = presence_spring.value();
         let presence_opacity = presence_val.clamp(0.0, 1.0);
         let focus_ring_t = focus_ring_anim.get().value().clamp(0.0, 1.0);
         let grip_t = grip_anim.get().value().clamp(0.0, 1.0);
@@ -770,13 +773,11 @@ impl Component for DockFrame {
         let core_esc = core.clone();
         let page_ctx_esc = page_ctx.clone();
 
-        let mut card = rect()
+        let card = rect()
             .width(Size::px(width))
             .height(Size::fill())
             .corner_radius(radius)
             .overflow(Overflow::Clip)
-            .background(panel_bg)
-            .shadow(shadow)
             .on_sized(move |e: Event<SizedEventData>| {
                 let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
                 if *card_area.peek() != next {
@@ -940,9 +941,19 @@ impl Component for DockFrame {
             .child(border_overlay)
             .maybe_child(focus_ring_overlay);
 
-        if theme.glass.blur > 0.0 {
-            card = card.backdrop_blur(theme.glass.blur);
-        }
+        // Every side panel is liquid glass (LiquidGlassEverywhere.md): large, so it adapts its frost and shadow to the
+        // page behind it but keeps the theme's light or dark.
+        let _ = (panel_bg, shadow);
+        let card = surface_glass(match layout {
+            SidePanelLayout::Float | SidePanelLayout::Slide => FLOAT_RADIUS,
+            SidePanelLayout::Split => DOCKED_RADIUS,
+        })
+        .width(Size::px(width))
+        .height(Size::fill())
+        // It springs in with the panel.
+        .pops_in(false)
+        .presence(presence_opacity)
+        .child(card);
 
         let side_sign = match side {
             SidePanelSide::Right => 1.0_f32,
@@ -954,13 +965,12 @@ impl Component for DockFrame {
                 let slot_w = (width * presence_opacity).max(0.0);
                 let slide_x = side_sign * (width + SPLIT_GAP) * (1.0 - presence_val);
                 if (presence_val - 1.0).abs() < 0.002 && open_target {
-                    card
+                    card.into_element()
                 } else {
                     rect()
                         .width(Size::px(slot_w))
                         .height(Size::fill())
                         .overflow(Overflow::Clip)
-                        .opacity(presence_opacity)
                         .child(
                             rect()
                                 .width(Size::px(width))
@@ -968,6 +978,7 @@ impl Component for DockFrame {
                                 .offset_x(slide_x)
                                 .child(card),
                         )
+                        .into_element()
                 }
             }
             SidePanelLayout::Float | SidePanelLayout::Slide => {
@@ -984,8 +995,8 @@ impl Component for DockFrame {
                     .height(Size::percent(100.0))
                     .padding(Gaps::new(0.0, 0.0, FLOAT_INSET * 2.0, 0.0))
                     .offset_x(slide_x)
-                    .opacity(presence_opacity)
                     .child(card)
+                    .into_element()
             }
         }
     }
@@ -1123,21 +1134,27 @@ impl Component for GenericSidePanel {
                         accent: theme.color(ThemeRole::Accent),
                     })
                     .child(
-                        rect()
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt(format!("Close {title}"))
-                            .width(Size::px(24.0))
+                        crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
                             .height(Size::px(24.0))
-                            .corner_radius(CornerRadius::new_all(6.0))
-                            .center()
-                            .cursor(CursorIcon::Pointer)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                core_close.invoke_or_log(Command::PanelClose {
-                                    panel_id: pid_close.clone(),
-                                });
-                            })
-                            .child(Icon::new("close").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                            .width(Size::px(24.0))
+                            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                            .child(
+                                rect()
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .a11y_alt(format!("Close {title}"))
+                                    .width(Size::fill())
+                                    .height(Size::fill())
+                                    .corner_radius(CornerRadius::new_all(6.0))
+                                    .center()
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_press(move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        core_close.invoke_or_log(Command::PanelClose {
+                                            panel_id: pid_close.clone(),
+                                        });
+                                    })
+                                    .child(Icon::new("close").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                            ),
                     ),
             );
 
@@ -1322,32 +1339,38 @@ impl Component for GenericSidePanel {
                         ),
                 )
                 .child(
-                    rect()
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt("Open Agent Chat")
-                        .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                    crate::ui::kit::PressWrap::new(Corners::Capsule)
                         .height(Size::px(30.0))
-                        .padding(Gaps::new(0.0, 14.0, 0.0, 12.0))
-                        .corner_radius(CornerRadius::new_all(999.0))
-                        .background(theme.color(ThemeRole::Accent))
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .spacing(6.0)
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            core_chat.invoke_or_log(Command::PanelOpen {
-                                panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                                focus: true,
-                            });
-                        })
-                        .child(Icon::new("agent").size(IconSize::Regular).role(ThemeRole::Surface))
+                        .width(Size::auto())
+                        .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                        // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                         .child(
-                            label()
-                                .text("Open Agent Chat")
-                                .font_size(11.5)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(theme.color(ThemeRole::Surface)),
+                            rect()
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Open Agent Chat")
+                                .height(Size::fill())
+                                .padding(Gaps::new(0.0, 14.0, 0.0, 12.0))
+                                .corner_radius(CornerRadius::new_all(999.0))
+                                .background(theme.color(ThemeRole::Accent))
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(6.0)
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    core_chat.invoke_or_log(Command::PanelOpen {
+                                        panel_id: SidePanelId::new(AGENT_PANEL_ID),
+                                        focus: true,
+                                    });
+                                })
+                                .child(Icon::new("agent").size(IconSize::Regular).role(ThemeRole::Surface))
+                                .child(
+                                    label()
+                                        .text("Open Agent Chat")
+                                        .font_size(11.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(theme.color(ThemeRole::Surface)),
+                                ),
                         ),
                 )
                 .into_element()
@@ -1592,11 +1615,6 @@ impl Component for DockClosedPill {
             return rect().width(Size::px(0.0)).height(Size::px(0.0));
         };
 
-        let bg = if *hovered.read() {
-            theme.color(ThemeRole::SurfaceRaised)
-        } else {
-            theme.color(ThemeRole::SurfaceGlass)
-        };
         let core_click = core.clone();
         let target_panel = info.target_panel.clone();
         let offset_y = if visible {
@@ -1635,61 +1653,53 @@ impl Component for DockClosedPill {
         let mut pill = rect()
             .layer(Layer::OverlayLevel(DOCK_OVERLAY_LEVEL))
             .position(Position::new_absolute().bottom(16.0).left(pill_left))
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(info.text.clone())
-            .max_width(Size::px(max_pill_w))
-            .overflow(Overflow::Clip)
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .padding(Gaps::new(6.0, 14.0, 6.0, 12.0))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::BorderSubtle)),
-            )
-            .shadow(theme.shadows.card.to_shadow())
-            .cursor(CursorIcon::Pointer)
             .offset_y(offset_y)
-            .opacity(opacity)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let w = e.area.width();
-                if w > 10.0 && (*pill_width.peek() - w).abs() > 1.0 {
-                    pill_width.set(w);
-                }
-            })
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_pointer_down(move |e: Event<PointerEventData>| {
-                if e.button() == Some(MouseButton::Left) {
-                    e.stop_propagation();
-                    core_click.invoke_or_log(Command::PanelOpen {
-                        panel_id: target_panel.clone(),
-                        focus: true,
-                    });
-                }
-            })
-            .child(dot)
             .child(
-                label()
-                    .text(info.text)
-                    .font_size(12.0)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(theme.color(ThemeRole::Text))
-                    .max_lines(1)
-                    .max_width(Size::px(max_label_w))
-                    .text_overflow(TextOverflow::Ellipsis),
+                surface_glass(999.0).presence(opacity).child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(info.text.clone())
+                        .max_width(Size::px(max_pill_w))
+                        .overflow(Overflow::Clip)
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .padding(Gaps::new(6.0, 14.0, 6.0, 12.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .cursor(CursorIcon::Pointer)
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            let w = e.area.width();
+                            if w > 10.0 && (*pill_width.peek() - w).abs() > 1.0 {
+                                pill_width.set(w);
+                            }
+                        })
+                        .on_pointer_over(move |_| hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| hovered.set_if_modified(false))
+                        .on_pointer_down(move |e: Event<PointerEventData>| {
+                            if e.button() == Some(MouseButton::Left) {
+                                e.stop_propagation();
+                                core_click.invoke_or_log(Command::PanelOpen {
+                                    panel_id: target_panel.clone(),
+                                    focus: true,
+                                });
+                            }
+                        })
+                        .child(dot)
+                        .child(
+                            label()
+                                .text(info.text)
+                                .font_size(12.0)
+                                .font_weight(FontWeight::MEDIUM)
+                                .color(theme.color(ThemeRole::Text))
+                                .max_lines(1)
+                                .max_width(Size::px(max_label_w))
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                ),
             );
 
         if (scale - 1.0).abs() > 0.002 {
             pill = pill.scale((scale, scale));
-        }
-
-        if theme.glass.blur > 0.0 {
-            pill = pill.backdrop_blur(theme.glass.blur);
         }
 
         pill
@@ -1824,46 +1834,52 @@ impl Component for DockSlideHandleItem {
                 .into_element()
         };
 
-        rect()
+        crate::ui::kit::PressWrap::new(Corners::Fixed(0.0))
+            .height(height)
+            .width(Size::px(SLIDE_HANDLE_WIDTH))
             .layer(Layer::OverlayLevel(DOCK_OVERLAY_LEVEL))
             .position(pos)
-            .width(Size::px(SLIDE_HANDLE_WIDTH))
-            .height(height)
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Open {}", self.entry.title))
-            .on_pointer_over(move |_| {
-                hovered.set_if_modified(true);
-                if let Some(mut ds) = dock_state {
-                    let seq = ds.bump_slide_timer_seq(&pid_enter);
-                    let core_open = core_hover.clone();
-                    let pid = pid_enter.clone();
-                    spawn(async move {
-                        timer(motion::DOCK_HANDLE_HOVER).await;
-                        if ds.slide_timer_seq_for(&pid) == seq && !ds.is_open(&pid) {
-                            core_open.invoke_or_log(Command::PanelOpen {
-                                panel_id: pid,
-                                focus: false,
+            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Open {}", self.entry.title))
+                    .on_pointer_over(move |_| {
+                        hovered.set_if_modified(true);
+                        if let Some(mut ds) = dock_state {
+                            let seq = ds.bump_slide_timer_seq(&pid_enter);
+                            let core_open = core_hover.clone();
+                            let pid = pid_enter.clone();
+                            spawn(async move {
+                                timer(motion::DOCK_HANDLE_HOVER).await;
+                                if ds.slide_timer_seq_for(&pid) == seq && !ds.is_open(&pid) {
+                                    core_open.invoke_or_log(Command::PanelOpen {
+                                        panel_id: pid,
+                                        focus: false,
+                                    });
+                                }
                             });
                         }
-                    });
-                }
-            })
-            .on_pointer_out(move |_| {
-                hovered.set_if_modified(false);
-                if let Some(mut ds) = dock_state {
-                    ds.bump_slide_timer_seq(&pid_leave);
-                }
-            })
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                core_click.invoke_or_log(Command::PanelOpen {
-                    panel_id: pid_click.clone(),
-                    focus: true,
-                });
-            })
-            .child(bar)
+                    })
+                    .on_pointer_out(move |_| {
+                        hovered.set_if_modified(false);
+                        if let Some(mut ds) = dock_state {
+                            ds.bump_slide_timer_seq(&pid_leave);
+                        }
+                    })
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        core_click.invoke_or_log(Command::PanelOpen {
+                            panel_id: pid_click.clone(),
+                            focus: true,
+                        });
+                    })
+                    .child(bar),
+            )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -2000,6 +2016,7 @@ impl Component for PluginRestartButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_restart = self.on_restart.clone();
@@ -2012,47 +2029,49 @@ impl Component for PluginRestartButton {
         );
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("Restart Plugin")
-            .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
-            .height(Size::px(30.0))
-            .padding(Gaps::new(0.0, 14.0, 0.0, 12.0))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(bg)
-            .border(border)
-            .scale(feedback.scale())
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(6.0)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_restart.call(());
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Capsule, Gaps::new(0.0, 14.0, 0.0, 12.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt("Restart Plugin")
+                .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                .height(Size::px(30.0))
+                .padding(Gaps::new(0.0, 14.0, 0.0, 12.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(bg)
+                .border(border)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(6.0)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                }
-            })
-            .child(
-                Icon::new("reload")
-                    .size(IconSize::Regular)
-                    .role(ThemeRole::TextOnAccent),
-            )
-            .child(
-                label()
-                    .text("Restart Plugin")
-                    .font_size(11.5)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(theme.color(ThemeRole::TextOnAccent)),
-            )
+                    on_restart.call(());
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+                        e.stop_propagation();
+                    }
+                })
+                .child(
+                    Icon::new("reload")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::TextOnAccent),
+                )
+                .child(
+                    label()
+                        .text("Restart Plugin")
+                        .font_size(11.5)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(theme.color(ThemeRole::TextOnAccent)),
+                ),
+            Some(feedback),
+        )
     }
 }
 

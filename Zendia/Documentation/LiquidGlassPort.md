@@ -2,8 +2,8 @@
 
 Source: https://github.com/0kzh/glisse (MIT, Kelvin Zhang; licence kept at
 `UI/Freya/src/ui/liquid_glass/assets/glisse-LICENSE.txt`). The port lives in `UI/Freya/src/ui/liquid_glass/` and is
-the seed of the planned **Zendia UI** package: it depends on Freya and Skia only, never on the browser's crates. For
-now it is shown only in the gallery, under **Liquid Glass**.
+the seed of the planned **Zendia UI** package: it depends on Freya and Skia only, never on the browser's crates. The
+gallery shows it under **Liquid Glass**; how the whole UI uses it is in `LiquidGlassEverywhere.md`.
 
 ## See it
 
@@ -207,8 +207,8 @@ gallery's card labels now use the glass's text styles, so they are a little bold
 - The text-only tab bar (no icons) follows glisse's CSS but has no example on glisse's site to compare against.
 - glisse's other components (Button, Switch, Segmented Control, Menu, Sheet, ...) are not ported yet; they build on
   this material.
-- Glass isn't in the browser's chrome yet, so the appearance settings live in the gallery's panel; Zendia's settings
-  page gets them when the chrome moves to glass.
+- The whole UI is glass now (`LiquidGlassEverywhere.md`), but the appearance settings still live in the gallery's
+  panel and `ZENDIA_GLASS_TINTING`; Zendia's settings page doesn't offer them yet.
 - Merged shapes (`GlassGroup`) frost and bend what's behind them with their own shader; they don't use the picture
   optics, so over a picture they match single glass closely but not exactly.
 - Rehearsals (glisse's idle-time warm-ups for browsers) have no equivalent need in Freya and are left out.

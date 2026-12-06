@@ -12,6 +12,7 @@
 use crate::ui::chrome::address_bar::site_panel::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::{IdentityView, use_address_bar_state};
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, PopupContent, PopupPresence};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -451,20 +452,16 @@ impl Component for IdentityPopupCard {
                 }
             };
 
-        rect()
-            .width(Size::px(POPUP_WIDTH))
-            .a11y_role(AccessibilityRole::AlertDialog)
-            .a11y_alt(format!("Site information for {}", self.host))
-            .background(c.bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(c.border),
+        surface_glass(14.0)
+            .child(
+                rect()
+                    .width(Size::px(POPUP_WIDTH))
+                    .a11y_role(AccessibilityRole::AlertDialog)
+                    .a11y_alt(format!("Site information for {}", self.host))
+                    .padding(Gaps::new(0.0, 0.0, 4.0, 0.0))
+                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                    .child(body),
             )
-            .padding(Gaps::new(0.0, 0.0, 4.0, 0.0))
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .child(body)
             .into_element()
     }
 }

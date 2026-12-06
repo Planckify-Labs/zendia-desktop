@@ -11,6 +11,7 @@
 
 use crate::ui::chrome::sidebar::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{AnimatedIcon, IconSize, focus_ring_border};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -266,13 +267,6 @@ impl Component for MediaSessionCard {
         let session = &self.session;
         let open = self.open;
 
-        let bg = if theme.scheme.is_dark() {
-            Color::from_argb(232, 18, 18, 22)
-        } else {
-            Color::from_argb(232, 255, 255, 255)
-        };
-        let border_color = theme.rgba(ThemeRole::BorderSubtle).to_color();
-
         let focus_button = MediaFocusButton {
             session_id: session.id,
             favicon: self.favicon.clone(),
@@ -394,23 +388,17 @@ impl Component for MediaSessionCard {
             open,
         });
 
-        rect()
-            .width(Size::fill())
-            .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_color),
-            )
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .a11y_role(AccessibilityRole::Group)
-            .a11y_alt(format!("Media: {}", session.title))
-            .maybe_child(info)
-            .maybe_child(progress)
-            .child(controls_row)
+        surface_glass(12.0).elevated(false).width(Size::fill()).child(
+            rect()
+                .width(Size::fill())
+                .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .a11y_role(AccessibilityRole::Group)
+                .a11y_alt(format!("Media: {}", session.title))
+                .maybe_child(info)
+                .maybe_child(progress)
+                .child(controls_row),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

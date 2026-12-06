@@ -21,10 +21,13 @@
 use crate::ui::agent::motion::RollingText;
 use crate::ui::agent::{agent_input_colors, chevron_left_icon, chevron_right_icon};
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, KitTooltip, TextField, focus_ring_border, mix_color, scroll_item_into_view,
     use_interactive_feedback,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -466,12 +469,6 @@ impl Component for AgentModelCard {
             (travel * 0.5) * (1.0 - open_progress)
         };
 
-        let card_bg = if theme.glass.model_blur > 0.0 {
-            theme.glass.model_tint.to_color()
-        } else {
-            theme.glass.float_solid.to_color()
-        };
-        let border_col = theme.rgba(ThemeRole::Border).with_alpha(0.80).to_color();
         let divider_col = theme.color(ThemeRole::Border);
         let sheen_gradient = LinearGradient::new()
             .angle(0.0)
@@ -1227,93 +1224,65 @@ impl Component for AgentModelCard {
                 );
             }
 
-            let mut sub_card = rect()
+            rect()
                 .layer(Layer::Relative(6))
                 .position(Position::new_global().left(sub_left).top(sub_top))
-                .width(Size::px(SUBMENU_WIDTH))
-                .corner_radius(CornerRadius::new_all(CARD_RADIUS))
-                .overflow(Overflow::Clip)
-                .background(card_bg)
-                .border(
-                    Border::new()
-                        .width(0.5)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(border_col),
-                )
                 .offset_y(sub_offset_y)
-                .opacity(sub_opacity)
-                .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                .on_pointer_over(move |_| {
-                    let seq = submenu_timer_seq.peek().wrapping_add(1);
-                    submenu_timer_seq.set(seq);
-                })
-                .on_pointer_out(move |_| {
-                    let seq = submenu_timer_seq.peek().wrapping_add(1);
-                    submenu_timer_seq.set(seq);
-                    spawn(async move {
-                        timer(motion::MODEL_SUBMENU_LINGER).await;
-                        if *submenu_timer_seq.peek() == seq {
-                            submenu_open.set_if_modified(false);
-                        }
-                    });
-                })
                 .child(
-                    rect()
-                        .position(Position::new_absolute().top(0.0).left(0.0))
-                        .width(Size::percent(100.0))
-                        .height(Size::px(96.0))
-                        .background(sheen_gradient.clone()),
+                    surface_glass(CARD_RADIUS).presence(sub_opacity).child(
+                        rect()
+                            .width(Size::px(SUBMENU_WIDTH))
+                            .corner_radius(CornerRadius::new_all(CARD_RADIUS))
+                            .overflow(Overflow::Clip)
+                            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                            .on_pointer_over(move |_| {
+                                let seq = submenu_timer_seq.peek().wrapping_add(1);
+                                submenu_timer_seq.set(seq);
+                            })
+                            .on_pointer_out(move |_| {
+                                let seq = submenu_timer_seq.peek().wrapping_add(1);
+                                submenu_timer_seq.set(seq);
+                                spawn(async move {
+                                    timer(motion::MODEL_SUBMENU_LINGER).await;
+                                    if *submenu_timer_seq.peek() == seq {
+                                        submenu_open.set_if_modified(false);
+                                    }
+                                });
+                            })
+                            .child(choices_col),
+                    ),
                 )
-                .child(choices_col);
-
-            if theme.glass.model_blur > 0.0 {
-                sub_card = sub_card.backdrop_blur(theme.glass.model_blur);
-            }
-            sub_card
         });
 
-        let mut card = rect()
+        let card = rect()
             .layer(Layer::Relative(4))
             .position(Position::new_global().left(card_left).top(card_top))
-            .width(Size::px(MODEL_CARD_WIDTH))
-            .max_height(Size::px(available_room.max(96.0)))
-            .corner_radius(CornerRadius::new_all(CARD_RADIUS))
-            .overflow(Overflow::Clip)
-            .background(card_bg)
-            .border(
-                Border::new()
-                    .width(0.5)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_col),
-            )
             .offset_y(card_offset_y)
-            .opacity(card_opacity)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
-                let prev = *card_area.peek();
-                if (prev.0 - next.0).abs() > 0.5
-                    || (prev.1 - next.1).abs() > 0.5
-                    || (prev.2 - next.2).abs() > 0.5
-                    || (prev.3 - next.3).abs() > 0.5
-                {
-                    card_area.set(next);
-                }
-            })
-            .on_pointer_down(|e: Event<PointerEventData>| {
-                e.stop_propagation();
-            })
             .child(
-                rect()
-                    .position(Position::new_absolute().top(0.0).left(0.0))
-                    .width(Size::percent(100.0))
-                    .height(Size::px(96.0))
-                    .background(sheen_gradient),
-            )
-            .child(page_content);
-
-        if theme.glass.model_blur > 0.0 {
-            card = card.backdrop_blur(theme.glass.model_blur);
-        }
+                surface_glass(CARD_RADIUS).presence(card_opacity).child(
+                    rect()
+                        .width(Size::px(MODEL_CARD_WIDTH))
+                        .max_height(Size::px(available_room.max(96.0)))
+                        .corner_radius(CornerRadius::new_all(CARD_RADIUS))
+                        .overflow(Overflow::Clip)
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
+                            let prev = *card_area.peek();
+                            if (prev.0 - next.0).abs() > 0.5
+                                || (prev.1 - next.1).abs() > 0.5
+                                || (prev.2 - next.2).abs() > 0.5
+                                || (prev.3 - next.3).abs() > 0.5
+                            {
+                                card_area.set(next);
+                            }
+                        })
+                        .on_pointer_down(|e: Event<PointerEventData>| {
+                            e.stop_propagation();
+                        })
+                        .child(page_content),
+                ),
+            );
+        let _ = sheen_gradient;
 
         // Global overlay host: transparent click-away backdrop (layer 0), card (layer 4), submenu (layer 6).
         rect()
@@ -1724,6 +1693,7 @@ impl Component for ModelTitleRow {
         let title_a11y_id = use_a11y();
         let focus = use_focus(title_a11y_id);
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
 
         let hovered = *fb.hovered.read();
         let chevron_anim = use_animation_with_dependencies(&hovered, |conf, is_hov| {
@@ -1751,73 +1721,76 @@ impl Component for ModelTitleRow {
         let single = self.effort_heading.is_none();
         let on_open = self.on_open_list.clone();
 
-        rect()
-            .a11y_id(title_a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("{} · Change model", self.model_name))
-            .width(Size::fill())
-            .height(Size::px(if single { 36.0 } else { 48.0 }))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(CARD_INNER_RADIUS))
-            .background(bg)
-            .border(focus_ring_border(
-                matches!(focus(), Focus::Keyboard),
-                &theme,
-                Border::new(),
-            ))
-            .main_align(Alignment::center())
-            .cross_align(Alignment::start())
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_open.call(());
-            })
-            .maybe_child(self.effort_heading.as_ref().map(|heading| {
-                RollingText::new(heading.clone())
-                    .font_size(14.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .max_width(240.0)
-                    .color(theme.color(ThemeRole::Text))
-            }))
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .overflow(Overflow::Clip)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(5.0)
-                    .child(
-                        label()
-                            .text(self.model_name.clone())
-                            .font_size(if single { 14.0 } else { 12.0 })
-                            .font_weight(if single {
-                                FontWeight::SEMI_BOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .color(if single {
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(CARD_INNER_RADIUS), Gaps::new(0.0, 8.0, 0.0, 8.0)))
+                .a11y_id(title_a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(format!("{} · Change model", self.model_name))
+                .width(Size::fill())
+                .height(Size::px(if single { 36.0 } else { 48.0 }))
+                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                .corner_radius(CornerRadius::new_all(CARD_INNER_RADIUS))
+                .background(bg)
+                .border(focus_ring_border(
+                    matches!(focus(), Focus::Keyboard),
+                    &theme,
+                    Border::new(),
+                ))
+                .main_align(Alignment::center())
+                .cross_align(Alignment::start())
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    on_open.call(());
+                })
+                .maybe_child(self.effort_heading.as_ref().map(|heading| {
+                    RollingText::new(heading.clone())
+                        .font_size(14.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .max_width(240.0)
+                        .color(theme.color(ThemeRole::Text))
+                }))
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .overflow(Overflow::Clip)
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(5.0)
+                        .child(
+                            label()
+                                .text(self.model_name.clone())
+                                .font_size(if single { 14.0 } else { 12.0 })
+                                .font_weight(if single {
+                                    FontWeight::SEMI_BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .color(if single {
+                                    theme.color(ThemeRole::Text)
+                                } else {
+                                    name_color
+                                })
+                                .max_lines(1)
+                                .max_width(Size::px(225.0))
+                                .text_overflow(TextOverflow::Ellipsis),
+                        )
+                        .child(rect().offset_x(chev_x).opacity(chev_opacity).child(chevron_right_icon(
+                            IconSize::Small,
+                            if single {
                                 theme.color(ThemeRole::Text)
                             } else {
                                 name_color
-                            })
-                            .max_lines(1)
-                            .max_width(Size::px(225.0))
-                            .text_overflow(TextOverflow::Ellipsis),
-                    )
-                    .child(rect().offset_x(chev_x).opacity(chev_opacity).child(chevron_right_icon(
-                        IconSize::Small,
-                        if single {
-                            theme.color(ThemeRole::Text)
-                        } else {
-                            name_color
-                        },
-                    ))),
-            )
+                            },
+                        ))),
+                ),
+            Some(fb),
+        )
     }
 }
 
@@ -1869,77 +1842,83 @@ impl Component for ContextOptionRow {
         let mut fb_leave = fb.on_pointer_out();
         let has_choices = self.has_choices;
 
-        let row = rect()
-            .a11y_role(if has_choices {
-                AccessibilityRole::Button
-            } else {
-                AccessibilityRole::GenericContainer
-            })
-            .a11y_alt(if has_choices {
-                format!("Context window: {}", self.value_label)
-            } else {
-                format!("Context window {}", self.value_label)
-            })
-            .width(Size::fill())
+        let row = crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
             .height(Size::px(28.0))
+            .width(Size::fill())
             .margin(Gaps::new(2.0, 0.0, 0.0, 0.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(row_bg)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(10.0)
-            .cursor(if has_choices {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_sized(move |e: Event<SizedEventData>| {
-                on_sized.call(e.area.min_y());
-            })
-            .on_pointer_over(move |e: Event<PointerEventData>| {
-                fb_enter(e);
-                if has_choices {
-                    on_enter.call(());
-                }
-            })
-            .on_pointer_out(move |e: Event<PointerEventData>| {
-                fb_leave(e);
-                if has_choices {
-                    on_leave.call(());
-                }
-            })
-            .on_press(move |e: Event<PressEventData>| {
-                if has_choices {
-                    e.stop_propagation();
-                    on_toggle.call(());
-                }
-            })
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
-                    label()
-                        .width(Size::fill())
-                        .text("Context window")
-                        .font_size(13.0)
-                        .color(theme.color(ThemeRole::Text))
-                        .max_lines(1)
-                        .text_overflow(TextOverflow::Ellipsis),
-                ),
-            )
-            .child(
-                RollingText::new(self.value_label.clone())
-                    .font_size(13.0)
-                    .font_weight(FontWeight::NORMAL)
-                    .max_width(110.0)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            )
-            .maybe_child(has_choices.then(|| {
                 rect()
-                    .offset_x(chev_x)
-                    .opacity(chev_opacity)
-                    .child(chevron_right_icon(IconSize::Small, theme.color(ThemeRole::TextMuted)))
-            }));
+                    .a11y_role(if has_choices {
+                        AccessibilityRole::Button
+                    } else {
+                        AccessibilityRole::GenericContainer
+                    })
+                    .a11y_alt(if has_choices {
+                        format!("Context window: {}", self.value_label)
+                    } else {
+                        format!("Context window {}", self.value_label)
+                    })
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .background(row_bg)
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(10.0)
+                    .cursor(if has_choices {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    })
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        on_sized.call(e.area.min_y());
+                    })
+                    .on_pointer_over(move |e: Event<PointerEventData>| {
+                        fb_enter(e);
+                        if has_choices {
+                            on_enter.call(());
+                        }
+                    })
+                    .on_pointer_out(move |e: Event<PointerEventData>| {
+                        fb_leave(e);
+                        if has_choices {
+                            on_leave.call(());
+                        }
+                    })
+                    .on_press(move |e: Event<PressEventData>| {
+                        if has_choices {
+                            e.stop_propagation();
+                            on_toggle.call(());
+                        }
+                    })
+                    .child(
+                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                            label()
+                                .width(Size::fill())
+                                .text("Context window")
+                                .font_size(13.0)
+                                .color(theme.color(ThemeRole::Text))
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                    )
+                    .child(
+                        RollingText::new(self.value_label.clone())
+                            .font_size(13.0)
+                            .font_weight(FontWeight::NORMAL)
+                            .max_width(110.0)
+                            .color(theme.color(ThemeRole::TextMuted)),
+                    )
+                    .maybe_child(has_choices.then(|| {
+                        rect()
+                            .offset_x(chev_x)
+                            .opacity(chev_opacity)
+                            .child(chevron_right_icon(IconSize::Small, theme.color(ThemeRole::TextMuted)))
+                    })),
+            );
 
         KitTooltip::new("Compacts the conversation when it reaches this size")
             .fill_width(true)
@@ -1972,54 +1951,60 @@ impl Component for ContextChoiceRow {
         let on_hover = self.on_hover.clone();
         let on_pick = self.on_pick.clone();
 
-        rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Set context window to {}", self.choice.label))
-            .width(Size::fill())
+        crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
             .height(Size::px(30.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(if self.is_active { active_bg } else { Color::TRANSPARENT })
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(10.0)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| on_hover.call(()))
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_pick.call(());
-            })
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
-                    label()
-                        .width(Size::fill())
-                        .text(self.choice.label.clone())
-                        .font_size(13.0)
-                        .font_weight(if self.is_selected {
-                            FontWeight::SEMI_BOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .color(if self.is_selected {
-                            theme.color(ThemeRole::Accent)
-                        } else {
-                            theme.color(ThemeRole::Text)
-                        })
-                        .max_lines(1)
-                        .text_overflow(TextOverflow::Ellipsis),
-                ),
-            )
-            .maybe_child(self.choice.is_default.then(|| {
-                label()
-                    .text("Default")
-                    .font_size(10.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(theme.color(ThemeRole::TextMuted))
-            }))
-            .maybe_child(
-                self.is_selected
-                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Set context window to {}", self.choice.label))
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .background(if self.is_active { active_bg } else { Color::TRANSPARENT })
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(10.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| on_hover.call(()))
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        on_pick.call(());
+                    })
+                    .child(
+                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                            label()
+                                .width(Size::fill())
+                                .text(self.choice.label.clone())
+                                .font_size(13.0)
+                                .font_weight(if self.is_selected {
+                                    FontWeight::SEMI_BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .color(if self.is_selected {
+                                    theme.color(ThemeRole::Accent)
+                                } else {
+                                    theme.color(ThemeRole::Text)
+                                })
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                    )
+                    .maybe_child(self.choice.is_default.then(|| {
+                        label()
+                            .text("Default")
+                            .font_size(10.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(theme.color(ThemeRole::TextMuted))
+                    }))
+                    .maybe_child(
+                        self.is_selected
+                            .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                    ),
             )
     }
 
@@ -2038,29 +2023,33 @@ impl Component for ModelBackButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let wash = theme.rgba(ThemeRole::Accent).with_alpha(0.14).to_color();
         let active_wash = theme.rgba(ThemeRole::Accent).with_alpha(0.22).to_color();
         let on_back = self.on_back.clone();
 
         KitTooltip::new("Back").shortcut("Esc").child(
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Back")
-                .width(Size::px(32.0))
-                .height(Size::px(32.0))
-                .corner_radius(CornerRadius::new_all(CARD_INNER_RADIUS))
-                .background(fb.background(Color::TRANSPARENT, wash, active_wash))
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    on_back.call(());
-                })
-                .child(chevron_left_icon(IconSize::Small, theme.color(ThemeRole::Text))),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift(Corners::Fixed(CARD_INNER_RADIUS)))
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Back")
+                    .width(Size::px(32.0))
+                    .height(Size::px(32.0))
+                    .corner_radius(CornerRadius::new_all(CARD_INNER_RADIUS))
+                    .background(fb.background(Color::TRANSPARENT, wash, active_wash))
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        on_back.call(());
+                    })
+                    .child(chevron_left_icon(IconSize::Small, theme.color(ThemeRole::Text))),
+                Some(fb),
+            ),
         )
     }
 }
@@ -2090,60 +2079,66 @@ impl Component for ModelListRow {
         let on_hover = self.on_hover.clone();
         let on_pick = self.on_pick.clone();
 
-        rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.name.clone())
-            .width(Size::fill())
+        crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
             .height(Size::px(LIST_ROW_HEIGHT))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(if self.is_active { active_bg } else { Color::TRANSPARENT })
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_move(move |_| on_hover.call(()))
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_pick.call(());
-            })
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
-                    label()
-                        .width(Size::fill())
-                        .text(self.name.clone())
-                        .font_size(12.0)
-                        .font_weight(if self.is_selected {
-                            FontWeight::SEMI_BOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .color(if self.is_selected {
-                            theme.color(ThemeRole::Accent)
-                        } else {
-                            theme.color(ThemeRole::Text)
-                        })
-                        .max_lines(1)
-                        .text_overflow(TextOverflow::Ellipsis),
-                ),
-            )
-            .maybe_child(self.tag.as_ref().map(|(text, is_good)| {
-                label()
-                    .text(text.clone())
-                    .font_size(10.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(if *is_good {
-                        theme.color(ThemeRole::Success)
-                    } else {
-                        theme.color(ThemeRole::Warning)
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(self.name.clone())
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .background(if self.is_active { active_bg } else { Color::TRANSPARENT })
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(8.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_move(move |_| on_hover.call(()))
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        on_pick.call(());
                     })
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis)
-            }))
-            .maybe_child(
-                self.is_selected
-                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                    .child(
+                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                            label()
+                                .width(Size::fill())
+                                .text(self.name.clone())
+                                .font_size(12.0)
+                                .font_weight(if self.is_selected {
+                                    FontWeight::SEMI_BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .color(if self.is_selected {
+                                    theme.color(ThemeRole::Accent)
+                                } else {
+                                    theme.color(ThemeRole::Text)
+                                })
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                    )
+                    .maybe_child(self.tag.as_ref().map(|(text, is_good)| {
+                        label()
+                            .text(text.clone())
+                            .font_size(10.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(if *is_good {
+                                theme.color(ThemeRole::Success)
+                            } else {
+                                theme.color(ThemeRole::Warning)
+                            })
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis)
+                    }))
+                    .maybe_child(
+                        self.is_selected
+                            .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                    ),
             )
     }
 

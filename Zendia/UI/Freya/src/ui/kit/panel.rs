@@ -10,6 +10,10 @@ use crate::ui::kit::IconSize;
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::use_interactive_feedback;
+use crate::ui::kit::liquid::surface_glass;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::use_inside_glass;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_module_api::ui::UiTone;
@@ -96,6 +100,32 @@ impl Component for GlassPanel {
         let radius = self.corner_radius.unwrap_or(theme.radii.float);
         let padding = self.padding.unwrap_or_else(|| Gaps::new_all(theme.spacing.xl));
 
+        if self.glass {
+            // Liquid glass (LiquidGlassEverywhere.md): frosted, bent at the rim, lit, and materializing with the popup
+            // that holds it.
+            let fill = |size: &Size| {
+                if *size == Size::auto() {
+                    Size::auto()
+                } else {
+                    Size::fill()
+                }
+            };
+            return surface_glass(radius)
+                .width(self.width.clone())
+                .height(self.height.clone())
+                .padding(padding)
+                .child(
+                    rect()
+                        .width(fill(&self.width))
+                        .height(fill(&self.height))
+                        .spacing(self.spacing)
+                        .color(theme.color(ThemeRole::Text))
+                        .font_size(theme.font_sizes.md)
+                        .children(self.children.clone()),
+                )
+                .into_element();
+        }
+
         let background = if self.glass {
             theme.color(ThemeRole::SurfaceGlass)
         } else {
@@ -160,11 +190,7 @@ impl Component for GlassPanel {
                 .children(self.children.clone()),
         );
 
-        if self.glass && theme.glass.blur > 0.0 {
-            container.backdrop_blur(theme.glass.blur)
-        } else {
-            container
-        }
+        container.into_element()
     }
 
     fn render_key(&self) -> DiffKey {
@@ -225,8 +251,10 @@ impl Pill {
 impl Component for Pill {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let inside_glass = use_inside_glass();
         let interactive = self.on_press.is_some();
         let feedback = use_interactive_feedback(interactive);
+        let feedback_liquid = use_liquid_press(interactive);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -271,72 +299,83 @@ impl Component for Pill {
         let on_press = self.on_press.clone();
         let on_press_key = self.on_press.clone();
 
-        let pill = rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(interactive)
-            .a11y_role(if interactive {
-                AccessibilityRole::Button
-            } else {
-                AccessibilityRole::Status
-            })
-            .a11y_alt(self.label.clone())
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(theme.spacing.md)
-            .padding(Gaps::new(6.0, 14.0, 6.0, 12.0))
-            .corner_radius(CornerRadius::new_all(theme.radii.pill))
-            .background(bg)
-            .border(border)
-            .shadow(theme.shadows.pill.to_shadow())
-            .scale(if interactive { feedback.scale() } else { 1.0 })
-            .maybe(interactive, |el| {
-                el.cursor(CursorIcon::Pointer)
-                    .on_pointer_over(feedback.on_pointer_over())
-                    .on_pointer_out(feedback.on_pointer_out())
-                    .on_pointer_down(feedback.on_pointer_down())
-                    .on_global_pointer_up(feedback.on_pointer_up())
-                    .on_press(move |e| {
-                        a11y_id.request_focus();
-                        if let Some(handler) = &on_press {
-                            handler.call(e);
-                        }
-                    })
-                    .on_key_down(move |e: Event<KeyboardEventData>| {
-                        if (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
-                            && on_press_key.is_some()
-                        {
-                            e.stop_propagation();
-                        }
-                    })
-            })
-            .maybe_child(self.dot_role.map(|role| {
-                rect()
-                    .width(Size::px(8.0))
-                    .height(Size::px(8.0))
-                    .corner_radius(CornerRadius::new_all(theme.radii.pill))
-                    .background(theme.color(role))
-            }))
-            .maybe_child(self.icon.as_ref().map(|name| {
-                Icon::new(name.clone())
-                    .size(IconSize::Regular)
-                    .role(if self.tone == UiTone::Neutral {
-                        ThemeRole::Text
-                    } else {
-                        accent_role
-                    })
-            }))
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .font_size(theme.font_sizes.sm)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(fg),
-            );
+        let pill = feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Capsule, Gaps::new(6.0, 14.0, 6.0, 12.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(interactive)
+                .a11y_role(if interactive {
+                    AccessibilityRole::Button
+                } else {
+                    AccessibilityRole::Status
+                })
+                .a11y_alt(self.label.clone())
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(theme.spacing.md)
+                .padding(Gaps::new(6.0, 14.0, 6.0, 12.0))
+                .corner_radius(CornerRadius::new_all(theme.radii.pill))
+                .background(bg)
+                .border(border)
+                .maybe(!(self.tone == UiTone::Neutral && !inside_glass), |el| {
+                    el.shadow(theme.shadows.pill.to_shadow())
+                })
+                .maybe(interactive, |el| {
+                    el.cursor(CursorIcon::Pointer)
+                        .on_pointer_over(feedback.on_pointer_over())
+                        .on_pointer_out(feedback.on_pointer_out())
+                        .on_pointer_down(feedback.on_pointer_down())
+                        .on_global_pointer_up(feedback.on_pointer_up())
+                        .on_press(move |e| {
+                            a11y_id.request_focus();
+                            if let Some(handler) = &on_press {
+                                handler.call(e);
+                            }
+                        })
+                        .on_key_down(move |e: Event<KeyboardEventData>| {
+                            if (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
+                                && on_press_key.is_some()
+                            {
+                                e.stop_propagation();
+                            }
+                        })
+                })
+                .maybe_child(self.dot_role.map(|role| {
+                    rect()
+                        .width(Size::px(8.0))
+                        .height(Size::px(8.0))
+                        .corner_radius(CornerRadius::new_all(theme.radii.pill))
+                        .background(theme.color(role))
+                }))
+                .maybe_child(self.icon.as_ref().map(|name| {
+                    Icon::new(name.clone())
+                        .size(IconSize::Regular)
+                        .role(if self.tone == UiTone::Neutral {
+                            ThemeRole::Text
+                        } else {
+                            accent_role
+                        })
+                }))
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(theme.font_sizes.sm)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(fg),
+                ),
+            Some(feedback),
+        );
 
-        if theme.glass.blur > 0.0 && self.tone == UiTone::Neutral {
-            pill.backdrop_blur(theme.glass.model_blur)
+        // A neutral pill floating on its own is a capsule of liquid glass; inside glass (a panel, a dialog) it stays a
+        // fill, as glass never sits on glass.
+        if self.tone == UiTone::Neutral && !inside_glass {
+            surface_glass(999.0)
+                .elevated(false)
+                .child(pill.background(Color::TRANSPARENT).border(Border::new()))
+                .into_element()
         } else {
-            pill
+            pill.into_element()
         }
     }
 

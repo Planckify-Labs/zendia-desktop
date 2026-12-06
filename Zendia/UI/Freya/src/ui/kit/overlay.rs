@@ -12,8 +12,11 @@ use crate::ui::kit::controls::IconButton;
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::use_interactive_feedback;
+use crate::ui::kit::liquid::surface_glass;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::panel::GlassPanel;
 use crate::ui::kit::popup_presence::PopupPresence;
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_module_api::ui::{UiPlacement, UiTone};
@@ -76,57 +79,49 @@ impl Component for Toast {
         };
         let accent = theme.rgba(accent_role);
 
-        let container = rect()
-            .a11y_role(AccessibilityRole::Alert)
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(theme.spacing.md)
-            .min_height(Size::px(42.0))
-            .padding(Gaps::new(
-                theme.spacing.md,
-                theme.spacing.xl,
-                theme.spacing.md,
-                theme.spacing.xl,
-            ))
-            .corner_radius(CornerRadius::new_all(theme.radii.card))
-            .background(theme.color(ThemeRole::SurfaceGlass))
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(accent.with_alpha(0.45).to_color()),
-            )
-            .shadow(theme.shadows.card.to_shadow())
-            .child(Icon::new(icon_name).size(IconSize::Regular).role(accent_role))
-            .child(
-                rect()
-                    .spacing(theme.spacing.xxs)
-                    .child(
-                        label()
-                            .text(self.message.clone())
-                            .font_size(theme.font_sizes.lg)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .maybe_child(self.detail.as_ref().map(|detail| {
-                        label()
-                            .text(detail.clone())
-                            .font_size(theme.font_sizes.sm)
-                            .color(theme.color(ThemeRole::TextMuted))
-                    })),
-            )
-            .maybe_child(self.on_dismiss.as_ref().map(|handler| {
-                IconButton::new("close", "Dismiss notification")
-                    .size(24.0)
-                    .icon_size(IconSize::Regular)
-                    .on_press(handler.clone())
-            }));
+        let container = surface_glass(theme.radii.card.max(14.0)).child(
+            rect()
+                .a11y_role(AccessibilityRole::Alert)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(theme.spacing.md)
+                .min_height(Size::px(42.0))
+                .padding(Gaps::new(
+                    theme.spacing.md,
+                    theme.spacing.xl,
+                    theme.spacing.md,
+                    theme.spacing.xl,
+                ))
+                .corner_radius(CornerRadius::new_all(theme.radii.card))
+                .child(Icon::new(icon_name).size(IconSize::Regular).role(accent_role))
+                .child(
+                    rect()
+                        .spacing(theme.spacing.xxs)
+                        .child(
+                            label()
+                                .text(self.message.clone())
+                                .font_size(theme.font_sizes.lg)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(theme.color(ThemeRole::Text)),
+                        )
+                        .maybe_child(self.detail.as_ref().map(|detail| {
+                            label()
+                                .text(detail.clone())
+                                .font_size(theme.font_sizes.sm)
+                                .color(theme.color(ThemeRole::TextMuted))
+                        })),
+                )
+                .maybe_child(self.on_dismiss.as_ref().map(|handler| {
+                    IconButton::new("close", "Dismiss notification")
+                        .size(24.0)
+                        .icon_size(IconSize::Regular)
+                        .on_press(handler.clone())
+                })),
+        );
 
-        if theme.glass.blur > 0.0 {
-            container.backdrop_blur(theme.glass.model_blur)
-        } else {
-            container
-        }
+        // Liquid glass, as every floating surface; the accent stays in its icon (tint only what matters).
+        let _ = accent;
+        container
     }
 
     fn render_key(&self) -> DiffKey {
@@ -519,6 +514,7 @@ impl Component for ConfirmActionButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let accent = theme.rgba(self.accent_role);
@@ -560,41 +556,43 @@ impl Component for ConfirmActionButton {
         let on_press = self.on_press.clone();
         let on_press_key = self.on_press.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.label.clone())
-            .padding(Gaps::new(6.0, pad_h, 6.0, pad_h))
-            .corner_radius(CornerRadius::new_all(theme.radii.md))
-            .background(bg)
-            .border(border)
-            .scale(feedback.scale())
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e| {
-                if let Some(handler) = &on_press {
-                    handler.call(e);
-                }
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
-                    && on_press_key.is_some()
-                {
-                    e.stop_propagation();
-                }
-            })
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .font_size(theme.font_sizes.sm)
-                    .font_weight(weight)
-                    .color(fg),
-            )
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Fixed(theme.radii.md), Gaps::new(6.0, pad_h, 6.0, pad_h)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.label.clone())
+                .padding(Gaps::new(6.0, pad_h, 6.0, pad_h))
+                .corner_radius(CornerRadius::new_all(theme.radii.md))
+                .background(bg)
+                .border(border)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e| {
+                    if let Some(handler) = &on_press {
+                        handler.call(e);
+                    }
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
+                        && on_press_key.is_some()
+                    {
+                        e.stop_propagation();
+                    }
+                })
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(theme.font_sizes.sm)
+                        .font_weight(weight)
+                        .color(fg),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

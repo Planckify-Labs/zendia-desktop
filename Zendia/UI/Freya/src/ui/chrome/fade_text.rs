@@ -8,68 +8,13 @@
 //!
 //! Used by the location bar (`TB-05`) and vertical tab rows (`TAB-02`) so long text fades cleanly over any
 //! translucent or gradient chrome surface without showing ellipsis or a mismatched overlay rectangle.
+//!
+//! The text is laid out as every label is: in Freya's default font families, shaped, with the system's fallback for
+//! characters they lack (Korean, Japanese, Chinese, emoji, Arabic...), through the window's font collection.
 
 use freya::engine::prelude as sk;
 use freya::prelude::*;
-use std::sync::OnceLock;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WeightBucket {
-    Normal,
-    Medium,
-    SemiBold,
-    Bold,
-}
-
-fn bucket_weight(w: FontWeight) -> WeightBucket {
-    if w >= FontWeight::BOLD {
-        WeightBucket::Bold
-    } else if w >= FontWeight::SEMI_BOLD {
-        WeightBucket::SemiBold
-    } else if w >= FontWeight::MEDIUM {
-        WeightBucket::Medium
-    } else {
-        WeightBucket::Normal
-    }
-}
-
-fn cached_typeface(bucket: WeightBucket) -> Option<sk::Typeface> {
-    static NORMAL: OnceLock<Option<sk::Typeface>> = OnceLock::new();
-    static MEDIUM: OnceLock<Option<sk::Typeface>> = OnceLock::new();
-    static SEMIBOLD: OnceLock<Option<sk::Typeface>> = OnceLock::new();
-    static BOLD: OnceLock<Option<sk::Typeface>> = OnceLock::new();
-
-    let (slot, sk_weight) = match bucket {
-        WeightBucket::Normal => (&NORMAL, sk::Weight::NORMAL),
-        WeightBucket::Medium => (&MEDIUM, sk::Weight::MEDIUM),
-        WeightBucket::SemiBold => (&SEMIBOLD, sk::Weight::SEMI_BOLD),
-        WeightBucket::Bold => (&BOLD, sk::Weight::BOLD),
-    };
-
-    slot.get_or_init(|| {
-        let mgr = sk::FontMgr::default();
-        let style = sk::FontStyle::new(sk_weight, sk::Width::NORMAL, sk::Slant::Upright);
-        let families = ["Inter", "sans-serif", "DejaVu Sans", "Liberation Sans", "Noto Sans"];
-        families
-            .iter()
-            .find_map(|family| mgr.match_family_style(family, style))
-            .or_else(|| mgr.legacy_make_typeface(None, style))
-    })
-    .clone()
-}
-
-fn make_font(size: f32, weight: FontWeight) -> sk::Font {
-    let mut font = match cached_typeface(bucket_weight(weight)) {
-        Some(tf) => sk::Font::from_typeface(tf, size),
-        None => {
-            let mut f = sk::Font::default();
-            f.set_size(size);
-            f
-        }
-    };
-    font.set_subpixel(true);
-    font
-}
+use freya_core::style::default_fonts::default_fonts;
 
 fn to_sk_color(color: Color, alpha_scale: f32) -> sk::Color {
     let a = ((color.a() as f32) * alpha_scale.clamp(0.0, 1.0)).round() as u8;
@@ -125,7 +70,11 @@ impl Component for FadeText {
             .height(Size::fill())
             .overflow(Overflow::Clip)
             .background(Fill::Callback(RenderCallback::new(move |ctx| {
-                let RenderTarget::Background { canvas, .. } = &mut ctx.target else {
+                let RenderTarget::Background {
+                    canvas,
+                    font_collection,
+                } = &mut ctx.target
+                else {
                     return;
                 };
                 let w = ctx.size.width;
@@ -134,18 +83,38 @@ impl Component for FadeText {
                     return;
                 }
 
-                let left = 0.0_f32;
-                let top = 0.0_f32;
-                let font = make_font(font_size, font_weight);
-                let (text_w, _) = font.measure_str(&text, None);
-                let (_, metrics) = font.metrics();
-                let baseline_y = top + h * 0.5 - (metrics.ascent + metrics.descent) * 0.5 + y_offset;
-
+                let base_color = to_sk_color(color, 1.0);
                 let mut paint = sk::Paint::default();
                 paint.set_anti_alias(true);
-                let base_color = to_sk_color(color, 1.0);
+                paint.set_color(base_color);
 
-                if text_w > w - 1.0 {
+                let mut text_style = sk::TextStyle::new();
+                let families: Vec<String> = default_fonts().iter().map(|family| family.to_string()).collect();
+                text_style.set_font_families(&families);
+                text_style.set_font_size(font_size);
+                text_style.set_font_style(sk::FontStyle::new(
+                    sk::Weight::from(i32::from(font_weight)),
+                    sk::Width::NORMAL,
+                    sk::Slant::Upright,
+                ));
+                let layout = |text_style: &sk::TextStyle| {
+                    let mut paragraph_style = sk::ParagraphStyle::new();
+                    paragraph_style.set_max_lines(1);
+                    paragraph_style.set_text_style(text_style);
+                    let mut builder = sk::ParagraphBuilder::new(&paragraph_style, &**font_collection);
+                    builder.push_style(text_style);
+                    builder.add_text(&text);
+                    let mut paragraph = builder.build();
+                    // One line, laid out unlimited: the box clips and fades it.
+                    paragraph.layout(1.0e6);
+                    paragraph
+                };
+                let measured = layout(&text_style);
+                let text_w = measured.max_intrinsic_width();
+                let top = (h - measured.height()) * 0.5 + y_offset;
+
+                // Wider than the box: fade the right edge out.
+                let paragraph = if text_w > w - 1.0 {
                     let fade_width = fade_px.min(w * 0.45).max(6.0);
                     let solid_stop = ((w - fade_width) / w).clamp(0.0, 0.96);
                     let colors = [
@@ -159,21 +128,24 @@ impl Component for FadeText {
                         sk::gradient::Interpolation::default(),
                     );
                     if let Some(shader) = sk::gradient::shaders::linear_gradient(
-                        (sk::Point::new(left, top), sk::Point::new(left + w, top)),
+                        (sk::Point::new(0.0, 0.0), sk::Point::new(w, 0.0)),
                         &grad,
                         None,
                     ) {
                         paint.set_shader(shader);
-                    } else {
-                        paint.set_color(base_color);
                     }
+                    let mut faded = text_style.clone();
+                    faded.set_foreground_paint(&paint);
+                    layout(&faded)
                 } else {
-                    paint.set_color(base_color);
-                }
+                    let mut solid = text_style.clone();
+                    solid.set_foreground_paint(&paint);
+                    layout(&solid)
+                };
 
                 canvas.save();
-                canvas.clip_rect(sk::Rect::from_xywh(left, top, w, h), None, false);
-                canvas.draw_str(&text, sk::Point::new(left, baseline_y), &font, &paint);
+                canvas.clip_rect(sk::Rect::from_xywh(0.0, 0.0, w, h), None, false);
+                paragraph.paint(canvas, sk::Point::new(0.0, top));
                 canvas.restore();
             })))
     }

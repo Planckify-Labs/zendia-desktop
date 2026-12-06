@@ -15,6 +15,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavRow, NavMove};
 use crate::ui::library::try_use_library_state;
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -420,25 +421,31 @@ impl Component for LibrarySearchBar {
             } else {
                 pill_bg
             };
-            let done_btn = rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Done")
+            let done_btn = crate::ui::kit::PressWrap::new(Corners::Fixed(SEARCH_RADIUS))
                 .height(Size::px(34.0))
-                .padding(Gaps::new(0.0, 14.0, 0.0, 14.0))
-                .corner_radius(CornerRadius::new_all(SEARCH_RADIUS))
-                .background(done_bg)
-                .main_align(Alignment::center())
-                .cross_align(Alignment::center())
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(move |_| done_btn_hovered.set_if_modified(true))
-                .on_pointer_out(move |_| done_btn_hovered.set_if_modified(false))
-                .on_press(move |_| open_state.set(false))
+                .width(Size::auto())
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                 .child(
-                    label()
-                        .text("Done")
-                        .font_size(13.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(text_color),
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("Done")
+                        .height(Size::fill())
+                        .padding(Gaps::new(0.0, 14.0, 0.0, 14.0))
+                        .corner_radius(CornerRadius::new_all(SEARCH_RADIUS))
+                        .background(done_bg)
+                        .main_align(Alignment::center())
+                        .cross_align(Alignment::center())
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| done_btn_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| done_btn_hovered.set_if_modified(false))
+                        .on_press(move |_| open_state.set(false))
+                        .child(
+                            label()
+                                .text("Done")
+                                .font_size(13.5)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(text_color),
+                        ),
                 );
             rect()
                 .width(Size::fill())
@@ -483,27 +490,33 @@ impl Component for LibrarySearchBar {
                 } else {
                     ThemeRole::Text
                 };
-                rect()
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt("Filter")
+                crate::ui::kit::PressWrap::new(Corners::Fixed(SEARCH_RADIUS))
                     .height(Size::px(SEARCH_BOX_HEIGHT))
-                    .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
-                    .corner_radius(CornerRadius::new_all(SEARCH_RADIUS))
-                    .background(bg)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(move |_| filter_btn_hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| filter_btn_hovered.set_if_modified(false))
-                    .on_press(move |_| open_state.set(true))
-                    .child(Icon::new("filter").size(IconSize::Regular).role(role))
+                    .width(Size::auto())
+                    // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                     .child(
-                        label()
-                            .text(label_text)
-                            .font_size(13.5)
-                            .font_weight(FontWeight::MEDIUM)
-                            .color(theme.color(role)),
+                        rect()
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt("Filter")
+                            .height(Size::fill())
+                            .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
+                            .corner_radius(CornerRadius::new_all(SEARCH_RADIUS))
+                            .background(bg)
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .cursor(CursorIcon::Pointer)
+                            .on_pointer_over(move |_| filter_btn_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| filter_btn_hovered.set_if_modified(false))
+                            .on_press(move |_| open_state.set(true))
+                            .child(Icon::new("filter").size(IconSize::Regular).role(role))
+                            .child(
+                                label()
+                                    .text(label_text)
+                                    .font_size(13.5)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .color(theme.color(role)),
+                            ),
                     )
             });
 
@@ -669,45 +682,50 @@ impl Component for FilterChipButton {
         let group_id = self.group_id.clone();
         let option_id = self.chip.id.clone();
 
-        let chip_el = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.chip.label.clone())
-            .padding(Gaps::new(8.0, 13.0, 8.0, 13.0))
-            .corner_radius(CornerRadius::new_all(SEARCH_RADIUS))
-            .background(bg)
-            .opacity(if disabled { 0.4 } else { 1.0 })
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(6.0)
-            .cursor(if disabled {
-                CursorIcon::Default
-            } else {
-                CursorIcon::Pointer
-            })
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| {
-                if !disabled && let Some(handler) = &on_toggle {
-                    handler.call((group_id.clone(), option_id.clone()));
-                }
-            })
-            .maybe_child(
-                self.chip
-                    .icon
-                    .as_ref()
-                    .map(|icon| Icon::new(icon.clone()).size(IconSize::Regular).role(ThemeRole::Text)),
-            )
+        let chip_el = crate::ui::kit::PressWrap::new(Corners::Fixed(SEARCH_RADIUS))
+            .width(Size::auto())
+            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text(self.chip.label.clone())
-                    .font_size(13.0)
-                    .max_lines(1)
-                    .font_weight(if self.chip.active {
-                        FontWeight::SEMI_BOLD
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(self.chip.label.clone())
+                    .padding(Gaps::new(8.0, 13.0, 8.0, 13.0))
+                    .corner_radius(CornerRadius::new_all(SEARCH_RADIUS))
+                    .background(bg)
+                    .opacity(if disabled { 0.4 } else { 1.0 })
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(6.0)
+                    .cursor(if disabled {
+                        CursorIcon::Default
                     } else {
-                        FontWeight::NORMAL
+                        CursorIcon::Pointer
                     })
-                    .color(theme.color(ThemeRole::Text)),
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| {
+                        if !disabled && let Some(handler) = &on_toggle {
+                            handler.call((group_id.clone(), option_id.clone()));
+                        }
+                    })
+                    .maybe_child(
+                        self.chip
+                            .icon
+                            .as_ref()
+                            .map(|icon| Icon::new(icon.clone()).size(IconSize::Regular).role(ThemeRole::Text)),
+                    )
+                    .child(
+                        label()
+                            .text(self.chip.label.clone())
+                            .font_size(13.0)
+                            .max_lines(1)
+                            .font_weight(if self.chip.active {
+                                FontWeight::SEMI_BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .color(theme.color(ThemeRole::Text)),
+                    ),
             );
 
         rect().child(

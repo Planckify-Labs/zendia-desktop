@@ -12,8 +12,10 @@ use crate::ui::chrome::menus::{OpenContextMenu, open_tab_context_menu, try_use_m
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::chrome::sidebar::tab_row::DropIndicatorBar;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, SpaceIcon};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use std::collections::BTreeMap;
@@ -670,7 +672,8 @@ impl Component for SpaceCard {
                 space: self.space.clone(),
                 focused: header_focused,
                 spaces_state,
-                key: DiffKey::from(&space_id.0),
+                // Siblings need keys of their own: the footer is keyed by the space too.
+                key: DiffKey::from(&format!("header:{}", space_id.0)),
             })
             .child(
                 rect()
@@ -762,7 +765,7 @@ impl Component for SpaceCard {
                 index: self.index,
                 total_spaces: self.total_spaces,
                 spaces_state,
-                key: DiffKey::from(&space_id.0),
+                key: DiffKey::from(&format!("footer:{}", space_id.0)),
             })
     }
 
@@ -835,34 +838,40 @@ impl Component for SpaceCardHeader {
 
         let show_icon_slot = has_icon || (header_hovered() && !is_renaming);
         let icon_button = show_icon_slot.then(|| {
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(format!("Change icon for {space_name}"))
-                .width(Size::px(22.0))
+            crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
                 .height(Size::px(22.0))
-                .corner_radius(CornerRadius::new_all(6.0))
-                .background(icon_bg)
-                .maybe(!has_icon, |r| {
-                    r.border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(dashed_border_color),
-                    )
-                })
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    icon_area.set_if_modified((e.area.min_x(), e.area.max_y() + 6.0));
-                })
-                .on_pointer_over(move |_| icon_hovered.set_if_modified(true))
-                .on_pointer_out(move |_| icon_hovered.set_if_modified(false))
-                .on_press(on_icon_press)
-                .maybe_child(has_icon.then(|| {
-                    SpaceIcon::new(self.space.icon.clone())
-                        .size(IconSize::Regular)
-                        .role(ThemeRole::TextMuted)
-                }))
+                .width(Size::px(22.0))
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                .child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(format!("Change icon for {space_name}"))
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .corner_radius(CornerRadius::new_all(6.0))
+                        .background(icon_bg)
+                        .maybe(!has_icon, |r| {
+                            r.border(
+                                Border::new()
+                                    .width(1.0)
+                                    .alignment(BorderAlignment::Inner)
+                                    .fill(dashed_border_color),
+                            )
+                        })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            icon_area.set_if_modified((e.area.min_x(), e.area.max_y() + 6.0));
+                        })
+                        .on_pointer_over(move |_| icon_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| icon_hovered.set_if_modified(false))
+                        .on_press(on_icon_press)
+                        .maybe_child(has_icon.then(|| {
+                            SpaceIcon::new(self.space.icon.clone())
+                                .size(IconSize::Regular)
+                                .role(ThemeRole::TextMuted)
+                        })),
+                )
         });
 
         let name_el: Element = if is_renaming {
@@ -886,52 +895,64 @@ impl Component for SpaceCardHeader {
             }
             .into_element()
         } else {
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(format!("Rename space {space_name}"))
-                .width(Size::flex(1.0))
+            crate::ui::kit::PressWrap::new(Corners::Fixed(0.0))
                 .height(Size::px(26.0))
-                .cross_align(Alignment::center())
-                .overflow(Overflow::Clip)
-                .cursor(CursorIcon::Text)
-                .on_press(on_name_press)
+                .width(Size::flex(1.0))
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                 .child(
-                    label()
-                        .text(space_name.clone())
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(format!("Rename space {space_name}"))
                         .width(Size::fill())
-                        .font_size(13.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(palette.text)
-                        .max_lines(1)
-                        .text_overflow(TextOverflow::Ellipsis),
+                        .height(Size::fill())
+                        .cross_align(Alignment::center())
+                        .overflow(Overflow::Clip)
+                        .cursor(CursorIcon::Text)
+                        .on_press(on_name_press)
+                        .child(
+                            label()
+                                .text(space_name.clone())
+                                .width(Size::fill())
+                                .font_size(13.0)
+                                .font_weight(FontWeight::MEDIUM)
+                                .color(palette.text)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
                 )
                 .into_element()
         };
 
-        let theme_button = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Change theme for {space_name}"))
-            .width(Size::px(24.0))
+        let theme_button = crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
             .height(Size::px(24.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(if theme_hovered() {
-                palette.surface_pill_hover
-            } else {
-                Color::TRANSPARENT
-            })
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| theme_hovered.set_if_modified(true))
-            .on_pointer_out(move |_| theme_hovered.set_if_modified(false))
-            .on_press(on_theme_press)
+            .width(Size::px(24.0))
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                Icon::new("appearance")
-                    .size(IconSize::Regular)
-                    .role(if theme_hovered() {
-                        ThemeRole::Text
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Change theme for {space_name}"))
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .corner_radius(CornerRadius::new_all(6.0))
+                    .background(if theme_hovered() {
+                        palette.surface_pill_hover
                     } else {
-                        ThemeRole::TextMuted
-                    }),
+                        Color::TRANSPARENT
+                    })
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| theme_hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| theme_hovered.set_if_modified(false))
+                    .on_press(on_theme_press)
+                    .child(
+                        Icon::new("appearance")
+                            .size(IconSize::Regular)
+                            .role(if theme_hovered() {
+                                ThemeRole::Text
+                            } else {
+                                ThemeRole::TextMuted
+                            }),
+                    ),
             );
 
         // When renaming, draw the crisp teal ring around the header box as in the reference shot.
@@ -1007,47 +1028,53 @@ impl Component for SpaceInlineRenameField {
         let on_commit_key = self.on_commit.clone();
         let on_cancel_key = self.on_cancel.clone();
 
-        rect()
-            .width(Size::flex(1.0))
+        crate::ui::kit::PressWrap::new(Corners::Fixed(0.0))
             .height(Size::px(24.0))
-            .cross_align(Alignment::center())
-            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-            .on_press(|e: Event<PressEventData>| e.stop_propagation())
+            .width(Size::flex(1.0))
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                Input::new(draft)
-                    .a11y_id(a11y_id)
-                    .auto_focus(true)
-                    .flat()
-                    .compact()
-                    .placeholder("Space name")
+                rect()
                     .width(Size::fill())
-                    .background(Color::TRANSPARENT)
-                    .focus_background(Color::TRANSPARENT)
-                    .border_fill(Color::TRANSPARENT)
-                    .focus_border_fill(Color::TRANSPARENT)
-                    .color(palette.text)
-                    .placeholder_color(palette.text_muted)
-                    .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
-                    .corner_radius(CornerRadius::new_all(0.0))
-                    .on_pre_key_down(move |e: Event<KeyboardEventData>| {
-                        e.stop_propagation();
-                        match &e.key {
-                            Key::Named(NamedKey::Escape) => {
-                                e.prevent_default();
-                                on_cancel_key.call(());
-                                false
-                            }
-                            Key::Named(NamedKey::Enter) => {
-                                e.prevent_default();
-                                on_commit_key.call(draft.peek().clone());
-                                false
-                            }
-                            _ => true,
-                        }
-                    })
-                    .on_submit(move |text: String| {
-                        on_commit_submit.call(text);
-                    }),
+                    .height(Size::fill())
+                    .cross_align(Alignment::center())
+                    .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                    .on_press(|e: Event<PressEventData>| e.stop_propagation())
+                    .child(
+                        Input::new(draft)
+                            .a11y_id(a11y_id)
+                            .auto_focus(true)
+                            .flat()
+                            .compact()
+                            .placeholder("Space name")
+                            .width(Size::fill())
+                            .background(Color::TRANSPARENT)
+                            .focus_background(Color::TRANSPARENT)
+                            .border_fill(Color::TRANSPARENT)
+                            .focus_border_fill(Color::TRANSPARENT)
+                            .color(palette.text)
+                            .placeholder_color(palette.text_muted)
+                            .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
+                            .corner_radius(CornerRadius::new_all(0.0))
+                            .on_pre_key_down(move |e: Event<KeyboardEventData>| {
+                                e.stop_propagation();
+                                match &e.key {
+                                    Key::Named(NamedKey::Escape) => {
+                                        e.prevent_default();
+                                        on_cancel_key.call(());
+                                        false
+                                    }
+                                    Key::Named(NamedKey::Enter) => {
+                                        e.prevent_default();
+                                        on_commit_key.call(draft.peek().clone());
+                                        false
+                                    }
+                                    _ => true,
+                                }
+                            })
+                            .on_submit(move |text: String| {
+                                on_commit_submit.call(text);
+                            }),
+                    ),
             )
     }
 
@@ -1113,37 +1140,43 @@ impl Component for SpaceFolderGroup {
 
         let folder_row_key = format!("folder:{}", folder_id.0);
         let folder_focused = self.cursor_key.as_deref() == Some(folder_row_key.as_str());
-        let folder_header = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Folder {}", self.folder.name))
-            .width(Size::fill())
+        let folder_header = crate::ui::kit::PressWrap::new(Corners::Fixed(TAB_ROW_RADIUS))
             .height(Size::px(TAB_ROW_HEIGHT))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .spacing(8.0)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
-            .background(header_bg)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(on_enter)
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(on_toggle)
-            .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::TextMuted))
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text(self.folder.name.clone())
-                    .width(Size::flex(1.0))
-                    .font_size(12.5)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(palette.text)
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
-            .child(
-                Icon::new(if collapsed { "arrow-right" } else { "arrow-down" })
-                    .size(IconSize::Small)
-                    .role(ThemeRole::TextMuted),
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Folder {}", self.folder.name))
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                    .spacing(8.0)
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
+                    .background(header_bg)
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(on_enter)
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(on_toggle)
+                    .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                    .child(
+                        label()
+                            .text(self.folder.name.clone())
+                            .width(Size::flex(1.0))
+                            .font_size(12.5)
+                            .font_weight(FontWeight::MEDIUM)
+                            .color(palette.text)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )
+                    .child(
+                        Icon::new(if collapsed { "arrow-right" } else { "arrow-down" })
+                            .size(IconSize::Small)
+                            .role(ThemeRole::TextMuted),
+                    ),
             );
 
         rect()
@@ -1328,30 +1361,36 @@ impl Component for SpaceTabRow {
 
         let close_core = core.clone();
         let close_button = hovered().then(|| {
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(format!("Close tab {title}"))
-                .width(Size::px(20.0))
+            crate::ui::kit::PressWrap::new(Corners::Fixed(5.0))
                 .height(Size::px(20.0))
-                .corner_radius(CornerRadius::new_all(5.0))
-                .background(if close_hovered() {
-                    palette.surface_pill_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(move |_| close_hovered.set_if_modified(true))
-                .on_pointer_out(move |_| close_hovered.set_if_modified(false))
-                .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    close_core.invoke_or_log(Command::TabClose {
-                        tab_id: Some(tab_id),
-                        force: false,
-                    });
-                })
-                .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted))
+                .width(Size::px(20.0))
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                .child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(format!("Close tab {title}"))
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .corner_radius(CornerRadius::new_all(5.0))
+                        .background(if close_hovered() {
+                            palette.surface_pill_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| close_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| close_hovered.set_if_modified(false))
+                        .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            close_core.invoke_or_log(Command::TabClose {
+                                tab_id: Some(tab_id),
+                                force: false,
+                            });
+                        })
+                        .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted)),
+                )
         });
 
         let (badge_bg, badge_fg) = favicon_badge_colors(self.tab.favicon.as_deref(), &theme);
@@ -1567,48 +1606,54 @@ impl Component for SpaceCardFooter {
                     })),
             )
             .child(
-                rect()
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt(format!("More options for {}", self.space_name))
-                    .width(Size::px(26.0))
+                crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
                     .height(Size::px(26.0))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .background(if more_hovered() {
-                        palette.surface_pill_hover
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::Center)
-                    .cross_align(Alignment::Center)
-                    .spacing(2.5)
-                    .cursor(CursorIcon::Pointer)
-                    .on_sized(move |e: Event<SizedEventData>| {
-                        more_area.set_if_modified((e.area.min_x(), e.area.min_y()));
-                    })
-                    .on_pointer_over(move |_| more_hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| more_hovered.set_if_modified(false))
-                    .on_press(on_more_press)
+                    .width(Size::px(26.0))
+                    // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                     .child(
                         rect()
-                            .width(Size::px(3.0))
-                            .height(Size::px(3.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(dot_color),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::px(3.0))
-                            .height(Size::px(3.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(dot_color),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::px(3.0))
-                            .height(Size::px(3.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(dot_color),
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(format!("More options for {}", self.space_name))
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .corner_radius(CornerRadius::new_all(6.0))
+                            .background(if more_hovered() {
+                                palette.surface_pill_hover
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .direction(Direction::Horizontal)
+                            .main_align(Alignment::Center)
+                            .cross_align(Alignment::Center)
+                            .spacing(2.5)
+                            .cursor(CursorIcon::Pointer)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                more_area.set_if_modified((e.area.min_x(), e.area.min_y()));
+                            })
+                            .on_pointer_over(move |_| more_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| more_hovered.set_if_modified(false))
+                            .on_press(on_more_press)
+                            .child(
+                                rect()
+                                    .width(Size::px(3.0))
+                                    .height(Size::px(3.0))
+                                    .corner_radius(CornerRadius::new_all(999.0))
+                                    .background(dot_color),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::px(3.0))
+                                    .height(Size::px(3.0))
+                                    .corner_radius(CornerRadius::new_all(999.0))
+                                    .background(dot_color),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::px(3.0))
+                                    .height(Size::px(3.0))
+                                    .corner_radius(CornerRadius::new_all(999.0))
+                                    .background(dot_color),
+                            ),
                     ),
             )
     }
@@ -1652,37 +1697,43 @@ impl Component for AddSpaceButton {
             Color::TRANSPARENT
         };
 
-        let badge = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("Create space")
-            .width(Size::px(32.0))
+        let badge = crate::ui::kit::PressWrap::new(Corners::Capsule)
             .height(Size::px(32.0))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(if hovered() { 1.5 } else { 0.0 })
-                    .alignment(BorderAlignment::Inner)
-                    .fill(ring_color),
-            )
-            .shadow(
-                Shadow::new()
-                    .x(0.0)
-                    .y(2.0)
-                    .blur(8.0)
-                    .color(Color::from_argb(45, 0, 0, 0)),
-            )
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| {
-                core.invoke_or_log(Command::SpaceCreate { name: None, icon: None });
-            })
-            .child(Icon::new("add").size(IconSize::Regular).role(match theme.scheme {
-                ResolvedScheme::Dark => ThemeRole::Text,
-                ResolvedScheme::Light => ThemeRole::Surface,
-            }));
+            .width(Size::px(32.0))
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+            .child(
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Create space")
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(
+                        Border::new()
+                            .width(if hovered() { 1.5 } else { 0.0 })
+                            .alignment(BorderAlignment::Inner)
+                            .fill(ring_color),
+                    )
+                    .shadow(
+                        Shadow::new()
+                            .x(0.0)
+                            .y(2.0)
+                            .blur(8.0)
+                            .color(Color::from_argb(45, 0, 0, 0)),
+                    )
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| {
+                        core.invoke_or_log(Command::SpaceCreate { name: None, icon: None });
+                    })
+                    .child(Icon::new("add").size(IconSize::Regular).role(match theme.scheme {
+                        ResolvedScheme::Dark => ThemeRole::Text,
+                        ResolvedScheme::Light => ThemeRole::Surface,
+                    })),
+            );
 
         rect()
             .width(Size::px(44.0))
@@ -1795,32 +1846,32 @@ impl Component for SpaceIconPickerPopover {
         let spaces_state = self.spaces_state;
         let space_id = self.space_id;
 
-        let panel_bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(26, 28, 38, 0.96).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(252, 252, 255, 0.98).to_color(),
-        };
-
         let clear_core = core.clone();
-        let clear_button = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("Clear space icon")
-            .padding(Gaps::new(4.0, 10.0, 4.0, 10.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(palette.surface_pill)
-            .cursor(CursorIcon::Pointer)
-            .on_press(move |_| {
-                clear_core.invoke_or_log(Command::SpaceSetIcon {
-                    space_id,
-                    icon: String::new(),
-                });
-                spaces_state.close_icon_picker();
-            })
+        let clear_button = crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
+            .width(Size::auto())
+            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text("None")
-                    .font_size(11.5)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(palette.text_muted),
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Clear space icon")
+                    .padding(Gaps::new(4.0, 10.0, 4.0, 10.0))
+                    .corner_radius(CornerRadius::new_all(6.0))
+                    .background(palette.surface_pill)
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |_| {
+                        clear_core.invoke_or_log(Command::SpaceSetIcon {
+                            space_id,
+                            icon: String::new(),
+                        });
+                        spaces_state.close_icon_picker();
+                    })
+                    .child(
+                        label()
+                            .text("None")
+                            .font_size(11.5)
+                            .font_weight(FontWeight::MEDIUM)
+                            .color(palette.text_muted),
+                    ),
             );
 
         let mut rows: Vec<Element> = Vec::new();
@@ -1845,41 +1896,32 @@ impl Component for SpaceIconPickerPopover {
 
         let card = rect()
             .position(Position::new_global().left(self.anchor.0).top(self.anchor.1))
-            .width(Size::px(228.0))
-            .padding(Gaps::new_all(12.0))
-            .spacing(10.0)
-            .corner_radius(CornerRadius::new_all(12.0))
-            .background(panel_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::BorderSubtle)),
-            )
-            .shadow(
-                Shadow::new()
-                    .x(0.0)
-                    .y(10.0)
-                    .blur(24.0)
-                    .color(Color::from_argb(95, 0, 0, 0)),
-            )
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::SpaceBetween)
-                    .cross_align(Alignment::Center)
-                    .child(
-                        label()
-                            .text("Choose Icon")
-                            .font_size(12.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(palette.text),
-                    )
-                    .child(clear_button),
-            )
-            .child(rect().spacing(4.0).children(rows));
+                surface_glass(14.0).child(
+                    rect()
+                        .width(Size::px(228.0))
+                        .padding(Gaps::new_all(12.0))
+                        .spacing(10.0)
+                        .corner_radius(CornerRadius::new_all(12.0))
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .main_align(Alignment::SpaceBetween)
+                                .cross_align(Alignment::Center)
+                                .child(
+                                    label()
+                                        .text("Choose Icon")
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(palette.text),
+                                )
+                                .child(clear_button),
+                        )
+                        .child(rect().spacing(4.0).children(rows)),
+                ),
+            );
 
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
@@ -1938,40 +1980,44 @@ impl Component for SpaceIconTile {
             Color::TRANSPARENT
         };
 
-        rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Icon {}", self.icon_name))
-            .width(Size::px(30.0))
+        crate::ui::kit::PressWrap::new(Corners::Fixed(7.0))
             .height(Size::px(30.0))
-            .corner_radius(CornerRadius::new_all(7.0))
-            .background(bg)
-            .maybe(self.selected, |r| {
-                r.border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(theme.color(ThemeRole::Accent)),
-                )
-            })
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| {
-                core.invoke_or_log(Command::SpaceSetIcon {
-                    space_id,
-                    icon: icon_name.clone(),
-                });
-                spaces_state.close_icon_picker();
-            })
+            .width(Size::px(30.0))
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                SpaceIcon::new(self.icon_name.clone())
-                    .size(IconSize::Regular)
-                    .role(if self.selected || hovered() {
-                        ThemeRole::Text
-                    } else {
-                        ThemeRole::TextMuted
-                    }),
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Icon {}", self.icon_name))
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .corner_radius(CornerRadius::new_all(7.0))
+                    .background(bg)
+                    .maybe(self.selected, |r| {
+                        r.border(
+                            Border::new()
+                                .width(1.0)
+                                .alignment(BorderAlignment::Inner)
+                                .fill(theme.color(ThemeRole::Accent)),
+                        )
+                    })
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| {
+                        core.invoke_or_log(Command::SpaceSetIcon {
+                            space_id,
+                            icon: icon_name.clone(),
+                        });
+                        spaces_state.close_icon_picker();
+                    })
+                    .child(SpaceIcon::new(self.icon_name.clone()).size(IconSize::Regular).role(
+                        if self.selected || hovered() {
+                            ThemeRole::Text
+                        } else {
+                            ThemeRole::TextMuted
+                        },
+                    )),
             )
     }
 

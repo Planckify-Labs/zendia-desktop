@@ -18,10 +18,13 @@ use crate::ui::agent::attachments::{
 };
 use crate::ui::agent::{agent_input_colors, colored_icon, dashed_rounded_box_fill, try_use_agent_ui_views};
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconButton, IconSize, KitSwitch, KitTooltip, TextField, focus_ring_border, mix_color,
     use_interactive_feedback,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -194,7 +197,6 @@ impl Component for AgentInstructionsPage {
         };
         let slide_x = (1.0 - progress) * 28.0;
 
-        let panel_bg = theme.color(ThemeRole::Surface);
         let core_add = core.clone();
         let focus_target = *focus_new_id.read();
 
@@ -314,75 +316,96 @@ impl Component for AgentInstructionsPage {
         };
         let has_no_instructions = self.instructions.is_empty();
         rect()
-            .interactive(is_open)
             .layer(Layer::Relative(80))
             .position(Position::new_absolute().top(0.0).left(0.0))
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
             .offset_x(slide_x)
-            .opacity(progress)
-            .content(Content::Flex)
-            .padding(Gaps::new_all(10.0))
-            .spacing(12.0)
-            .background(panel_bg)
-            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-            .on_file_drop(move |e: Event<FileEventData>| {
-                e.stop_propagation();
-                if !is_open {
-                    return;
-                }
-                let Some(first) = e.file_paths.first() else {
-                    return;
-                };
-                if has_no_instructions {
-                    match validate_file_path(first) {
-                        Ok(att) => {
-                            if e.file_paths.len() > 1 {
-                                page_error_msg.set(Some(
-                                    "Only one file goes with an instruction: the first was kept.".to_string(),
-                                ));
-                            } else {
-                                page_error_msg.set_if_modified(None);
-                            }
-                            pending_drop_file.set(Some(att));
-                            pending_focus_new.set(true);
-                            core_page_drop.invoke_or_log(Command::AgentInstructionAdd);
-                        }
-                        Err(msg) => {
-                            page_error_msg.set(Some(msg));
-                        }
-                    }
-                } else if let Some(target_id) = single_unattached_id {
-                    match validate_file_path(first) {
-                        Ok(att) => {
-                            if e.file_paths.len() > 1 {
-                                page_error_msg.set(Some(
-                                    "Only one file goes with an instruction: the first was kept.".to_string(),
-                                ));
-                            } else {
-                                page_error_msg.set_if_modified(None);
-                            }
-                            core_page_drop.invoke_or_log(Command::AgentInstructionSetFile {
-                                id: target_id,
-                                file: Some(att),
-                            });
-                        }
-                        Err(msg) => {
-                            page_error_msg.set(Some(msg));
-                        }
-                    }
-                }
-            })
-            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                if is_open && e.key == Key::Named(NamedKey::Escape) {
-                    e.stop_propagation();
-                    e.prevent_default();
-                    close_action();
-                }
-            })
-            .child(header)
-            .child(body)
-            .child(footer)
+            .child(
+                surface_glass(14.0)
+                    .pops_in(false)
+                    // A sheet over the conversation: frosted enough that the text under it doesn't show through.
+                    .clarity(1.0)
+                    .tune(crate::ui::liquid_glass::GlassTune {
+                        blur: Some(22.0),
+                        saturate: Some(1.6),
+                        rim_shine: Some(0.5),
+                        ..Default::default()
+                    })
+                    .elevated(false)
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .presence(progress)
+                    .child(
+                        rect()
+                            .interactive(is_open)
+                            .width(Size::percent(100.0))
+                            .height(Size::percent(100.0))
+                            .content(Content::Flex)
+                            .padding(Gaps::new_all(10.0))
+                            .spacing(12.0)
+                            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                            .on_file_drop(move |e: Event<FileEventData>| {
+                                e.stop_propagation();
+                                if !is_open {
+                                    return;
+                                }
+                                let Some(first) = e.file_paths.first() else {
+                                    return;
+                                };
+                                if has_no_instructions {
+                                    match validate_file_path(first) {
+                                        Ok(att) => {
+                                            if e.file_paths.len() > 1 {
+                                                page_error_msg.set(Some(
+                                                    "Only one file goes with an instruction: the first was kept."
+                                                        .to_string(),
+                                                ));
+                                            } else {
+                                                page_error_msg.set_if_modified(None);
+                                            }
+                                            pending_drop_file.set(Some(att));
+                                            pending_focus_new.set(true);
+                                            core_page_drop.invoke_or_log(Command::AgentInstructionAdd);
+                                        }
+                                        Err(msg) => {
+                                            page_error_msg.set(Some(msg));
+                                        }
+                                    }
+                                } else if let Some(target_id) = single_unattached_id {
+                                    match validate_file_path(first) {
+                                        Ok(att) => {
+                                            if e.file_paths.len() > 1 {
+                                                page_error_msg.set(Some(
+                                                    "Only one file goes with an instruction: the first was kept."
+                                                        .to_string(),
+                                                ));
+                                            } else {
+                                                page_error_msg.set_if_modified(None);
+                                            }
+                                            core_page_drop.invoke_or_log(Command::AgentInstructionSetFile {
+                                                id: target_id,
+                                                file: Some(att),
+                                            });
+                                        }
+                                        Err(msg) => {
+                                            page_error_msg.set(Some(msg));
+                                        }
+                                    }
+                                }
+                            })
+                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                                if is_open && e.key == Key::Named(NamedKey::Escape) {
+                                    e.stop_propagation();
+                                    e.prevent_default();
+                                    close_action();
+                                }
+                            })
+                            .child(header)
+                            .child(body)
+                            .child(footer),
+                    ),
+            )
             .into_element()
     }
 
@@ -407,6 +430,7 @@ impl Component for InstructionAddButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -422,35 +446,37 @@ impl Component for InstructionAddButton {
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, base_border);
         let on_press = self.on_press.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("Add instruction")
-            .width(Size::fill())
-            .padding(Gaps::new(9.0, 16.0, 9.0, 16.0))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(Color::TRANSPARENT)
-            .border(border)
-            .scale(fb.scale())
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::center())
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
-            .child(
-                label()
-                    .text("Add instruction")
-                    .font_size(13.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(theme.color(ThemeRole::Text)),
-            )
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(9.0, 16.0, 9.0, 16.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt("Add instruction")
+                .width(Size::fill())
+                .padding(Gaps::new(9.0, 16.0, 9.0, 16.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(Color::TRANSPARENT)
+                .border(border)
+                .direction(Direction::Horizontal)
+                .main_align(Alignment::center())
+                .cross_align(Alignment::center())
+                .spacing(8.0)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
+                .child(
+                    label()
+                        .text("Add instruction")
+                        .font_size(13.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(theme.color(ThemeRole::Text)),
+                ),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -474,6 +500,7 @@ impl Component for InstructionDoneButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -488,31 +515,33 @@ impl Component for InstructionDoneButton {
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let on_press = self.on_press.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("Done editing instructions")
-            .width(Size::fill())
-            .padding(Gaps::new(9.0, 16.0, 9.0, 16.0))
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(bg)
-            .border(border)
-            .scale(fb.scale())
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(
-                label()
-                    .text("Done")
-                    .font_size(13.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(fg),
-            )
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(9.0, 16.0, 9.0, 16.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt("Done editing instructions")
+                .width(Size::fill())
+                .padding(Gaps::new(9.0, 16.0, 9.0, 16.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(bg)
+                .border(border)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(
+                    label()
+                        .text("Done")
+                        .font_size(13.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(fg),
+                ),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -537,6 +566,7 @@ impl Component for InstructionFileAddSlot {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -560,25 +590,27 @@ impl Component for InstructionFileAddSlot {
         let on_press = self.on_press.clone();
 
         KitTooltip::new("Attach a file, a picture, video or document (one per instruction)").child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Attach a file, a picture, video or document (one per instruction)")
-                .width(Size::px(72.0))
-                .height(Size::px(72.0))
-                .corner_radius(CornerRadius::new_all(16.0))
-                .background(dashed_rounded_box_fill(bg, stroke, 1.5, 16.0, 4.0, 3.5))
-                .border(border)
-                .scale(fb.scale())
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(Icon::new("add").size(IconSize::Large).role(icon_role)),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift(Corners::Fixed(16.0)))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Attach a file, a picture, video or document (one per instruction)")
+                    .width(Size::px(72.0))
+                    .height(Size::px(72.0))
+                    .corner_radius(CornerRadius::new_all(16.0))
+                    .background(dashed_rounded_box_fill(bg, stroke, 1.5, 16.0, 4.0, 3.5))
+                    .border(border)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(Icon::new("add").size(IconSize::Large).role(icon_role)),
+                Some(fb),
+            ),
         )
     }
 
@@ -603,6 +635,7 @@ impl KeyExt for TileRemoveButton {
 impl Component for TileRemoveButton {
     fn render(&self) -> impl IntoElement {
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let bg = fb.background(
             Color::from_argb(153, 0, 0, 0),
             Color::from_argb(217, 0, 0, 0),
@@ -612,21 +645,24 @@ impl Component for TileRemoveButton {
         let tip = format!("Remove {}", self.file_name);
 
         KitTooltip::new(tip.clone()).child(
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(tip)
-                .width(Size::px(20.0))
-                .height(Size::px(20.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                .child(colored_icon("close", IconSize::Small, Color::WHITE)),
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift(Corners::Capsule))
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(tip)
+                    .width(Size::px(20.0))
+                    .height(Size::px(20.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(colored_icon("close", IconSize::Small, Color::WHITE)),
+                Some(fb),
+            ),
         )
     }
 

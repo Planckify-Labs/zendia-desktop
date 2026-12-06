@@ -7,6 +7,7 @@
 //! Share link confirmation modal dialog (`zen-share-confirm.inc.xhtml`).
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, PopupPresence, TextField, focus_ring_border, handle_modal_tab_key, use_last_some,
 };
@@ -113,8 +114,8 @@ impl Component for ShareConfirmDialog {
 
         let is_dark = theme.scheme == ResolvedScheme::Dark;
         let (
-            card_bg,
-            card_border,
+            _card_bg,
+            _card_border,
             title_color,
             body_color,
             muted_color,
@@ -231,220 +232,209 @@ impl Component for ShareConfirmDialog {
         let cancel_ring = focus_ring_border(cancel_focus().is_focused(), &theme, Border::new());
         let share_ring = focus_ring_border(share_focus().is_focused(), &theme, Border::new());
 
-        rect()
-            .a11y_role(AccessibilityRole::Dialog)
-            .a11y_alt("Share link confirmation")
-            .width(Size::px(DIALOG_WIDTH))
-            .padding(Gaps::new(24.0, 24.0, 20.0, 24.0))
-            .spacing(14.0)
-            .corner_radius(CornerRadius::new_all(16.0))
-            .background(card_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(card_border),
-            )
-            .shadow(
-                Shadow::new()
-                    .x(0.0)
-                    .y(14.0)
-                    .blur(36.0)
-                    .color(Color::from_argb(if is_dark { 130 } else { 58 }, 0, 0, 0)),
-            )
-            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                if trap_focus && !input_a11y_id.is_focused() {
-                    let _ = handle_modal_tab_key(&e, &focus_ring);
-                }
-            })
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .child(
-                label()
-                    .text("Share link")
-                    .font_size(19.0)
-                    .font_weight(FontWeight::BOLD)
-                    .color(title_color),
-            )
-            .child(
-                label()
-                    .text("Zendia uploads a copy of these tabs to the share server and copies a link anyone can open. The link expires after 30 days.")
-                    .font_size(13.0)
-                    .color(body_color),
-            )
-            .child(
-                label()
-                    .text("Sharing is anonymous unless you add a name.")
-                    .font_size(13.0)
-                    .color(body_color),
-            )
+        surface_glass(18.0)
             .child(
                 rect()
-                    .width(Size::fill())
-                    .height(Size::px(38.0))
-                    .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .background(input_bg)
-                    .border(input_box_border)
-                    .child(
-                        TextField::new(name_draft)
-                            .a11y_id(input_a11y_id)
-                            .auto_focus(self.auto_focus)
-                            .placeholder("Your name (optional)")
-                            .max_chars(200)
-                            .width(Size::fill())
-                            .color(title_color)
-                            .placeholder_color(muted_color)
-                            .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
-                            .on_pre_key_down(on_input_key),
-                    ),
-            )
-            .child(
-                rect()
-                    .a11y_id(checkbox_a11y_id)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::CheckBox)
-                    .a11y_alt("Don't ask me again")
-                    .padding(Gaps::new(3.0, 6.0, 3.0, 4.0))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .border(check_ring)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(move |_| check_hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| check_hovered.set_if_modified(false))
-                    .on_key_down(move |e: Event<KeyboardEventData>| {
-                        if matches!(&e.key, Key::Named(NamedKey::Enter))
-                            || matches!(&e.key, Key::Character(c) if c == " ")
-                        {
+                .a11y_role(AccessibilityRole::Dialog)
+                .a11y_alt("Share link confirmation")
+                .width(Size::px(DIALOG_WIDTH))
+                .padding(Gaps::new(24.0, 24.0, 20.0, 24.0))
+                .spacing(14.0)
+                .corner_radius(CornerRadius::new_all(16.0))
+                .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                    if trap_focus && !input_a11y_id.is_focused() {
+                        let _ = handle_modal_tab_key(&e, &focus_ring);
+                    }
+                })
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .child(
+                    label()
+                        .text("Share link")
+                        .font_size(19.0)
+                        .font_weight(FontWeight::BOLD)
+                        .color(title_color),
+                )
+                .child(
+                    label()
+                        .text("Zendia uploads a copy of these tabs to the share server and copies a link anyone can open. The link expires after 30 days.")
+                        .font_size(13.0)
+                        .color(body_color),
+                )
+                .child(
+                    label()
+                        .text("Sharing is anonymous unless you add a name.")
+                        .font_size(13.0)
+                        .color(body_color),
+                )
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(38.0))
+                        .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .background(input_bg)
+                        .border(input_box_border)
+                        .child(
+                            TextField::new(name_draft)
+                                .a11y_id(input_a11y_id)
+                                .auto_focus(self.auto_focus)
+                                .placeholder("Your name (optional)")
+                                .max_chars(200)
+                                .width(Size::fill())
+                                .color(title_color)
+                                .placeholder_color(muted_color)
+                                .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
+                                .on_pre_key_down(on_input_key),
+                        ),
+                )
+                .child(
+                    rect()
+                        .a11y_id(checkbox_a11y_id)
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::CheckBox)
+                        .a11y_alt("Don't ask me again")
+                        .padding(Gaps::new(3.0, 6.0, 3.0, 4.0))
+                        .corner_radius(CornerRadius::new_all(6.0))
+                        .border(check_ring)
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| check_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| check_hovered.set_if_modified(false))
+                        .on_key_down(move |e: Event<KeyboardEventData>| {
+                            if matches!(&e.key, Key::Named(NamedKey::Enter))
+                                || matches!(&e.key, Key::Character(c) if c == " ")
+                            {
+                                e.stop_propagation();
+                                e.prevent_default();
+                                let next = !*dont_ask.peek();
+                                dont_ask.set(next);
+                            }
+                        })
+                        .on_press(move |e: Event<PressEventData>| {
                             e.stop_propagation();
-                            e.prevent_default();
+                            checkbox_a11y_id.request_focus();
                             let next = !*dont_ask.peek();
                             dont_ask.set(next);
-                        }
-                    })
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        checkbox_a11y_id.request_focus();
-                        let next = !*dont_ask.peek();
-                        dont_ask.set(next);
-                    })
-                    .child(
-                        rect()
-                            .width(Size::px(16.0))
-                            .height(Size::px(16.0))
-                            .corner_radius(CornerRadius::new_all(4.0))
-                            .background(if checked {
-                                theme.color(ThemeRole::Accent)
-                            } else if check_hovered() {
-                                cancel_hover_bg
-                            } else {
-                                checkbox_bg
-                            })
-                            .border(
-                                Border::new()
-                                    .width(1.0)
-                                    .alignment(BorderAlignment::Inner)
-                                    .fill(if checked {
-                                        theme.color(ThemeRole::Accent)
-                                    } else {
-                                        checkbox_border
-                                    }),
-                            )
-                            .center()
-                            .maybe_child(checked.then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::TextOnAccent))),
-                    )
-                    .child(
-                        label()
-                            .text("Don't ask me again")
-                            .font_size(13.0)
-                            .color(body_color),
-                    ),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(4.0, 0.0, 0.0, 0.0))
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::End)
-                    .cross_align(Alignment::center())
-                    .spacing(10.0)
-                    .child(
-                        rect()
-                            .a11y_id(cancel_a11y_id)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt("Cancel sharing")
-                            .height(Size::px(36.0))
-                            .padding(Gaps::new(0.0, 20.0, 0.0, 20.0))
-                            .corner_radius(CornerRadius::new_all(9.0))
-                            .background(if cancel_hovered() { cancel_hover_bg } else { cancel_bg })
-                            .border(cancel_ring)
-                            .center()
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(move |_| cancel_hovered.set_if_modified(true))
-                            .on_pointer_out(move |_| cancel_hovered.set_if_modified(false))
-                            .on_key_down(move |e: Event<KeyboardEventData>| {
-                                if matches!(&e.key, Key::Named(NamedKey::Enter))
-                                    || matches!(&e.key, Key::Character(c) if c == " ")
-                                {
+                        })
+                        .child(
+                            rect()
+                                .width(Size::px(16.0))
+                                .height(Size::px(16.0))
+                                .corner_radius(CornerRadius::new_all(4.0))
+                                .background(if checked {
+                                    theme.color(ThemeRole::Accent)
+                                } else if check_hovered() {
+                                    cancel_hover_bg
+                                } else {
+                                    checkbox_bg
+                                })
+                                .border(
+                                    Border::new()
+                                        .width(1.0)
+                                        .alignment(BorderAlignment::Inner)
+                                        .fill(if checked {
+                                            theme.color(ThemeRole::Accent)
+                                        } else {
+                                            checkbox_border
+                                        }),
+                                )
+                                .center()
+                                .maybe_child(checked.then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::TextOnAccent))),
+                        )
+                        .child(
+                            label()
+                                .text("Don't ask me again")
+                                .font_size(13.0)
+                                .color(body_color),
+                        ),
+                )
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(4.0, 0.0, 0.0, 0.0))
+                        .direction(Direction::Horizontal)
+                        .main_align(Alignment::End)
+                        .cross_align(Alignment::center())
+                        .spacing(10.0)
+                        .child(
+                            rect()
+                                .a11y_id(cancel_a11y_id)
+                                .a11y_focusable(true)
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Cancel sharing")
+                                .height(Size::px(36.0))
+                                .padding(Gaps::new(0.0, 20.0, 0.0, 20.0))
+                                .corner_radius(CornerRadius::new_all(9.0))
+                                .background(if cancel_hovered() { cancel_hover_bg } else { cancel_bg })
+                                .border(cancel_ring)
+                                .center()
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(move |_| cancel_hovered.set_if_modified(true))
+                                .on_pointer_out(move |_| cancel_hovered.set_if_modified(false))
+                                .on_key_down(move |e: Event<KeyboardEventData>| {
+                                    if matches!(&e.key, Key::Named(NamedKey::Enter))
+                                        || matches!(&e.key, Key::Character(c) if c == " ")
+                                    {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        key_btn_cancel();
+                                    }
+                                })
+                                .on_press(move |e: Event<PressEventData>| {
                                     e.stop_propagation();
-                                    e.prevent_default();
-                                    key_btn_cancel();
-                                }
-                            })
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                btn_cancel();
-                            })
-                            .child(
-                                label()
-                                    .text("Cancel")
-                                    .font_size(13.5)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(cancel_fg)
-                                    .max_lines(1),
-                            ),
-                    )
-                    .child(
-                        rect()
-                            .a11y_id(share_a11y_id)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt("Confirm and share link")
-                            .height(Size::px(36.0))
-                            .padding(Gaps::new(0.0, 22.0, 0.0, 22.0))
-                            .corner_radius(CornerRadius::new_all(9.0))
-                            .background(if share_hovered() { share_hover_bg } else { share_bg })
-                            .border(share_ring)
-                            .center()
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(move |_| share_hovered.set_if_modified(true))
-                            .on_pointer_out(move |_| share_hovered.set_if_modified(false))
-                            .on_key_down(move |e: Event<KeyboardEventData>| {
-                                if matches!(&e.key, Key::Named(NamedKey::Enter))
-                                    || matches!(&e.key, Key::Character(c) if c == " ")
-                                {
+                                    btn_cancel();
+                                })
+                                .child(
+                                    label()
+                                        .text("Cancel")
+                                        .font_size(13.5)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(cancel_fg)
+                                        .max_lines(1),
+                                ),
+                        )
+                        .child(
+                            rect()
+                                .a11y_id(share_a11y_id)
+                                .a11y_focusable(true)
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Confirm and share link")
+                                .height(Size::px(36.0))
+                                .padding(Gaps::new(0.0, 22.0, 0.0, 22.0))
+                                .corner_radius(CornerRadius::new_all(9.0))
+                                .background(if share_hovered() { share_hover_bg } else { share_bg })
+                                .border(share_ring)
+                                .center()
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(move |_| share_hovered.set_if_modified(true))
+                                .on_pointer_out(move |_| share_hovered.set_if_modified(false))
+                                .on_key_down(move |e: Event<KeyboardEventData>| {
+                                    if matches!(&e.key, Key::Named(NamedKey::Enter))
+                                        || matches!(&e.key, Key::Character(c) if c == " ")
+                                    {
+                                        e.stop_propagation();
+                                        e.prevent_default();
+                                        key_btn_confirm();
+                                    }
+                                })
+                                .on_press(move |e: Event<PressEventData>| {
                                     e.stop_propagation();
-                                    e.prevent_default();
-                                    key_btn_confirm();
-                                }
-                            })
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                btn_confirm();
-                            })
-                            .child(
-                                label()
-                                    .text("Share")
-                                    .font_size(13.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(share_fg)
-                                    .max_lines(1),
-                            ),
-                    ),
+                                    btn_confirm();
+                                })
+                                .child(
+                                    label()
+                                        .text("Share")
+                                        .font_size(13.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(share_fg)
+                                        .max_lines(1),
+                                ),
+                        ),
+                ),
             )
     }
 

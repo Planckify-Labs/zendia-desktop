@@ -12,7 +12,9 @@
 //! collapse to a single quiet trace row (`✓ Allowed · ...` in success green or `✕ Declined · ...` in danger red).
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{Icon, IconSize, KeyLabel, focus_ring_border, mix_color, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -269,6 +271,7 @@ impl Component for ConfirmActionButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -300,33 +303,36 @@ impl Component for ConfirmActionButton {
         let scale = 1.0 - 0.03 * fb.press_progress();
         let on_press = self.on_press.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.a11y_alt)
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .padding(Gaps::new(5.0, 10.0, 5.0, 14.0))
-            .corner_radius(CornerRadius::new_all(9.0))
-            .background(bg)
-            .border(border)
-            .scale(scale)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(
-                label()
-                    .text(self.label)
-                    .font_size(12.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(fg),
-            )
-            .child(KeyLabel::new(self.key_cap))
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(9.0), Gaps::new(5.0, 10.0, 5.0, 14.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.a11y_alt)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(8.0)
+                .padding(Gaps::new(5.0, 10.0, 5.0, 14.0))
+                .corner_radius(CornerRadius::new_all(9.0))
+                .background(bg)
+                .border(border)
+                .scale(scale)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(
+                    label()
+                        .text(self.label)
+                        .font_size(12.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(fg),
+                )
+                .child(KeyLabel::new(self.key_cap)),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

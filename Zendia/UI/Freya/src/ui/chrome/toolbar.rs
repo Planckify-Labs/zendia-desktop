@@ -14,7 +14,11 @@ use crate::ui::chrome::layout::{
 use crate::ui::chrome::menus::{AnchorRect, open_extension_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::{GlassMaterial, use_glass_tokens};
 use crate::ui::page::download_arc::try_use_download_arc;
 use crate::ui::panels::{active_agent_accent, try_use_dock_state};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
@@ -118,52 +122,56 @@ impl Component for OverflowMenuRow {
         let palette = ChromePalette::for_scheme(theme.scheme);
         let sidebar_state = try_use_sidebar_state();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let sidebar_side = core.model().read().layout.sidebar_side;
         let icon = sided_icon(&self.item, sidebar_side);
         let item = self.item.clone();
         let mut menu_open = self.menu_open;
 
-        rect()
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.item.title.clone())
-            .width(Size::fill())
-            .height(Size::px(34.0))
-            .padding(Gaps::new(0.0, 16.0, 0.0, 16.0))
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(12.0)
-            .background(feedback.background(Color::TRANSPARENT, palette.surface_pill, palette.surface_pill_hover))
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                menu_open.set(false);
-                // The fork leaves the sidebar out under the pointer after Compact Mode is picked from this menu.
-                if item.command == "layout.toggle_compact_mode"
-                    && !core.model().peek().layout.compact_mode
-                    && let Some(state) = sidebar_state
-                {
-                    let mut revealed = state.compact_revealed;
-                    revealed.set_if_modified(true);
-                }
-                match Command::from_name_and_args(&item.command, &item.command_args) {
-                    Ok(command) => {
-                        core.invoke_or_log(command);
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Fixed(0.0), Gaps::new(0.0, 16.0, 0.0, 16.0)))
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.item.title.clone())
+                .width(Size::fill())
+                .height(Size::px(34.0))
+                .padding(Gaps::new(0.0, 16.0, 0.0, 16.0))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(12.0)
+                .background(feedback.background(Color::TRANSPARENT, palette.surface_pill, palette.surface_pill_hover))
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    menu_open.set(false);
+                    // The fork leaves the sidebar out under the pointer after Compact Mode is picked from this menu.
+                    if item.command == "layout.toggle_compact_mode"
+                        && !core.model().peek().layout.compact_mode
+                        && let Some(state) = sidebar_state
+                    {
+                        let mut revealed = state.compact_revealed;
+                        revealed.set_if_modified(true);
                     }
-                    Err(error) => eprintln!("zendia: invalid toolbar command `{}`: {error}", item.command),
-                }
-            })
-            .child(Icon::new(icon).size(IconSize::Regular).role(ThemeRole::Text))
-            .child(
-                label()
-                    .text(self.item.title.clone())
-                    .font_size(13.5)
-                    .color(palette.text),
-            )
+                    match Command::from_name_and_args(&item.command, &item.command_args) {
+                        Ok(command) => {
+                            core.invoke_or_log(command);
+                        }
+                        Err(error) => eprintln!("zendia: invalid toolbar command `{}`: {error}", item.command),
+                    }
+                })
+                .child(Icon::new(icon).size(IconSize::Regular).role(ThemeRole::Text))
+                .child(
+                    label()
+                        .text(self.item.title.clone())
+                        .font_size(13.5)
+                        .color(palette.text),
+                ),
+            Some(feedback),
+        )
     }
 }
 
@@ -400,6 +408,7 @@ impl Component for ToolbarItemView {
         };
 
         let feedback = use_interactive_feedback(effective_enabled);
+        let feedback_liquid = use_liquid_press(effective_enabled);
 
         if self.item.kind == ToolbarItemKind::UrlBar {
             return LocationBar {
@@ -511,55 +520,57 @@ impl Component for ToolbarItemView {
                 Gaps::new(0.0, 11.0, 0.0, 8.0)
             };
             let pill_item_id = self.item.id.as_str().to_string();
-            let pill = rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(effective_enabled)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(a11y_label.clone())
-                .height(Size::px(pill_h))
-                .padding(pill_pad)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    if let Some(state) = menu_state {
-                        state.set_toolbar_item_anchor(&pill_item_id, AnchorRect::from_area(e.area));
-                    }
-                })
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .main_align(Alignment::center())
-                .spacing(if hide_label {
-                    0.0
-                } else if self.tight {
-                    3.5
-                } else {
-                    6.0
-                })
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .border(focus_border)
-                .scale(feedback.scale())
-                .opacity(if effective_enabled { 1.0 } else { 0.4 })
-                .cursor(if effective_enabled {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Default
-                })
-                .on_pointer_over(feedback.on_pointer_over())
-                .on_pointer_out(feedback.on_pointer_out())
-                .on_pointer_down(feedback.on_pointer_down())
-                .on_global_pointer_up(feedback.on_pointer_up())
-                .on_press(on_press)
-                .child(Icon::new(effective_icon).size(IconSize::Regular).role(ThemeRole::Text))
-                .maybe_child((!hide_label).then(|| {
-                    label()
-                        .text(self.item.title.clone())
-                        .font_size(if self.tight { 11.0 } else { 12.0 })
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(palette.text)
-                        .max_lines(1)
-                        .max_width(Size::px(130.0))
-                        .text_overflow(TextOverflow::Ellipsis)
-                }))
-                .maybe_child(footer_hint_badge);
+            let pill = feedback_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(feedback_liquid.lift_in(Corners::Capsule, pill_pad))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(effective_enabled)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(a11y_label.clone())
+                    .height(Size::px(pill_h))
+                    .padding(pill_pad)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(state) = menu_state {
+                            state.set_toolbar_item_anchor(&pill_item_id, AnchorRect::from_area(e.area));
+                        }
+                    })
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .main_align(Alignment::center())
+                    .spacing(if hide_label {
+                        0.0
+                    } else if self.tight {
+                        3.5
+                    } else {
+                        6.0
+                    })
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(focus_border)
+                    .opacity(if effective_enabled { 1.0 } else { 0.4 })
+                    .cursor(if effective_enabled {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    })
+                    .on_pointer_over(feedback.on_pointer_over())
+                    .on_pointer_out(feedback.on_pointer_out())
+                    .on_press(on_press)
+                    .child(Icon::new(effective_icon).size(IconSize::Regular).role(ThemeRole::Text))
+                    .maybe_child((!hide_label).then(|| {
+                        label()
+                            .text(self.item.title.clone())
+                            .font_size(if self.tight { 11.0 } else { 12.0 })
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(palette.text)
+                            .max_lines(1)
+                            .max_width(Size::px(130.0))
+                            .text_overflow(TextOverflow::Ellipsis)
+                    }))
+                    .maybe_child(footer_hint_badge),
+                Some(feedback),
+            );
             let pill_with_dot: Element = if let Some((dot_col, pulsing)) = chat_status_dot {
                 // Anchor the 8px status dot at `top: -1px, right: -1px` of the pill via a 0-width trailing box so
                 // Torin resolves its offset from the pill's own right edge rather than the toolbar row's width.
@@ -730,76 +741,80 @@ impl Component for ToolbarItemView {
             }
         };
 
-        let button = rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(effective_enabled)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(a11y_label.clone())
-            .width(Size::px(if is_zendia_capsule {
-                if self.tight { 26.0 } else { 30.0 }
-            } else {
-                button_width
-            }))
-            .height(Size::px(if is_zendia_capsule {
-                if self.tight { 24.0 } else { 26.0 }
-            } else {
-                button_height
-            }))
-            .corner_radius(CornerRadius::new_all(radius))
-            .background(bg)
-            .border(focus_border)
-            .scale(feedback.scale() * landing_scale)
-            .opacity(if extension_paused {
-                0.58
-            } else if effective_enabled {
-                1.0
-            } else {
-                0.36
-            })
-            .center()
-            .cursor(if effective_enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_mouse_down(on_mouse_down_ext)
-            .on_press(on_press)
-            .child(
-                rect()
-                    .rotate(create_angle)
-                    .center()
-                    .child(if self.item.id.as_str() == LIBRARY_ITEM_ID {
-                        // The library's signature hover (IconGuide.md, section 6): its books lean while the pointer is over it.
-                        AnimatedIcon::new("library")
-                            .size(icon_size)
-                            .role(icon_role)
-                            .animation(IconAnimation::Hover(feedback.is_hovered()))
+        let button = feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift(Corners::Fixed(radius)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(effective_enabled)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(a11y_label.clone())
+                .width(Size::px(if is_zendia_capsule {
+                    if self.tight { 26.0 } else { 30.0 }
+                } else {
+                    button_width
+                }))
+                .height(Size::px(if is_zendia_capsule {
+                    if self.tight { 24.0 } else { 26.0 }
+                } else {
+                    button_height
+                }))
+                .corner_radius(CornerRadius::new_all(radius))
+                .background(bg)
+                .border(focus_border)
+                // A download landing on the button bounces it (the press's own scale takes over while it's held).
+                .scale(landing_scale)
+                .opacity(if extension_paused {
+                    0.58
+                } else if effective_enabled {
+                    1.0
+                } else {
+                    0.36
+                })
+                .center()
+                .cursor(if effective_enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_mouse_down(on_mouse_down_ext)
+                .on_press(on_press)
+                .child(
+                    rect()
+                        .rotate(create_angle)
+                        .center()
+                        .child(if self.item.id.as_str() == LIBRARY_ITEM_ID {
+                            // The library's signature hover (IconGuide.md, section 6): its books lean while the pointer is over it.
+                            AnimatedIcon::new("library")
+                                .size(icon_size)
+                                .role(icon_role)
+                                .animation(IconAnimation::Hover(feedback.is_hovered()))
+                                .into_element()
+                        } else if let Some(ext) = &ext_info {
+                            crate::ui::extensions::ExtensionIconView::new(
+                                format!("tb-ext-{}", ext.id.as_str()),
+                                effective_icon,
+                                ext.icon_data.clone(),
+                                16.0,
+                                icon_role,
+                            )
                             .into_element()
-                    } else if let Some(ext) = &ext_info {
-                        crate::ui::extensions::ExtensionIconView::new(
-                            format!("tb-ext-{}", ext.id.as_str()),
-                            effective_icon,
-                            ext.icon_data.clone(),
-                            16.0,
-                            icon_role,
-                        )
-                        .into_element()
-                    } else {
-                        // Toolbar icons change state by morphing; the agent's eyes move while it works.
-                        AnimatedIcon::new(effective_icon)
-                            .size(icon_size)
-                            .role(icon_role)
-                            .active(agent_working)
-                            .into_element()
-                    }),
-            )
-            .maybe_child(badge)
-            .maybe_child(icon_status_dot)
-            .maybe_child(footer_hint_badge);
+                        } else {
+                            // Toolbar icons change state by morphing; the agent's eyes move while it works.
+                            AnimatedIcon::new(effective_icon)
+                                .size(icon_size)
+                                .role(icon_role)
+                                .active(agent_working)
+                                .into_element()
+                        }),
+                )
+                .maybe_child(badge)
+                .maybe_child(icon_status_dot)
+                .maybe_child(footer_hint_badge),
+            Some(feedback),
+        );
 
         let item_anchor_id = self.item.id.as_str().to_string();
         let wrapped = button
@@ -911,28 +926,21 @@ impl Component for LocationBar {
         // Fully rounded in every layout, so the round hover pills of its buttons sit concentric inside it.
         let radius = 999.0;
 
-        let bg = if is_focused {
-            palette.urlbar_focus_bg
+        // The field is glass with its own rim; a border shows only for keyboard focus and the vim toolbar cursor.
+        let focus_border = if toolbar_cursor_on_urlbar {
+            Some((2.0, theme.color(ThemeRole::ModeToolbar)))
+        } else if focus() == Focus::Keyboard {
+            Some((1.5, theme.color(ThemeRole::FocusRing)))
+        } else {
+            None
+        };
+        // Focused or hovered, the glass lightens a little under the URL.
+        let field_wash = if is_focused {
+            palette.urlbar_focus_bg.with_a(palette.urlbar_focus_bg.a() / 3)
         } else if hovered() {
-            palette.surface_pill_hover
+            palette.surface_pill_hover.with_a(palette.surface_pill_hover.a() / 2)
         } else {
-            palette.urlbar_bg
-        };
-        let border_color = if toolbar_cursor_on_urlbar {
-            theme.color(ThemeRole::ModeToolbar)
-        } else if focus() == Focus::Keyboard {
-            theme.color(ThemeRole::FocusRing)
-        } else if self.compact_sidebar {
             Color::TRANSPARENT
-        } else {
-            palette.urlbar_border
-        };
-        let border_width = if toolbar_cursor_on_urlbar {
-            2.0
-        } else if focus() == Focus::Keyboard {
-            1.5
-        } else {
-            1.0
         };
 
         let open_bar_core = core.clone();
@@ -1066,69 +1074,81 @@ impl Component for LocationBar {
             palette.text
         };
 
-        let container = rect()
-            .a11y_id(self.location_a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::TextInput)
-            .a11y_alt("Address bar")
+        // The URL field is glass, as a field on glass is (glisse's field glass: its rim lit along the top and
+        // bottom); it keeps the theme's colours, so it doesn't flip.
+        let field_tokens = use_glass_tokens();
+        let container = surface_glass(radius)
+            .pops_in(false)
+            .elevated(false)
+            .material(GlassMaterial::field(&field_tokens))
             .width(Size::fill())
-            .height(Size::px(height))
-            .padding(Gaps::new(0.0, 6.0, 0.0, 6.0))
-            .spacing(4.0)
-            .font_size(url_font_size)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(radius))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(border_width)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_color),
-            )
-            .cursor(CursorIcon::Text)
-            .on_sized(move |e: Event<SizedEventData>| {
-                if let Some(state) = menu_state {
-                    state.set_toolbar_item_anchor("builtin.url_bar", AnchorRect::from_area(e.area));
-                }
-            })
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| {
-                hovered.set_if_modified(false);
-                // The copy button unmounts with the bar's hover and never sees its own pointer-out.
-                copy_hovered.set_if_modified(false);
-                site_btn_hovered.set_if_modified(false);
-            })
-            .on_press(move |_| {
-                open_bar_click();
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                let is_space = matches!(&e.key, Key::Character(ch) if ch == " ");
-                if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
-                    e.stop_propagation();
-                    open_bar_key();
-                }
-            })
-            .maybe_child(left_copy_button)
-            .maybe_child(identity_icon)
             .child(
-                crate::ui::chrome::fade_text::FadeText::new(
-                    display_label,
-                    url_font_size,
-                    FontWeight::MEDIUM,
-                    url_text_color,
-                )
-                .fade_px(22.0),
-            )
-            .maybe_child(right_copy_button)
-            .maybe_child(site_button)
-            .maybe_child(urlbar_hint_badge);
+                rect()
+                    .a11y_id(self.location_a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::TextInput)
+                    .a11y_alt("Address bar")
+                    .width(Size::fill())
+                    .height(Size::px(height))
+                    .padding(Gaps::new(0.0, 6.0, 0.0, 6.0))
+                    .spacing(4.0)
+                    .font_size(url_font_size)
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .corner_radius(CornerRadius::new_all(radius))
+                    .background(field_wash)
+                    .maybe(focus_border.is_some(), |el| {
+                        let (width, fill) = focus_border.unwrap_or((0.0, Color::TRANSPARENT));
+                        el.border(Border::new().width(width).alignment(BorderAlignment::Inner).fill(fill))
+                    })
+                    .cursor(CursorIcon::Text)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(state) = menu_state {
+                            state.set_toolbar_item_anchor("builtin.url_bar", AnchorRect::from_area(e.area));
+                        }
+                    })
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| {
+                        hovered.set_if_modified(false);
+                        // The copy button unmounts with the bar's hover and never sees its own pointer-out.
+                        copy_hovered.set_if_modified(false);
+                        site_btn_hovered.set_if_modified(false);
+                    })
+                    .on_press(move |_| {
+                        open_bar_click();
+                    })
+                    .on_key_down(move |e: Event<KeyboardEventData>| {
+                        let is_space = matches!(&e.key, Key::Character(ch) if ch == " ");
+                        if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+                            e.stop_propagation();
+                            open_bar_key();
+                        }
+                    })
+                    .maybe_child(left_copy_button)
+                    .maybe_child(identity_icon)
+                    .child(
+                        crate::ui::chrome::fade_text::FadeText::new(
+                            display_label,
+                            url_font_size,
+                            FontWeight::MEDIUM,
+                            url_text_color,
+                        )
+                        .fade_px(22.0),
+                    )
+                    .maybe_child(right_copy_button)
+                    .maybe_child(site_button)
+                    .maybe_child(urlbar_hint_badge),
+            );
 
         if self.compact_sidebar {
-            container
+            container.into_element()
         } else {
-            container.max_width(Size::px(640.0))
+            rect()
+                .width(Size::fill())
+                .max_width(Size::px(640.0))
+                .child(container)
+                .into_element()
         }
     }
 }
@@ -1240,6 +1260,7 @@ impl Component for WindowControlButton {
         let theme = use_theme();
         let menu_state = try_use_menu_state();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let on_press = self.on_press.clone();
         let item_id = self.item_id;
         let base_bg = feedback.background(Color::TRANSPARENT, self.hover_bg, self.hover_bg);
@@ -1259,38 +1280,40 @@ impl Component for WindowControlButton {
         };
 
         KitTooltip::new(self.label).child(
-            rect()
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(self.label)
-                .width(Size::px(self.width))
-                .height(Size::px(self.height))
-                .corner_radius(CornerRadius::new_all(6.0))
-                .background(bg)
-                .border(focus_border)
-                .scale(feedback.scale())
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    if let Some(state) = menu_state {
-                        state.set_toolbar_item_anchor(item_id, AnchorRect::from_area(e.area));
-                    }
-                })
-                .on_pointer_over(feedback.on_pointer_over())
-                .on_pointer_out(feedback.on_pointer_out())
-                .on_pointer_down(feedback.on_pointer_down())
-                .on_global_pointer_up(feedback.on_pointer_up())
-                .on_press(move |e| on_press.call(e))
-                .child(
-                    Icon::new(self.icon)
-                        .size(self.icon_size)
-                        .color(if feedback.is_hovered() {
-                            self.hover_icon_color
-                        } else {
-                            self.icon_color
-                        }),
-                )
-                .maybe_child(hint_badge),
+            feedback_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(feedback_liquid.lift(Corners::Fixed(6.0)))
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(self.label)
+                    .width(Size::px(self.width))
+                    .height(Size::px(self.height))
+                    .corner_radius(CornerRadius::new_all(6.0))
+                    .background(bg)
+                    .border(focus_border)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(state) = menu_state {
+                            state.set_toolbar_item_anchor(item_id, AnchorRect::from_area(e.area));
+                        }
+                    })
+                    .on_pointer_over(feedback.on_pointer_over())
+                    .on_pointer_out(feedback.on_pointer_out())
+                    .on_press(move |e| on_press.call(e))
+                    .child(
+                        Icon::new(self.icon)
+                            .size(self.icon_size)
+                            .color(if feedback.is_hovered() {
+                                self.hover_icon_color
+                            } else {
+                                self.icon_color
+                            }),
+                    )
+                    .maybe_child(hint_badge),
+                Some(feedback),
+            ),
         )
     }
 }

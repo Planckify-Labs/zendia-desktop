@@ -15,6 +15,7 @@ use crate::ui::kit::{Icon, IconSize};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::library::try_use_library_state;
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -243,23 +244,28 @@ impl Component for HistorySection {
                         ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.09).to_color(),
                         ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
                     };
-                    rect()
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt("Clear search and filters")
-                        .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
-                        .corner_radius(CornerRadius::new_all(10.0))
-                        .background(chip_bg)
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |_| {
-                            query.set(String::new());
-                            when_filter.set(HistoryWhenFilter::All);
-                        })
+                    crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
+                        .width(Size::auto())
+                        // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                         .child(
-                            label()
-                                .text("Clear filters")
-                                .font_size(12.5)
-                                .font_weight(FontWeight::MEDIUM)
-                                .color(theme.color(ThemeRole::Text)),
+                            rect()
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Clear search and filters")
+                                .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
+                                .corner_radius(CornerRadius::new_all(10.0))
+                                .background(chip_bg)
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |_| {
+                                    query.set(String::new());
+                                    when_filter.set(HistoryWhenFilter::All);
+                                })
+                                .child(
+                                    label()
+                                        .text("Clear filters")
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(theme.color(ThemeRole::Text)),
+                                ),
                         )
                 }))
                 .into_element()
@@ -407,121 +413,138 @@ impl Component for HistoryRow {
                 .cross_align(Alignment::center())
                 .spacing(4.0)
                 .child(
-                    rect()
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt("Remove from history")
-                        .width(Size::px(28.0))
+                    crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
                         .height(Size::px(28.0))
-                        .corner_radius(CornerRadius::new_all(8.0))
-                        .background(btn_bg)
-                        .main_align(Alignment::center())
-                        .cross_align(Alignment::center())
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            del_core.invoke_or_log(Command::HistoryDelete { entry_id });
-                        })
-                        .child(Icon::new("delete").size(IconSize::Regular).role(ThemeRole::Text)),
+                        .width(Size::px(28.0))
+                        // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                        .child(
+                            rect()
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Remove from history")
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .background(btn_bg)
+                                .main_align(Alignment::center())
+                                .cross_align(Alignment::center())
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    del_core.invoke_or_log(Command::HistoryDelete { entry_id });
+                                })
+                                .child(Icon::new("delete").size(IconSize::Regular).role(ThemeRole::Text)),
+                        ),
                 )
                 .child(
-                    rect()
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt("Reopen page")
-                        .width(Size::px(28.0))
+                    crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
                         .height(Size::px(28.0))
-                        .corner_radius(CornerRadius::new_all(8.0))
-                        .background(btn_bg)
-                        .main_align(Alignment::center())
-                        .cross_align(Alignment::center())
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            reopen_core.invoke_or_log(Command::HistoryOpen {
-                                entry_id: Some(entry_id),
-                                url: None,
-                                new_tab: true,
-                                in_background: false,
-                            });
-                        })
-                        .child(Icon::new("new-tab").size(IconSize::Regular).role(ThemeRole::Text)),
+                        .width(Size::px(28.0))
+                        // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                        .child(
+                            rect()
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Reopen page")
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .background(btn_bg)
+                                .main_align(Alignment::center())
+                                .cross_align(Alignment::center())
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    reopen_core.invoke_or_log(Command::HistoryOpen {
+                                        entry_id: Some(entry_id),
+                                        url: None,
+                                        new_tab: true,
+                                        in_background: false,
+                                    });
+                                })
+                                .child(Icon::new("new-tab").size(IconSize::Regular).role(ThemeRole::Text)),
+                        ),
                 )
         });
 
         let accel_held = self.accel_held;
-        let row = rect()
-            .a11y_role(AccessibilityRole::ListItem)
-            .a11y_alt(title.clone())
+        let row = crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
             .width(Size::fill())
-            .padding(Gaps::new(9.0, 12.0, 9.0, 12.0))
-            .corner_radius(CornerRadius::new_all(16.0))
-            .background(hover_bg)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(12.0)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_mouse_down(move |e: Event<MouseEventData>| {
-                if e.button == Some(MouseButton::Right) {
-                    e.stop_propagation();
-                    if let Some(lib) = library {
-                        let mut cursor = lib.nav.cursor;
-                        cursor.set_if_modified(Some(row_key.clone()));
-                    }
-                    if let Some(ms) = menu_state {
-                        ms.open_context_menu(OpenContextMenu {
-                            position: (e.global_location.x as f32, e.global_location.y as f32),
-                            items: build_history_row_context_menu(&entry_for_menu),
-                            tab_id: None,
-                            open_submenu: None,
-                        });
-                    }
-                } else if e.button == Some(MouseButton::Middle) {
-                    e.stop_propagation();
-                    mid_core.invoke_or_log(Command::HistoryOpen {
-                        entry_id: Some(entry_id),
-                        url: None,
-                        new_tab: true,
-                        in_background: true,
-                    });
-                }
-            })
-            .on_press(move |_| {
-                let in_background = *accel_held.peek();
-                click_core.invoke_or_log(Command::HistoryOpen {
-                    entry_id: Some(entry_id),
-                    url: None,
-                    new_tab: true,
-                    in_background,
-                });
-            })
-            .child(favicon_tile)
+            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
             .child(
                 rect()
-                    .width(Size::flex(1.0))
-                    .overflow(Overflow::Clip)
-                    .spacing(2.0)
+                    .a11y_role(AccessibilityRole::ListItem)
+                    .a11y_alt(title.clone())
+                    .width(Size::fill())
+                    .padding(Gaps::new(9.0, 12.0, 9.0, 12.0))
+                    .corner_radius(CornerRadius::new_all(16.0))
+                    .background(hover_bg)
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(12.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_mouse_down(move |e: Event<MouseEventData>| {
+                        if e.button == Some(MouseButton::Right) {
+                            e.stop_propagation();
+                            if let Some(lib) = library {
+                                let mut cursor = lib.nav.cursor;
+                                cursor.set_if_modified(Some(row_key.clone()));
+                            }
+                            if let Some(ms) = menu_state {
+                                ms.open_context_menu(OpenContextMenu {
+                                    position: (e.global_location.x as f32, e.global_location.y as f32),
+                                    items: build_history_row_context_menu(&entry_for_menu),
+                                    tab_id: None,
+                                    open_submenu: None,
+                                });
+                            }
+                        } else if e.button == Some(MouseButton::Middle) {
+                            e.stop_propagation();
+                            mid_core.invoke_or_log(Command::HistoryOpen {
+                                entry_id: Some(entry_id),
+                                url: None,
+                                new_tab: true,
+                                in_background: true,
+                            });
+                        }
+                    })
+                    .on_press(move |_| {
+                        let in_background = *accel_held.peek();
+                        click_core.invoke_or_log(Command::HistoryOpen {
+                            entry_id: Some(entry_id),
+                            url: None,
+                            new_tab: true,
+                            in_background,
+                        });
+                    })
+                    .child(favicon_tile)
                     .child(
-                        label()
-                            .text(title)
-                            .font_size(13.5)
-                            .font_weight(FontWeight::MEDIUM)
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(theme.color(ThemeRole::Text)),
+                        rect()
+                            .width(Size::flex(1.0))
+                            .overflow(Overflow::Clip)
+                            .spacing(2.0)
+                            .child(
+                                label()
+                                    .text(title)
+                                    .font_size(13.5)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(theme.color(ThemeRole::Text)),
+                            )
+                            .child(
+                                label()
+                                    .text(subtitle)
+                                    .font_size(11.5)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(theme.color(ThemeRole::Text))
+                                    .opacity(0.6),
+                            ),
                     )
-                    .child(
-                        label()
-                            .text(subtitle)
-                            .font_size(11.5)
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(theme.color(ThemeRole::Text))
-                            .opacity(0.6),
-                    ),
-            )
-            .maybe_child(actions);
+                    .maybe_child(actions),
+            );
 
         LibraryCursorRing::new(self.focused, row)
             .corner_radius(16.0)

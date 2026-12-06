@@ -18,10 +18,10 @@ use crate::ui::kit::{
     Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, first_selectable,
     max_popup_height, moved_index, scroll_item_into_view,
 };
+use crate::ui::kit::{SelectionPlate, surface_glass, use_last_some};
 use crate::ui::page::PageSurfaceContext;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, motion, use_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, use_theme};
 use crate::ui::webchat::chat_site_logo;
-use freya::animation::*;
 use freya::prelude::*;
 use hub_protocol::{Web_DevicePixelPoint, Web_UIEvents_MouseButton as WebMouseButton};
 use zendia_browser_core::contributions::MenuEntryKind;
@@ -42,16 +42,11 @@ const ASK_SITE_ROW_HEIGHT: f32 = 34.0;
 /// Width each logo takes in that row, spacing included.
 const ASK_SITE_BUTTON_STRIDE: f32 = 28.0;
 
-pub(crate) fn native_menu_bg(theme: &ResolvedTheme) -> Color {
-    if theme.scheme.is_dark() {
-        theme
-            .rgba(ThemeRole::Surface)
-            .mix(theme.rgba(ThemeRole::SurfaceRaised), 0.5)
-            .to_color()
-    } else {
-        theme.color(ThemeRole::Surface)
-    }
-}
+/// How tall the strip with its scroll arrow is at each end of a menu that scrolls.
+const MENU_SCROLL_CUE: f32 = 18.0;
+
+/// A glass menu's corners: concentric around its rows' (6px) at its 5px padding, rounded a little further.
+pub(crate) const MENU_GLASS_RADIUS: f32 = 12.0;
 
 pub(crate) fn native_menu_hover_bg(theme: &ResolvedTheme) -> Color {
     if theme.scheme.is_dark() {
@@ -117,7 +112,80 @@ fn row_offset(items: &[ResolvedMenuItem], target: usize) -> f32 {
 fn menu_needs_gutter(items: &[ResolvedMenuItem]) -> bool {
     items
         .iter()
-        .any(|item| matches!(item.kind, MenuEntryKind::Checkable { .. }) || item.icon.is_some())
+        .any(|item| matches!(item.kind, MenuEntryKind::Checkable { .. }) || menu_item_icon(item).is_some())
+}
+
+/// The icon a context menu item shows: its own, or the set's icon for what its command means (IconGuide.md,
+/// section 5). The generic edit commands (cut, copy, paste, select all) have none: their shortcuts identify them.
+fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
+    if let Some(icon) = &item.icon {
+        return Some(icon.clone());
+    }
+    // Items whose icon follows their state, and submenus (which have no command), by label and id.
+    let by_state = match item.command.as_str() {
+        "tab.toggle_mute" => Some(if item.label.starts_with("Unmute") {
+            "sound"
+        } else {
+            "sound-off"
+        }),
+        "tab.pin" | "tab.unpin" => Some(if item.label.starts_with("Unpin") {
+            "unpin"
+        } else {
+            "pin"
+        }),
+        "tab.add_to_essentials" | "tab.remove_from_essentials" => Some(if item.label.starts_with("Remove") {
+            "remove-from-essentials"
+        } else {
+            "add-to-essentials"
+        }),
+        _ => match item.id.as_str() {
+            "zendia.tab.move_to_folder" => Some("folder"),
+            "zendia.tab.move_to_space" => Some("spaces"),
+            "zendia.tab.move" => Some("move"),
+            "zendia.tab.close_multiple" => Some("close"),
+            _ => None,
+        },
+    };
+    if let Some(icon) = by_state {
+        return Some(icon.to_string());
+    }
+    let icon = match item.command.as_str() {
+        "tab.reload" => "reload",
+        "tab.start_rename" => "edit",
+        "tab.duplicate" => "duplicate-tab",
+        "tab.unload" => "moon",
+        "tab.select_all" => "check",
+        "tab.reopen_closed" => "put-back",
+        "space_routing.add_domain" => "space-routing",
+        "tab.bookmark" => "bookmark",
+        "tab.close" => "close",
+        "split.add" => "split",
+        "folder.create" => "new-folder",
+        "page.open_link_in_new_tab" | "page.open_image_in_new_tab" | "tab.new" => "new-tab",
+        "page.open_link_in_new_window" => "window",
+        "page.open_link_in_private_window" => "private-window",
+        "page.copy_link" | "page.copy_image" => "copy",
+        "page.download_link"
+        | "page.download_image"
+        | "download.add_from_page"
+        | "download.add_dialog.open"
+        | "download.grabber.collect" => "downloads",
+        "page.save_link_as" | "page.save_image" => "save",
+        "download.video.open" => "video",
+        "split.open_url" | "split.new_empty" => "split",
+        "glance.open" => "glance",
+        "page.take_screenshot" => "screenshot",
+        "page.view_source" => "code",
+        "navigation.back" => "back",
+        "navigation.forward" => "forward",
+        "navigation.reload" => "reload",
+        "page.look_up" => "search",
+        "media.toggle_fullscreen" => "fullscreen",
+        "media.toggle_pip" => "picture-in-picture",
+        "zendia.page.ask.translate" | "zendia.tab.ask.translate" => "translate",
+        _ => return None,
+    };
+    Some(icon.to_string())
 }
 
 /// Steps focus across a context menu level while treating a leading Ask chat-site row (`0..site_row_len`) as a
@@ -212,19 +280,15 @@ impl Component for ContextMenuOverlay {
         let page_ctx = try_consume_context::<PageSurfaceContext>();
         let open = menu_state.context_menu.read().clone();
         let is_open = open.is_some();
-        let fade = use_animation_with_dependencies(&is_open, move |conf, shown| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            let (from, to) = if *shown { (0.0, 1.0) } else { (1.0, 1.0) };
-            AnimNum::new(from, to)
-                .duration(motion::CONTEXT_MENU_FADE)
-                .ease(Ease::Out)
-                .function(motion::ease_out_fn())
-        });
-        let Some(open) = open else {
+        // Liquid glass motion: each level pops in on glass's opening spring when the menu opens (materializing as it
+        // grows, a little past full size and back), and when it closes the last menu stays mounted, inert, while its
+        // glass dematerializes. Nothing fades the whole overlay: a faded layer would leave the glass nothing to frost.
+        let shown_open = use_last_some(&open);
+        let Some(open) = shown_open else {
             return rect().into_element();
         };
-        let opacity = fade.get().value().clamp(0.0, 1.0);
+        // A new menu (another place, other entries) is a new card, popping in afresh.
+        let menu_key = (open.position.0.to_bits(), open.position.1.to_bits(), open.items.len());
 
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
@@ -237,7 +301,7 @@ impl Component for ContextMenuOverlay {
             .position(Position::new_global().left(0.0).top(0.0))
             .width(Size::window_percent(100.0))
             .height(Size::window_percent(100.0))
-            .opacity(opacity)
+            .interactive(if is_open { Interactive::Yes } else { Interactive::No })
             .child(
                 rect()
                     .position(Position::new_global().left(0.0).top(0.0))
@@ -277,7 +341,8 @@ impl Component for ContextMenuOverlay {
                 let mut card = ContextMenuCard::new(open.items)
                     .origin(origin)
                     .window_size(window_size)
-                    .capture_global_keys(true)
+                    .shown(is_open)
+                    .capture_global_keys(is_open)
                     .on_close(move |_| menu_state.close_context_menu())
                     .on_pick_site(move |site_id: ChatSiteId| {
                         let mut context_menu = menu_state.context_menu;
@@ -309,7 +374,7 @@ impl Component for ContextMenuOverlay {
                 if let Some(submenu) = open.open_submenu {
                     card = card.initial_open_submenu(submenu);
                 }
-                card
+                card.key(menu_key)
             })
             .into_element()
     }
@@ -323,6 +388,7 @@ pub struct ContextMenuCard {
     window_size: (f32, f32),
     initial_open_submenu: Option<String>,
     capture_global_keys: bool,
+    shown: bool,
     on_close: Option<EventHandler<()>>,
     on_pick_site: Option<EventHandler<ChatSiteId>>,
     on_pick_language: Option<EventHandler<String>>,
@@ -343,11 +409,18 @@ impl ContextMenuCard {
             window_size: (1600.0, 1000.0),
             initial_open_submenu: None,
             capture_global_keys: false,
+            shown: true,
             on_close: None,
             on_pick_site: None,
             on_pick_language: None,
             key: DiffKey::None,
         }
+    }
+
+    /// Whether it's there: a closing menu stays mounted while its glass dematerializes.
+    pub fn shown(mut self, shown: bool) -> Self {
+        self.shown = shown;
+        self
     }
 
     pub fn origin(mut self, origin: (f32, f32)) -> Self {
@@ -594,6 +667,7 @@ impl Component for ContextMenuCard {
                         .key(("ctx-pos", depth))
                         .position(Position::new_global().left(origin.0).top(origin.1))
                         .child(ContextMenuLevelCard {
+                            shown: self.shown,
                             depth,
                             items: level.items,
                             active: level.active,
@@ -620,6 +694,7 @@ impl Component for ContextMenuCard {
                 .map(|(depth, level)| {
                     let y_off = level.y_offset;
                     let card = ContextMenuLevelCard {
+                        shown: self.shown,
                         depth,
                         items: level.items,
                         active: level.active,
@@ -661,6 +736,7 @@ impl Component for ContextMenuCard {
 /// One level of a [`ContextMenuCard`] (root menu or any nested submenu), with its own scroll controller.
 #[derive(Clone, PartialEq)]
 struct ContextMenuLevelCard {
+    shown: bool,
     depth: usize,
     items: Vec<ResolvedMenuItem>,
     active: Option<usize>,
@@ -690,9 +766,16 @@ impl Component for ContextMenuLevelCard {
         let (est_width, raw_height) = estimate_menu_size(&self.items);
         let site_row_len = ask_site_row_len(&self.items);
         let has_gutter = menu_needs_gutter(&self.items[site_row_len..]);
-        let viewport_height = (self.max_height - CTX_MENU_CHROME_HEIGHT).max(CTX_MENU_ROW_HEIGHT);
+        let room = (self.max_height - CTX_MENU_CHROME_HEIGHT).max(CTX_MENU_ROW_HEIGHT);
         let content_height = (raw_height - CTX_MENU_CHROME_HEIGHT).max(0.0);
-        let scrolls = content_height > viewport_height;
+        let scrolls = content_height > room;
+        // A menu that scrolls keeps a strip at each end for its scroll arrows, so the list is cut off cleanly
+        // above them and never jumps as they come and go.
+        let viewport_height = if scrolls {
+            (room - 2.0 * MENU_SCROLL_CUE).max(CTX_MENU_ROW_HEIGHT)
+        } else {
+            room
+        };
 
         if scrolls && *last_scrolled.peek() != self.active {
             last_scrolled.set(self.active);
@@ -797,38 +880,87 @@ impl Component for ContextMenuLevelCard {
             })
             .collect();
 
+        // The highlight glides from row to row (liquid glass's selection spring) instead of jumping.
+        let highlighted = self
+            .active
+            .or(self.opened_child)
+            .filter(|idx| *idx >= site_row_len && is_menu_item_selectable(&self.items, *idx));
+        let plate = SelectionPlate::new(
+            highlighted.map(|idx| (row_offset(&self.items, idx) - 5.0, CTX_MENU_ROW_HEIGHT)),
+            native_menu_hover_bg(&theme),
+        )
+        .corner_radius(6.0)
+        .key("ctx-plate");
+
         let body: Element = if scrolls {
-            ScrollView::new_controlled(scroll)
+            // No scrollbar (it would crowd the glass): as a macOS menu does, an arrow at each end while there's more
+            // that way, on its own strip with the list cut off cleanly next to it. Pressing an arrow scrolls a page.
+            let offset = -scroll.position().y;
+            let more_above = offset > 1.0;
+            let more_below = offset < content_height - viewport_height - 1.0;
+            let page = (viewport_height - CTX_MENU_ROW_HEIGHT).max(CTX_MENU_ROW_HEIGHT);
+            let max_offset = (content_height - viewport_height).max(0.0);
+            let cue = |down: bool, shown: bool| {
+                let mut strip = rect()
+                    .width(Size::fill())
+                    .height(Size::px(MENU_SCROLL_CUE))
+                    .main_align(Alignment::center())
+                    .cross_align(Alignment::center());
+                if shown {
+                    let mut scroll = scroll;
+                    strip = strip
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            let offset = -scroll.position().y;
+                            let to = if down {
+                                (offset + page).min(max_offset)
+                            } else {
+                                (offset - page).max(0.0)
+                            };
+                            scroll.scroll_to_y(-(to.round() as i32));
+                        })
+                        .child(
+                            Icon::new(if down { "chevron-down" } else { "chevron-up" })
+                                .size(IconSize::Small)
+                                .role(ThemeRole::TextMuted),
+                        );
+                }
+                strip
+            };
+            rect()
                 .width(Size::fill())
-                .height(Size::px(viewport_height))
-                .maybe_child(site_row)
-                .children(rows)
+                .child(cue(false, more_above))
+                .child(
+                    ScrollView::new_controlled(scroll)
+                        .width(Size::fill())
+                        .height(Size::px(viewport_height))
+                        .show_scrollbar(false)
+                        .child(plate)
+                        .maybe_child(site_row)
+                        .children(rows),
+                )
+                .child(cue(true, more_below))
                 .into_element()
         } else {
             rect()
                 .width(Size::fill())
+                .child(plate)
                 .maybe_child(site_row)
                 .children(rows)
                 .into_element()
         };
 
+        // Liquid glass, as every menu (LiquidGlassEverywhere.md): Ladybird's entries and order, on glass.
         rect()
             .a11y_role(AccessibilityRole::Menu)
-            .width(Size::px(est_width))
-            .max_height(Size::px(self.max_height))
-            .overflow(Overflow::Clip)
-            .padding(Gaps::new_all(4.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(native_menu_bg(&theme))
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::Border)),
-            )
-            .shadow(theme.shadows.card.to_shadow())
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .child(body)
+            .child(
+                surface_glass(MENU_GLASS_RADIUS)
+                    .shown(self.shown)
+                    .width(Size::px(est_width))
+                    .padding(Gaps::new_all(5.0))
+                    .child(body),
+            )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -949,11 +1081,9 @@ fn context_menu_row(
     } else {
         theme.rgba(ThemeRole::TextMuted).with_alpha(0.55).to_color()
     };
-    let bg = if highlighted && item.enabled {
-        native_menu_hover_bg(theme)
-    } else {
-        Color::TRANSPARENT
-    };
+    // The menu's gliding highlight is drawn under the rows (`SelectionPlate`).
+    let _ = highlighted;
+    let bg = Color::TRANSPARENT;
 
     let gutter_el: Option<Element> = if show_gutter {
         let inner: Option<Element> = match &item.kind {
@@ -967,7 +1097,7 @@ fn context_menu_row(
                     })
                     .into_element(),
             ),
-            _ => item.icon.as_ref().map(|icon| {
+            _ => menu_item_icon(item).as_ref().map(|icon| {
                 if let Some(site_icon) = icon.strip_prefix("chat-site:") {
                     chat_site_logo(site_icon, 15.0, text_color)
                 } else {

@@ -8,6 +8,7 @@
 
 use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::kit::popup_presence::{PopupHorizontalAlign, anchor_popup_origin};
+use crate::ui::liquid_glass::{Glass, GlassVariant};
 use crate::ui::theme::{ResolvedScheme, Rgba, TOOLTIP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -132,7 +133,7 @@ impl KitTooltip {
 
 impl Component for KitTooltip {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let _theme = use_theme();
         let mut anchor = use_state(|| None::<AnchorRect>);
         let mut shown = use_state(|| false);
         let mut delay_task = use_state(|| None::<TaskHandle>);
@@ -183,69 +184,56 @@ impl Component for KitTooltip {
                 let (x, y) =
                     anchor_popup_origin(centered_anchor, est, window_size, PopupHorizontalAlign::Start, 6.0, 8.0);
 
-                let (bg, border, text_col, key_bg, key_fg) = match theme.scheme {
-                    ResolvedScheme::Dark => (
-                        Color::from_argb(246, 26, 28, 38),
-                        Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color(),
-                        Color::from_rgb(240, 242, 248),
-                        Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
-                        Color::from_argb(200, 210, 216, 232),
-                    ),
-                    ResolvedScheme::Light => (
-                        Color::from_argb(250, 250, 251, 254),
-                        Rgba::from_rgb_alpha(0, 0, 0, 0.14).to_color(),
-                        Color::from_rgb(24, 26, 36),
-                        Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
-                        theme.color(ThemeRole::TextMuted),
-                    ),
-                };
-
+                // Small liquid glass (LiquidGlassEverywhere.md): it materializes rather than fading, flips light and
+                // dark with what's behind it, and its text (taking the glass's colour) flips with it.
                 let text_el = if shortcut.is_none() && est.1 > 30.0 {
                     label()
                         .text(label_text.to_string())
                         .max_width(Size::px(TOOLTIP_MAX_WIDTH - 18.0))
-                        .font_size(11.5)
+                        .font_size(12.0)
                         .font_weight(FontWeight::MEDIUM)
-                        .color(text_col)
                         .max_lines(4)
                 } else {
                     label()
                         .text(label_text.to_string())
-                        .font_size(11.5)
+                        .font_size(12.0)
                         .font_weight(FontWeight::MEDIUM)
-                        .color(text_col)
                         .max_lines(1)
                 };
 
                 rect()
                     .layer(Layer::OverlayLevel(TOOLTIP_OVERLAY_LEVEL))
                     .position(Position::new_global().left(x).top(y + (1.0 - opacity) * 3.0))
-                    .max_width(Size::px(TOOLTIP_MAX_WIDTH))
                     .interactive(Interactive::No)
-                    .opacity(opacity)
-                    .padding(Gaps::new(5.0, 9.0, 5.0, 9.0))
-                    .spacing(7.0)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .corner_radius(CornerRadius::new_all(7.0))
-                    .background(bg)
-                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                    .shadow(theme.shadows.card.to_shadow())
-                    .child(text_el)
-                    .maybe_child(shortcut.map(|sc| {
-                        rect()
-                            .padding(Gaps::new(1.0, 5.0, 1.0, 5.0))
-                            .corner_radius(CornerRadius::new_all(4.0))
-                            .background(key_bg)
+                    .child(
+                        Glass::new()
+                            .variant(GlassVariant::Regular)
+                            .corner_radius(8.0)
+                            .presence(opacity)
+                            .padding(Gaps::new(5.0, 9.0, 5.0, 9.0))
                             .child(
-                                label()
-                                    .text(sc.to_string())
-                                    .font_size(10.5)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(key_fg)
-                                    .max_lines(1),
-                            )
-                    }))
+                                rect()
+                                    .max_width(Size::px(TOOLTIP_MAX_WIDTH - 18.0))
+                                    .spacing(7.0)
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .child(text_el)
+                                    .maybe_child(shortcut.map(|sc| {
+                                        rect()
+                                            .padding(Gaps::new(1.0, 5.0, 1.0, 5.0))
+                                            .corner_radius(CornerRadius::new_all(4.0))
+                                            .background(Color::from_argb(40, 128, 128, 136))
+                                            .child(
+                                                label()
+                                                    .text(sc.to_string())
+                                                    .font_size(11.0)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .opacity(0.75)
+                                                    .max_lines(1),
+                                            )
+                                    })),
+                            ),
+                    )
             })
         });
 

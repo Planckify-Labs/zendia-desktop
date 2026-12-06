@@ -12,6 +12,7 @@
 use crate::ui::chrome::address_bar::site_panel::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, PopupContent, PopupPresence};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -176,7 +177,7 @@ impl Component for BookmarkPanelCard {
         let mut location_menu_open = self.location_menu_open;
         let mut expanded_folders = use_state(|| vec![BOOKMARKS_TOOLBAR, BOOKMARKS_MENU, OTHER_BOOKMARKS]);
 
-        let (panel_bg, text, field_bg, button_bg, primary_bg, primary_text, border, tree_bg, selected_bg) = if dark {
+        let (_panel_bg, text, field_bg, button_bg, primary_bg, primary_text, border, tree_bg, selected_bg) = if dark {
             (
                 Color::from_rgb(31, 31, 31),
                 Color::WHITE,
@@ -562,22 +563,24 @@ impl Component for BookmarkPanelCard {
                         .left(COLUMN_LEFT + 60.0)
                         .top(122.0 + FIELD_HEIGHT),
                 )
-                .width(Size::px(205.0))
-                .padding(Gaps::new_all(5.0))
-                .background(panel_bg)
-                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                .shadow(theme.shadows.float_drop.to_shadow())
-                .child(item(Some(BOOKMARKS_TOOLBAR), "Bookmarks Toolbar".to_string()))
-                .child(item(Some(BOOKMARKS_MENU), "Bookmarks Menu".to_string()))
-                .child(item(Some(OTHER_BOOKMARKS), "Other Bookmarks".to_string()))
                 .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::px(8.0))
-                        .main_align(Alignment::center())
-                        .child(rect().width(Size::fill()).height(Size::px(1.0)).background(border)),
+                    surface_glass(10.0).child(
+                        rect()
+                            .width(Size::px(205.0))
+                            .padding(Gaps::new_all(5.0))
+                            .child(item(Some(BOOKMARKS_TOOLBAR), "Bookmarks Toolbar".to_string()))
+                            .child(item(Some(BOOKMARKS_MENU), "Bookmarks Menu".to_string()))
+                            .child(item(Some(OTHER_BOOKMARKS), "Other Bookmarks".to_string()))
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::px(8.0))
+                                    .main_align(Alignment::center())
+                                    .child(rect().width(Size::fill()).height(Size::px(1.0)).background(border)),
+                            )
+                            .child(item(None, "Choose\u{2026}".to_string())),
+                    ),
                 )
-                .child(item(None, "Choose\u{2026}".to_string()))
         });
 
         let on_save = self.on_save.clone();
@@ -628,49 +631,49 @@ impl Component for BookmarkPanelCard {
                     .into_element(),
             });
 
-        rect()
-            .a11y_role(AccessibilityRole::Dialog)
-            .a11y_alt(if self.is_new { "Add bookmark" } else { "Edit bookmark" })
-            .width(Size::px(PANEL_WIDTH))
-            .padding(Gaps::new(17.0, 17.0, 23.0, COLUMN_LEFT))
-            .spacing(0.0)
-            .background(panel_bg)
-            .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .child(preview)
-            .child(
-                label()
-                    .text(if self.is_new { "Add bookmark" } else { "Edit bookmark" })
-                    .font_size(13.333)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(text),
-            )
-            .child(rect().height(Size::px(11.0)))
-            .child(field_label("Name", text))
-            .child(rect().height(Size::px(4.0)))
-            .child(name_field)
-            .child(rect().height(Size::px(20.0)))
-            .child(location_row)
-            .child(rect().height(Size::px(10.0)))
-            .child(spaces_row)
-            .maybe_child(spaces_list.map(|list| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(list)))
-            .maybe_child(tree.map(|tree| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(tree)))
-            .child(rect().height(Size::px(23.0)))
-            .child(
+        rect().layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL)).child(
+            surface_glass(16.0).child(
                 rect()
-                    .width(Size::px(COLUMN_WIDTH))
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::End)
-                    .spacing(7.0)
-                    .child(if self.is_new {
-                        footer_button("Cancel", button_bg, text, on_remove)
-                    } else {
-                        footer_button("Remove bookmark", button_bg, text, on_remove)
-                    })
-                    .child(footer_button("Save", primary_bg, primary_text, on_save)),
-            )
-            .maybe_child(location_menu)
+                    .a11y_role(AccessibilityRole::Dialog)
+                    .a11y_alt(if self.is_new { "Add bookmark" } else { "Edit bookmark" })
+                    .width(Size::px(PANEL_WIDTH))
+                    .padding(Gaps::new(17.0, 17.0, 23.0, COLUMN_LEFT))
+                    .spacing(0.0)
+                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                    .child(preview)
+                    .child(
+                        label()
+                            .text(if self.is_new { "Add bookmark" } else { "Edit bookmark" })
+                            .font_size(13.333)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(text),
+                    )
+                    .child(rect().height(Size::px(11.0)))
+                    .child(field_label("Name", text))
+                    .child(rect().height(Size::px(4.0)))
+                    .child(name_field)
+                    .child(rect().height(Size::px(20.0)))
+                    .child(location_row)
+                    .child(rect().height(Size::px(10.0)))
+                    .child(spaces_row)
+                    .maybe_child(spaces_list.map(|list| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(list)))
+                    .maybe_child(tree.map(|tree| rect().padding(Gaps::new(4.0, 0.0, 0.0, 0.0)).child(tree)))
+                    .child(rect().height(Size::px(23.0)))
+                    .child(
+                        rect()
+                            .width(Size::px(COLUMN_WIDTH))
+                            .direction(Direction::Horizontal)
+                            .main_align(Alignment::End)
+                            .spacing(7.0)
+                            .child(if self.is_new {
+                                footer_button("Cancel", button_bg, text, on_remove)
+                            } else {
+                                footer_button("Remove bookmark", button_bg, text, on_remove)
+                            })
+                            .child(footer_button("Save", primary_bg, primary_text, on_save)),
+                    )
+                    .maybe_child(location_menu),
+            ),
+        )
     }
 }

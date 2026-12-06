@@ -10,6 +10,8 @@ use crate::ui::kit::IconSize;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::use_interactive_feedback;
 use crate::ui::kit::key_label::KeyLabel;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 
@@ -91,6 +93,7 @@ impl Component for ListRow {
         let theme = use_theme();
         let interactive = !self.disabled && self.on_press.is_some();
         let feedback = use_interactive_feedback(!self.disabled);
+        let feedback_liquid = use_liquid_press(!self.disabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -135,75 +138,80 @@ impl Component for ListRow {
         };
         let on_press = self.on_press.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_enabled(!self.disabled)
-            .a11y_focusable(interactive)
-            .a11y_role(AccessibilityRole::ListItem)
-            .width(Size::fill())
-            .padding(Gaps::new(
-                theme.spacing.md,
-                theme.spacing.lg,
-                theme.spacing.md,
-                theme.spacing.lg,
-            ))
-            .spacing(theme.spacing.lg)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(theme.radii.lg))
-            .background(background)
-            .border(border)
-            .scale(if interactive { feedback.scale() } else { 1.0 })
-            .opacity(if self.disabled { 0.55 } else { 1.0 })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .maybe(interactive, |el| {
-                el.cursor(CursorIcon::Pointer).on_press(move |e| {
-                    a11y_id.request_focus();
-                    if let Some(handler) = &on_press {
-                        handler.call(e);
-                    }
-                })
-            })
-            .maybe_child(
-                self.key_hint
-                    .as_ref()
-                    .map(|hint| KeyLabel::new(hint.clone()).active(self.cursor)),
-            )
-            .maybe_child(
-                self.icon
-                    .as_ref()
-                    .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(text_role)),
-            )
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .width(Size::flex(1.0))
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .font_size(theme.font_sizes.md)
-                    .font_weight(if self.cursor || self.selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(
+                    Corners::Fixed(theme.radii.lg),
+                    Gaps::new(theme.spacing.md, theme.spacing.lg, theme.spacing.md, theme.spacing.lg),
+                ))
+                .a11y_id(a11y_id)
+                .a11y_enabled(!self.disabled)
+                .a11y_focusable(interactive)
+                .a11y_role(AccessibilityRole::ListItem)
+                .width(Size::fill())
+                .padding(Gaps::new(
+                    theme.spacing.md,
+                    theme.spacing.lg,
+                    theme.spacing.md,
+                    theme.spacing.lg,
+                ))
+                .spacing(theme.spacing.lg)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .corner_radius(CornerRadius::new_all(theme.radii.lg))
+                .background(background)
+                .border(border)
+                .opacity(if self.disabled { 0.55 } else { 1.0 })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .maybe(interactive, |el| {
+                    el.cursor(CursorIcon::Pointer).on_press(move |e| {
+                        a11y_id.request_focus();
+                        if let Some(handler) = &on_press {
+                            handler.call(e);
+                        }
                     })
-                    .color(theme.color(text_role)),
-            )
-            .maybe_child(self.detail.as_ref().map(|detail| {
-                label()
-                    .text(detail.clone())
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .font_size(theme.font_sizes.xs)
-                    .color(theme.color(ThemeRole::TextMuted))
-            }))
-            .maybe_child(
-                self.selected
-                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
-            )
+                })
+                .maybe_child(
+                    self.key_hint
+                        .as_ref()
+                        .map(|hint| KeyLabel::new(hint.clone()).active(self.cursor)),
+                )
+                .maybe_child(
+                    self.icon
+                        .as_ref()
+                        .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(text_role)),
+                )
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .width(Size::flex(1.0))
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .font_size(theme.font_sizes.md)
+                        .font_weight(if self.cursor || self.selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .color(theme.color(text_role)),
+                )
+                .maybe_child(self.detail.as_ref().map(|detail| {
+                    label()
+                        .text(detail.clone())
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .font_size(theme.font_sizes.xs)
+                        .color(theme.color(ThemeRole::TextMuted))
+                }))
+                .maybe_child(
+                    self.selected
+                        .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

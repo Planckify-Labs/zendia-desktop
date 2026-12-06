@@ -7,7 +7,9 @@
 //! Left navigation sidebar of Zendia's native settings window.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{Icon, IconSize, focus_ring_border, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::SettingsPalette;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -58,7 +60,14 @@ impl Component for SettingsSidebar {
         rect()
             .width(Size::px(sidebar_width))
             .height(Size::fill())
-            .background(palette.sidebar_bg)
+            // In a glass window the sidebar is the window's glass itself.
+            .background(
+                if try_consume_context::<super::SettingsGlassWindow>().is_some_and(|glass| glass.0) {
+                    Color::TRANSPARENT
+                } else {
+                    palette.sidebar_bg
+                },
+            )
             .padding(Gaps::new(22.0, 10.0, 16.0, 14.0))
             .spacing(10.0)
             .child(
@@ -149,6 +158,7 @@ impl Component for SettingsNavRow {
         let theme = use_theme();
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_press = self.on_press.clone();
@@ -168,93 +178,95 @@ impl Component for SettingsNavRow {
 
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.label.clone())
-            .width(Size::fill())
-            .height(Size::px(40.0))
-            .padding(Gaps::new(0.0, 12.0, 0.0, 4.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .border(border)
-            .scale(feedback.scale())
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .main_align(Alignment::SpaceBetween)
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |_| on_press.call(()))
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
-                    e.stop_propagation();
-                }
-            })
-            .child(
-                rect()
-                    .width(Size::px(3.0))
-                    .height(Size::px(20.0))
-                    .corner_radius(CornerRadius::new_all(2.0))
-                    .background(if self.active {
-                        theme.color(ThemeRole::Accent)
-                    } else {
-                        Color::TRANSPARENT
-                    }),
-            )
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(10.0)
-                    .child(Icon::new(self.icon.clone()).size(IconSize::Regular).role(icon_role))
-                    .child(
-                        label()
-                            .width(Size::flex(1.0))
-                            .text(self.label.clone())
-                            .font_size(13.5)
-                            .font_weight(if self.active {
-                                FontWeight::SEMI_BOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .color(if self.active {
-                                theme.color(ThemeRole::Accent)
-                            } else {
-                                theme.color(ThemeRole::Text)
-                            })
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    ),
-            )
-            .maybe_child(self.trailing_icon.as_ref().map(|ico| {
-                Icon::new(ico.clone())
-                    .size(IconSize::Regular)
-                    .role(ThemeRole::TextMuted)
-            }))
-            .maybe_child(self.hint_badge.as_ref().map(|badge| {
-                rect()
-                    .height(Size::px(16.0))
-                    .padding(Gaps::new(0.0, 5.0, 0.0, 5.0))
-                    .corner_radius(CornerRadius::new_all(4.0))
-                    .background(Color::from_rgb(0xa2, 0x57, 0x72))
-                    .center()
-                    .child(
-                        label()
-                            .text(badge.clone())
-                            .font_size(11.0)
-                            .font_weight(FontWeight::BOLD)
-                            .font_family("monospace")
-                            .color(Color::from_rgb(0xee, 0xf5, 0xff)),
-                    )
-            }))
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Fixed(6.0), Gaps::new(0.0, 12.0, 0.0, 4.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(self.label.clone())
+                .width(Size::fill())
+                .height(Size::px(40.0))
+                .padding(Gaps::new(0.0, 12.0, 0.0, 4.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(bg)
+                .border(border)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .main_align(Alignment::SpaceBetween)
+                .cross_align(Alignment::center())
+                .spacing(8.0)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |_| on_press.call(()))
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+                        e.stop_propagation();
+                    }
+                })
+                .child(
+                    rect()
+                        .width(Size::px(3.0))
+                        .height(Size::px(20.0))
+                        .corner_radius(CornerRadius::new_all(2.0))
+                        .background(if self.active {
+                            theme.color(ThemeRole::Accent)
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(10.0)
+                        .child(Icon::new(self.icon.clone()).size(IconSize::Regular).role(icon_role))
+                        .child(
+                            label()
+                                .width(Size::flex(1.0))
+                                .text(self.label.clone())
+                                .font_size(13.5)
+                                .font_weight(if self.active {
+                                    FontWeight::SEMI_BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .color(if self.active {
+                                    theme.color(ThemeRole::Accent)
+                                } else {
+                                    theme.color(ThemeRole::Text)
+                                })
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                )
+                .maybe_child(self.trailing_icon.as_ref().map(|ico| {
+                    Icon::new(ico.clone())
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::TextMuted)
+                }))
+                .maybe_child(self.hint_badge.as_ref().map(|badge| {
+                    rect()
+                        .height(Size::px(16.0))
+                        .padding(Gaps::new(0.0, 5.0, 0.0, 5.0))
+                        .corner_radius(CornerRadius::new_all(4.0))
+                        .background(theme.color(ThemeRole::Hint))
+                        .center()
+                        .child(
+                            label()
+                                .text(badge.clone())
+                                .font_size(11.0)
+                                .font_weight(FontWeight::BOLD)
+                                .font_family("monospace")
+                                .color(theme.color(ThemeRole::HintText)),
+                        )
+                })),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

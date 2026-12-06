@@ -8,9 +8,10 @@
 //! including automatic normal-mode keyboard hint badges (`adfewocmxzbqt`, `EXT-01`, `TB-05`).
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{PopupPresence, use_last_some};
 use crate::ui::page::PageSurface;
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::theme::use_theme;
 use crate::ui::vim::page_hints::PageHintsOverlay;
 use freya::prelude::*;
 use std::rc::Rc;
@@ -28,7 +29,7 @@ const MAX_POPUP_HEIGHT: f32 = 600.0;
 /// Unmapped normal-mode letters used on keyboard-opened extension popups (`ZendiaPopupHints.sys.mjs`, `EXT-01`).
 pub const POPUP_HINT_LETTERS: &str = "adfewocmxzbqt";
 
-const BADGE_BG: Color = Color::from_rgb(0xa2, 0x57, 0x72);
+const BADGE_BG: Color = Color::from_rgb(0x3d, 0x7a, 0x1f);
 const BADGE_FG: Color = Color::from_rgb(0xee, 0xf5, 0xff);
 const BADGE_TYPED_BG: Color = Color::from_rgb(0xff, 0xc7, 0x77);
 const BADGE_TYPED_FG: Color = Color::from_rgb(0x1b, 0x1d, 0x2b);
@@ -395,7 +396,7 @@ pub struct ExtensionPopupOverlay;
 impl Component for ExtensionPopupOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let _theme = use_theme();
         let popup_state = try_use_extension_popup_state();
         let root_size = *Platform::get().current_window().root_size.read();
 
@@ -499,28 +500,22 @@ impl Component for ExtensionPopupOverlay {
             .animate_scale(false)
             .on_backdrop_mouse_down(on_backdrop_down)
             .child(
-                rect()
-                    .width(Size::px(card_w))
-                    .height(Size::px(card_h))
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .overflow(Overflow::Clip)
-                    .background(theme.color(ThemeRole::Surface))
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(theme.color(ThemeRole::Border)),
-                    )
-                    .shadow(theme.shadows.float_drop.to_shadow())
-                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                    .child(
-                        PageSurface::for_view(popup.view_id)
-                            .width(Size::px(card_w))
-                            .height(Size::px(card_h))
-                            .key(format!("ext-popup-{}", popup.view_id)),
-                    )
-                    .child(PageHintsOverlay::new(Some(TabId(popup.view_id)), (card_w, card_h)))
-                    .maybe_child(auto_badges),
+                surface_glass(14.0).child(
+                    rect()
+                        .width(Size::px(card_w))
+                        .height(Size::px(card_h))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .overflow(Overflow::Clip)
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .child(
+                            PageSurface::for_view(popup.view_id)
+                                .width(Size::px(card_w))
+                                .height(Size::px(card_h))
+                                .key(format!("ext-popup-{}", popup.view_id)),
+                        )
+                        .child(PageHintsOverlay::new(Some(TabId(popup.view_id)), (card_w, card_h)))
+                        .maybe_child(auto_badges),
+                ),
             )
             .into_element()
     }

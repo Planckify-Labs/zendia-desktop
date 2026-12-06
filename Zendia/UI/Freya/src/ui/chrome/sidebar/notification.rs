@@ -7,6 +7,7 @@
 //! Sidebar notification card at the foot of the expanded sidebar (Zen's `ZenSidebarNotification`).
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -113,7 +114,7 @@ impl Component for SidebarNotificationCard {
             });
         }
 
-        let (card_bg, card_border, header_divider, heading_color, shadow) = match theme.scheme {
+        let (_card_bg, _card_border, header_divider, heading_color, _shadow) = match theme.scheme {
             ResolvedScheme::Dark => (
                 Rgba::from_rgb_alpha(12, 13, 18, 0.96).to_color(),
                 Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color(),
@@ -179,90 +180,89 @@ impl Component for SidebarNotificationCard {
             (anim.0.value().clamp(0.0, 1.0), anim.1.value())
         };
 
-        rect()
-            .a11y_role(AccessibilityRole::Alert)
-            .a11y_alt(self.notification.heading.clone())
-            .width(Size::fill())
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(card_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(card_border),
-            )
-            .shadow(shadow)
-            .opacity(card_opacity)
-            .offset_y(card_y)
-            .overflow(Overflow::Clip)
-            .on_pointer_over(move |_| card_hovered.set_if_modified(true))
-            .on_pointer_out(move |_| card_hovered.set_if_modified(false))
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(34.0))
-                    .padding(Gaps::new(0.0, 6.0, 0.0, 12.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(Color::TRANSPARENT),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .main_align(Alignment::center())
-                            .cross_align(Alignment::center())
-                            .child(
-                                label()
-                                    .text(self.notification.heading.clone())
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(heading_color)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            ),
-                    )
-                    .child(
-                        rect()
-                            .a11y_id(close_a11y)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt("Dismiss notification")
-                            .width(Size::px(20.0))
-                            .height(Size::px(20.0))
-                            .corner_radius(CornerRadius::new_all(5.0))
-                            .background(if close_hovered() {
-                                Rgba::from_rgb_alpha(128, 128, 140, 0.22).to_color()
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .opacity(if close_hovered() { 0.95 } else { 0.5 })
-                            .center()
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(move |_| close_hovered.set_if_modified(true))
-                            .on_pointer_out(move |_| close_hovered.set_if_modified(false))
-                            .on_press(on_dismiss)
-                            .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::Text)),
-                    ),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(1.0))
-                    .background(header_divider),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(6.0, 6.0, 6.0, 6.0))
-                    .spacing(2.0)
-                    .children(links),
-            )
-            .maybe_child(progress_bar)
+        // The wrapper is what the sidebar lays out, so it takes the card's width; the glass fills it.
+        rect().offset_y(card_y).width(Size::fill()).child(
+            surface_glass(12.0)
+                .elevated(false)
+                .width(Size::fill())
+                .presence(card_opacity)
+                .child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Alert)
+                        .a11y_alt(self.notification.heading.clone())
+                        .width(Size::fill())
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .overflow(Overflow::Clip)
+                        .on_pointer_over(move |_| card_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| card_hovered.set_if_modified(false))
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::px(34.0))
+                                .padding(Gaps::new(0.0, 6.0, 0.0, 12.0))
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .cross_align(Alignment::center())
+                                .border(
+                                    Border::new()
+                                        .width(1.0)
+                                        .alignment(BorderAlignment::Inner)
+                                        .fill(Color::TRANSPARENT),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::flex(1.0))
+                                        .main_align(Alignment::center())
+                                        .cross_align(Alignment::center())
+                                        .child(
+                                            label()
+                                                .text(self.notification.heading.clone())
+                                                .font_size(12.0)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .color(heading_color)
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis),
+                                        ),
+                                )
+                                .child(
+                                    rect()
+                                        .a11y_id(close_a11y)
+                                        .a11y_focusable(true)
+                                        .a11y_role(AccessibilityRole::Button)
+                                        .a11y_alt("Dismiss notification")
+                                        .width(Size::px(20.0))
+                                        .height(Size::px(20.0))
+                                        .corner_radius(CornerRadius::new_all(5.0))
+                                        .background(if close_hovered() {
+                                            Rgba::from_rgb_alpha(128, 128, 140, 0.22).to_color()
+                                        } else {
+                                            Color::TRANSPARENT
+                                        })
+                                        .opacity(if close_hovered() { 0.95 } else { 0.5 })
+                                        .center()
+                                        .cursor(CursorIcon::Pointer)
+                                        .on_pointer_over(move |_| close_hovered.set_if_modified(true))
+                                        .on_pointer_out(move |_| close_hovered.set_if_modified(false))
+                                        .on_press(on_dismiss)
+                                        .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::Text)),
+                                ),
+                        )
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::px(1.0))
+                                .background(header_divider),
+                        )
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(6.0, 6.0, 6.0, 6.0))
+                                .spacing(2.0)
+                                .children(links),
+                        )
+                        .maybe_child(progress_bar),
+                ),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

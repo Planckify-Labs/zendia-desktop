@@ -11,7 +11,10 @@
 //! `landedWhole` jumps (`delta > view / 2`), snaps immediately on initial mount/conversation switch, and shows a
 //! `150 ms`-debounced `"New reply"` / `"Jump to latest"` pill with `180 ms` / `120 ms` fade + slide animation.
 
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{focus_ring_border, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -379,6 +382,7 @@ impl Component for JumpToLatest {
         let mut mounted = use_state(|| false);
         let mut unmount_seq = use_state(|| 0u64);
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let mut follow = self.follow;
@@ -451,53 +455,54 @@ impl Component for JumpToLatest {
         let label_text = if self.is_working { "New reply" } else { "Jump to latest" };
         let pill_w = if self.is_working { 88.0 } else { 112.0 };
         let left_x = ((view_w - pill_w) * 0.5).max(12.0);
-        let bg = fb.background(
-            theme.color(ThemeRole::Surface),
-            theme.color(ThemeRole::SurfaceRaised),
-            theme.color(ThemeRole::SurfaceRaised),
-        );
-        let base_border = Border::new()
-            .width(0.5)
-            .alignment(BorderAlignment::Inner)
-            .fill(theme.glass.outline.to_color());
-        let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, base_border);
 
         // FS-03: Positioned directly at its own pill box (no full-width click-blocking wrapper!),
         // layered above deep scrolled Markdown/table trees so content never bleeds through.
-        rect()
-            .layer(Layer::Relative(60))
-            .position(Position::new_absolute().bottom(6.0).left(left_x))
-            .offset_y((1.0 - t) * 8.0)
-            .opacity(t)
-            .a11y_id(a11y_id)
-            .a11y_focusable(is_shown)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(label_text)
-            .height(Size::px(30.0))
-            .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
-            .corner_radius(CornerRadius::new_all(16.0))
-            .background(bg)
-            .border(border)
-            .shadow(Shadow::new().y(4.0).blur(12.0).color(Color::from_argb(46, 0, 0, 0)))
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                follow.jump_to_end();
-            })
-            .child(
-                label()
-                    .text(label_text)
-                    .font_size(12.0)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(theme.color(ThemeRole::Text))
-                    .max_lines(1)
-                    .max_width(Size::px(220.0))
-                    .text_overflow(TextOverflow::Ellipsis),
+        fb_liquid
+            .attach(
+                rect()
+                    .layer(Layer::Relative(60))
+                    .position(Position::new_absolute().bottom(6.0).left(left_x))
+                    .offset_y((1.0 - t) * 8.0)
+                    .child(
+                        surface_glass(16.0).presence(t).child(
+                            rect()
+                                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                                .child(fb_liquid.lift_in(Corners::Fixed(16.0), Gaps::new(0.0, 12.0, 0.0, 12.0)))
+                                .a11y_id(a11y_id)
+                                .a11y_focusable(is_shown)
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt(label_text)
+                                .height(Size::px(30.0))
+                                .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
+                                .corner_radius(CornerRadius::new_all(16.0))
+                                // Keyboard focus shows on the glass.
+                                .border(focus_ring_border(
+                                    matches!(focus(), Focus::Keyboard),
+                                    &theme,
+                                    Border::new(),
+                                ))
+                                .center()
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(fb.on_pointer_over())
+                                .on_pointer_out(fb.on_pointer_out())
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    follow.jump_to_end();
+                                })
+                                .child(
+                                    label()
+                                        .text(label_text)
+                                        .font_size(12.0)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .max_width(Size::px(220.0))
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
+                        ),
+                    ),
+                Some(fb),
             )
             .into_element()
     }

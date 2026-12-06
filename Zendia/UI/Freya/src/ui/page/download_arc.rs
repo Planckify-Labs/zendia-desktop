@@ -10,6 +10,7 @@
 //! plays Zen's fallback corner box animation.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::animation::*;
@@ -282,7 +283,7 @@ struct FallbackBoxView {
 impl Component for FallbackBoxView {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let _theme = use_theme();
         let sidebar_side = core.model().read().layout.sidebar_side;
         let root_size = *Platform::get().current_window().root_size.read();
         let anim = use_animation(move |conf| {
@@ -313,21 +314,17 @@ impl Component for FallbackBoxView {
 
         rect()
             .position(Position::new_global().left(x).top(y))
-            .width(Size::px(box_size))
-            .height(Size::px(box_size))
             .scale(scale)
-            .opacity(opacity.clamp(0.0, 1.0))
-            .corner_radius(CornerRadius::new_all(12.0))
-            .background(theme.color(ThemeRole::SurfaceRaised))
-            .border(
-                Border::new()
-                    .width(1.5)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::Accent)),
+            .child(
+                surface_glass(14.0).presence(opacity.clamp(0.0, 1.0)).child(
+                    rect()
+                        .width(Size::px(box_size))
+                        .height(Size::px(box_size))
+                        .corner_radius(CornerRadius::new_all(12.0))
+                        .center()
+                        .child(Icon::new("downloads").size(IconSize::Large).role(ThemeRole::Accent)),
+                ),
             )
-            .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(85, 0, 0, 0)))
-            .center()
-            .child(Icon::new("downloads").size(IconSize::Large).role(ThemeRole::Accent))
     }
 
     fn render_key(&self) -> DiffKey {

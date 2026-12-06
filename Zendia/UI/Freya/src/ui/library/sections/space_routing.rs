@@ -10,10 +10,12 @@
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::list_nav::scroll_item_into_view;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::LibrarySearchBar;
 use crate::ui::library::try_use_library_state;
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -505,33 +507,39 @@ impl Component for NewRouteButton {
         let mut hovered = use_state(|| false);
         let routing_state = self.routing_state;
 
-        rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("New route")
+        crate::ui::kit::PressWrap::new(Corners::Fixed(PILL_RADIUS))
             .height(Size::px(36.0))
-            .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
-            .spacing(6.0)
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::Center)
-            .corner_radius(CornerRadius::new_all(PILL_RADIUS))
-            .background(if hovered() {
-                palette.surface_pill_hover
-            } else {
-                palette.surface_pill
-            })
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| {
-                routing_state.start_new();
-            })
-            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
+            .width(Size::auto())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text("New")
-                    .font_size(13.0)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(palette.text),
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("New route")
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
+                    .spacing(6.0)
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::Center)
+                    .corner_radius(CornerRadius::new_all(PILL_RADIUS))
+                    .background(if hovered() {
+                        palette.surface_pill_hover
+                    } else {
+                        palette.surface_pill
+                    })
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| {
+                        routing_state.start_new();
+                    })
+                    .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
+                    .child(
+                        label()
+                            .text("New")
+                            .font_size(13.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .color(palette.text),
+                    ),
             )
     }
 }
@@ -587,181 +595,204 @@ impl Component for SpaceRouteRow {
 
         let up_core = core.clone();
         let up_button = (hovered() && self.can_reorder && idx > 0).then(|| {
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Move route up")
-                .width(Size::px(26.0))
+            crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
                 .height(Size::px(26.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(if up_hovered() {
-                    palette.surface_pill_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(move |_| up_hovered.set_if_modified(true))
-                .on_pointer_out(move |_| up_hovered.set_if_modified(false))
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    up_core.invoke_or_log(Command::SpaceRoutingReorder {
-                        rule_id,
-                        index: idx.saturating_sub(1),
-                    });
-                })
-                .child(Icon::new("arrow-up").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                .width(Size::px(26.0))
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                .child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("Move route up")
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .background(if up_hovered() {
+                            palette.surface_pill_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| up_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| up_hovered.set_if_modified(false))
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            up_core.invoke_or_log(Command::SpaceRoutingReorder {
+                                rule_id,
+                                index: idx.saturating_sub(1),
+                            });
+                        })
+                        .child(Icon::new("arrow-up").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                )
         });
 
         let down_core = core.clone();
         let down_button = (hovered() && self.can_reorder && idx + 1 < total).then(|| {
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Move route down")
-                .width(Size::px(26.0))
+            crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
                 .height(Size::px(26.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(if down_hovered() {
-                    palette.surface_pill_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(move |_| down_hovered.set_if_modified(true))
-                .on_pointer_out(move |_| down_hovered.set_if_modified(false))
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    down_core.invoke_or_log(Command::SpaceRoutingReorder {
-                        rule_id,
-                        index: idx + 1,
-                    });
-                })
+                .width(Size::px(26.0))
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
                 .child(
-                    Icon::new("arrow-down")
-                        .size(IconSize::Regular)
-                        .role(ThemeRole::TextMuted),
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("Move route down")
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .background(if down_hovered() {
+                            palette.surface_pill_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| down_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| down_hovered.set_if_modified(false))
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            down_core.invoke_or_log(Command::SpaceRoutingReorder {
+                                rule_id,
+                                index: idx + 1,
+                            });
+                        })
+                        .child(
+                            Icon::new("arrow-down")
+                                .size(IconSize::Regular)
+                                .role(ThemeRole::TextMuted),
+                        ),
                 )
         });
 
         let del_core = core.clone();
         let delete_button = hovered().then(|| {
-            rect()
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Remove route")
-                .width(Size::px(28.0))
+            crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
                 .height(Size::px(28.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(if del_hovered() {
-                    palette.surface_pill_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(move |_| del_hovered.set_if_modified(true))
-                .on_pointer_out(move |_| del_hovered.set_if_modified(false))
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    del_core.invoke_or_log(Command::SpaceRoutingDelete { rule_id });
-                })
-                .child(Icon::new("delete").size(IconSize::Regular).role(if del_hovered() {
-                    ThemeRole::Danger
-                } else {
-                    ThemeRole::TextMuted
-                }))
+                .width(Size::px(28.0))
+                // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                .child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("Remove route")
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .background(if del_hovered() {
+                            palette.surface_pill_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| del_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| del_hovered.set_if_modified(false))
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            del_core.invoke_or_log(Command::SpaceRoutingDelete { rule_id });
+                        })
+                        .child(Icon::new("delete").size(IconSize::Regular).role(if del_hovered() {
+                            ThemeRole::Danger
+                        } else {
+                            ThemeRole::TextMuted
+                        })),
+                )
         });
 
-        let row = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!(
-                "{} {} opens in {target_name}",
-                rule.match_type.label(),
-                rule.pattern
-            ))
-            .width(Size::fill())
-            .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
-            .spacing(10.0)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::Center)
-            .corner_radius(CornerRadius::new_all(16.0))
-            .background(if hovered() {
-                palette.tab_hover_bg
-            } else {
-                Color::TRANSPARENT
-            })
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(on_row_press)
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .spacing(4.0)
-                    .overflow(Overflow::Clip)
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::Center)
-                            .spacing(6.0)
-                            .child(Icon::new("link").size(IconSize::Regular).role(ThemeRole::TextMuted))
-                            .child(
-                                label()
-                                    .text(rule.match_type.label())
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .color(palette.text)
-                                    .max_lines(1),
-                            )
-                            .child(
-                                label()
-                                    .text(rule.pattern.clone())
-                                    .width(Size::flex(1.0))
-                                    .font_size(13.0)
-                                    .color(palette.text)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            ),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(0.0, 0.0, 0.0, 21.0))
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::Center)
-                            .spacing(6.0)
-                            .child(
-                                Icon::new("routes-to")
-                                    .size(IconSize::Regular)
-                                    .role(ThemeRole::TextMuted),
-                            )
-                            .maybe_child(
-                                target_icon
-                                    .map(|name| Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)),
-                            )
-                            .child(
-                                label()
-                                    .text(target_name)
-                                    .width(Size::flex(1.0))
-                                    .font_size(12.5)
-                                    .color(palette.text_muted)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            ),
-                    ),
-            )
-            .child(
-                rect()
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::Center)
-                    .spacing(2.0)
-                    .maybe_child(up_button)
-                    .maybe_child(down_button)
-                    .maybe_child(delete_button),
-            );
+        let row =
+            crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
+                .width(Size::fill())
+                // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+                .child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(format!(
+                            "{} {} opens in {target_name}",
+                            rule.match_type.label(),
+                            rule.pattern
+                        ))
+                        .width(Size::fill())
+                        .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
+                        .spacing(10.0)
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::Center)
+                        .corner_radius(CornerRadius::new_all(16.0))
+                        .background(if hovered() {
+                            palette.tab_hover_bg
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(move |_| hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| hovered.set_if_modified(false))
+                        .on_press(on_row_press)
+                        .child(
+                            rect()
+                                .width(Size::flex(1.0))
+                                .spacing(4.0)
+                                .overflow(Overflow::Clip)
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .direction(Direction::Horizontal)
+                                        .content(Content::Flex)
+                                        .cross_align(Alignment::Center)
+                                        .spacing(6.0)
+                                        .child(Icon::new("link").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                        .child(
+                                            label()
+                                                .text(rule.match_type.label())
+                                                .font_size(13.0)
+                                                .font_weight(FontWeight::BOLD)
+                                                .color(palette.text)
+                                                .max_lines(1),
+                                        )
+                                        .child(
+                                            label()
+                                                .text(rule.pattern.clone())
+                                                .width(Size::flex(1.0))
+                                                .font_size(13.0)
+                                                .color(palette.text)
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis),
+                                        ),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .padding(Gaps::new(0.0, 0.0, 0.0, 21.0))
+                                        .direction(Direction::Horizontal)
+                                        .content(Content::Flex)
+                                        .cross_align(Alignment::Center)
+                                        .spacing(6.0)
+                                        .child(
+                                            Icon::new("routes-to")
+                                                .size(IconSize::Regular)
+                                                .role(ThemeRole::TextMuted),
+                                        )
+                                        .maybe_child(target_icon.map(|name| {
+                                            Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)
+                                        }))
+                                        .child(
+                                            label()
+                                                .text(target_name)
+                                                .width(Size::flex(1.0))
+                                                .font_size(12.5)
+                                                .color(palette.text_muted)
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            rect()
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::Center)
+                                .spacing(2.0)
+                                .maybe_child(up_button)
+                                .maybe_child(down_button)
+                                .maybe_child(delete_button),
+                        ),
+                );
 
         LibraryCursorRing::new(self.focused, row)
             .corner_radius(16.0)
@@ -1031,28 +1062,33 @@ impl Component for SpaceRouteForm {
                         rect().child(
                             LibraryCursorRing::new(
                                 cursor_key.as_deref() == Some("route-form:cancel"),
-                                rect()
-                                    .a11y_role(AccessibilityRole::Button)
-                                    .a11y_alt("Cancel")
-                                    .padding(Gaps::new(8.0, 14.0, 8.0, 14.0))
-                                    .corner_radius(CornerRadius::new_all(PILL_RADIUS))
-                                    .background(if cancel_hovered() {
-                                        palette.surface_pill_hover
-                                    } else {
-                                        palette.surface_pill
-                                    })
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(move |_| cancel_hovered.set_if_modified(true))
-                                    .on_pointer_out(move |_| cancel_hovered.set_if_modified(false))
-                                    .on_press(move |_| {
-                                        routing_state.close_form();
-                                    })
+                                crate::ui::kit::PressWrap::new(Corners::Fixed(PILL_RADIUS))
+                                    .width(Size::auto())
+                                    // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                                     .child(
-                                        label()
-                                            .text("Cancel")
-                                            .font_size(13.0)
-                                            .font_weight(FontWeight::SEMI_BOLD)
-                                            .color(palette.text),
+                                        rect()
+                                            .a11y_role(AccessibilityRole::Button)
+                                            .a11y_alt("Cancel")
+                                            .padding(Gaps::new(8.0, 14.0, 8.0, 14.0))
+                                            .corner_radius(CornerRadius::new_all(PILL_RADIUS))
+                                            .background(if cancel_hovered() {
+                                                palette.surface_pill_hover
+                                            } else {
+                                                palette.surface_pill
+                                            })
+                                            .cursor(CursorIcon::Pointer)
+                                            .on_pointer_over(move |_| cancel_hovered.set_if_modified(true))
+                                            .on_pointer_out(move |_| cancel_hovered.set_if_modified(false))
+                                            .on_press(move |_| {
+                                                routing_state.close_form();
+                                            })
+                                            .child(
+                                                label()
+                                                    .text("Cancel")
+                                                    .font_size(13.0)
+                                                    .font_weight(FontWeight::SEMI_BOLD)
+                                                    .color(palette.text),
+                                            ),
                                     ),
                             )
                             .corner_radius(PILL_RADIUS)
@@ -1063,35 +1099,40 @@ impl Component for SpaceRouteForm {
                         rect().child(
                             LibraryCursorRing::new(
                                 cursor_key.as_deref() == Some("route-form:save"),
-                                rect()
-                                    .a11y_role(AccessibilityRole::Button)
-                                    .a11y_alt(save_label)
-                                    .padding(Gaps::new(8.0, 14.0, 8.0, 14.0))
-                                    .corner_radius(CornerRadius::new_all(PILL_RADIUS))
-                                    .background(save_bg)
-                                    .opacity(if is_valid { 1.0 } else { 0.42 })
-                                    .cursor(if is_valid {
-                                        CursorIcon::Pointer
-                                    } else {
-                                        CursorIcon::NotAllowed
-                                    })
-                                    .on_pointer_over(move |_| save_hovered.set_if_modified(true))
-                                    .on_pointer_out(move |_| save_hovered.set_if_modified(false))
-                                    .on_press(move |_| {
-                                        if is_valid {
-                                            commit_for_btn();
-                                        }
-                                    })
+                                crate::ui::kit::PressWrap::new(Corners::Fixed(PILL_RADIUS))
+                                    .width(Size::auto())
+                                    // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                                     .child(
-                                        label()
-                                            .text(save_label)
-                                            .font_size(13.0)
-                                            .font_weight(FontWeight::SEMI_BOLD)
-                                            .color(if save_hovered() && is_valid {
-                                                theme.color(ThemeRole::Surface)
+                                        rect()
+                                            .a11y_role(AccessibilityRole::Button)
+                                            .a11y_alt(save_label)
+                                            .padding(Gaps::new(8.0, 14.0, 8.0, 14.0))
+                                            .corner_radius(CornerRadius::new_all(PILL_RADIUS))
+                                            .background(save_bg)
+                                            .opacity(if is_valid { 1.0 } else { 0.42 })
+                                            .cursor(if is_valid {
+                                                CursorIcon::Pointer
                                             } else {
-                                                palette.text
-                                            }),
+                                                CursorIcon::NotAllowed
+                                            })
+                                            .on_pointer_over(move |_| save_hovered.set_if_modified(true))
+                                            .on_pointer_out(move |_| save_hovered.set_if_modified(false))
+                                            .on_press(move |_| {
+                                                if is_valid {
+                                                    commit_for_btn();
+                                                }
+                                            })
+                                            .child(
+                                                label()
+                                                    .text(save_label)
+                                                    .font_size(13.0)
+                                                    .font_weight(FontWeight::SEMI_BOLD)
+                                                    .color(if save_hovered() && is_valid {
+                                                        theme.color(ThemeRole::Surface)
+                                                    } else {
+                                                        palette.text
+                                                    }),
+                                            ),
                                     ),
                             )
                             .corner_radius(PILL_RADIUS)
@@ -1137,35 +1178,41 @@ impl Component for MatchTypeChip {
             palette.surface_pill
         };
 
-        let chip = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(match_type.label())
-            .width(Size::fill())
+        let chip = crate::ui::kit::PressWrap::new(Corners::Fixed(PILL_RADIUS))
             .height(Size::px(34.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(PILL_RADIUS))
-            .background(bg)
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| {
-                let mut draft = routing_state.draft;
-                if let Some(current) = draft.write().as_mut() {
-                    current.match_type = match_type;
-                }
-            })
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text(match_type.label())
-                    .font_size(12.5)
-                    .font_weight(if self.active {
-                        FontWeight::SEMI_BOLD
-                    } else {
-                        FontWeight::MEDIUM
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(match_type.label())
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                    .corner_radius(CornerRadius::new_all(PILL_RADIUS))
+                    .background(bg)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| {
+                        let mut draft = routing_state.draft;
+                        if let Some(current) = draft.write().as_mut() {
+                            current.match_type = match_type;
+                        }
                     })
-                    .color(palette.text)
-                    .max_lines(1),
+                    .child(
+                        label()
+                            .text(match_type.label())
+                            .font_size(12.5)
+                            .font_weight(if self.active {
+                                FontWeight::SEMI_BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .color(palette.text)
+                            .max_lines(1),
+                    ),
             );
 
         rect().width(Size::flex(1.0)).child(
@@ -1211,60 +1258,68 @@ impl Component for SpaceTargetPickerButton {
             .to_string();
         let icon_name = target_space.map(|s| s.icon.clone()).filter(|i| !i.is_empty());
 
-        let btn = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Target space: {label_text}"))
-            .width(Size::fill())
+        let btn = crate::ui::kit::PressWrap::new(Corners::Fixed(PILL_RADIUS))
             .height(Size::px(36.0))
-            .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
-            .spacing(8.0)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::Center)
-            .corner_radius(CornerRadius::new_all(PILL_RADIUS))
-            .background(if is_open || hovered() {
-                palette.surface_pill_hover
-            } else {
-                palette.surface_pill
-            })
-            .cursor(CursorIcon::Pointer)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let y = match kind {
-                    SpacePickerKind::DraftTarget => e.area.max_y() + 4.0,
-                    SpacePickerKind::DefaultExternal => e.area.min_y() - 4.0,
-                };
-                area.set_if_modified((e.area.min_x(), y, e.area.width().max(220.0)));
-            })
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| {
-                let mut picker = routing_state.open_picker;
-                if picker.peek().is_some_and(|p| p.kind == kind) {
-                    picker.set(None);
-                } else {
-                    let (x, y, w) = *area.peek();
-                    picker.set(Some(OpenSpacePicker {
-                        kind,
-                        anchor_x: x,
-                        anchor_y: y,
-                        width: w,
-                    }));
-                }
-            })
-            .maybe_child(icon_name.map(|name| Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)))
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text(label_text)
-                    .width(Size::flex(1.0))
-                    .font_size(13.0)
-                    .color(palette.text)
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
-            .child(
-                Icon::new("arrow-down")
-                    .size(IconSize::Regular)
-                    .role(ThemeRole::TextMuted),
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Target space: {label_text}"))
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
+                    .spacing(8.0)
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
+                    .corner_radius(CornerRadius::new_all(PILL_RADIUS))
+                    .background(if is_open || hovered() {
+                        palette.surface_pill_hover
+                    } else {
+                        palette.surface_pill
+                    })
+                    .cursor(CursorIcon::Pointer)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        let y = match kind {
+                            SpacePickerKind::DraftTarget => e.area.max_y() + 4.0,
+                            SpacePickerKind::DefaultExternal => e.area.min_y() - 4.0,
+                        };
+                        area.set_if_modified((e.area.min_x(), y, e.area.width().max(220.0)));
+                    })
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| {
+                        let mut picker = routing_state.open_picker;
+                        if picker.peek().is_some_and(|p| p.kind == kind) {
+                            picker.set(None);
+                        } else {
+                            let (x, y, w) = *area.peek();
+                            picker.set(Some(OpenSpacePicker {
+                                kind,
+                                anchor_x: x,
+                                anchor_y: y,
+                                width: w,
+                            }));
+                        }
+                    })
+                    .maybe_child(
+                        icon_name.map(|name| Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                    )
+                    .child(
+                        label()
+                            .text(label_text)
+                            .width(Size::flex(1.0))
+                            .font_size(13.0)
+                            .color(palette.text)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )
+                    .child(
+                        Icon::new("arrow-down")
+                            .size(IconSize::Regular)
+                            .role(ThemeRole::TextMuted),
+                    ),
             );
 
         LibraryCursorRing::new(self.focused, btn)
@@ -1284,7 +1339,7 @@ struct SpaceTargetDropdown {
 
 impl Component for SpaceTargetDropdown {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let _theme = use_theme();
         let routing_state = self.routing_state;
         let picker = self.picker;
         let cursor_key = self.cursor_key.clone();
@@ -1294,11 +1349,6 @@ impl Component for SpaceTargetDropdown {
         let top = match picker.kind {
             SpacePickerKind::DraftTarget => picker.anchor_y,
             SpacePickerKind::DefaultExternal => (picker.anchor_y - est_height).max(12.0),
-        };
-
-        let bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(26, 28, 38, 0.97).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(252, 252, 255, 0.98).to_color(),
         };
 
         let mut options: Vec<(RouteTarget, String, Option<String>, String)> = vec![(
@@ -1318,44 +1368,35 @@ impl Component for SpaceTargetDropdown {
 
         let card = rect()
             .position(Position::new_global().left(picker.anchor_x).top(top))
-            .width(Size::px(picker.width))
-            .padding(Gaps::new_all(6.0))
-            .spacing(2.0)
-            .corner_radius(CornerRadius::new_all(12.0))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::BorderSubtle)),
-            )
-            .shadow(
-                Shadow::new()
-                    .x(0.0)
-                    .y(10.0)
-                    .blur(24.0)
-                    .color(Color::from_argb(95, 0, 0, 0)),
-            )
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .children(options.into_iter().map(|(target, name, icon, row_key)| {
-                let key_id: u64 = match target {
-                    RouteTarget::MostRecentSpace => 0,
-                    RouteTarget::Space(SpaceId(id)) => id,
-                };
-                let focused = cursor_key.as_deref() == Some(row_key.as_str());
-                SpaceTargetDropdownRow {
-                    kind: picker.kind,
-                    target,
-                    label: name,
-                    icon,
-                    selected: self.current_target == target,
-                    focused,
-                    row_key,
-                    routing_state,
-                    key: DiffKey::from(&key_id),
-                }
-                .into_element()
-            }));
+            .child(
+                surface_glass(14.0).child(
+                    rect()
+                        .width(Size::px(picker.width))
+                        .padding(Gaps::new_all(6.0))
+                        .spacing(2.0)
+                        .corner_radius(CornerRadius::new_all(12.0))
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .children(options.into_iter().map(|(target, name, icon, row_key)| {
+                            let key_id: u64 = match target {
+                                RouteTarget::MostRecentSpace => 0,
+                                RouteTarget::Space(SpaceId(id)) => id,
+                            };
+                            let focused = cursor_key.as_deref() == Some(row_key.as_str());
+                            SpaceTargetDropdownRow {
+                                kind: picker.kind,
+                                target,
+                                label: name,
+                                icon,
+                                selected: self.current_target == target,
+                                focused,
+                                row_key,
+                                routing_state,
+                                key: DiffKey::from(&key_id),
+                            }
+                            .into_element()
+                        })),
+                ),
+            );
 
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
@@ -1404,61 +1445,67 @@ impl Component for SpaceTargetDropdownRow {
         let target = self.target;
         let routing_state = self.routing_state;
 
-        let row = rect()
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.label.clone())
-            .width(Size::fill())
+        let row = crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
             .height(Size::px(32.0))
-            .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-            .spacing(8.0)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::Center)
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(if hovered() {
-                palette.surface_pill_hover
-            } else {
-                Color::TRANSPARENT
-            })
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |_| {
-                match kind {
-                    SpacePickerKind::DraftTarget => {
-                        let mut draft = routing_state.draft;
-                        if let Some(current) = draft.write().as_mut() {
-                            current.target = target;
-                        }
-                    }
-                    SpacePickerKind::DefaultExternal => {
-                        core.invoke_or_log(Command::SpaceRoutingSetDefaultExternal { target });
-                    }
-                }
-                routing_state.close_picker();
-            })
-            .maybe_child(self.icon.as_ref().map(|name| {
-                Icon::new(name.clone())
-                    .size(IconSize::Regular)
-                    .role(ThemeRole::TextMuted)
-            }))
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                label()
-                    .text(self.label.clone())
-                    .width(Size::flex(1.0))
-                    .font_size(12.5)
-                    .font_weight(if self.selected {
-                        FontWeight::SEMI_BOLD
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(self.label.clone())
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
+                    .spacing(8.0)
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .background(if hovered() {
+                        palette.surface_pill_hover
                     } else {
-                        FontWeight::NORMAL
+                        Color::TRANSPARENT
                     })
-                    .color(palette.text)
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
-            .maybe_child(
-                self.selected
-                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_press(move |_| {
+                        match kind {
+                            SpacePickerKind::DraftTarget => {
+                                let mut draft = routing_state.draft;
+                                if let Some(current) = draft.write().as_mut() {
+                                    current.target = target;
+                                }
+                            }
+                            SpacePickerKind::DefaultExternal => {
+                                core.invoke_or_log(Command::SpaceRoutingSetDefaultExternal { target });
+                            }
+                        }
+                        routing_state.close_picker();
+                    })
+                    .maybe_child(self.icon.as_ref().map(|name| {
+                        Icon::new(name.clone())
+                            .size(IconSize::Regular)
+                            .role(ThemeRole::TextMuted)
+                    }))
+                    .child(
+                        label()
+                            .text(self.label.clone())
+                            .width(Size::flex(1.0))
+                            .font_size(12.5)
+                            .font_weight(if self.selected {
+                                FontWeight::SEMI_BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .color(palette.text)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )
+                    .maybe_child(
+                        self.selected
+                            .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                    ),
             );
 
         LibraryCursorRing::new(self.focused, row)

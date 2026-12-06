@@ -71,9 +71,7 @@ fn alpha_from(clear: f32, appearance: &GlassAppearance) -> f32 {
     if appearance.reduces_transparency() {
         alpha = alpha.max(0.94);
     }
-    if !appearance.window_focused {
-        alpha += 0.08;
-    }
+    // The window's glass looks the same focused or not (the user's choice); glass on it still recedes.
     alpha.clamp(0.0, 1.0)
 }
 
@@ -92,7 +90,11 @@ impl WindowGlass {
 
 impl Component for WindowGlass {
     fn render(&self) -> impl IntoElement {
-        let appearance = use_glass_appearance();
+        // Focused or not, the window's rim and sheen stay as they are.
+        let appearance = GlassAppearance {
+            window_focused: true,
+            ..use_glass_appearance()
+        };
         let mut corner = use_state(|| None::<WindowCorner>);
         use_hook(move || {
             spawn(async move {

@@ -9,6 +9,7 @@
 
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::{FadeTransition, KitChip, KitSwitch, Pill, StaggeredRow, TextField};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
     SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsPalette, SettingsToggleRow, section_heading,
     settings_card, subsection_heading,
@@ -1266,63 +1267,68 @@ fn adapter_row(
         .animate_on_mount(true)
         .key(format!("dl-adapter-{title}"))
         .child(
-            rect()
+            crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
                 .width(Size::fill())
-                .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .background(if selected {
-                    palette.selected_pill_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .cross_align(Alignment::center())
-                .spacing(10.0)
-                .on_press(move |_| on_pick())
+                // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                 .child(
                     rect()
-                        .width(Size::px(16.0))
-                        .height(Size::px(16.0))
+                        .width(Size::fill())
+                        .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
                         .corner_radius(CornerRadius::new_all(8.0))
-                        .border(Border::new().width(1.5).alignment(BorderAlignment::Inner).fill(ring))
-                        .main_align(Alignment::center())
+                        .background(if selected {
+                            palette.selected_pill_bg
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
                         .cross_align(Alignment::center())
-                        .maybe_child(selected.then(|| {
-                            rect()
-                                .width(Size::px(8.0))
-                                .height(Size::px(8.0))
-                                .corner_radius(CornerRadius::new_all(4.0))
-                                .background(accent)
-                        })),
-                )
-                .child(
-                    rect()
-                        .width(Size::flex(1.0))
-                        .spacing(2.0)
+                        .spacing(10.0)
+                        .on_press(move |_| on_pick())
                         .child(
-                            label()
-                                .text(title.to_string())
-                                .font_size(13.0)
-                                .font_weight(FontWeight::MEDIUM)
-                                .color(theme.color(ThemeRole::Text)),
+                            rect()
+                                .width(Size::px(16.0))
+                                .height(Size::px(16.0))
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .border(Border::new().width(1.5).alignment(BorderAlignment::Inner).fill(ring))
+                                .main_align(Alignment::center())
+                                .cross_align(Alignment::center())
+                                .maybe_child(selected.then(|| {
+                                    rect()
+                                        .width(Size::px(8.0))
+                                        .height(Size::px(8.0))
+                                        .corner_radius(CornerRadius::new_all(4.0))
+                                        .background(accent)
+                                })),
                         )
                         .child(
-                            label()
-                                .text(detail.to_string())
-                                .font_size(11.5)
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis)
-                                .color(theme.color(ThemeRole::TextMuted)),
-                        ),
-                )
-                .maybe_child(up.map(|is_up| {
-                    if is_up {
-                        Pill::new("Up").tone(UiTone::Success)
-                    } else {
-                        Pill::new("Down").tone(UiTone::Danger)
-                    }
-                })),
+                            rect()
+                                .width(Size::flex(1.0))
+                                .spacing(2.0)
+                                .child(
+                                    label()
+                                        .text(title.to_string())
+                                        .font_size(13.0)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(theme.color(ThemeRole::Text)),
+                                )
+                                .child(
+                                    label()
+                                        .text(detail.to_string())
+                                        .font_size(11.5)
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis)
+                                        .color(theme.color(ThemeRole::TextMuted)),
+                                ),
+                        )
+                        .maybe_child(up.map(|is_up| {
+                            if is_up {
+                                Pill::new("Up").tone(UiTone::Success)
+                            } else {
+                                Pill::new("Down").tone(UiTone::Danger)
+                            }
+                        })),
+                ),
         )
         .into_element()
 }

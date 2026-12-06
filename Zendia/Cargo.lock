@@ -9397,6 +9397,7 @@ dependencies = [
  "base64 0.22.1",
  "cpal",
  "freya",
+ "freya-core",
  "freya-skia-safe",
  "hub-protocol",
  "libc",

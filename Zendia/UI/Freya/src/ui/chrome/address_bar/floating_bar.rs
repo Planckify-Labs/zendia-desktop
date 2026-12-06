@@ -12,7 +12,9 @@ use crate::ui::chrome::address_bar::state::{
 };
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::{Icon, IconSize, PickerItem, PickerList, PopupPresence, TextField, page_step_selectable};
+use crate::ui::kit::{
+    Icon, IconSize, PickerItem, PickerList, PopupPresence, TextField, page_step_selectable, surface_glass,
+};
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -137,6 +139,9 @@ fn execute_palette_item(core: &CoreView, entry: &ResolvedPaletteItem) {
         }
     }
 }
+
+/// The URL bar's corners: a large glass control's (LiquidGlassResearch.md, section 4).
+const URL_BAR_RADIUS: f32 = 18.0;
 
 /// Window-root overlay rendering the centered floating address bar / command palette over a dimmed page backdrop.
 #[derive(Clone, PartialEq)]
@@ -774,29 +779,14 @@ impl Component for FloatingAddressBarCard {
             "Address Bar"
         };
 
-        let mut card = rect()
-            .a11y_role(AccessibilityRole::Dialog)
-            .a11y_alt(a11y_title)
-            .width(Size::px(self.width))
-            .scale(bounce_scale)
-            .corner_radius(CornerRadius::new_all(15.0))
-            .overflow(Overflow::Clip)
-            .background(card_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_color),
-            )
-            .shadow(shadow)
+        // The URL bar is liquid glass (LiquidGlassEverywhere.md): frosted so its text reads over any page, bent and
+        // lit at its rim, growing out of where it was opened with the popup's spring.
+        let mut content = rect()
+            .width(Size::fill())
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .child(input_row);
-        if let Some(glow) = glow_shadow {
-            card = card.shadow(glow);
-        }
-
         if show_results {
-            card = card
+            content = content
                 .child(
                     rect()
                         .width(Size::fill())
@@ -814,6 +804,24 @@ impl Component for FloatingAddressBarCard {
                         }),
                 );
         }
+
+        let mut card = rect()
+            .a11y_role(AccessibilityRole::Dialog)
+            .a11y_alt(a11y_title)
+            .width(Size::px(self.width))
+            .scale(bounce_scale)
+            .corner_radius(CornerRadius::new_all(URL_BAR_RADIUS))
+            .border(
+                Border::new()
+                    .width(if pulse_strength > 0.01 { 1.0 } else { 0.0 })
+                    .alignment(BorderAlignment::Outer)
+                    .fill(border_color),
+            )
+            .child(surface_glass(URL_BAR_RADIUS).width(Size::px(self.width)).child(content));
+        if let Some(glow) = glow_shadow {
+            card = card.shadow(glow);
+        }
+        let _ = (card_bg, shadow);
 
         card
     }

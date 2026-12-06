@@ -51,6 +51,9 @@ public:
         return name;
     }
     Type type() const { return Parser::ValueParserFFI::rust_rule_type(m_rule); }
+    bool is_style_rule_without_child_rules() const { return Parser::ValueParserFFI::rust_rule_is_style_rule_without_child_rules(m_rule); }
+    // AD-HOC: Zendia: Whether the rule is, or holds, an @font-face, @font-feature-values or @import rule.
+    bool may_hold_font_rules() const { return Parser::ValueParserFFI::rust_rule_may_hold_font_rules(m_rule); }
     Payload payload() const { return Parser::ValueParserFFI::rust_rule_payload(m_rule); }
     Optional<RustDeclarationBlock> declarations() const
     {
@@ -95,6 +98,8 @@ public:
     }
     u64 identity() const { return Parser::ValueParserFFI::rust_rule_view_identity(&m_view); }
     RustRule::Type type() const { return Parser::ValueParserFFI::rust_rule_view_type(&m_view); }
+    // AD-HOC: Zendia: Whether the rule is, or holds, an @font-face, @font-feature-values or @import rule.
+    bool may_hold_font_rules() const { return Parser::ValueParserFFI::rust_rule_view_may_hold_font_rules(&m_view); }
     auto* property() const { return Parser::ValueParserFFI::rust_rule_view_property(&m_view); }
     auto* container() const { return Parser::ValueParserFFI::rust_rule_view_container(&m_view); }
     RustDescriptorBlock descriptors() const { return RustDescriptorBlock { Parser::ValueParserFFI::rust_rule_view_descriptors(&m_view) }; }

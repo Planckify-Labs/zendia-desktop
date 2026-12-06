@@ -12,6 +12,7 @@ use crate::ui::kit::icons::Icon;
 use crate::ui::kit::key_label::KeyLabel;
 use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::popup_presence::StaggeredRow;
+use crate::ui::kit::selection_plate::SelectionPlate;
 use crate::ui::kit::tooltip::KitTooltip;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -505,6 +506,14 @@ impl Component for PickerList {
             return sv.into_element();
         }
 
+        let plate_target = self
+            .highlighted
+            .filter(|index| self.items.get(*index).is_some_and(|item| !item.accent_highlight))
+            .map(|index| (index as f32 * (ROW_HEIGHT + ROW_GAP), ROW_HEIGHT));
+        let plate_color = match theme.scheme {
+            ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.1).to_color(),
+            ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
+        };
         let rows = self.items.iter().enumerate().map(|(index, item)| {
             PickerRow {
                 item: item.clone(),
@@ -531,8 +540,17 @@ impl Component for PickerList {
                     .a11y_role(AccessibilityRole::ListBox)
                     .width(Size::fill())
                     .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-                    .spacing(2.0)
-                    .children(rows),
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            // The highlight glides between rows on glass's selection spring.
+                            .child(
+                                SelectionPlate::new(plate_target, plate_color)
+                                    .corner_radius(8.0)
+                                    .key("picker-plate"),
+                            )
+                            .child(rect().width(Size::fill()).spacing(2.0).children(rows)),
+                    ),
             )
             .into_element()
     }
@@ -665,20 +683,23 @@ impl Component for PickerRow {
         let is_neutral_highlight = (self.highlighted && !self.item.accent_highlight) || hovered();
 
         let (bg, title_color, subtitle_color, icon_color) = if is_accent {
-            let accent_bg = match theme.scheme {
-                ResolvedScheme::Dark => Rgba::from_rgb_alpha(86, 106, 160, 0.88).to_color(),
-                ResolvedScheme::Light => Rgba::from_rgb_alpha(98, 146, 246, 0.96).to_color(),
-            };
+            // The bar's primary action takes Zendia's primary colour (the only tinted row: tint only what matters).
+            let on = theme.rgba(ThemeRole::TextOnAccent);
             (
-                accent_bg,
-                Color::WHITE,
-                Color::from_argb(220, 255, 255, 255),
-                Color::WHITE,
+                theme.color(ThemeRole::Accent),
+                on.to_color(),
+                on.with_alpha(0.78).to_color(),
+                on.to_color(),
             )
         } else if is_neutral_highlight {
-            let hover_bg = match theme.scheme {
-                ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color(),
-                ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
+            // The list's gliding plate draws a highlighted row's fill.
+            let hover_bg = if self.highlighted {
+                Color::TRANSPARENT
+            } else {
+                match theme.scheme {
+                    ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color(),
+                    ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
+                }
             };
             let fg = match theme.scheme {
                 ResolvedScheme::Dark => Color::from_argb(235, 255, 255, 255),

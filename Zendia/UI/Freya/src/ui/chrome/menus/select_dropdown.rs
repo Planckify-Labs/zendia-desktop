@@ -7,7 +7,7 @@
 //! HTML `<select>` dropdown popup rendered in Ladybird's native menu look.
 
 use crate::ui::chrome::menus::context_menu::{
-    CTX_MENU_ROW_HEIGHT, CTX_MENU_SEP_HEIGHT, context_menu_separator, native_menu_bg, native_menu_hover_bg,
+    CTX_MENU_ROW_HEIGHT, CTX_MENU_SEP_HEIGHT, context_menu_separator, native_menu_hover_bg,
 };
 use crate::ui::chrome::menus::state::{clamp_popup_origin, use_menu_state};
 use crate::ui::core_view::use_core;
@@ -15,6 +15,7 @@ use crate::ui::kit::{
     Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, compute_scroll_into_view_y,
     max_popup_height, moved_index, scroll_item_into_view,
 };
+use crate::ui::kit::{SelectionPlate, surface_glass, use_last_some};
 use crate::ui::theme::POPUP_OVERLAY_LEVEL;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -110,7 +111,10 @@ impl Component for SelectDropdownOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let menu_state = use_menu_state();
-        let Some(open) = menu_state.select_dropdown.read().clone() else {
+        // Kept mounted while it closes, so its glass dematerializes (it pops in on glass's spring when it opens).
+        let current = menu_state.select_dropdown.read().clone();
+        let is_open = current.is_some();
+        let Some(open) = use_last_some(&current) else {
             return rect().into_element();
         };
 
@@ -141,6 +145,7 @@ impl Component for SelectDropdownOverlay {
             .position(Position::new_global().left(0.0).top(0.0))
             .width(Size::window_percent(100.0))
             .height(Size::window_percent(100.0))
+            .interactive(if is_open { Interactive::Yes } else { Interactive::No })
             .child(
                 rect()
                     .position(Position::new_global().left(0.0).top(0.0))
@@ -157,7 +162,8 @@ impl Component for SelectDropdownOverlay {
                             .max_height(max_height)
                             .tab_id(choose_tab)
                             .minimum_width(open.minimum_width)
-                            .capture_global_keys(true)
+                            .capture_global_keys(is_open)
+                            .shown(is_open)
                             .on_select(move |item_id: Option<u32>| {
                                 menu_state.close_select_dropdown();
                                 on_choose_core.invoke_or_log(Command::PageSelectDropdownChoose {
@@ -179,6 +185,7 @@ pub struct SelectDropdownCard {
     minimum_width: f32,
     max_height: f32,
     capture_global_keys: bool,
+    shown: bool,
     on_select: Option<EventHandler<Option<u32>>>,
     key: DiffKey,
 }
@@ -190,6 +197,12 @@ impl KeyExt for SelectDropdownCard {
 }
 
 impl SelectDropdownCard {
+    /// Whether it's there: a closing dropdown stays mounted while its glass dematerializes.
+    pub fn shown(mut self, shown: bool) -> Self {
+        self.shown = shown;
+        self
+    }
+
     pub fn new(items: Vec<SelectDropdownItem>) -> Self {
         Self {
             items,
@@ -197,6 +210,7 @@ impl SelectDropdownCard {
             minimum_width: SELECT_MIN_WIDTH,
             max_height: SELECT_MAX_HEIGHT,
             capture_global_keys: false,
+            shown: true,
             on_select: None,
             key: DiffKey::None,
         }
@@ -337,11 +351,9 @@ impl Component for SelectDropdownCard {
                 .into_element(),
             FlatSelectRow::Option { option, indented } => {
                 let highlighted = current_active == Some(idx) && !option.disabled;
-                let bg = if highlighted {
-                    native_menu_hover_bg(&theme)
-                } else {
-                    Color::TRANSPARENT
-                };
+                // The list's gliding plate draws the highlight.
+                let _ = highlighted;
+                let bg = Color::TRANSPARENT;
                 let text_color = if option.disabled {
                     theme.rgba(ThemeRole::TextMuted).with_alpha(0.55).to_color()
                 } else {
@@ -416,6 +428,13 @@ impl Component for SelectDropdownCard {
             }
         });
 
+        let plate_target = current_active
+            .filter(|idx| matches!(rows.get(*idx), Some(FlatSelectRow::Option { option, .. }) if !option.disabled))
+            .map(|idx| (rows_height(&rows[..idx]), CTX_MENU_ROW_HEIGHT));
+        let plate = SelectionPlate::new(plate_target, native_menu_hover_bg(&theme))
+            .corner_radius(6.0)
+            .key("select-plate");
+        let rendered_rows = std::iter::once(plate.into_element()).chain(rendered_rows);
         let body: Element = if scrolls {
             ScrollView::new_controlled(scroll)
                 .width(Size::fill())
@@ -426,23 +445,17 @@ impl Component for SelectDropdownCard {
             rect().width(Size::fill()).children(rendered_rows).into_element()
         };
 
-        rect()
-            .a11y_role(AccessibilityRole::ListBox)
-            .width(Size::px(width))
-            .max_height(Size::px(self.max_height))
-            .padding(Gaps::new_all(4.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(native_menu_bg(&theme))
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::Border)),
-            )
-            .shadow(theme.shadows.card.to_shadow())
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_global_key_down(handle_key)
-            .child(body)
+        surface_glass(12.0).shown(self.shown).child(
+            rect()
+                .a11y_role(AccessibilityRole::ListBox)
+                .width(Size::px(width))
+                .max_height(Size::px(self.max_height))
+                .padding(Gaps::new_all(4.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_global_key_down(handle_key)
+                .child(body),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

@@ -19,6 +19,11 @@ use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{FolderDrag, FolderDrop, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::{InlineRenameField, VerticalTabRow};
 use crate::ui::core_view::use_core;
+use crate::ui::kit::icon_set::{
+    IconLayer, IconStyle, LayerFx, LayerRole, drawing as icon_drawing, icon_entry, paint_icon,
+};
+use crate::ui::kit::icons::use_increase_contrast;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, KitTooltip, TextField};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
@@ -26,6 +31,7 @@ use crate::ui::vim::hints::hint_badge_for_row;
 use freya::animation::*;
 use freya::engine::prelude as sk;
 use freya::prelude::*;
+use skia_safe::Color4f;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::focus::FocusTarget;
@@ -563,31 +569,31 @@ impl Component for FolderDragGhost {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let palette = ChromePalette::for_scheme(theme.scheme);
-        let bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(38, 40, 52, 0.96).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(252, 252, 255, 0.97).to_color(),
-        };
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_global().left(self.x + 10.0).top(self.y - 14.0))
-            .height(Size::px(28.0))
-            .padding(Gaps::new(0.0, 10.0, 0.0, 8.0))
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(6.0)
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(bg)
-            .opacity(if self.can_drop { 1.0 } else { 0.7 })
-            .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(80, 0, 0, 0)))
-            .interactive(Interactive::No)
-            .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::Text))
             .child(
-                label()
-                    .text(self.name.clone())
-                    .font_size(12.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(palette.text)
-                    .max_lines(1),
+                surface_glass(10.0)
+                    .presence(if self.can_drop { 1.0 } else { 0.7 })
+                    .child(
+                        rect()
+                            .height(Size::px(28.0))
+                            .padding(Gaps::new(0.0, 10.0, 0.0, 8.0))
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .corner_radius(CornerRadius::new_all(8.0))
+                            .interactive(Interactive::No)
+                            .child(Icon::new("folder").size(IconSize::Regular).role(ThemeRole::Text))
+                            .child(
+                                label()
+                                    .text(self.name.clone())
+                                    .font_size(12.0)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(palette.text)
+                                    .max_lines(1),
+                            ),
+                    ),
             )
     }
 }
@@ -879,7 +885,11 @@ impl Component for FolderHeaderRow {
         };
 
         // FLD-01: 250px searchable collapsed-folder hover tabs popup (`#zen-folder-tabs-popup`).
-        let tabs_popup = (popup_open() && folder_collapsed && tab_count > 0).then(|| FolderTabsPopup {
+        // Kept mounted while it closes, so its glass dematerializes (it pops in when it opens).
+        let tabs_popup_shown = popup_open() && folder_collapsed && tab_count > 0;
+        let tabs_popup_mounted = crate::ui::kit::liquid::use_glass_linger(tabs_popup_shown);
+        let tabs_popup = tabs_popup_mounted.then(|| FolderTabsPopup {
+            shown: tabs_popup_shown,
             tabs: self.deep_tabs.clone(),
             active_tab: self.active_tab,
             anchor: *header_anchor.read(),
@@ -1120,6 +1130,7 @@ impl Component for AnimatedFolderIcon {
                 .function(Function::Cubic)
         });
 
+        let contrast = use_increase_contrast();
         let open_t = open_anim.get().value().clamp(0.0, 1.0);
         let color = self.color;
         let show_dots = self.show_active_dots && open_t < 0.25;
@@ -1145,14 +1156,16 @@ impl Component for AnimatedFolderIcon {
                 .into_element();
         }
 
-        let sk_stroke = sk::Color::from_argb(color.a(), color.r(), color.g(), color.b());
-        let sk_fill = sk::Color::from_argb(
-            ((color.a() as f32) * (0.06 + 0.08 * open_t)).round() as u8,
-            color.r(),
-            color.g(),
-            color.b(),
+        // The set's own folder (IconGuide.md: no drawings outside the set), its layers moving as it opens: the front
+        // drops and tips open while the back lifts. Collapsed with live tabs inside, three dots are cut out of the
+        // front, as details are in the filled style.
+        let drawing = icon_entry("folder").and_then(|entry| icon_drawing(entry, IconSize::Regular));
+        let colour = Color4f::new(
+            color.r() as f32 / 255.0,
+            color.g() as f32 / 255.0,
+            color.b() as f32 / 255.0,
+            color.a() as f32 / 255.0,
         );
-
         rect()
             .width(Size::px(18.0))
             .height(Size::px(18.0))
@@ -1161,65 +1174,38 @@ impl Component for AnimatedFolderIcon {
                 let RenderTarget::Background { canvas, .. } = &mut ctx.target else {
                     return;
                 };
-                let w = ctx.size.width;
-                let h = ctx.size.height;
-                if w <= 1.0 || h <= 1.0 {
+                let Some(drawing) = drawing.as_ref() else {
                     return;
-                }
-                let sx = w / 20.0;
-                let sy = h / 20.0;
+                };
+                let size = IconSize::Regular.px();
+                let (w, h) = (ctx.size.width, ctx.size.height);
                 canvas.save();
-                canvas.scale((sx, sy));
-
-                let mut stroke = sk::Paint::default();
-                stroke.set_anti_alias(true);
-                stroke.set_style(sk::PaintStyle::Stroke);
-                stroke.set_stroke_width(1.3);
-                stroke.set_stroke_cap(sk::PaintCap::Round);
-                stroke.set_stroke_join(sk::PaintJoin::Round);
-                stroke.set_color(sk_stroke);
-
-                let mut fill = sk::Paint::default();
-                fill.set_anti_alias(true);
-                fill.set_style(sk::PaintStyle::Fill);
-                fill.set_color(sk_fill);
-
-                // Back folder plate: skewX(+16deg * open_t) matching zen-folder-icon.inc.css:13-15.
-                // tan(16 deg) = 0.2867454 (precomputed constant to avoid platform libm variance).
-                const TAN_16_DEG: f32 = 0.286_745_4;
-                let skew_tan = TAN_16_DEG * open_t;
-                canvas.save();
-                canvas.translate((-1.2 * open_t, 0.8 * open_t));
-                canvas.skew((skew_tan * 0.45, 0.0));
-                let mut back_pb = sk::PathBuilder::new();
-                back_pb.move_to(sk::Point::new(3.0, 5.2));
-                back_pb.line_to(sk::Point::new(3.0, 15.2));
-                back_pb.line_to(sk::Point::new(16.8, 15.2));
-                back_pb.line_to(sk::Point::new(16.8, 6.8));
-                back_pb.line_to(sk::Point::new(10.8, 6.8));
-                back_pb.line_to(sk::Point::new(9.0, 4.6));
-                back_pb.line_to(sk::Point::new(4.2, 4.6));
-                back_pb.close();
-                let back_path = back_pb.detach();
-                canvas.draw_path(&back_path, &stroke);
-                canvas.restore();
-
-                // Front folder flap: skewX(-16deg * open_t) matching zen-folder-icon.inc.css:17-19.
-                canvas.save();
-                canvas.translate((2.6 * open_t, 1.2 * open_t));
-                canvas.skew((-skew_tan, 0.0));
-                let front_rr = sk::RRect::new_rect_xy(sk::Rect::from_xywh(3.0, 7.6, 13.8, 7.8), 1.6, 1.6);
-                canvas.draw_rrect(front_rr, &fill);
-                canvas.draw_rrect(front_rr, &stroke);
-
-                // FLD-02: Active-tab indicator dots morph on collapsed folder with active/loaded tabs.
+                canvas.translate(((w - size) / 2.0, (h - size) / 2.0));
+                canvas.save_layer(&Default::default());
+                let style = IconStyle {
+                    hide_secondary: contrast,
+                    ..IconStyle::mono(colour)
+                };
+                let fx = move |layer: &IconLayer| match layer.role {
+                    LayerRole::Front => LayerFx {
+                        offset: (0.04 * open_t, 0.07 * open_t),
+                        stretch: 1.0 - 0.22 * open_t,
+                        rotate: -6.0 * open_t,
+                        ..LayerFx::default()
+                    },
+                    LayerRole::Secondary | LayerRole::Primary => LayerFx {
+                        offset: (-0.02 * open_t, -0.03 * open_t),
+                        ..LayerFx::default()
+                    },
+                    _ => LayerFx::default(),
+                };
+                paint_icon(canvas, drawing, size, &style, Some(&fx));
                 if show_dots {
-                    let mut dot_paint = sk::Paint::default();
-                    dot_paint.set_anti_alias(true);
-                    dot_paint.set_style(sk::PaintStyle::Fill);
-                    dot_paint.set_color(sk_stroke);
-                    for dx in [6.8_f32, 9.9, 13.0] {
-                        canvas.draw_circle(sk::Point::new(dx, 11.5), 1.1, &dot_paint);
+                    let mut cut = sk::Paint::default();
+                    cut.set_anti_alias(true);
+                    cut.set_blend_mode(sk::BlendMode::DstOut);
+                    for dx in [0.33_f32, 0.5, 0.67] {
+                        canvas.draw_circle(sk::Point::new(dx * size, 0.6 * size), 0.075 * size, &cut);
                     }
                 }
                 canvas.restore();
@@ -1236,6 +1222,7 @@ impl Component for AnimatedFolderIcon {
 /// FLD-01: 250px searchable hover popup listing all tabs inside a collapsed folder (`#zen-folder-tabs-popup`).
 #[derive(Clone, PartialEq)]
 struct FolderTabsPopup {
+    shown: bool,
     tabs: Vec<Tab>,
     active_tab: Option<TabId>,
     anchor: AnchorRect,
@@ -1278,11 +1265,6 @@ impl Component for FolderTabsPopup {
             self.anchor.x.clamp(8.0, (win_w - FOLDER_POPUP_WIDTH - 8.0).max(8.0))
         };
         let side_y = self.anchor.y.clamp(8.0, (win_h - est_h - 8.0).max(8.0));
-
-        let panel_bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(26, 28, 38, 0.98).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(252, 252, 255, 0.98).to_color(),
-        };
 
         let mut popup_open = self.popup_open;
         let mut popup_hovered = self.popup_hovered;
@@ -1365,67 +1347,64 @@ impl Component for FolderTabsPopup {
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_global().left(side_x).top(side_y))
-            .width(Size::px(FOLDER_POPUP_WIDTH))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(panel_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::BorderSubtle)),
-            )
-            .shadow(Shadow::new().y(6.0).blur(20.0).color(Color::from_argb(95, 0, 0, 0)))
-            .overflow(Overflow::Clip)
-            .on_pointer_over(move |_| popup_hovered.set_if_modified(true))
-            .on_pointer_out(move |_| {
-                popup_hovered.set_if_modified(false);
-                let seq = popup_seq.peek().wrapping_add(1);
-                popup_seq.set(seq);
-                spawn(async move {
-                    timer(FOLDER_POPUP_LEAVE_GRACE).await;
-                    if *popup_seq.peek() == seq && !*popup_hovered.peek() && !*header_hovered.peek() {
-                        popup_open.set_if_modified(false);
-                    }
-                });
-            })
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                if matches!(e.key, Key::Named(NamedKey::Escape)) {
-                    popup_open.set_if_modified(false);
-                }
-            })
             .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(36.0))
-                    .padding(Gaps::new(0.0, 8.0, 0.0, 10.0))
-                    .spacing(6.0)
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
-                    .child(
-                        TextField::new(self.query)
-                            .a11y_id(search_a11y)
-                            .placeholder("Search tabs...")
-                            .width(Size::flex(1.0))
-                            .color(palette.text)
-                            .placeholder_color(palette.text_muted),
-                    ),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(1.0))
-                    .background(palette.divider),
-            )
-            .child(
-                ScrollView::new().width(Size::fill()).max_height(Size::px(263.0)).child(
+                surface_glass(14.0).shown(self.shown).child(
                     rect()
-                        .width(Size::fill())
-                        .padding(Gaps::new_all(4.0))
-                        .spacing(2.0)
-                        .children(rows),
+                        .width(Size::px(FOLDER_POPUP_WIDTH))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .overflow(Overflow::Clip)
+                        .on_pointer_over(move |_| popup_hovered.set_if_modified(true))
+                        .on_pointer_out(move |_| {
+                            popup_hovered.set_if_modified(false);
+                            let seq = popup_seq.peek().wrapping_add(1);
+                            popup_seq.set(seq);
+                            spawn(async move {
+                                timer(FOLDER_POPUP_LEAVE_GRACE).await;
+                                if *popup_seq.peek() == seq && !*popup_hovered.peek() && !*header_hovered.peek() {
+                                    popup_open.set_if_modified(false);
+                                }
+                            });
+                        })
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                            if matches!(e.key, Key::Named(NamedKey::Escape)) {
+                                popup_open.set_if_modified(false);
+                            }
+                        })
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::px(36.0))
+                                .padding(Gaps::new(0.0, 8.0, 0.0, 10.0))
+                                .spacing(6.0)
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .cross_align(Alignment::center())
+                                .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                .child(
+                                    TextField::new(self.query)
+                                        .a11y_id(search_a11y)
+                                        .placeholder("Search tabs...")
+                                        .width(Size::flex(1.0))
+                                        .color(palette.text)
+                                        .placeholder_color(palette.text_muted),
+                                ),
+                        )
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::px(1.0))
+                                .background(palette.divider),
+                        )
+                        .child(
+                            ScrollView::new().width(Size::fill()).max_height(Size::px(263.0)).child(
+                                rect()
+                                    .width(Size::fill())
+                                    .padding(Gaps::new_all(4.0))
+                                    .spacing(2.0)
+                                    .children(rows),
+                            ),
+                        ),
                 ),
             )
     }

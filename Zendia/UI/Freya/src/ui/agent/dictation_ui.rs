@@ -13,7 +13,10 @@ use crate::dictation::{
 };
 use crate::hub_adapter::{HubTabAdapter, PendingPermissionPrompt};
 use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconButton, IconSize, mix_color, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::page::PageSurface;
 use crate::ui::panels::{DictationState, DockHostState};
 use crate::ui::theme::{CONSENT_OVERLAY_LEVEL, POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, use_theme};
@@ -630,8 +633,6 @@ impl Component for PermissionPromptOverlay {
             subtitle.push_str(&format!(" Your system may also ask to allow {perm_label} access."));
         }
 
-        let bg = theme.color(ThemeRole::Surface);
-        let border_col = theme.rgba(ThemeRole::Border).with_alpha(0.90).to_color();
         let accent = theme.color(ThemeRole::Accent);
         let on_accent = match theme.scheme {
             ResolvedScheme::Light => Color::WHITE,
@@ -707,70 +708,67 @@ impl Component for PermissionPromptOverlay {
         rect()
             .layer(Layer::OverlayLevel(CONSENT_OVERLAY_LEVEL))
             .position(Position::new_global().top(56.0).left(16.0))
-            .width(Size::px(360.0))
-            .padding(Gaps::new(14.0, 16.0, 14.0, 16.0))
-            .spacing(10.0)
-            .corner_radius(CornerRadius::new_all(12.0))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_col),
-            )
-            .shadow(Shadow::new().y(8.0).blur(24.0).color(Color::from_argb(96, 0, 0, 0)))
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::Start)
-                    .spacing(10.0)
-                    .child(
-                        rect()
-                            .width(Size::px(30.0))
-                            .height(Size::px(30.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color())
-                            .center()
-                            .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Accent)),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(3.0)
-                            .child(
-                                label()
-                                    .width(Size::fill())
-                                    .text(title)
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
-                            .child(
-                                label()
-                                    .width(Size::fill())
-                                    .text(subtitle)
-                                    .font_size(11.5)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
-                    )
-                    .child(
-                        IconButton::new("close", "Dismiss")
-                            .size(22.0)
-                            .icon_size(IconSize::Regular)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                dict_ctx.answer_permission_prompt(
-                                    view_id,
-                                    answer_id,
-                                    Web_Permissions_PromptOutcome::Dismissed,
-                                );
-                            }),
-                    ),
+                surface_glass(14.0).child(
+                    rect()
+                        .width(Size::px(360.0))
+                        .padding(Gaps::new(14.0, 16.0, 14.0, 16.0))
+                        .spacing(10.0)
+                        .corner_radius(CornerRadius::new_all(12.0))
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .cross_align(Alignment::Start)
+                                .spacing(10.0)
+                                .child(
+                                    rect()
+                                        .width(Size::px(30.0))
+                                        .height(Size::px(30.0))
+                                        .corner_radius(CornerRadius::new_all(999.0))
+                                        .background(theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color())
+                                        .center()
+                                        .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Accent)),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::flex(1.0))
+                                        .spacing(3.0)
+                                        .child(
+                                            label()
+                                                .width(Size::fill())
+                                                .text(title)
+                                                .font_size(13.0)
+                                                .font_weight(FontWeight::SEMI_BOLD)
+                                                .color(theme.color(ThemeRole::Text)),
+                                        )
+                                        .child(
+                                            label()
+                                                .width(Size::fill())
+                                                .text(subtitle)
+                                                .font_size(11.5)
+                                                .color(theme.color(ThemeRole::TextMuted)),
+                                        ),
+                                )
+                                .child(
+                                    IconButton::new("close", "Dismiss")
+                                        .size(22.0)
+                                        .icon_size(IconSize::Regular)
+                                        .on_press(move |e: Event<PressEventData>| {
+                                            e.stop_propagation();
+                                            dict_ctx.answer_permission_prompt(
+                                                view_id,
+                                                answer_id,
+                                                Web_Permissions_PromptOutcome::Dismissed,
+                                            );
+                                        }),
+                                ),
+                        )
+                        .child(actions),
+                ),
             )
-            .child(actions)
             .into_element()
     }
 
@@ -799,6 +797,7 @@ impl Component for PromptActionButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let (bg, fg) = if self.primary {
             let hover = mix_color(self.accent, theme.color(ThemeRole::Text), 0.14);
             let press = mix_color(self.accent, Color::BLACK, 0.12);
@@ -810,27 +809,30 @@ impl Component for PromptActionButton {
             (fb.background(base, hover, press), theme.color(ThemeRole::Text))
         };
         let on_press = self.on_press.clone();
-        rect()
-            .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(bg)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .font_size(12.0)
-                    .font_weight(if self.primary {
-                        FontWeight::SEMI_BOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .color(fg),
-            )
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(8.0), Gaps::new(6.0, 12.0, 6.0, 12.0)))
+                .padding(Gaps::new(6.0, 12.0, 6.0, 12.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(bg)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(12.0)
+                        .font_weight(if self.primary {
+                            FontWeight::SEMI_BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .color(fg),
+                ),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -878,10 +880,6 @@ impl Component for DictationDebugOverlay {
             ResolvedScheme::Light => Color::WHITE,
             ResolvedScheme::Dark => theme.color(ThemeRole::Ink),
         };
-        let card_bg = match theme.scheme {
-            ResolvedScheme::Light => Color::WHITE,
-            ResolvedScheme::Dark => Color::from_rgb(0x1c, 0x1b, 0x22),
-        };
 
         let mut row = rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
@@ -892,34 +890,35 @@ impl Component for DictationDebugOverlay {
         for view in debug_views {
             let title = format!("{} \u{00b7} {} \u{00b7} {}", view.site_name, view.state, view.url);
             row = row.child(
-                rect()
-                    .width(Size::px(440.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .overflow(Overflow::Clip)
-                    .background(card_bg)
-                    .border(Border::new().width(2.0).alignment(BorderAlignment::Outer).fill(accent))
-                    .shadow(Shadow::new().y(6.0).blur(24.0).color(Color::from_argb(76, 0, 0, 0)))
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
-                            .background(accent)
-                            .child(
-                                label()
-                                    .width(Size::fill())
-                                    .text(title)
-                                    .font_size(11.0)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(on_accent)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            ),
-                    )
-                    .child(
-                        PageSurface::for_view(view.view_id)
-                            .width(Size::px(440.0))
-                            .height(Size::px(620.0)),
-                    ),
+                surface_glass(12.0).child(
+                    rect()
+                        .width(Size::px(440.0))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        // The accent ring says dictation is listening.
+                        .border(Border::new().width(2.0).alignment(BorderAlignment::Inner).fill(accent))
+                        .overflow(Overflow::Clip)
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
+                                .background(accent)
+                                .child(
+                                    label()
+                                        .width(Size::fill())
+                                        .text(title)
+                                        .font_size(11.0)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(on_accent)
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
+                        )
+                        .child(
+                            PageSurface::for_view(view.view_id)
+                                .width(Size::px(440.0))
+                                .height(Size::px(620.0)),
+                        ),
+                ),
             );
         }
 

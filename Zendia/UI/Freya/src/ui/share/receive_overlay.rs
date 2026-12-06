@@ -10,6 +10,7 @@
 //! groups and tabs with a stacked badge footer and a primary accent button to import the space or folder into Zendia.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, focus_ring_border};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -81,11 +82,6 @@ impl Component for ShareReceiveCard {
         let add_focus = use_focus(add_a11y);
 
         let is_dark = theme.scheme == ResolvedScheme::Dark;
-        let card_bg = if is_dark {
-            Color::from_rgb(30, 30, 35)
-        } else {
-            Color::WHITE
-        };
         let badge_bg = if is_dark {
             Color::from_rgb(28, 28, 30)
         } else {
@@ -288,48 +284,37 @@ impl Component for ShareReceiveCard {
             .cross_align(Alignment::center())
             .spacing(24.0)
             .child(
-                rect()
-                    .a11y_role(AccessibilityRole::Dialog)
-                    .a11y_alt(format!("Shared preview: {}", self.preview.name))
-                    .width(Size::px(CARD_WIDTH))
-                    .max_height(Size::px(540.0))
-                    .corner_radius(CornerRadius::new_all(28.0))
-                    .overflow(Overflow::Clip)
-                    .background(card_bg)
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(border_color),
-                    )
-                    .shadow(Shadow::new().x(0.0).y(14.0).blur(40.0).color(Color::from_argb(
-                        if is_dark { 120 } else { 52 },
-                        0,
-                        0,
-                        0,
-                    )))
-                    .child(
-                        ScrollView::new().width(Size::fill()).max_height(Size::px(340.0)).child(
+                surface_glass(28.0).child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Dialog)
+                        .a11y_alt(format!("Shared preview: {}", self.preview.name))
+                        .width(Size::px(CARD_WIDTH))
+                        .max_height(Size::px(540.0))
+                        .corner_radius(CornerRadius::new_all(28.0))
+                        .overflow(Overflow::Clip)
+                        .child(
+                            ScrollView::new().width(Size::fill()).max_height(Size::px(340.0)).child(
+                                rect()
+                                    .width(Size::fill())
+                                    .padding(Gaps::new(20.0, 18.0, 14.0, 18.0))
+                                    .spacing(6.0)
+                                    .children(items),
+                            ),
+                        )
+                        .child(
                             rect()
                                 .width(Size::fill())
-                                .padding(Gaps::new(20.0, 18.0, 14.0, 18.0))
-                                .spacing(6.0)
-                                .children(items),
+                                .height(Size::px(1.5))
+                                .background(theme.rgba(ThemeRole::Accent).with_alpha(0.24).to_color()),
+                        )
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(16.0, 18.0, 18.0, 18.0))
+                                .background(footer_bg)
+                                .child(badge_stack),
                         ),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(1.5))
-                            .background(theme.rgba(ThemeRole::Accent).with_alpha(0.24).to_color()),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(16.0, 18.0, 18.0, 18.0))
-                            .background(footer_bg)
-                            .child(badge_stack),
-                    ),
+                ),
             )
             .child(
                 rect()

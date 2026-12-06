@@ -7,7 +7,9 @@
 //! Look and Feel settings group: Browser Layout preview cards, vertical tabs, compact mode, window dragging, and theme.
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{KitSlider, focus_ring_border, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
     SettingsButton, SettingsCheckboxRow, SettingsChoiceRow, section_heading, section_heading_with_action,
     settings_group_section, subsection_heading,
@@ -400,6 +402,7 @@ impl Component for LayoutPreviewCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_press = self.on_press.clone();
@@ -530,52 +533,54 @@ impl Component for LayoutPreviewCard {
                 .fill(tile_border_col),
         );
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Browser layout: {}", self.title))
-            .width(Size::px(250.0))
-            .spacing(3.0)
-            .scale(feedback.scale())
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |_| on_press.call(()))
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
-                    e.stop_propagation();
-                }
-            })
-            .child(
-                rect()
-                    .width(Size::px(250.0))
-                    .height(Size::px(146.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .overflow(Overflow::Clip)
-                    .background(backdrop)
-                    .border(tile_border)
-                    .child(mini_browser),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(3.0, 2.0, 0.0, 2.0))
-                    .cross_align(Alignment::center())
-                    .child(
-                        label()
-                            .text(self.title)
-                            .font_size(13.0)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(if self.selected {
-                                theme.color(ThemeRole::Accent)
-                            } else {
-                                theme.color(ThemeRole::Text)
-                            }),
-                    ),
-            )
+        feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift(Corners::Fixed(10.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(format!("Browser layout: {}", self.title))
+                .width(Size::px(250.0))
+                .spacing(3.0)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |_| on_press.call(()))
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+                        e.stop_propagation();
+                    }
+                })
+                .child(
+                    rect()
+                        .width(Size::px(250.0))
+                        .height(Size::px(146.0))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .overflow(Overflow::Clip)
+                        .background(backdrop)
+                        .border(tile_border)
+                        .child(mini_browser),
+                )
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(3.0, 2.0, 0.0, 2.0))
+                        .cross_align(Alignment::center())
+                        .child(
+                            label()
+                                .text(self.title)
+                                .font_size(13.0)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(if self.selected {
+                                    theme.color(ThemeRole::Accent)
+                                } else {
+                                    theme.color(ThemeRole::Text)
+                                }),
+                        ),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

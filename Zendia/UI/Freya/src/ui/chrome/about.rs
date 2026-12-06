@@ -10,10 +10,13 @@
 
 use crate::ui::chrome::menus::state::use_menu_state;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, KitTooltip, PopupPresence, Spinner, focus_ring_border, handle_modal_tab_key,
     use_interactive_feedback,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::mascot::compute_mascot_frame;
 use crate::ui::vim::mascot_data::{VIEWBOX_HEIGHT, VIEWBOX_WIDTH, VIEWBOX_X, VIEWBOX_Y};
@@ -36,19 +39,19 @@ fn sk_color(rgba: Rgba) -> sk::Color {
 fn about_ring_colors(scheme: ResolvedScheme) -> [Rgba; 6] {
     match scheme {
         ResolvedScheme::Dark => [
-            Rgba::rgb(0xfc, 0xa7, 0xea),
             Rgba::rgb(0xc3, 0xe8, 0x8d),
+            Rgba::rgb(0xfc, 0xa7, 0xea),
             Rgba::rgb(0xc0, 0x99, 0xff),
-            Rgba::rgb(0x82, 0xaa, 0xff),
             Rgba::rgb(0xff, 0xc7, 0x77),
+            Rgba::rgb(0x82, 0xaa, 0xff),
             Rgba::rgb(0x4f, 0xd6, 0xbe),
         ],
         ResolvedScheme::Light => [
-            Rgba::rgb(0xb0, 0x30, 0x7f),
             Rgba::rgb(0x47, 0x66, 0x28),
+            Rgba::rgb(0xb0, 0x30, 0x7f),
             Rgba::rgb(0x73, 0x40, 0xcc),
-            Rgba::rgb(0x21, 0x60, 0xc4),
             Rgba::rgb(0x7a, 0x5c, 0x14),
+            Rgba::rgb(0x21, 0x60, 0xc4),
             Rgba::rgb(0x0b, 0x74, 0x61),
         ],
     }
@@ -58,13 +61,6 @@ fn about_card_bg(theme: &ResolvedTheme) -> Rgba {
     match theme.scheme {
         ResolvedScheme::Dark => Rgba::rgb(0x33, 0x33, 0x33),
         ResolvedScheme::Light => Rgba::rgb(0xf5, 0xf6, 0xf5),
-    }
-}
-
-fn about_card_border(scheme: ResolvedScheme) -> Color {
-    match scheme {
-        ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
-        ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.09).to_color(),
     }
 }
 
@@ -281,10 +277,12 @@ impl Component for AboutDialogCard {
         let version_a11y = use_a11y();
         let version_focus = use_focus(version_a11y);
         let version_fb = use_interactive_feedback(true);
+        let version_fb_liquid = use_liquid_press(true);
 
         let community_a11y = use_a11y();
         let community_focus = use_focus(community_a11y);
         let community_fb = use_interactive_feedback(true);
+        let community_fb_liquid = use_liquid_press(true);
 
         let update_btn_a11y = use_a11y();
         let link_a11y_0 = use_a11y();
@@ -428,51 +426,53 @@ impl Component for AboutDialogCard {
         focus_ring.extend_from_slice(&link_ids);
 
         let version_pill = KitTooltip::new("Copy build information").child(
-            rect()
-                .a11y_id(version_a11y)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Copy build information")
-                .padding(Gaps::new(2.0, 8.0, 2.0, 8.0))
-                .corner_radius(CornerRadius::new_all(6.0))
-                .background(version_fb.background(Color::TRANSPARENT, btn_bg, btn_hover))
-                .border(focus_ring_border(
-                    version_focus() == Focus::Keyboard,
-                    &theme,
-                    Border::new(),
-                ))
-                .scale(version_fb.scale())
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(version_fb.on_pointer_over())
-                .on_pointer_out(version_fb.on_pointer_out())
-                .on_pointer_down(version_fb.on_pointer_down())
-                .on_global_pointer_up(version_fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    copy_on_press();
-                })
-                .on_key_down(move |e: Event<KeyboardEventData>| {
-                    let is_space = matches!(&e.key, Key::Character(c) if c == " ");
-                    if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+            version_fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(version_fb_liquid.lift_in(Corners::Fixed(6.0), Gaps::new(2.0, 8.0, 2.0, 8.0)))
+                    .a11y_id(version_a11y)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Copy build information")
+                    .padding(Gaps::new(2.0, 8.0, 2.0, 8.0))
+                    .corner_radius(CornerRadius::new_all(6.0))
+                    .background(version_fb.background(Color::TRANSPARENT, btn_bg, btn_hover))
+                    .border(focus_ring_border(
+                        version_focus() == Focus::Keyboard,
+                        &theme,
+                        Border::new(),
+                    ))
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(version_fb.on_pointer_over())
+                    .on_pointer_out(version_fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        e.prevent_default();
-                        copy_on_key();
-                    }
-                })
-                .child(
-                    rect()
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .spacing(6.0)
-                        .child(label().text(version_line).font_size(12.5).color(muted_color))
-                        .maybe_child(copied().then(|| {
-                            label()
-                                .text("Copied")
-                                .font_size(11.5)
-                                .font_weight(FontWeight::MEDIUM)
-                                .color(theme.color(ThemeRole::Accent))
-                        })),
-                ),
+                        copy_on_press();
+                    })
+                    .on_key_down(move |e: Event<KeyboardEventData>| {
+                        let is_space = matches!(&e.key, Key::Character(c) if c == " ");
+                        if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+                            e.stop_propagation();
+                            e.prevent_default();
+                            copy_on_key();
+                        }
+                    })
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .child(label().text(version_line).font_size(12.5).color(muted_color))
+                            .maybe_child(copied().then(|| {
+                                label()
+                                    .text("Copied")
+                                    .font_size(11.5)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .color(theme.color(ThemeRole::Accent))
+                            })),
+                    ),
+                Some(version_fb),
+            ),
         );
 
         let update_section = (!matches!(update_status, AboutUpdateStatus::Hidden)).then(|| AboutUpdateSection {
@@ -487,110 +487,110 @@ impl Component for AboutDialogCard {
             text_color
         };
 
-        rect()
-            .a11y_role(AccessibilityRole::Dialog)
-            .a11y_alt("About Zendia")
-            .width(Size::px(ABOUT_CARD_WIDTH))
-            .padding(Gaps::new(18.0, 24.0, 14.0, 24.0))
-            .spacing(2.0)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(card_bg.to_color())
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(about_card_border(theme.scheme)),
-            )
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                let _ = handle_modal_tab_key(&e, &focus_ring);
-            })
-            .child(AboutEmblem {
-                scheme: theme.scheme,
-                cutout: card_bg,
-            })
-            .child(
-                label()
-                    .margin(Gaps::new(0.0, 0.0, 4.0, 0.0))
-                    .text(info.app_name)
-                    .font_size(17.0)
-                    .font_weight(FontWeight::BOLD)
-                    .color(text_color),
-            )
-            .child(version_pill)
-            .child(label().text(info.engine_line).font_size(12.5).color(muted_color))
-            .maybe_child(update_section)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .margin(Gaps::new(10.0, 0.0, 0.0, 0.0))
-                    .cross_align(Alignment::center())
-                    .spacing(14.0)
-                    .child(
-                        rect()
-                            .a11y_id(community_a11y)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Link)
-                            .a11y_alt(info.community_link_label)
-                            .width(Size::fill())
-                            .padding(Gaps::new(2.0, 2.0, 2.0, 2.0))
-                            .corner_radius(CornerRadius::new_all(4.0))
-                            .border(focus_ring_border(
-                                community_focus() == Focus::Keyboard,
-                                &theme,
-                                Border::new(),
-                            ))
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(community_fb.on_pointer_over())
-                            .on_pointer_out(community_fb.on_pointer_out())
-                            .on_pointer_down(community_fb.on_pointer_down())
-                            .on_global_pointer_up(community_fb.on_pointer_up())
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                open_community_press();
-                            })
-                            .on_key_down(move |e: Event<KeyboardEventData>| {
-                                let is_space = matches!(&e.key, Key::Character(c) if c == " ");
-                                if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
-                                    e.stop_propagation();
-                                    e.prevent_default();
-                                    open_community_key();
-                                }
-                            })
-                            .child(
-                                paragraph()
-                                    .width(Size::fill())
-                                    .text_align(TextAlign::Center)
-                                    .line_height(1.4)
-                                    .span(Span::new(info.community_prefix).font_size(12.0).color(muted_color))
-                                    .span(
-                                        Span::new(info.community_link_label)
-                                            .font_size(12.0)
-                                            .font_weight(if community_fb.is_hovered() {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .color(community_link_color)
-                                            .text_decoration(TextDecoration::Underline),
+        surface_glass(16.0).child(
+            rect()
+                .a11y_role(AccessibilityRole::Dialog)
+                .a11y_alt("About Zendia")
+                .width(Size::px(ABOUT_CARD_WIDTH))
+                .padding(Gaps::new(18.0, 24.0, 14.0, 24.0))
+                .spacing(2.0)
+                .cross_align(Alignment::center())
+                .corner_radius(CornerRadius::new_all(8.0))
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                    let _ = handle_modal_tab_key(&e, &focus_ring);
+                })
+                .child(AboutEmblem {
+                    scheme: theme.scheme,
+                    cutout: card_bg,
+                })
+                .child(
+                    label()
+                        .margin(Gaps::new(0.0, 0.0, 4.0, 0.0))
+                        .text(info.app_name)
+                        .font_size(17.0)
+                        .font_weight(FontWeight::BOLD)
+                        .color(text_color),
+                )
+                .child(version_pill)
+                .child(label().text(info.engine_line).font_size(12.5).color(muted_color))
+                .maybe_child(update_section)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .margin(Gaps::new(10.0, 0.0, 0.0, 0.0))
+                        .cross_align(Alignment::center())
+                        .spacing(14.0)
+                        .child(
+                            community_fb_liquid.attach(
+                                rect()
+                                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                                    .child(
+                                        community_fb_liquid.lift_in(Corners::Fixed(4.0), Gaps::new(2.0, 2.0, 2.0, 2.0)),
                                     )
-                                    .span(Span::new(info.community_suffix).font_size(12.0).color(muted_color)),
+                                    .a11y_id(community_a11y)
+                                    .a11y_focusable(true)
+                                    .a11y_role(AccessibilityRole::Link)
+                                    .a11y_alt(info.community_link_label)
+                                    .width(Size::fill())
+                                    .padding(Gaps::new(2.0, 2.0, 2.0, 2.0))
+                                    .corner_radius(CornerRadius::new_all(4.0))
+                                    .border(focus_ring_border(
+                                        community_focus() == Focus::Keyboard,
+                                        &theme,
+                                        Border::new(),
+                                    ))
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_pointer_over(community_fb.on_pointer_over())
+                                    .on_pointer_out(community_fb.on_pointer_out())
+                                    .on_press(move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        open_community_press();
+                                    })
+                                    .on_key_down(move |e: Event<KeyboardEventData>| {
+                                        let is_space = matches!(&e.key, Key::Character(c) if c == " ");
+                                        if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            open_community_key();
+                                        }
+                                    })
+                                    .child(
+                                        paragraph()
+                                            .width(Size::fill())
+                                            .text_align(TextAlign::Center)
+                                            .line_height(1.4)
+                                            .span(Span::new(info.community_prefix).font_size(12.0).color(muted_color))
+                                            .span(
+                                                Span::new(info.community_link_label)
+                                                    .font_size(12.0)
+                                                    .font_weight(if community_fb.is_hovered() {
+                                                        FontWeight::MEDIUM
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .color(community_link_color)
+                                                    .text_decoration(TextDecoration::Underline),
+                                            )
+                                            .span(Span::new(info.community_suffix).font_size(12.0).color(muted_color)),
+                                    ),
+                                Some(community_fb),
                             ),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .cross_align(Alignment::center())
-                            .spacing(4.0)
-                            .child(render_link_row(primary_top, 0, "primary-top"))
-                            .maybe_child(
-                                (!primary_bottom.is_empty()).then(|| render_link_row(primary_bottom, 2, "primary-bot")),
-                            )
-                            .child(render_link_row(info.legal_links, 3, "legal")),
-                    ),
-            )
+                        )
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .cross_align(Alignment::center())
+                                .spacing(4.0)
+                                .child(render_link_row(primary_top, 0, "primary-top"))
+                                .maybe_child(
+                                    (!primary_bottom.is_empty())
+                                        .then(|| render_link_row(primary_bottom, 2, "primary-bot")),
+                                )
+                                .child(render_link_row(info.legal_links, 3, "legal")),
+                        ),
+                ),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -612,6 +612,7 @@ impl Component for AboutUpdateSection {
         let core = use_core();
         let focus = use_focus(self.button_a11y_id);
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
 
         let text_color = about_text_color(theme.scheme);
 
@@ -765,40 +766,42 @@ impl Component for AboutUpdateSection {
             let run_press = run_action.clone();
             let run_key = run_action;
 
-            rect()
-                .a11y_id(self.button_a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(btn_label)
-                .padding(Gaps::new(4.0, 10.0, 4.0, 10.0))
-                .corner_radius(CornerRadius::new_all(6.0))
-                .background(fb.background(bg_rest, bg_hover, bg_hover))
-                .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
-                .scale(fb.scale())
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(fb.on_pointer_over())
-                .on_pointer_out(fb.on_pointer_out())
-                .on_pointer_down(fb.on_pointer_down())
-                .on_global_pointer_up(fb.on_pointer_up())
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    run_press();
-                })
-                .on_key_down(move |e: Event<KeyboardEventData>| {
-                    let is_space = matches!(&e.key, Key::Character(c) if c == " ");
-                    if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+            fb_liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(fb_liquid.lift_in(Corners::Fixed(6.0), Gaps::new(4.0, 10.0, 4.0, 10.0)))
+                    .a11y_id(self.button_a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(btn_label)
+                    .padding(Gaps::new(4.0, 10.0, 4.0, 10.0))
+                    .corner_radius(CornerRadius::new_all(6.0))
+                    .background(fb.background(bg_rest, bg_hover, bg_hover))
+                    .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        e.prevent_default();
-                        run_key();
-                    }
-                })
-                .child(
-                    label()
-                        .text(btn_label)
-                        .font_size(12.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(fg),
-                )
+                        run_press();
+                    })
+                    .on_key_down(move |e: Event<KeyboardEventData>| {
+                        let is_space = matches!(&e.key, Key::Character(c) if c == " ");
+                        if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+                            e.stop_propagation();
+                            e.prevent_default();
+                            run_key();
+                        }
+                    })
+                    .child(
+                        label()
+                            .text(btn_label)
+                            .font_size(12.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .color(fg),
+                    ),
+                Some(fb),
+            )
         });
 
         rect()
@@ -836,6 +839,7 @@ impl Component for AboutFooterLink {
         let core = use_core();
         let focus = use_focus(self.a11y_id);
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
 
         let url = self.url.to_string();
         let link_core = core.clone();
@@ -859,43 +863,46 @@ impl Component for AboutFooterLink {
             about_text_color(theme.scheme)
         };
 
-        rect()
-            .a11y_id(self.a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Link)
-            .a11y_alt(self.label)
-            .padding(Gaps::new(1.0, 2.0, 1.0, 2.0))
-            .corner_radius(CornerRadius::new_all(3.0))
-            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                on_press_cb();
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                let is_space = matches!(&e.key, Key::Character(c) if c == " ");
-                if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(3.0), Gaps::new(1.0, 2.0, 1.0, 2.0)))
+                .a11y_id(self.a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Link)
+                .a11y_alt(self.label)
+                .padding(Gaps::new(1.0, 2.0, 1.0, 2.0))
+                .corner_radius(CornerRadius::new_all(3.0))
+                .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    e.prevent_default();
-                    on_key_cb();
-                }
-            })
-            .child(
-                label()
-                    .text(self.label)
-                    .font_size(12.0)
-                    .font_weight(if fb.is_hovered() {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .color(link_color)
-                    .text_decoration(TextDecoration::Underline),
-            )
+                    on_press_cb();
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    let is_space = matches!(&e.key, Key::Character(c) if c == " ");
+                    if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        on_key_cb();
+                    }
+                })
+                .child(
+                    label()
+                        .text(self.label)
+                        .font_size(12.0)
+                        .font_weight(if fb.is_hovered() {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .color(link_color)
+                        .text_decoration(TextDecoration::Underline),
+                ),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

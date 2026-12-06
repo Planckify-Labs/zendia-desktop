@@ -284,19 +284,28 @@ void StyleSheetState::rule_inserted(RustRule const& rule)
     // OPTIMIZATION: A style rule or a keyframes rule arriving in a style element's own sheet changes only which
     //               rules the scope holds, so dropping the rule cache is enough. Anything else can change what
     //               the sheet as a whole contributes, which is what invalidate_owners() re-reads.
+    // OPTIMIZATION: A style rule that holds no rule defines nothing the rule cache of a scope collects, so the cache
+    //               stands. A page that makes its style rules as it runs inserts one such rule after another.
     auto style_element_sheet = !constructed() && owner_node() && owner_node()->is_html_style_element();
     auto rule_type = rule.type();
-    if (style_element_sheet && (rule_type == CSSRule::Type::Keyframes || rule_type == CSSRule::Type::Style))
-        invalidate_rule_cache_for_style_sheet_owners(*this);
-    else
+    if (!style_element_sheet || (rule_type != CSSRule::Type::Keyframes && rule_type != CSSRule::Type::Style))
         invalidate_owners();
+    else if (!rule.is_style_rule_without_child_rules())
+        invalidate_rule_cache_for_style_sheet_owners(*this);
 
-    synchronize_fonts_after_rule_change();
+    // AD-HOC: Zendia: Synchronizing the fonts reads every @font-face rule of every sheet of the document. A rule that
+    //         holds no font rule leaves the fonts as they are. A page that makes its style rules as it runs (Dark
+    //         Reader theming YouTube, say) inserts thousands of rules, and reading every sheet again for each kept
+    //         its main thread busy for tens of seconds.
+    if (rule.may_hold_font_rules())
+        synchronize_fonts_after_rule_change();
 }
 
 void StyleSheetState::remove_rule(u32 index)
 {
     auto removed_rule = native_rules().at(index);
+    // AD-HOC: Zendia: A rule that holds no font rule leaves the fonts as they are (see rule_inserted()).
+    auto removed_font_rules = removed_rule.may_hold_font_rules();
     RefPtr<StyleSheetState> detached_import;
     if (auto* import = import_for_rule(removed_rule.identity()))
         detached_import = import->loaded_style_sheet();
@@ -309,7 +318,8 @@ void StyleSheetState::remove_rule(u32 index)
     }
     record_style_rule_removed(*this, removed_rule, detached_import.ptr());
     invalidate_owners();
-    synchronize_fonts_after_rule_change();
+    if (removed_font_rules)
+        synchronize_fonts_after_rule_change();
 }
 
 // https://drafts.csswg.org/cssom/#dom-cssstylesheet-replace

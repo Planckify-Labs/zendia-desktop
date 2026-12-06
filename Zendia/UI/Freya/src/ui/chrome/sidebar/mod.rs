@@ -42,12 +42,15 @@ use crate::ui::chrome::toolbar::{
     COMPACT_WINDOW_CONTROLS_WIDTH, OverflowMenuRow, ToolbarItemView, WindowControls, partition_sidebar_top_row,
 };
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, KitTooltip, scroll_item_into_view, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::spaces::{
     SpaceAddSwipeOverlay, SpaceCreationForm, SpaceLibrarySwipeOverlay, SpaceSwipeMode, handle_sidebar_wheel,
     try_use_space_editing_state,
 };
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
@@ -206,7 +209,9 @@ impl Component for SidebarFrame {
         let mut top_overflow_area = use_state(|| (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32));
         let mut top_overflow_button_area = use_state(|| (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32));
         let top_overflow_fb = use_interactive_feedback(true);
+        let top_overflow_fb_liquid = use_liquid_press(true);
         let overflow_btn_feedback = use_interactive_feedback(true);
+        let overflow_btn_feedback_liquid = use_liquid_press(true);
 
         let (
             layout,
@@ -353,32 +358,34 @@ impl Component for SidebarFrame {
                     palette.surface_pill_hover,
                 );
                 KitTooltip::new("More toolbar controls").enabled(!open_now).child(
-                    rect()
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt("More toolbar controls")
-                        .width(Size::px(26.0))
-                        .height(Size::px(26.0))
-                        .corner_radius(CornerRadius::new_all(6.0))
-                        .background(bg)
-                        .scale(top_overflow_fb.scale())
-                        .center()
-                        .cursor(CursorIcon::Pointer)
-                        .on_sized(move |e: Event<SizedEventData>| {
-                            let area = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
-                            top_overflow_button_area.set_if_modified(area);
-                        })
-                        .on_pointer_over(top_overflow_fb.on_pointer_over())
-                        .on_pointer_out(top_overflow_fb.on_pointer_out())
-                        .on_pointer_down(top_overflow_fb.on_pointer_down())
-                        .on_global_pointer_up(top_overflow_fb.on_pointer_up())
-                        // Keep the sidebar from closing the menu on the way down, so this press can toggle it.
-                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                        .on_press(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            let next = !*top_overflow_open.peek();
-                            top_overflow_open.set(next);
-                        })
-                        .child(label().text("»").font_size(18.0).color(palette.text_muted)),
+                    top_overflow_fb_liquid.attach(
+                        rect()
+                            // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                            .child(top_overflow_fb_liquid.lift(Corners::Fixed(6.0)))
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt("More toolbar controls")
+                            .width(Size::px(26.0))
+                            .height(Size::px(26.0))
+                            .corner_radius(CornerRadius::new_all(6.0))
+                            .background(bg)
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                let area = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
+                                top_overflow_button_area.set_if_modified(area);
+                            })
+                            .on_pointer_over(top_overflow_fb.on_pointer_over())
+                            .on_pointer_out(top_overflow_fb.on_pointer_out())
+                            // Keep the sidebar from closing the menu on the way down, so this press can toggle it.
+                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                let next = !*top_overflow_open.peek();
+                                top_overflow_open.set(next);
+                            })
+                            .child(label().text("»").font_size(18.0).color(palette.text_muted)),
+                        Some(top_overflow_fb),
+                    ),
                 )
             });
 
@@ -418,11 +425,10 @@ impl Component for SidebarFrame {
             }
         });
 
-        let top_overflow_popover = (*top_overflow_open.read() && !top_overflow_items.is_empty()).then(|| {
-            let pop_bg = match theme.scheme {
-                ResolvedScheme::Dark => Color::from_argb(255, 43, 42, 51),
-                ResolvedScheme::Light => Color::from_argb(255, 243, 243, 243),
-            };
+        // Kept mounted while it closes, so its glass dematerializes (it pops in when it opens).
+        let top_overflow_shown = *top_overflow_open.read() && !top_overflow_items.is_empty();
+        let top_overflow_mounted = crate::ui::kit::liquid::use_glass_linger(top_overflow_shown);
+        let top_overflow_popover = top_overflow_mounted.then(|| {
             rect()
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
                 .position(
@@ -430,39 +436,36 @@ impl Component for SidebarFrame {
                         .top(SIDEBAR_TOP_ROW_HEIGHT - 4.0)
                         .right(COMPACT_WINDOW_CONTROLS_WIDTH + 7.0),
                 )
-                .width(Size::px(202.0))
-                .padding(Gaps::new(8.0, 0.0, 8.0, 0.0))
-                .corner_radius(CornerRadius::new_all(2.0))
-                .background(pop_bg)
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(palette.page_card_border),
+                .child(
+                    surface_glass(12.0).shown(top_overflow_shown).child(
+                        rect()
+                            .width(Size::px(202.0))
+                            .padding(Gaps::new(8.0, 0.0, 8.0, 0.0))
+                            .corner_radius(CornerRadius::new_all(2.0))
+                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                let area = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
+                                top_overflow_area.set_if_modified(area);
+                            })
+                            // A press anywhere else closes the menu; the `»` button toggles it itself.
+                            .on_global_pointer_down(move |e: Event<PointerEventData>| {
+                                let at = (e.global_location().x as f32, e.global_location().y as f32);
+                                let inside = |(x, y, width, height): (f32, f32, f32, f32)| {
+                                    (x..=x + width).contains(&at.0) && (y..=y + height).contains(&at.1)
+                                };
+                                if !inside(*top_overflow_area.peek()) && !inside(*top_overflow_button_area.peek()) {
+                                    top_overflow_open.set_if_modified(false);
+                                }
+                            })
+                            .children(top_overflow_items.into_iter().map(|item| {
+                                OverflowMenuRow {
+                                    item,
+                                    menu_open: top_overflow_open,
+                                }
+                                .into_element()
+                            })),
+                    ),
                 )
-                .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(72, 0, 0, 0)))
-                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                .on_sized(move |e: Event<SizedEventData>| {
-                    let area = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
-                    top_overflow_area.set_if_modified(area);
-                })
-                // A press anywhere else closes the menu; the `»` button toggles it itself.
-                .on_global_pointer_down(move |e: Event<PointerEventData>| {
-                    let at = (e.global_location().x as f32, e.global_location().y as f32);
-                    let inside = |(x, y, width, height): (f32, f32, f32, f32)| {
-                        (x..=x + width).contains(&at.0) && (y..=y + height).contains(&at.1)
-                    };
-                    if !inside(*top_overflow_area.peek()) && !inside(*top_overflow_button_area.peek()) {
-                        top_overflow_open.set_if_modified(false);
-                    }
-                })
-                .children(top_overflow_items.into_iter().map(|item| {
-                    OverflowMenuRow {
-                        item,
-                        menu_open: top_overflow_open,
-                    }
-                    .into_element()
-                }))
         });
 
         let url_bar_row = (show_url_bar && url_bar_opacity > 0.02).then(|| {
@@ -849,26 +852,28 @@ impl Component for SidebarFrame {
                     palette.tab_hover_bg
                 };
                 let bg = overflow_btn_feedback.background(rest_bg, hover_bg, palette.surface_pill_hover);
-                let btn = rect()
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt("More sidebar tools")
-                    .width(Size::px(if tight_bottom { 22.0 } else { 24.0 }))
-                    .height(Size::px(if tight_bottom { 22.0 } else { 24.0 }))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .background(bg)
-                    .scale(overflow_btn_feedback.scale())
-                    .center()
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(overflow_btn_feedback.on_pointer_over())
-                    .on_pointer_out(overflow_btn_feedback.on_pointer_out())
-                    .on_pointer_down(overflow_btn_feedback.on_pointer_down())
-                    .on_global_pointer_up(overflow_btn_feedback.on_pointer_up())
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        let next = !*bottom_overflow_open.peek();
-                        bottom_overflow_open.set(next);
-                    })
-                    .child(Icon::new("more").size(IconSize::Regular).role(ThemeRole::TextMuted));
+                let btn = overflow_btn_feedback_liquid.attach(
+                    rect()
+                        // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                        .child(overflow_btn_feedback_liquid.lift(Corners::Fixed(6.0)))
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("More sidebar tools")
+                        .width(Size::px(if tight_bottom { 22.0 } else { 24.0 }))
+                        .height(Size::px(if tight_bottom { 22.0 } else { 24.0 }))
+                        .corner_radius(CornerRadius::new_all(6.0))
+                        .background(bg)
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(overflow_btn_feedback.on_pointer_over())
+                        .on_pointer_out(overflow_btn_feedback.on_pointer_out())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            let next = !*bottom_overflow_open.peek();
+                            bottom_overflow_open.set(next);
+                        })
+                        .child(Icon::new("more").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                    Some(overflow_btn_feedback),
+                );
                 KitTooltip::new("More sidebar tools").enabled(!open_now).child(btn)
             });
 
@@ -936,36 +941,31 @@ impl Component for SidebarFrame {
             explorer_cursor.as_ref(),
             Some(FocusTarget::SidebarFooter(id)) if overflow_items.iter().any(|item| &item.id == id)
         );
-        let overflow_popover =
-            ((*bottom_overflow_open.read() || explorer_cursor_in_overflow) && !overflow_items.is_empty()).then(|| {
-                let pop_bg = match theme.scheme {
-                    ResolvedScheme::Dark => Color::from_argb(242, 26, 28, 40),
-                    ResolvedScheme::Light => Color::from_argb(246, 248, 249, 252),
-                };
-                rect()
-                    .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
-                    .position(Position::new_absolute().bottom(42.0).right(6.0))
-                    .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .background(pop_bg)
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(palette.page_card_border),
-                    )
-                    .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(72, 0, 0, 0)))
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                    .children(overflow_items.into_iter().map(|item| {
-                        ToolbarItemView::new(item.clone(), location, location_a11y_id)
-                            .dense(true)
-                            .key(format!("overflow:{}", item.id.as_str()))
-                            .into_element()
-                    }))
-            });
+        let overflow_shown =
+            (*bottom_overflow_open.read() || explorer_cursor_in_overflow) && !overflow_items.is_empty();
+        let overflow_mounted = crate::ui::kit::liquid::use_glass_linger(overflow_shown);
+        let overflow_popover = overflow_mounted.then(|| {
+            rect()
+                .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                .position(Position::new_absolute().bottom(42.0).right(6.0))
+                .child(
+                    surface_glass(12.0).shown(overflow_shown).child(
+                        rect()
+                            .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
+                            .corner_radius(CornerRadius::new_all(10.0))
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                            .children(overflow_items.into_iter().map(|item| {
+                                ToolbarItemView::new(item.clone(), location, location_a11y_id)
+                                    .dense(true)
+                                    .key(format!("overflow:{}", item.id.as_str()))
+                                    .into_element()
+                            })),
+                    ),
+                )
+        });
 
         let active_drag = sidebar_state.and_then(|s| s.drag_state.read().clone());
 
@@ -1055,16 +1055,6 @@ impl Component for SidebarFrame {
                 } else {
                     Position::new_absolute().bottom(6.0).left(0.0).right(0.0)
                 };
-                let pill_bg = match theme.scheme {
-                    ResolvedScheme::Dark => theme
-                        .rgba(ThemeRole::Accent)
-                        .mix(crate::ui::theme::Rgba::rgb(12, 14, 20), 0.55)
-                        .to_color(),
-                    ResolvedScheme::Light => theme
-                        .rgba(ThemeRole::Accent)
-                        .mix(crate::ui::theme::Rgba::rgb(255, 255, 255), 0.85)
-                        .to_color(),
-                };
                 let target_scroll_y = item_y;
                 Some(
                     rect()
@@ -1072,37 +1062,37 @@ impl Component for SidebarFrame {
                         .main_align(Alignment::center())
                         .cross_align(Alignment::center())
                         .child(
-                            rect()
-                                .a11y_role(AccessibilityRole::Button)
-                                .a11y_alt("Scroll to active tab")
-                                .padding(Gaps::new(5.0, 9.0, 5.0, 8.0))
-                                .spacing(5.0)
-                                .direction(Direction::Horizontal)
-                                .cross_align(Alignment::center())
-                                .corner_radius(CornerRadius::new_all(999.0))
-                                .background(pill_bg)
-                                .shadow(Shadow::new().y(2.0).blur(10.0).color(Color::from_argb(65, 0, 0, 0)))
-                                .cursor(CursorIcon::Pointer)
-                                .on_press(move |e: Event<PressEventData>| {
-                                    e.stop_propagation();
-                                    scroll_item_into_view(
-                                        &mut tab_scroll,
-                                        target_scroll_y,
-                                        TAB_ROW_HEIGHT,
-                                        viewport_h,
-                                        total_tab_content_h,
-                                    );
-                                })
-                                .child(
-                                    Icon::new(active_tab_favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                                        .size(IconSize::Regular)
-                                        .role(ThemeRole::Text),
-                                )
-                                .child(
-                                    Icon::new(if dir_up { "chevron-up" } else { "chevron-down" })
-                                        .size(IconSize::Regular)
-                                        .role(ThemeRole::Text),
-                                ),
+                            surface_glass(999.0).child(
+                                rect()
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .a11y_alt("Scroll to active tab")
+                                    .padding(Gaps::new(5.0, 9.0, 5.0, 8.0))
+                                    .spacing(5.0)
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .corner_radius(CornerRadius::new_all(999.0))
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_press(move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        scroll_item_into_view(
+                                            &mut tab_scroll,
+                                            target_scroll_y,
+                                            TAB_ROW_HEIGHT,
+                                            viewport_h,
+                                            total_tab_content_h,
+                                        );
+                                    })
+                                    .child(
+                                        Icon::new(active_tab_favicon.clone().unwrap_or_else(|| "globe".to_string()))
+                                            .size(IconSize::Regular)
+                                            .role(ThemeRole::Text),
+                                    )
+                                    .child(
+                                        Icon::new(if dir_up { "chevron-up" } else { "chevron-down" })
+                                            .size(IconSize::Regular)
+                                            .role(ThemeRole::Text),
+                                    ),
+                            ),
                         ),
                 )
             })
@@ -1600,6 +1590,7 @@ impl Component for SidebarPinnedExtensionTile {
 
         let effective_enabled = self.item.enabled && !paused;
         let feedback = use_interactive_feedback(effective_enabled);
+        let feedback_liquid = use_liquid_press(effective_enabled);
 
         let base_bg = feedback.background(
             palette.surface_pill,
@@ -1681,77 +1672,79 @@ impl Component for SidebarPinnedExtensionTile {
         let ctx_ext_id = ext_id;
 
         let item_anchor_id = self.item.id.as_str().to_string();
-        let tile = rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(effective_enabled)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(tooltip.clone())
-            .width(Size::fill())
-            .min_width(Size::px(32.0))
-            .height(Size::px(26.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .border(tb_border)
-            .scale(feedback.scale())
-            .on_sized(move |e: Event<SizedEventData>| {
-                if let Some(state) = menu_state {
-                    state.set_toolbar_item_anchor(
-                        &item_anchor_id,
-                        crate::ui::chrome::menus::AnchorRect::from_area(e.area),
-                    );
-                }
-            })
-            .opacity(if paused {
-                0.58
-            } else if effective_enabled {
-                1.0
-            } else {
-                0.36
-            })
-            .center()
-            .cursor(if effective_enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_mouse_down(move |e: Event<MouseEventData>| {
-                if e.button == Some(MouseButton::Right)
-                    && let Some(id) = &ctx_ext_id
-                    && let Some(ms) = &menu_state
-                {
+        let tile = feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift(Corners::Fixed(6.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(effective_enabled)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(tooltip.clone())
+                .width(Size::fill())
+                .min_width(Size::px(32.0))
+                .height(Size::px(26.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(bg)
+                .border(tb_border)
+                .on_sized(move |e: Event<SizedEventData>| {
+                    if let Some(state) = menu_state {
+                        state.set_toolbar_item_anchor(
+                            &item_anchor_id,
+                            crate::ui::chrome::menus::AnchorRect::from_area(e.area),
+                        );
+                    }
+                })
+                .opacity(if paused {
+                    0.58
+                } else if effective_enabled {
+                    1.0
+                } else {
+                    0.36
+                })
+                .center()
+                .cursor(if effective_enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_mouse_down(move |e: Event<MouseEventData>| {
+                    if e.button == Some(MouseButton::Right)
+                        && let Some(id) = &ctx_ext_id
+                        && let Some(ms) = &menu_state
+                    {
+                        e.stop_propagation();
+                        let model = ctx_core.model().peek().clone();
+                        let pos = (e.global_location.x as f32, e.global_location.y as f32);
+                        crate::ui::chrome::menus::open_extension_context_menu(ms, &model, id, pos);
+                    }
+                })
+                .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    let model = ctx_core.model().peek().clone();
-                    let pos = (e.global_location.x as f32, e.global_location.y as f32);
-                    crate::ui::chrome::menus::open_extension_context_menu(ms, &model, id, pos);
-                }
-            })
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                if effective_enabled && let Some(id) = &press_ext_id {
-                    press_core.invoke_or_log(Command::ExtensionInvokeAction {
-                        extension_id: ExtensionId::new(id.clone()),
-                    });
-                }
-            })
-            .child(
-                rect()
-                    .width(Size::px(22.0))
-                    .height(Size::px(18.0))
-                    .center()
-                    .child(crate::ui::extensions::ExtensionIconView::new(
-                        format!("sb-ext-{}", self.item.id.as_str()),
-                        self.item.icon.clone(),
-                        ext_info.as_ref().and_then(|e| e.icon_data.clone()),
-                        14.0,
-                        icon_role,
-                    ))
-                    .maybe_child(badge),
-            )
-            .maybe_child(hint_badge);
+                    if effective_enabled && let Some(id) = &press_ext_id {
+                        press_core.invoke_or_log(Command::ExtensionInvokeAction {
+                            extension_id: ExtensionId::new(id.clone()),
+                        });
+                    }
+                })
+                .child(
+                    rect()
+                        .width(Size::px(22.0))
+                        .height(Size::px(18.0))
+                        .center()
+                        .child(crate::ui::extensions::ExtensionIconView::new(
+                            format!("sb-ext-{}", self.item.id.as_str()),
+                            self.item.icon.clone(),
+                            ext_info.as_ref().and_then(|e| e.icon_data.clone()),
+                            14.0,
+                            icon_role,
+                        ))
+                        .maybe_child(badge),
+                )
+                .maybe_child(hint_badge),
+            Some(feedback),
+        );
 
         rect()
             .width(Size::flex(1.0))

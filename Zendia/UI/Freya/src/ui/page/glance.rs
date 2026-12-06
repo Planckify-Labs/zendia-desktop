@@ -14,6 +14,7 @@
 
 use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::page::glance_motion::{
     self as gm, ArcSequence, Box2, CardFrame, Direction as ArcDirection, Spring, ease, ease_in_out,
@@ -495,7 +496,7 @@ impl Component for GlanceButton {
         let label_t = label_anim.get().value().clamp(0.0, 1.0);
 
         let colors = ButtonColors::for_active_space(&core.model().read(), theme.scheme, theme.rgba(ThemeRole::Accent));
-        let (background, foreground) = if confirming {
+        let (_background, foreground) = if confirming {
             (Color::from_rgb(220, 53, 69), Color::WHITE)
         } else if *hovered.read() {
             (colors.hover.to_color(), colors.primary.to_color())
@@ -522,52 +523,48 @@ impl Component for GlanceButton {
             } else {
                 0.0
             };
-        let mut button = rect()
-            .width(Size::px(width))
-            .height(Size::px(BUTTON_SIZE))
-            .padding(Gaps::new_all(BUTTON_PADDING))
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::Center)
-            .scale(scale_anim.get().value())
-            .corner_radius(CornerRadius::new_all(999.0))
-            .background(background)
-            .shadow(
-                Shadow::new()
-                    .blur(12.0)
-                    .spread(1.0)
-                    .color(Color::from_argb(18, 0, 0, 0)),
-            )
-            .cursor(CursorIcon::Pointer)
-            .a11y_id(a11y_id)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(action.label())
-            .a11y_focusable(true)
-            .on_pointer_over(move |_| hovered.set(true))
-            .on_pointer_out(move |_| {
-                hovered.set(false);
-                pressed.set(false);
-            })
-            .on_pointer_down(move |e: Event<PointerEventData>| {
-                e.stop_propagation();
-                pressed.set(true);
-            })
-            .on_global_pointer_up(move |_| {
-                pressed.set_if_modified(false);
-            })
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                run();
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
-                    e.stop_propagation();
-                    e.prevent_default();
-                    run_key();
-                }
-            })
-            .child(Icon::new(action.icon()).size(IconSize::Regular).color(foreground))
-            .maybe_child(label);
+        let mut button = rect().scale(scale_anim.get().value()).child(
+            surface_glass(999.0).child(
+                rect()
+                    .width(Size::px(width))
+                    .height(Size::px(BUTTON_SIZE))
+                    .padding(Gaps::new_all(BUTTON_PADDING))
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::Center)
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .cursor(CursorIcon::Pointer)
+                    .a11y_id(a11y_id)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(action.label())
+                    .a11y_focusable(true)
+                    .on_pointer_over(move |_| hovered.set(true))
+                    .on_pointer_out(move |_| {
+                        hovered.set(false);
+                        pressed.set(false);
+                    })
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        e.stop_propagation();
+                        pressed.set(true);
+                    })
+                    .on_global_pointer_up(move |_| {
+                        pressed.set_if_modified(false);
+                    })
+                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        run();
+                    })
+                    .on_key_down(move |e: Event<KeyboardEventData>| {
+                        if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
+                            e.stop_propagation();
+                            e.prevent_default();
+                            run_key();
+                        }
+                    })
+                    .child(Icon::new(action.icon()).size(IconSize::Regular).color(foreground))
+                    .maybe_child(label),
+            ),
+        );
         if focus() != Focus::Not {
             button = button.border(
                 Border::new()

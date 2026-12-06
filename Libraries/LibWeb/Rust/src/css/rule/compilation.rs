@@ -519,7 +519,11 @@ fn visit_compilation(
             visit_rule(rule, sheet, source, context, environment, host, publication);
             return std::ops::ControlFlow::Break(());
         }
-        if !has_compiled_children(rule) {
+        // AD-HOC: Zendia: Making the context of a rule to look inside it costs far more than comparing identities, so
+        //         only rules that hold the one sought get one. A page that makes its style rules as it runs (Dark
+        //         Reader theming YouTube, say) inserts thousands of rules, and each was found by making the context of
+        //         every grouping rule before it.
+        if !has_compiled_children(rule) || !holds(rule, identity, sheet) {
             return std::ops::ControlFlow::Continue(());
         }
         let nested = context.within(rule, source, environment, host, publication, None);
@@ -545,6 +549,22 @@ fn visit_compilation(
                 find(child, identity, sheet, source, &nested, environment, host, publication)
             })
         }
+    }
+    // Whether `identity` names a rule among the compiled descendants of `rule`, as find() reaches them.
+    fn holds(rule: RuleRef<'_>, identity: u64, sheet: &NativeStyleSheet) -> bool {
+        let visit = |child: RuleRef<'_>, sheet: &NativeStyleSheet| {
+            if child.identity() == identity || (has_compiled_children(child) && holds(child, identity, sheet)) {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        if rule.rule_type() == NativeRuleType::Import {
+            return sheet.imported_sheet(rule.identity()).is_some_and(|imported| {
+                imported.rules().visit_rules(&mut |child| visit(child, &imported)).is_break()
+            });
+        }
+        rule.visit_children(&mut |child| visit(child, sheet)).is_break()
     }
     let _ = sheet.rules().visit_rules(&mut |rule| {
         find(

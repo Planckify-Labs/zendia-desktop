@@ -15,6 +15,7 @@ use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::{Flag, Icon, IconButton, IconSize, KitChip};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::engine::prelude::{Canvas, Color as SkColor, Paint, PaintCap, PaintStyle, PathBuilder, Point as SkPoint};
@@ -480,19 +481,24 @@ impl Component for DownloadsSection {
                     rect().into_element()
                 })
                 .maybe_child(has_finished.then(|| {
-                    rect()
-                        .padding(Gaps::new(3.0, 8.0, 3.0, 8.0))
-                        .corner_radius(CornerRadius::new_all(6.0))
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |_| {
-                            clear_core.invoke_or_log(Command::DownloadClearFinished);
-                        })
+                    crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
+                        .width(Size::auto())
+                        // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                         .child(
-                            label()
-                                .text("Clear finished")
-                                .font_size(11.5)
-                                .font_weight(FontWeight::MEDIUM)
-                                .color(theme.color(ThemeRole::TextMuted)),
+                            rect()
+                                .padding(Gaps::new(3.0, 8.0, 3.0, 8.0))
+                                .corner_radius(CornerRadius::new_all(6.0))
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |_| {
+                                    clear_core.invoke_or_log(Command::DownloadClearFinished);
+                                })
+                                .child(
+                                    label()
+                                        .text("Clear finished")
+                                        .font_size(11.5)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(theme.color(ThemeRole::TextMuted)),
+                                ),
                         )
                 }))
         });
@@ -508,6 +514,7 @@ impl Component for DownloadsSection {
                 .child(
                     Icon::new("downloads")
                         .size(IconSize::Display(32))
+                        .duotone(true)
                         .role(ThemeRole::TextMuted),
                 )
                 .child(
@@ -1070,76 +1077,83 @@ impl Component for DownloadRow {
             Color::TRANSPARENT
         };
 
-        let content = rect()
+        let content = crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
             .width(Size::fill())
-            .padding(Gaps::new(9.0, 10.0, 9.0, 10.0))
-            .corner_radius(CornerRadius::new_all(16.0))
-            .background(row_bg)
-            .maybe(missing, |r| r.opacity(0.6))
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(10.0)
-            .cursor(CursorIcon::Pointer)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
-                if *row_area.peek() != next {
-                    row_area.set(next);
-                }
-                if let Some(ds) = details_state {
-                    ds.record_row_anchor(
-                        download_id,
-                        AnchorRect {
-                            x: next.0,
-                            y: next.1,
-                            width: next.2,
-                            height: next.3,
-                        },
-                    );
-                }
-            })
-            .on_pointer_over(move |_| hovered.set(true))
-            .on_pointer_out(move |_| hovered.set(false))
-            .on_mouse_down(on_mouse_down)
-            .on_press(on_row_press)
-            .child(icon_box)
+            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
             .child(
                 rect()
-                    .width(Size::flex(1.0))
-                    .spacing(3.0)
-                    .overflow(Overflow::Clip)
-                    .child(
-                        label()
-                            .text(download.filename.clone())
-                            .font_size(13.5)
-                            .font_weight(FontWeight::MEDIUM)
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
+                    .width(Size::fill())
+                    .padding(Gaps::new(9.0, 10.0, 9.0, 10.0))
+                    .corner_radius(CornerRadius::new_all(16.0))
+                    .background(row_bg)
+                    .maybe(missing, |r| r.opacity(0.6))
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(10.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
+                        if *row_area.peek() != next {
+                            row_area.set(next);
+                        }
+                        if let Some(ds) = details_state {
+                            ds.record_row_anchor(
+                                download_id,
+                                AnchorRect {
+                                    x: next.0,
+                                    y: next.1,
+                                    width: next.2,
+                                    height: next.3,
+                                },
+                            );
+                        }
+                    })
+                    .on_pointer_over(move |_| hovered.set(true))
+                    .on_pointer_out(move |_| hovered.set(false))
+                    .on_mouse_down(on_mouse_down)
+                    .on_press(on_row_press)
+                    .child(icon_box)
                     .child(
                         rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .spacing(5.0)
-                            .maybe_child(download.server_country.clone().filter(|_| !is_hovered).map(|c| Flag {
-                                country: c,
-                                height: 9.0,
-                            }))
+                            .width(Size::flex(1.0))
+                            .spacing(3.0)
+                            .overflow(Overflow::Clip)
                             .child(
                                 label()
-                                    .width(Size::flex(1.0))
-                                    .text(status_line)
-                                    .font_size(11.5)
+                                    .text(download.filename.clone())
+                                    .font_size(13.5)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .max_lines(1)
                                     .text_overflow(TextOverflow::Ellipsis)
-                                    .color(status_color),
+                                    .color(theme.color(ThemeRole::Text)),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::center())
+                                    .spacing(5.0)
+                                    .maybe_child(download.server_country.clone().filter(|_| !is_hovered).map(|c| {
+                                        Flag {
+                                            country: c,
+                                            height: 9.0,
+                                        }
+                                    }))
+                                    .child(
+                                        label()
+                                            .width(Size::flex(1.0))
+                                            .text(status_line)
+                                            .font_size(11.5)
+                                            .max_lines(1)
+                                            .text_overflow(TextOverflow::Ellipsis)
+                                            .color(status_color),
+                                    ),
                             ),
-                    ),
-            )
-            .maybe_child(actions);
+                    )
+                    .maybe_child(actions),
+            );
 
         let ringed = LibraryCursorRing::new(self.focused && !self.exiting, content)
             .corner_radius(16.0)

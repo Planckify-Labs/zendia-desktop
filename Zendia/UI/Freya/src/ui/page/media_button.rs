@@ -9,7 +9,9 @@
 //! the page's look (dark over a dark page).
 
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
+use crate::ui::liquid_glass::GlassVariant;
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -182,24 +184,25 @@ impl Component for MediaButton {
                 hide_core.invoke_or_log(Command::DownloadVideoButtonHide);
             })
             .child(label().font_size(12.0).color(fg.with_a(150)).text("✕"));
-        let mut pill = rect()
+        let mut row = rect()
             .height(Size::px(HEIGHT))
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(HEIGHT / 2.0))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(fg.with_a(50)),
-            )
-            .shadow(Shadow::new().y(2.0).blur(12.0).color(Color::from_argb(90, 0, 0, 0)))
             .child(main);
         if let Some(a) = arrow {
-            pill = pill.child(divider()).child(a);
+            row = row.child(divider()).child(a);
         }
-        let pill = pill.child(divider()).child(close);
+        // Over a video: Clear glass, the one place it belongs, dimming bright frames so its bright label stays legible
+        // (LiquidGlassResearch.md, section 3).
+        let _ = bg;
+        // Its label is light over a dark page and dark over a light one: Clear glass only under a light label.
+        let pill = surface_glass(HEIGHT / 2.0)
+            .variant(if dark || self.protected {
+                GlassVariant::Clear
+            } else {
+                GlassVariant::Regular
+            })
+            .child(row.child(divider()).child(close));
         // The menu: each quality with its size (the best first), then the full panel.
         let menu = (*menu_open.read() && !picks.is_empty()).then(|| {
             let mut rows: Vec<Element> = Vec::new();
@@ -227,21 +230,15 @@ impl Component for MediaButton {
                     c.invoke_or_log(Command::DownloadVideoButtonPick { pick: "all".into() });
                 },
             ));
-            rect()
-                .width(Size::px(230.0))
-                .padding(Gaps::new_all(5.0))
-                .spacing(1.0)
-                .corner_radius(CornerRadius::new_all(10.0))
-                .background(bg)
-                .border(
-                    Border::new()
-                        .width(1.0)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(fg.with_a(50)),
-                )
-                .shadow(Shadow::new().y(4.0).blur(16.0).color(Color::from_argb(100, 0, 0, 0)))
-                .children(rows)
-                .into_element()
+            surface_glass(12.0).child(
+                rect()
+                    .width(Size::px(230.0))
+                    .padding(Gaps::new_all(5.0))
+                    .spacing(1.0)
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .children(rows)
+                    .into_element(),
+            )
         });
         // Inside the video, in the corner free of the page's own buttons (the top right as a rule). From a bottom
         // corner the menu opens upwards.

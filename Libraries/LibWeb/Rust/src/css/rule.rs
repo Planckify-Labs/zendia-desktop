@@ -1032,6 +1032,39 @@ pub extern "C" fn rust_rule_type(rule: &NativeRule) -> NativeRuleType {
     rule.rule_type
 }
 
+/// Whether the rule is a style rule that holds no rule.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_rule_is_style_rule_without_child_rules(rule: &NativeRule) -> bool {
+    rule.rule_type == NativeRuleType::Style && rule.children.get().is_none_or(|children| children.len() == 0)
+}
+
+/// Whether `rule` is, or holds, a rule the fonts of a document are made from: an `@font-face` or
+/// `@font-feature-values` rule, or an `@import` whose sheet may hold one. Rules that are neither leave the fonts as
+/// they are, so a sheet that gains or loses one need not read every font rule of the document again.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_rule_may_hold_font_rules(rule: &NativeRule) -> bool {
+    let affects_fonts = |rule_type| {
+        matches!(
+            rule_type,
+            NativeRuleType::FontFace | NativeRuleType::FontFeatureValues | NativeRuleType::Import
+        )
+    };
+    if affects_fonts(rule.rule_type) {
+        return true;
+    }
+    rule.children.get().is_some_and(|children| {
+        children
+            .visit_descendant_rules(&mut |descendant| {
+                if affects_fonts(descendant.rule_type()) {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+            .is_break()
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_rule_declarations(rule: &NativeRule) -> *mut DeclarationBlock {
     rule.declaration_block()

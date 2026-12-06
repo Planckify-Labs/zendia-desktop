@@ -86,7 +86,10 @@ public:
     static GC::Ptr<ExtensionBridge> for_extension_page_client(HTML::EnvironmentSettingsObject&);
     void set_message_handler(WebIDL::CallbackType& handler);
 
-    // From the browser process.
+    // From the browser process. These and run_injection() queue a task rather than run JavaScript in the IPC handler:
+    // an extension that works on every tab at once (Dark Reader turned on, say) sends this process a batch of heavy
+    // messages, and run in the handler they would hold back everything else the process was sent, such as the
+    // browser's vim keys, until the last of them finished. Queued, they keep their order and take turns with the rest.
     void complete_call(u64 request_id, bool ok, String const& json);
     void deliver(String const& json);
     // Defines the globals Firefox gives content scripts for crossing into the page (see ExtensionWorld).
@@ -108,6 +111,9 @@ private:
     static GC::Ptr<ExtensionBridge> start_program(DOM::Document&, String const& extension_id, String const& program, Kind);
     // The key the document knows the bridge of an extension's `kind` of content scripts by.
     static String document_key(String const& extension_id, Kind);
+    static void run_injection_now(DOM::Document&, String const& extension_id, String const& setup_program, Injection);
+    void complete_call_now(u64 request_id, bool ok, String const& json);
+    void deliver_now(String const& json);
     void execute(Injection const&);
     void run_due_injections();
     Vector<Injection> m_deferred_injections;

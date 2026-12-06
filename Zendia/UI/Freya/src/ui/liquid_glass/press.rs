@@ -93,6 +93,11 @@ impl Press {
         self.pointer.read().is_some()
     }
 
+    /// The glass's size as last noted, read reactively.
+    pub fn size(&self) -> (f32, f32) {
+        *self.size.read()
+    }
+
     /// How far the background has gone to the active glass's, 0 to 1.
     pub fn active(&self) -> f32 {
         self.tint.value()
@@ -178,6 +183,40 @@ impl Press {
         }
     }
 
+    /// A press begins at `global` (logical px in the window), `local` px into the glass's box.
+    pub fn begin(self, global: (f32, f32), local: (f32, f32)) {
+        let mut press = self;
+        if !press.active || press.pointer.peek().is_some() {
+            return;
+        }
+        let (gx, gy) = global;
+        let (width, height) = *press.size.peek();
+        press.pointer.set(Some(Pointer {
+            x: gx,
+            y: gy,
+            width: width.max(1.0),
+            height: height.max(1.0),
+            left: gx - local.0,
+            top: gy - local.1,
+        }));
+        press.light.set(1.0, 0.0, EASE_IN_OUT);
+        press.tint.set(1.0, 0.0, EASE_IN_OUT);
+        press.track(gx, gy);
+    }
+
+    /// The pointer moved to `global` while pressed.
+    pub fn follow(self, global: (f32, f32)) {
+        if self.pointer.peek().is_none() {
+            return;
+        }
+        self.track(global.0, global.1);
+    }
+
+    /// The press ended.
+    pub fn release(self) {
+        self.end();
+    }
+
     /// Adds the press's handlers to the glass's rect (which must pass its size to [`Press::note_size`]).
     pub fn attach(self, element: freya::prelude::Rect) -> freya::prelude::Rect {
         if !self.active {
@@ -186,32 +225,13 @@ impl Press {
         let press = self;
         element
             .on_pointer_down(move |event: Event<PointerEventData>| {
-                let mut press = press;
-                if press.pointer.peek().is_some() {
-                    return;
-                }
                 let global = event.global_location();
                 let local = event.element_location();
-                let (gx, gy) = (global.x as f32, global.y as f32);
-                let (width, height) = *press.size.peek();
-                press.pointer.set(Some(Pointer {
-                    x: gx,
-                    y: gy,
-                    width: width.max(1.0),
-                    height: height.max(1.0),
-                    left: gx - local.x as f32,
-                    top: gy - local.y as f32,
-                }));
-                press.light.set(1.0, 0.0, EASE_IN_OUT);
-                press.tint.set(1.0, 0.0, EASE_IN_OUT);
-                press.track(gx, gy);
+                press.begin((global.x as f32, global.y as f32), (local.x as f32, local.y as f32));
             })
             .on_global_pointer_move(move |event: Event<PointerEventData>| {
-                if press.pointer.peek().is_none() {
-                    return;
-                }
                 let global = event.global_location();
-                press.track(global.x as f32, global.y as f32);
+                press.follow((global.x as f32, global.y as f32));
             })
             .on_global_pointer_up(move |_: Event<PointerEventData>| press.end())
     }

@@ -9,6 +9,7 @@ use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::{
     GlassPanel, IconButton, IconSize, KitCheckbox, KitChip, PopupPresence, Spinner, TextField, use_last_some,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{SettingsButton, SettingsToggleRow};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -576,59 +577,64 @@ fn shown_body(
                     .map(|h| format!("{h}p"))
                     .or(f.abr.map(|a| format!("{a:.0}k")))
                     .unwrap_or_default();
-                rect()
+                crate::ui::kit::PressWrap::new(Corners::Fixed(5.0))
                     .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .spacing(8.0)
-                    .padding(Gaps::new(3.0, 6.0, 3.0, 6.0))
-                    .corner_radius(CornerRadius::new_all(5.0))
-                    .background(if chosen {
-                        theme.color(ThemeRole::Hover)
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .on_press(move |_| {
-                        c.invoke_or_log(Command::DownloadVideoFormat {
-                            format: Some(id.clone()),
-                        });
-                    })
+                    // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                     .child(
-                        label()
-                            .width(Size::px(70.0))
-                            .font_size(11.5)
-                            .color(text)
-                            .text(f.format_id.clone()),
-                    )
-                    .child(
-                        label()
-                            .width(Size::px(48.0))
-                            .font_size(11.5)
-                            .color(muted)
-                            .text(f.ext.clone().unwrap_or_default()),
-                    )
-                    .child(label().width(Size::px(80.0)).font_size(11.5).color(muted).text(kind))
-                    .child(label().width(Size::px(60.0)).font_size(11.5).color(muted).text(res))
-                    .child(
-                        label()
-                            .width(Size::flex(1.0))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .font_size(11.5)
-                            .color(muted)
-                            .text(
-                                f.vcodec
-                                    .clone()
-                                    .filter(|v| v != "none")
-                                    .or(f.acodec.clone())
-                                    .unwrap_or_default(),
+                        rect()
+                            .width(Size::fill())
+                            .direction(Direction::Horizontal)
+                            .content(Content::Flex)
+                            .spacing(8.0)
+                            .padding(Gaps::new(3.0, 6.0, 3.0, 6.0))
+                            .corner_radius(CornerRadius::new_all(5.0))
+                            .background(if chosen {
+                                theme.color(ThemeRole::Hover)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .on_press(move |_| {
+                                c.invoke_or_log(Command::DownloadVideoFormat {
+                                    format: Some(id.clone()),
+                                });
+                            })
+                            .child(
+                                label()
+                                    .width(Size::px(70.0))
+                                    .font_size(11.5)
+                                    .color(text)
+                                    .text(f.format_id.clone()),
+                            )
+                            .child(
+                                label()
+                                    .width(Size::px(48.0))
+                                    .font_size(11.5)
+                                    .color(muted)
+                                    .text(f.ext.clone().unwrap_or_default()),
+                            )
+                            .child(label().width(Size::px(80.0)).font_size(11.5).color(muted).text(kind))
+                            .child(label().width(Size::px(60.0)).font_size(11.5).color(muted).text(res))
+                            .child(
+                                label()
+                                    .width(Size::flex(1.0))
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .font_size(11.5)
+                                    .color(muted)
+                                    .text(
+                                        f.vcodec
+                                            .clone()
+                                            .filter(|v| v != "none")
+                                            .or(f.acodec.clone())
+                                            .unwrap_or_default(),
+                                    ),
+                            )
+                            .child(
+                                label()
+                                    .font_size(11.5)
+                                    .color(muted)
+                                    .text(f.estimated_size(info.duration).map(format_bytes).unwrap_or_default()),
                             ),
-                    )
-                    .child(
-                        label()
-                            .font_size(11.5)
-                            .color(muted)
-                            .text(f.estimated_size(info.duration).map(format_bytes).unwrap_or_default()),
                     )
                     .into_element()
             })

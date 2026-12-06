@@ -18,6 +18,7 @@ use crate::ui::kit::{
     AnimatedIcon, Icon, IconSize, KitTooltip, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
     anchor_popup_origin, focus_ring_border, use_last_some,
 };
+use crate::ui::kit::{SelectionPlate, surface_glass};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -260,10 +261,6 @@ impl Component for SiteDataPanelCard {
         let panel_bg = match theme.scheme {
             ResolvedScheme::Dark => Color::from_rgb(31, 31, 31),
             ResolvedScheme::Light => Color::from_rgb(244, 244, 244),
-        };
-        let border_color = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.11).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.10).to_color(),
         };
         let divider_color = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.06).to_color(),
@@ -903,7 +900,9 @@ impl Component for SiteDataPanelCard {
 
         // `#zenSiteDataActions`: opens below the `...` button, its left edge on the button's (`after_start`).
         let actions_entries = actions_menu_entries(&origin);
-        let more_popup = (*more_open.read()).then(|| {
+        // Mounted while it opens and closes: it grows out of the button on glass's spring and back (PopupPresence).
+        let more_is_open = *more_open.read();
+        let more_popup = Some({
             let anchor = *more_anchor.read();
             let height = site_menu_height(&actions_entries);
             let (ox, oy) = anchor_popup_origin(
@@ -920,17 +919,28 @@ impl Component for SiteDataPanelCard {
             rect()
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
                 .position(Position::new_global().left(ox).top(oy))
-                .child(SiteMenuCard {
-                    entries: actions_entries.clone(),
-                    width: MORE_MENU_WIDTH,
-                    cursor: (*vim_kbd_active.read()).then(|| *sub_cursor.read()),
-                    on_activate: EventHandler::new(move |index: usize| {
-                        more_open.set(false);
-                        if let Some(SiteMenuEntry::Item { action, .. }) = entries.get(index) {
-                            run_site_menu_action(&run_core, &run_close, remove_dialog, remove_report, action.clone());
-                        }
-                    }),
-                })
+                .child(
+                    PopupPresence::inline(more_is_open)
+                        .animate_on_mount(true)
+                        .child(SiteMenuCard {
+                            entries: actions_entries.clone(),
+                            width: MORE_MENU_WIDTH,
+                            cursor: (*vim_kbd_active.read()).then(|| *sub_cursor.read()),
+                            on_activate: EventHandler::new(move |index: usize| {
+                                more_open.set(false);
+                                if let Some(SiteMenuEntry::Item { action, .. }) = entries.get(index) {
+                                    run_site_menu_action(
+                                        &run_core,
+                                        &run_close,
+                                        remove_dialog,
+                                        remove_report,
+                                        action.clone(),
+                                    );
+                                }
+                            }),
+                        }),
+                )
+                .interactive(more_is_open)
         });
 
         // `#unified-extensions-context-menu` for a tile: opens where the pointer was, as a context menu does. It stays
@@ -1020,277 +1030,272 @@ impl Component for SiteDataPanelCard {
         let vim_exts: Vec<SiteExtension> = self.extensions.clone();
         let vim_reader_avail = show_reader;
 
-        rect()
-            .a11y_role(AccessibilityRole::Dialog)
-            .a11y_alt("Site Data Panel")
-            .width(Size::px(SITE_PANEL_WIDTH))
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(panel_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_color),
-            )
-            .shadow(theme.shadows.float_drop.to_shadow())
-            .on_mouse_down(move |e: Event<MouseEventData>| {
-                e.stop_propagation();
-                vim_kbd_active.set_if_modified(false);
-                if e.button != Some(MouseButton::Right) {
-                    ext_ctx_menu.set_if_modified(None);
-                    more_open.set_if_modified(false);
-                }
-            })
-            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                let vim_enabled = core_vim.model().peek().vim_mode_enabled;
-                if e.key == Key::Named(NamedKey::Escape) {
-                    if ext_ctx_menu.peek().is_some() {
-                        e.stop_propagation();
-                        ext_ctx_menu.set(None);
+        surface_glass(16.0).child(
+            rect()
+                .a11y_role(AccessibilityRole::Dialog)
+                .a11y_alt("Site Data Panel")
+                .width(Size::px(SITE_PANEL_WIDTH))
+                .corner_radius(CornerRadius::new_all(10.0))
+                .on_mouse_down(move |e: Event<MouseEventData>| {
+                    e.stop_propagation();
+                    vim_kbd_active.set_if_modified(false);
+                    if e.button != Some(MouseButton::Right) {
+                        ext_ctx_menu.set_if_modified(None);
+                        more_open.set_if_modified(false);
+                    }
+                })
+                .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                    let vim_enabled = core_vim.model().peek().vim_mode_enabled;
+                    if e.key == Key::Named(NamedKey::Escape) {
+                        if ext_ctx_menu.peek().is_some() {
+                            e.stop_propagation();
+                            ext_ctx_menu.set(None);
+                            return;
+                        }
+                        if *more_open.peek() {
+                            e.stop_propagation();
+                            more_open.set(false);
+                            return;
+                        }
+                        if vim_enabled {
+                            e.stop_propagation();
+                            e.prevent_default();
+                            if let Some(close) = &close_vim {
+                                close.call(());
+                            }
+                            return;
+                        }
+                    }
+                    if !vim_enabled {
                         return;
                     }
-                    if *more_open.peek() {
-                        e.stop_propagation();
-                        more_open.set(false);
-                        return;
-                    }
-                    if vim_enabled {
+
+                    let nav = crate::ui::kit::list_nav::classify_list_key(
+                        &e,
+                        crate::ui::kit::list_nav::ListNavConfig::menu().with_vim_keys(true),
+                    );
+                    // Sub-popup navigation (`ext_ctx_menu` or `more_open`, `MN-01`): the cursor walks the rows that can
+                    // be chosen, skipping separators, headers and disabled rows.
+                    let open_menu: Option<(Vec<SiteMenuEntry>, bool)> = if ext_ctx_menu.peek().is_some() {
+                        Some((ext_menu_entries.peek().clone(), true))
+                    } else if *more_open.peek() {
+                        Some((actions_menu_entries(&vim_origin), false))
+                    } else {
+                        None
+                    };
+                    if let Some((entries, is_ext)) = open_menu {
                         e.stop_propagation();
                         e.prevent_default();
-                        if let Some(close) = &close_vim {
-                            close.call(());
+                        vim_kbd_active.set_if_modified(true);
+                        let actionable: Vec<usize> = entries
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, entry)| entry.is_actionable())
+                            .map(|(index, _)| index)
+                            .collect();
+                        if actionable.is_empty() {
+                            return;
+                        }
+                        let current = *sub_cursor.peek();
+                        let at = actionable.iter().position(|&index| index == current);
+                        let close_menu = |mut ext_ctx_menu: State<Option<(ExtensionId, String, AnchorRect)>>,
+                                          mut more_open: State<bool>| {
+                            if is_ext {
+                                ext_ctx_menu.set(None);
+                            } else {
+                                more_open.set(false);
+                            }
+                        };
+                        match nav {
+                            Some(crate::ui::kit::list_nav::ListNavAction::MoveNext) => {
+                                let next = at.map(|i| (i + 1) % actionable.len()).unwrap_or(0);
+                                sub_cursor.set(actionable[next]);
+                            }
+                            Some(crate::ui::kit::list_nav::ListNavAction::MovePrev) => {
+                                let prev = at
+                                    .map(|i| (i + actionable.len() - 1) % actionable.len())
+                                    .unwrap_or(actionable.len() - 1);
+                                sub_cursor.set(actionable[prev]);
+                            }
+                            Some(
+                                crate::ui::kit::list_nav::ListNavAction::Dismiss
+                                | crate::ui::kit::list_nav::ListNavAction::CloseSubmenu,
+                            ) => close_menu(ext_ctx_menu, more_open),
+                            Some(crate::ui::kit::list_nav::ListNavAction::Activate) => {
+                                let index = at.map(|i| actionable[i]).unwrap_or(actionable[0]);
+                                close_menu(ext_ctx_menu, more_open);
+                                if let Some(SiteMenuEntry::Item { action, .. }) = entries.get(index) {
+                                    run_site_menu_action(
+                                        &core_vim,
+                                        &close_vim,
+                                        remove_dialog,
+                                        remove_report,
+                                        action.clone(),
+                                    );
+                                }
+                            }
+                            _ => {}
                         }
                         return;
                     }
-                }
-                if !vim_enabled {
-                    return;
-                }
 
-                let nav = crate::ui::kit::list_nav::classify_list_key(
-                    &e,
-                    crate::ui::kit::list_nav::ListNavConfig::menu().with_vim_keys(true),
-                );
-                // Sub-popup navigation (`ext_ctx_menu` or `more_open`, `MN-01`): the cursor walks the rows that can
-                // be chosen, skipping separators, headers and disabled rows.
-                let open_menu: Option<(Vec<SiteMenuEntry>, bool)> = if ext_ctx_menu.peek().is_some() {
-                    Some((ext_menu_entries.peek().clone(), true))
-                } else if *more_open.peek() {
-                    Some((actions_menu_entries(&vim_origin), false))
-                } else {
-                    None
-                };
-                if let Some((entries, is_ext)) = open_menu {
+                    // Main Site Data Panel items in reading order (`MN-01`).
+                    #[derive(Clone)]
+                    enum PanelSlot {
+                        Share,
+                        Screenshot,
+                        Bookmark,
+                        Extension(SiteExtension),
+                        AddExtension,
+                        TrackingProtection,
+                        Permission(zendia_browser_core::site_info::SitePermissionKind, PermissionState),
+                        Security,
+                        ReaderMode,
+                        MoreMenu,
+                    }
+                    let mut slots = Vec::new();
+                    let mut hdr = Vec::new();
+                    if can_share {
+                        hdr.push(PanelSlot::Share);
+                    }
+                    hdr.push(PanelSlot::Screenshot);
+                    hdr.push(PanelSlot::Bookmark);
+                    if reverse_header {
+                        hdr.reverse();
+                    }
+                    slots.extend(hdr);
+                    for ext in &vim_exts {
+                        if ext.enabled && !extensions_paused {
+                            slots.push(PanelSlot::Extension(ext.clone()));
+                        }
+                    }
+                    slots.push(PanelSlot::AddExtension);
+                    for &(kind, st) in &vim_perms {
+                        slots.push(PanelSlot::Permission(kind, st));
+                    }
+                    if is_web {
+                        slots.push(PanelSlot::TrackingProtection);
+                    }
+                    if show_footer {
+                        slots.push(PanelSlot::Security);
+                        if vim_reader_avail {
+                            slots.push(PanelSlot::ReaderMode);
+                        }
+                        slots.push(PanelSlot::MoreMenu);
+                    }
+
+                    let total = slots.len();
+                    if total == 0 {
+                        return;
+                    }
                     e.stop_propagation();
                     e.prevent_default();
                     vim_kbd_active.set_if_modified(true);
-                    let actionable: Vec<usize> = entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, entry)| entry.is_actionable())
-                        .map(|(index, _)| index)
-                        .collect();
-                    if actionable.is_empty() {
-                        return;
-                    }
-                    let current = *sub_cursor.peek();
-                    let at = actionable.iter().position(|&index| index == current);
-                    let close_menu = |mut ext_ctx_menu: State<Option<(ExtensionId, String, AnchorRect)>>,
-                                      mut more_open: State<bool>| {
-                        if is_ext {
-                            ext_ctx_menu.set(None);
-                        } else {
-                            more_open.set(false);
-                        }
-                    };
+
                     match nav {
-                        Some(crate::ui::kit::list_nav::ListNavAction::MoveNext) => {
-                            let next = at.map(|i| (i + 1) % actionable.len()).unwrap_or(0);
-                            sub_cursor.set(actionable[next]);
-                        }
-                        Some(crate::ui::kit::list_nav::ListNavAction::MovePrev) => {
-                            let prev = at
-                                .map(|i| (i + actionable.len() - 1) % actionable.len())
-                                .unwrap_or(actionable.len() - 1);
-                            sub_cursor.set(actionable[prev]);
+                        Some(
+                            crate::ui::kit::list_nav::ListNavAction::MoveNext
+                            | crate::ui::kit::list_nav::ListNavAction::OpenSubmenu,
+                        ) => {
+                            let c = *vim_cursor.peek();
+                            vim_cursor.set((c + 1) % total);
                         }
                         Some(
-                            crate::ui::kit::list_nav::ListNavAction::Dismiss
+                            crate::ui::kit::list_nav::ListNavAction::MovePrev
                             | crate::ui::kit::list_nav::ListNavAction::CloseSubmenu,
-                        ) => close_menu(ext_ctx_menu, more_open),
+                        ) => {
+                            let c = *vim_cursor.peek();
+                            vim_cursor.set((c + total - 1) % total);
+                        }
+                        Some(crate::ui::kit::list_nav::ListNavAction::First) => {
+                            vim_cursor.set(0);
+                        }
+                        Some(crate::ui::kit::list_nav::ListNavAction::Last) => {
+                            vim_cursor.set(total - 1);
+                        }
+                        Some(crate::ui::kit::list_nav::ListNavAction::Dismiss) => {
+                            if let Some(close) = &close_vim {
+                                close.call(());
+                            }
+                        }
                         Some(crate::ui::kit::list_nav::ListNavAction::Activate) => {
-                            let index = at.map(|i| actionable[i]).unwrap_or(actionable[0]);
-                            close_menu(ext_ctx_menu, more_open);
-                            if let Some(SiteMenuEntry::Item { action, .. }) = entries.get(index) {
-                                run_site_menu_action(
-                                    &core_vim,
-                                    &close_vim,
-                                    remove_dialog,
-                                    remove_report,
-                                    action.clone(),
-                                );
+                            let idx = (*vim_cursor.peek()).min(total - 1);
+                            match &slots[idx] {
+                                PanelSlot::Share => {
+                                    core_vim.invoke_or_log(Command::AddressBarCopyCurrentUrl);
+                                    if let Some(close) = &close_vim {
+                                        close.call(());
+                                    }
+                                }
+                                PanelSlot::Screenshot => {
+                                    core_vim.invoke_or_log(Command::SiteScreenshot { tab_id: None });
+                                    if let Some(close) = &close_vim {
+                                        close.call(());
+                                    }
+                                }
+                                PanelSlot::Bookmark => {
+                                    core_vim.invoke_or_log(Command::SiteBookmarkEdit { tab_id: None });
+                                }
+                                PanelSlot::Extension(ext) => {
+                                    if let Some(id) = ext.extension_id() {
+                                        core_vim.invoke_or_log(Command::ExtensionInvokeActionFromKeyboard {
+                                            extension_id: id,
+                                        });
+                                    } else if let Ok(parsed) = Command::from_name_and_args(&ext.command, &[]) {
+                                        core_vim.invoke_or_log(parsed);
+                                    }
+                                    if let Some(close) = &close_vim {
+                                        close.call(());
+                                    }
+                                }
+                                PanelSlot::AddExtension => {
+                                    core_vim.invoke_or_log(Command::SiteGetExtensions);
+                                    if let Some(close) = &close_vim {
+                                        close.call(());
+                                    }
+                                }
+                                PanelSlot::TrackingProtection => {
+                                    core_vim.invoke_or_log(Command::SiteTrackingProtectionToggle {
+                                        origin: Some(vim_origin.clone()),
+                                    });
+                                }
+                                PanelSlot::Permission(kind, state) => {
+                                    let next_state = match state {
+                                        PermissionState::Allow => PermissionState::Block,
+                                        _ => PermissionState::Allow,
+                                    };
+                                    core_vim.invoke_or_log(Command::SitePermissionSet {
+                                        origin: Some(vim_origin.clone()),
+                                        permission: *kind,
+                                        state: next_state,
+                                    });
+                                }
+                                PanelSlot::Security => {
+                                    core_vim.invoke_or_log(Command::SiteIdentityOpen);
+                                }
+                                PanelSlot::ReaderMode => {
+                                    core_vim.invoke_or_log(Command::SiteReaderModeToggle { tab_id: None });
+                                    if let Some(close) = &close_vim {
+                                        close.call(());
+                                    }
+                                }
+                                PanelSlot::MoreMenu => {
+                                    sub_cursor.set(0);
+                                    more_open.set(true);
+                                }
                             }
                         }
                         _ => {}
                     }
-                    return;
-                }
-
-                // Main Site Data Panel items in reading order (`MN-01`).
-                #[derive(Clone)]
-                enum PanelSlot {
-                    Share,
-                    Screenshot,
-                    Bookmark,
-                    Extension(SiteExtension),
-                    AddExtension,
-                    TrackingProtection,
-                    Permission(zendia_browser_core::site_info::SitePermissionKind, PermissionState),
-                    Security,
-                    ReaderMode,
-                    MoreMenu,
-                }
-                let mut slots = Vec::new();
-                let mut hdr = Vec::new();
-                if can_share {
-                    hdr.push(PanelSlot::Share);
-                }
-                hdr.push(PanelSlot::Screenshot);
-                hdr.push(PanelSlot::Bookmark);
-                if reverse_header {
-                    hdr.reverse();
-                }
-                slots.extend(hdr);
-                for ext in &vim_exts {
-                    if ext.enabled && !extensions_paused {
-                        slots.push(PanelSlot::Extension(ext.clone()));
-                    }
-                }
-                slots.push(PanelSlot::AddExtension);
-                for &(kind, st) in &vim_perms {
-                    slots.push(PanelSlot::Permission(kind, st));
-                }
-                if is_web {
-                    slots.push(PanelSlot::TrackingProtection);
-                }
-                if show_footer {
-                    slots.push(PanelSlot::Security);
-                    if vim_reader_avail {
-                        slots.push(PanelSlot::ReaderMode);
-                    }
-                    slots.push(PanelSlot::MoreMenu);
-                }
-
-                let total = slots.len();
-                if total == 0 {
-                    return;
-                }
-                e.stop_propagation();
-                e.prevent_default();
-                vim_kbd_active.set_if_modified(true);
-
-                match nav {
-                    Some(
-                        crate::ui::kit::list_nav::ListNavAction::MoveNext
-                        | crate::ui::kit::list_nav::ListNavAction::OpenSubmenu,
-                    ) => {
-                        let c = *vim_cursor.peek();
-                        vim_cursor.set((c + 1) % total);
-                    }
-                    Some(
-                        crate::ui::kit::list_nav::ListNavAction::MovePrev
-                        | crate::ui::kit::list_nav::ListNavAction::CloseSubmenu,
-                    ) => {
-                        let c = *vim_cursor.peek();
-                        vim_cursor.set((c + total - 1) % total);
-                    }
-                    Some(crate::ui::kit::list_nav::ListNavAction::First) => {
-                        vim_cursor.set(0);
-                    }
-                    Some(crate::ui::kit::list_nav::ListNavAction::Last) => {
-                        vim_cursor.set(total - 1);
-                    }
-                    Some(crate::ui::kit::list_nav::ListNavAction::Dismiss) => {
-                        if let Some(close) = &close_vim {
-                            close.call(());
-                        }
-                    }
-                    Some(crate::ui::kit::list_nav::ListNavAction::Activate) => {
-                        let idx = (*vim_cursor.peek()).min(total - 1);
-                        match &slots[idx] {
-                            PanelSlot::Share => {
-                                core_vim.invoke_or_log(Command::AddressBarCopyCurrentUrl);
-                                if let Some(close) = &close_vim {
-                                    close.call(());
-                                }
-                            }
-                            PanelSlot::Screenshot => {
-                                core_vim.invoke_or_log(Command::SiteScreenshot { tab_id: None });
-                                if let Some(close) = &close_vim {
-                                    close.call(());
-                                }
-                            }
-                            PanelSlot::Bookmark => {
-                                core_vim.invoke_or_log(Command::SiteBookmarkEdit { tab_id: None });
-                            }
-                            PanelSlot::Extension(ext) => {
-                                if let Some(id) = ext.extension_id() {
-                                    core_vim
-                                        .invoke_or_log(Command::ExtensionInvokeActionFromKeyboard { extension_id: id });
-                                } else if let Ok(parsed) = Command::from_name_and_args(&ext.command, &[]) {
-                                    core_vim.invoke_or_log(parsed);
-                                }
-                                if let Some(close) = &close_vim {
-                                    close.call(());
-                                }
-                            }
-                            PanelSlot::AddExtension => {
-                                core_vim.invoke_or_log(Command::SiteGetExtensions);
-                                if let Some(close) = &close_vim {
-                                    close.call(());
-                                }
-                            }
-                            PanelSlot::TrackingProtection => {
-                                core_vim.invoke_or_log(Command::SiteTrackingProtectionToggle {
-                                    origin: Some(vim_origin.clone()),
-                                });
-                            }
-                            PanelSlot::Permission(kind, state) => {
-                                let next_state = match state {
-                                    PermissionState::Allow => PermissionState::Block,
-                                    _ => PermissionState::Allow,
-                                };
-                                core_vim.invoke_or_log(Command::SitePermissionSet {
-                                    origin: Some(vim_origin.clone()),
-                                    permission: *kind,
-                                    state: next_state,
-                                });
-                            }
-                            PanelSlot::Security => {
-                                core_vim.invoke_or_log(Command::SiteIdentityOpen);
-                            }
-                            PanelSlot::ReaderMode => {
-                                core_vim.invoke_or_log(Command::SiteReaderModeToggle { tab_id: None });
-                                if let Some(close) = &close_vim {
-                                    close.call(());
-                                }
-                            }
-                            PanelSlot::MoreMenu => {
-                                sub_cursor.set(0);
-                                more_open.set(true);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            })
-            .child(action_row)
-            .child(extensions_section)
-            .maybe_child(has_settings_rows.then_some(settings_section))
-            .maybe_child(show_footer.then_some(footer))
-            .maybe_child(more_popup)
-            .maybe_child(ext_menu_popup)
-            .maybe_child(remove_popup)
+                })
+                .child(action_row)
+                .child(extensions_section)
+                .maybe_child(has_settings_rows.then_some(settings_section))
+                .maybe_child(show_footer.then_some(footer))
+                .maybe_child(more_popup)
+                .maybe_child(ext_menu_popup)
+                .maybe_child(remove_popup),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -1546,7 +1551,7 @@ impl Component for RemoveExtensionDialog {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let dark = theme.scheme.is_dark();
-        let (bg, border, text, button_bg, primary_bg, primary_text) = if dark {
+        let (_bg, border, text, button_bg, primary_bg, primary_text) = if dark {
             (
                 Color::from_rgb(31, 31, 31),
                 Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color(),
@@ -1609,66 +1614,65 @@ impl Component for RemoveExtensionDialog {
                 _ => {}
             })
             .child(
-                rect()
-                    .a11y_role(AccessibilityRole::Dialog)
-                    .a11y_alt(format!("Remove {}?", self.name))
-                    .width(Size::px(425.0))
-                    .padding(Gaps::new(28.0, 28.0, 24.0, 28.0))
-                    .spacing(16.0)
-                    .corner_radius(CornerRadius::new_all(12.0))
-                    .background(bg)
-                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                    .shadow(theme.shadows.float_drop.to_shadow())
-                    .child(
-                        label()
-                            .text(format!("Remove {}?", self.name))
-                            .font_size(14.0)
-                            .font_weight(FontWeight::BOLD)
-                            .color(text),
-                    )
-                    .child(
-                        rect()
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(9.0)
-                            .cursor(CursorIcon::Pointer)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                toggle.call(());
-                            })
-                            .child(
-                                rect()
-                                    .width(Size::px(14.0))
-                                    .height(Size::px(14.0))
-                                    .corner_radius(CornerRadius::new_all(3.0))
-                                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                                    .background(if self.report {
-                                        theme.color(ThemeRole::Accent)
-                                    } else {
-                                        button_bg
-                                    })
-                                    .center()
-                                    .maybe_child(
-                                        self.report
-                                            .then(|| Icon::new("check").size(IconSize::Small).color(primary_text)),
-                                    ),
-                            )
-                            .child(
-                                label()
-                                    .text("Report this extension to Planckify Labs")
-                                    .font_size(13.333)
-                                    .color(text),
-                            ),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .main_align(Alignment::End)
-                            .spacing(12.0)
-                            .child(button("Cancel", button_bg, text, cancel))
-                            .child(button("Remove", primary_bg, primary_text, remove)),
-                    ),
+                surface_glass(16.0).child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Dialog)
+                        .a11y_alt(format!("Remove {}?", self.name))
+                        .width(Size::px(425.0))
+                        .padding(Gaps::new(28.0, 28.0, 24.0, 28.0))
+                        .spacing(16.0)
+                        .corner_radius(CornerRadius::new_all(12.0))
+                        .child(
+                            label()
+                                .text(format!("Remove {}?", self.name))
+                                .font_size(14.0)
+                                .font_weight(FontWeight::BOLD)
+                                .color(text),
+                        )
+                        .child(
+                            rect()
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(9.0)
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    toggle.call(());
+                                })
+                                .child(
+                                    rect()
+                                        .width(Size::px(14.0))
+                                        .height(Size::px(14.0))
+                                        .corner_radius(CornerRadius::new_all(3.0))
+                                        .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                                        .background(if self.report {
+                                            theme.color(ThemeRole::Accent)
+                                        } else {
+                                            button_bg
+                                        })
+                                        .center()
+                                        .maybe_child(
+                                            self.report
+                                                .then(|| Icon::new("check").size(IconSize::Small).color(primary_text)),
+                                        ),
+                                )
+                                .child(
+                                    label()
+                                        .text("Report this extension to Planckify Labs")
+                                        .font_size(13.333)
+                                        .color(text),
+                                ),
+                        )
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .main_align(Alignment::End)
+                                .spacing(12.0)
+                                .child(button("Cancel", button_bg, text, cancel))
+                                .child(button("Remove", primary_bg, primary_text, remove)),
+                        ),
+                ),
             )
     }
 }
@@ -1690,8 +1694,8 @@ fn site_menu_height(entries: &[SiteMenuEntry]) -> f32 {
         + 2.0
 }
 
-/// A menu drawn like the fork's Firefox menus on Linux: square, a 1 px border, 25 px rows of 13.3 px text, 8 px
-/// separators, a mark column when any row has a checkbox or radio.
+/// A menu with the fork's Firefox entries and metrics (25 px rows of 13.3 px text, 8 px separators, a mark column when
+/// any row has a checkbox or radio), on liquid glass as every menu.
 #[derive(Clone, PartialEq)]
 struct SiteMenuCard {
     entries: Vec<SiteMenuEntry>,
@@ -1771,7 +1775,6 @@ impl Component for SiteMenuCard {
                     ..
                 } => {
                     let enabled = *enabled;
-                    let highlighted = enabled && (hovered_row == Some(index) || cursor == Some(index));
                     let on_activate = self.on_activate.clone();
                     let mark_el: Option<Element> = match mark {
                         MenuMark::None => None,
@@ -1815,7 +1818,7 @@ impl Component for SiteMenuCard {
                         .height(Size::px(MENU_ROW_HEIGHT))
                         .padding(Gaps::new(0.0, 12.0, 0.0, text_left))
                         .main_align(Alignment::center())
-                        .background(if highlighted { hover_bg } else { Color::TRANSPARENT })
+                        // The card's gliding plate draws the highlight.
                         .on_pointer_over(move |_| hovered.set_if_modified(Some(index)))
                         .on_pointer_out(move |_| {
                             if *hovered.peek() == Some(index) {
@@ -1840,13 +1843,31 @@ impl Component for SiteMenuCard {
                 }
             })
             .collect();
+        // Liquid glass, as every menu (LiquidGlassEverywhere.md), with the highlight gliding between rows.
+        let highlighted = hovered_row
+            .or(cursor)
+            .filter(|index| self.entries.get(*index).is_some_and(SiteMenuEntry::is_actionable));
+        let plate = SelectionPlate::new(
+            highlighted.map(|index| {
+                // `site_menu_height` counts the card's padding and border too.
+                (
+                    site_menu_height(&self.entries[..index]) - MENU_PADDING * 2.0 - 2.0,
+                    MENU_ROW_HEIGHT,
+                )
+            }),
+            hover_bg,
+        )
+        .corner_radius(6.0)
+        .key("site-menu-plate");
+        let _ = (bg, border);
         rect()
-            .width(Size::px(self.width))
-            .padding(Gaps::new_all(MENU_PADDING))
-            .background(bg)
-            .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .children(rows)
+            .child(
+                surface_glass(12.0)
+                    .width(Size::px(self.width))
+                    .padding(Gaps::new_all(MENU_PADDING + 1.0))
+                    .child(rect().width(Size::fill()).child(plate).children(rows)),
+            )
     }
 }
 

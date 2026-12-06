@@ -12,7 +12,9 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::ExtensionIconView;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{GlassPanel, Icon, IconSize, PopupPresence, use_interactive_feedback, use_last_some};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{CONSENT_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -417,6 +419,7 @@ impl Component for DialogButtonWithHandler {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
+        let feedback_liquid = use_liquid_press(true);
         let handler = self.handler.clone();
         let primary = self.button.primary;
         let accent = theme.rgba(ThemeRole::Accent);
@@ -435,21 +438,23 @@ impl Component for DialogButtonWithHandler {
                 raised.mix(text, 0.10).to_color(),
             )
         };
-        let mut button = rect()
-            .padding(Gaps::new(8.0, 16.0, 8.0, 16.0))
-            .corner_radius(CornerRadius::new_all(theme.radii.lg))
-            .background(background)
-            .scale(feedback.scale())
-            .cursor(CursorIcon::Pointer)
-            .a11y_role(AccessibilityRole::Button)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .on_pointer_down(feedback.on_pointer_down())
-            .on_global_pointer_up(feedback.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                handler.call(());
-            });
+        let mut button = feedback_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(feedback_liquid.lift_in(Corners::Fixed(theme.radii.lg), Gaps::new(8.0, 16.0, 8.0, 16.0)))
+                .padding(Gaps::new(8.0, 16.0, 8.0, 16.0))
+                .corner_radius(CornerRadius::new_all(theme.radii.lg))
+                .background(background)
+                .cursor(CursorIcon::Pointer)
+                .a11y_role(AccessibilityRole::Button)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    handler.call(());
+                }),
+            Some(feedback),
+        );
         button = if primary {
             button.shadow(
                 Shadow::new()

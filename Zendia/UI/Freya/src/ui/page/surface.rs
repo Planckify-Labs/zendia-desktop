@@ -8,6 +8,7 @@
 
 use crate::input;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::page::keymap_context::use_keymap;
 use crate::ui::page::surface_store::{SurfaceRect, use_page_surfaces};
 use crate::ui::panels::try_use_dock_state;
@@ -447,21 +448,23 @@ impl Component for PageSurface {
                 viewport,
             ))
             .maybe_child(hovered_link.map(|link| {
-                rect()
-                    .position(Position::new_absolute().left(0.).bottom(0.))
-                    .max_width(Size::percent(85.0))
-                    .overflow(Overflow::Clip)
-                    .padding(Gaps::new(3., 8., 3., 8.))
-                    .background(theme.color(ThemeRole::SurfaceRaised))
-                    .color(theme.color(ThemeRole::Text))
-                    .corner_radius(CornerRadius::new_all(4.))
-                    .child(
-                        label()
-                            .text(link)
-                            .font_size(12.)
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    )
+                rect().position(Position::new_absolute().left(0.).bottom(0.)).child(
+                    surface_glass(6.0).child(
+                        rect()
+                            .max_width(Size::percent(85.0))
+                            .overflow(Overflow::Clip)
+                            .padding(Gaps::new(3., 8., 3., 8.))
+                            .color(theme.color(ThemeRole::Text))
+                            .corner_radius(CornerRadius::new_all(4.))
+                            .child(
+                                label()
+                                    .text(link)
+                                    .font_size(12.)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                    ),
+                )
             }));
 
         if self.show_focus_ring && is_focused {

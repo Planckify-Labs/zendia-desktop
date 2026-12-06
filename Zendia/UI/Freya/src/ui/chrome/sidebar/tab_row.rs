@@ -13,8 +13,10 @@ use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, Spinner, TextField, use_interactive_feedback};
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
+use crate::ui::liquid_glass::GlassVariant;
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
 use crate::ui::vim::hints::hint_badge_for_row;
 use freya::animation::*;
@@ -153,15 +155,41 @@ impl Component for VerticalTabRow {
                 })
                 .to_color()
         };
-        let rest_bg = if visually_active || is_renaming {
+        // The active tab stands on a piece of liquid glass that materializes when it becomes active and dissolves when
+        // it stops (LiquidGlassEverywhere.md); the row itself draws no fill under it.
+        let mut plate_mounted = use_state(|| visually_active);
+        if visually_active && !*plate_mounted.peek() {
+            plate_mounted.set(true);
+        }
+        let plate_tint = {
+            let c = palette.tab_selected_bg;
+            crate::ui::liquid_glass::tokens::rgba(c.r() as f32, c.g() as f32, c.b() as f32, c.a() as f32 / 255.0)
+        };
+        let active_plate_glass = (*plate_mounted.read()).then(|| {
+            surface_glass(TAB_ROW_RADIUS)
+                .elevated(false)
+                .variant(GlassVariant::Default)
+                .tint(plate_tint)
+                .optical(true)
+                .adaptive(false)
+                .width(Size::percent(100.0))
+                .height(Size::percent(100.0))
+                .pops_in(false)
+                .shown(visually_active && !is_renaming)
+        });
+        let rest_bg = if is_renaming {
             palette.tab_selected_bg
+        } else if visually_active {
+            Color::TRANSPARENT
         } else if is_multi_selected {
             multi_select_bg
         } else {
             Color::TRANSPARENT
         };
-        let hover_bg = if visually_active || is_renaming {
+        let hover_bg = if is_renaming {
             palette.tab_selected_bg
+        } else if visually_active {
+            Color::TRANSPARENT
         } else if is_multi_selected {
             multi_select_bg
         } else {
@@ -741,7 +769,14 @@ impl Component for VerticalTabRow {
                 )
         });
 
+        let row_padding = Gaps::new(0.0, 5.0, 0.0, if reset_pin_button.is_some() { 3.0 } else { 8.0 });
         let row = rect()
+            .child(
+                crate::ui::kit::full_box(row_padding)
+                    .interactive(Interactive::No)
+                    .layer(crate::ui::kit::liquid::UNDER_CONTENT)
+                    .maybe_child(active_plate_glass),
+            )
             .a11y_id(a11y_id)
             .a11y_focusable(!is_renaming)
             .a11y_role(AccessibilityRole::Tab)
@@ -1254,54 +1289,44 @@ impl Component for DragGhostOverlay {
 
         let ghost_favicon = TabFavicon::new(self.drag.tab_favicon_image.clone(), self.drag.tab_favicon.clone());
 
-        let bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(38, 42, 62, 0.92).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(255, 255, 255, 0.95).to_color(),
-        };
         let ghost_width = (self.sidebar_width - 16.0).clamp(140.0, 220.0);
         let detached_window = sidebar_state.is_some_and(|s| *s.detached_out_of_bounds.read());
 
         if detached_window && !self.drag.is_preview {
             // DND-04: 200x130 tear-off detached window preview when pointer leaves window bounds.
-            let card = rect()
-                .width(Size::px(200.0))
-                .height(Size::px(130.0))
-                .padding(Gaps::new_all(10.0))
-                .spacing(8.0)
-                .corner_radius(CornerRadius::new_all(10.0))
-                .background(bg)
-                .border(
-                    Border::new()
-                        .width(1.5)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(theme.color(ThemeRole::Accent)),
-                )
-                .shadow(Shadow::new().y(8.0).blur(24.0).color(Color::from_argb(110, 0, 0, 0)))
-                .child(
-                    rect()
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .spacing(6.0)
-                        .child(ghost_favicon.clone().tile(16.0, 11.5, 4.0))
-                        .child(
-                            label()
-                                .text(self.drag.tab_title.clone())
-                                .font_size(11.5)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(palette.text)
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ),
-                )
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::flex(1.0))
-                        .corner_radius(CornerRadius::new_all(6.0))
-                        .background(palette.surface_pill)
-                        .center()
-                        .child(label().text("New Window").font_size(11.0).color(palette.text_muted)),
-                );
+            let card = surface_glass(12.0).child(
+                rect()
+                    .width(Size::px(200.0))
+                    .height(Size::px(130.0))
+                    .padding(Gaps::new_all(10.0))
+                    .spacing(8.0)
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .child(ghost_favicon.clone().tile(16.0, 11.5, 4.0))
+                            .child(
+                                label()
+                                    .text(self.drag.tab_title.clone())
+                                    .font_size(11.5)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(palette.text)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                    )
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::flex(1.0))
+                            .corner_radius(CornerRadius::new_all(6.0))
+                            .background(palette.surface_pill)
+                            .center()
+                            .child(label().text("New Window").font_size(11.0).color(palette.text_muted)),
+                    ),
+            );
             return rect()
                 .position(
                     Position::new_global()
@@ -1331,42 +1356,29 @@ impl Component for DragGhostOverlay {
                 )
         });
 
-        let pill = rect()
-            .width(Size::px(ghost_width))
-            .height(Size::px(TAB_ROW_HEIGHT))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .spacing(8.0)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
-            .background(bg)
-            .border(
-                Border::new()
-                    .width(1.25)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::Accent)),
-            )
-            .shadow(
-                Shadow::new()
-                    .x(0.0)
-                    .y(6.0)
-                    .blur(16.0)
-                    .color(Color::from_argb(80, 0, 0, 0)),
-            )
-            .opacity(0.94)
-            .child(ghost_favicon)
-            .child(
-                label()
-                    .text(self.drag.tab_title.clone())
-                    .width(Size::flex(1.0))
-                    .font_size(12.5)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(palette.text)
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
-            .maybe_child(count_badge);
+        let pill = surface_glass(TAB_ROW_RADIUS).presence(0.94).child(
+            rect()
+                .width(Size::px(ghost_width))
+                .height(Size::px(TAB_ROW_HEIGHT))
+                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                .spacing(8.0)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
+                .child(ghost_favicon)
+                .child(
+                    label()
+                        .text(self.drag.tab_title.clone())
+                        .width(Size::flex(1.0))
+                        .font_size(12.5)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(palette.text)
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
+                )
+                .maybe_child(count_badge),
+        );
 
         if self.drag.is_preview {
             rect()

@@ -9,6 +9,9 @@
 //! Uses the fork's timings ([`motion::HOVER`] = `120 ms`, [`motion::PRESS_DURATION`] = `100 ms`,
 //! [`motion::PRESS_SCALE`] = `0.98`) with `OnCreation::Finish` and `OnChange::Rerun`, so controls never redraw at rest.
 
+use crate::ui::liquid_glass::appearance::use_glass_appearance;
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::theme::motion;
 use freya::animation::*;
 use freya::prelude::*;
@@ -47,6 +50,7 @@ pub struct InteractiveFeedback {
     pub pressed: State<bool>,
     hover_t: f32,
     press_t: f32,
+    press_scale: f32,
     enabled: bool,
 }
 
@@ -71,9 +75,11 @@ impl InteractiveFeedback {
         self.press_t
     }
 
-    /// Active scale factor (`1.0` at rest -> [`motion::PRESS_SCALE`] while pressed).
+    /// Active scale factor: `1.0` at rest, squashing toward [`motion::PRESS_SCALE`] on glass's press spring while
+    /// pressed and springing back on its release spring, a touch past rest and back, as glass does
+    /// (LiquidGlassMotion.md). With Reduce Motion it settles without the bounce.
     pub fn scale(&self) -> f32 {
-        press_scale_for(self.press_t)
+        self.press_scale
     }
 
     /// Blends `rest -> hover -> pressed` smoothly using the animated hover and press factors.
@@ -155,11 +161,27 @@ pub fn use_interactive_feedback(enabled: bool) -> InteractiveFeedback {
             .function(motion::ease_out_fn())
     });
 
+    let reduce_motion = use_glass_appearance().reduce_motion;
+    let mut spring = use_spring_spec(1.0, glass_motion::RELEASE);
+    let target = if is_pressed { motion::PRESS_SCALE } else { 1.0 };
+    if spring.peek().target != target {
+        spring.spec(
+            if is_pressed {
+                glass_motion::PRESS
+            } else {
+                glass_motion::RELEASE
+            }
+            .motion(reduce_motion),
+        );
+        spring.set(target, false, None);
+    }
+
     InteractiveFeedback {
         hovered,
         pressed,
         hover_t: hover_anim.get().value().clamp(0.0, 1.0),
         press_t: press_anim.get().value().clamp(0.0, 1.0),
+        press_scale: spring.value(),
         enabled,
     }
 }

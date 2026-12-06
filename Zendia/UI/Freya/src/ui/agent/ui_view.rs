@@ -17,7 +17,9 @@
 use crate::hub_adapter::HubTabAdapter;
 use crate::ui::agent::markdown::copy_to_clipboard;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{DeclaredUi, Icon, IconSize, TextField, focus_ring_border, mix_color, use_interactive_feedback};
+use crate::ui::liquid_glass::Corners;
 use crate::ui::page::PageSurface;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, ThemeRole, motion, use_theme};
 use base64::Engine as _;
@@ -367,6 +369,7 @@ impl Component for CopyCsvButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -382,35 +385,37 @@ impl Component for CopyCsvButton {
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, base_border);
         let on_press = self.on_press.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("Copy table as CSV")
-            .height(Size::px(24.0))
-            .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .border(border)
-            .scale(fb.scale())
-            .center()
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(
-                label()
-                    .text(if self.copied { "Copied" } else { "Copy CSV" })
-                    .font_size(12.0)
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(if self.copied {
-                        theme.color(ThemeRole::Success)
-                    } else {
-                        theme.color(ThemeRole::Text)
-                    }),
-            )
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(6.0), Gaps::new(0.0, 10.0, 0.0, 10.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt("Copy table as CSV")
+                .height(Size::px(24.0))
+                .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(bg)
+                .border(border)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(
+                    label()
+                        .text(if self.copied { "Copied" } else { "Copy CSV" })
+                        .font_size(12.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(if self.copied {
+                            theme.color(ThemeRole::Success)
+                        } else {
+                            theme.color(ThemeRole::Text)
+                        }),
+                ),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -437,6 +442,7 @@ impl Component for SortHeaderCell {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -448,37 +454,40 @@ impl Component for SortHeaderCell {
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let on_press = self.on_press.clone();
 
-        rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(format!("Sort by {}", self.label))
-            .width(Size::px(self.width))
-            .overflow(Overflow::Clip)
-            .padding(Gaps::new(5.0, 8.0, 5.0, 8.0))
-            .background(bg)
-            .border(border)
-            .direction(Direction::Horizontal)
-            .main_align(if self.numeric {
-                Alignment::end()
-            } else {
-                Alignment::start()
-            })
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| on_press.call(e))
-            .child(
-                label()
-                    .text(self.label.clone())
-                    .font_size(12.0)
-                    .font_weight(FontWeight::BOLD)
-                    .color(theme.color(ThemeRole::MdTableHead))
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
+        fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift_in(Corners::Fixed(0.0), Gaps::new(5.0, 8.0, 5.0, 8.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(format!("Sort by {}", self.label))
+                .width(Size::px(self.width))
+                .overflow(Overflow::Clip)
+                .padding(Gaps::new(5.0, 8.0, 5.0, 8.0))
+                .background(bg)
+                .border(border)
+                .direction(Direction::Horizontal)
+                .main_align(if self.numeric {
+                    Alignment::end()
+                } else {
+                    Alignment::start()
+                })
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(12.0)
+                        .font_weight(FontWeight::BOLD)
+                        .color(theme.color(ThemeRole::MdTableHead))
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis),
+                ),
+            Some(fb),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -507,6 +516,7 @@ impl Component for UiTableRowView {
         let theme = use_theme();
         let is_linked = self.on_activate.is_some();
         let fb = use_interactive_feedback(is_linked);
+        let fb_liquid = use_liquid_press(is_linked);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -544,43 +554,46 @@ impl Component for UiTableRowView {
         let on_press = self.on_activate.clone();
         let on_key = self.on_activate.clone();
 
-        let mut row_el = rect()
-            .a11y_id(a11y_id)
-            .a11y_focusable(is_linked)
-            .a11y_role(if is_linked {
-                AccessibilityRole::Button
-            } else {
-                AccessibilityRole::Row
-            })
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::start())
-            .background(bg)
-            .border(border)
-            .cursor(if is_linked {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            })
-            .on_pointer_over(fb.on_pointer_over())
-            .on_pointer_out(fb.on_pointer_out())
-            .on_pointer_down(fb.on_pointer_down())
-            .on_global_pointer_up(fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                if let Some(act) = &on_press {
-                    e.stop_propagation();
-                    act.call(());
-                }
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if let Some(act) = &on_key
-                    && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
-                {
-                    e.stop_propagation();
-                    e.prevent_default();
-                    act.call(());
-                }
-            });
+        let mut row_el = fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(fb_liquid.lift(Corners::Fixed(0.0)))
+                .a11y_id(a11y_id)
+                .a11y_focusable(is_linked)
+                .a11y_role(if is_linked {
+                    AccessibilityRole::Button
+                } else {
+                    AccessibilityRole::Row
+                })
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::start())
+                .background(bg)
+                .border(border)
+                .cursor(if is_linked {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(fb.on_pointer_over())
+                .on_pointer_out(fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    if let Some(act) = &on_press {
+                        e.stop_propagation();
+                        act.call(());
+                    }
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if let Some(act) = &on_key
+                        && (e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " "))
+                    {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        act.call(());
+                    }
+                }),
+            Some(fb),
+        );
 
         for (col_idx, cw) in self.col_widths.iter().copied().enumerate() {
             let raw_val = self.row.cells.get(col_idx).map(String::as_str).unwrap_or("");

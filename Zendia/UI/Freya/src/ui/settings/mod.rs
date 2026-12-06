@@ -125,6 +125,8 @@ impl SettingsWindowHost {
                 group_rx: rx,
             };
             let config = WindowConfig::new_app(app)
+                // See-through, so the window is glass over the desktop as the main window is.
+                .with_transparency(crate::ui::chrome::window_glass_enabled())
                 .with_title("Zendia Settings")
                 .with_size(1080.0, 760.0)
                 .with_min_size(760.0, 520.0)
@@ -188,6 +190,10 @@ impl App for SettingsOsWindowApp {
         SettingsView::new(active_group, search_query).closable_os_window(true)
     }
 }
+
+/// Whether the Settings view is drawn as its own glass window: its sidebar then lets the window's glass through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingsGlassWindow(pub bool);
 
 /// Complete native Settings UI surface usable both inside its own OS window and embedded in `zendia-gallery`.
 #[derive(Clone, PartialEq)]
@@ -617,7 +623,7 @@ impl Component for SettingsView {
                     .height(Size::px(16.0))
                     .padding(Gaps::new(0.0, 5.0, 0.0, 5.0))
                     .corner_radius(CornerRadius::new_all(4.0))
-                    .background(Color::from_rgb(0xa2, 0x57, 0x72))
+                    .background(theme.color(ThemeRole::Hint))
                     .center()
                     .child(
                         label()
@@ -625,7 +631,7 @@ impl Component for SettingsView {
                             .font_size(11.0)
                             .font_weight(FontWeight::BOLD)
                             .font_family("monospace")
-                            .color(Color::from_rgb(0xee, 0xf5, 0xff)),
+                            .color(theme.color(ThemeRole::HintText)),
                     )
             }))
             .maybe_child(is_searching.then(|| {
@@ -693,12 +699,32 @@ impl Component for SettingsView {
                 .child(VimMascot::new(settings_mode).size(sz))
         });
 
+        // In its own window the Settings window is glass over the desktop, as the main window is
+        // (LiquidGlassEverywhere.md): the sidebar is the window's glass, the content a whiter frost pane over it.
+        let glass_window = self.closable_os_window && crate::ui::chrome::window_glass_enabled();
+        let glass_appearance = crate::ui::liquid_glass::use_glass_appearance();
+        let glass_tokens = crate::ui::theme::glass_tokens_for(theme.scheme);
+        use_provide_context(|| SettingsGlassWindow(glass_window));
+        let pane_bg = if glass_window {
+            palette
+                .canvas_bg
+                .with_a((crate::ui::liquid_glass::window_pane_alpha(&glass_appearance) * 255.0).round() as u8)
+        } else {
+            palette.canvas_bg
+        };
+        let chrome_bg = if glass_window {
+            palette.sidebar_bg.with_a(
+                (crate::ui::liquid_glass::window_glass_alpha(&glass_tokens, &glass_appearance) * 255.0).round() as u8,
+            )
+        } else {
+            palette.canvas_bg
+        };
         rect()
             .width(Size::fill())
             .height(Size::fill())
             .direction(Direction::Horizontal)
             .content(Content::Flex)
-            .background(palette.canvas_bg)
+            .background(chrome_bg)
             .color(theme.color(ThemeRole::Text))
             .on_sized(move |e: Event<SizedEventData>| {
                 let w = e.area.width();
@@ -721,31 +747,38 @@ impl Component for SettingsView {
                 }),
             })
             .child(
-                ScrollView::new_controlled(scroll_controller)
+                rect()
                     .width(Size::flex(1.0))
                     .height(Size::fill())
+                    .background(pane_bg)
                     .child(
-                        rect()
+                        ScrollView::new_controlled(scroll_controller)
                             .width(Size::fill())
-                            .padding(Gaps::new(24.0, h_pad, 40.0, h_pad))
-                            .cross_align(Alignment::center())
-                            .on_sized(move |e: Event<SizedEventData>| {
-                                let h = e.area.height();
-                                if h > 0.0 && (*content_height.peek() - h).abs() > 1.0 {
-                                    content_height.set(h);
-                                }
-                            })
+                            .height(Size::fill())
                             .child(
                                 rect()
                                     .width(Size::fill())
-                                    .max_width(Size::px(760.0))
-                                    .spacing(22.0)
-                                    .child(search_bar)
-                                    .child(content_el),
+                                    .padding(Gaps::new(24.0, h_pad, 40.0, h_pad))
+                                    .cross_align(Alignment::center())
+                                    .on_sized(move |e: Event<SizedEventData>| {
+                                        let h = e.area.height();
+                                        if h > 0.0 && (*content_height.peek() - h).abs() > 1.0 {
+                                            content_height.set(h);
+                                        }
+                                    })
+                                    .child(
+                                        rect()
+                                            .width(Size::fill())
+                                            .max_width(Size::px(760.0))
+                                            .spacing(22.0)
+                                            .child(search_bar)
+                                            .child(content_el),
+                                    ),
                             ),
                     ),
             )
             .maybe_child(sl_overlay)
+            .maybe_child(glass_window.then(|| crate::ui::liquid_glass::WindowGlass::new(glass_tokens)))
     }
 
     fn render_key(&self) -> DiffKey {

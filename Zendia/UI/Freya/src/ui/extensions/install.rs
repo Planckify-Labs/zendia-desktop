@@ -13,9 +13,11 @@
 
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::extensions::prompt::{DialogButton, ExtensionTile};
+use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{
     GlassPanel, Icon, IconSize, IndeterminateBar, PopupContent, use_interactive_feedback, use_last_some,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -113,6 +115,7 @@ impl Component for InstallCardBody {
         let timer_gen = use_state(|| 0u64);
         let mut scheduled_for = use_state(|| None::<u64>);
         let close_fb = use_interactive_feedback(true);
+        let close_fb_liquid = use_liquid_press(true);
 
         let install = &self.install;
         let install_id = install.install_id;
@@ -139,28 +142,30 @@ impl Component for InstallCardBody {
         let buttons = buttons(&core, install, self.installed_info.as_ref());
 
         let close_core = core.clone();
-        let close = rect()
-            .padding(Gaps::new_all(5.0))
-            .corner_radius(CornerRadius::new_all(theme.radii.pill))
-            .background(close_fb.background(
-                Color::TRANSPARENT,
-                theme.color(ThemeRole::Hover),
-                theme.color(ThemeRole::Hover),
-            ))
-            .scale(close_fb.scale())
-            .cursor(CursorIcon::Pointer)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt("Close")
-            .on_pointer_over(close_fb.on_pointer_over())
-            .on_pointer_out(close_fb.on_pointer_out())
-            .on_pointer_down(close_fb.on_pointer_down())
-            .on_global_pointer_up(close_fb.on_pointer_up())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                // Closing a running install only hides the card; it goes on in the background.
-                close_core.invoke_or_log(Command::ExtensionInstallDismiss { install_id });
-            })
-            .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted));
+        let close = close_fb_liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(close_fb_liquid.lift_in(Corners::Capsule, Gaps::new_all(5.0)))
+                .padding(Gaps::new_all(5.0))
+                .corner_radius(CornerRadius::new_all(theme.radii.pill))
+                .background(close_fb.background(
+                    Color::TRANSPARENT,
+                    theme.color(ThemeRole::Hover),
+                    theme.color(ThemeRole::Hover),
+                ))
+                .cursor(CursorIcon::Pointer)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt("Close")
+                .on_pointer_over(close_fb.on_pointer_over())
+                .on_pointer_out(close_fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    // Closing a running install only hides the card; it goes on in the background.
+                    close_core.invoke_or_log(Command::ExtensionInstallDismiss { install_id });
+                })
+                .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted)),
+            Some(close_fb),
+        );
 
         let leave_core = core.clone();
         let accent = if failed { ThemeRole::Danger } else { ThemeRole::Accent };

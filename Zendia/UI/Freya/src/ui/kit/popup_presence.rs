@@ -18,6 +18,10 @@
 //! All animations stop redrawing as soon as they finish.
 
 use crate::ui::chrome::menus::AnchorRect;
+use crate::ui::liquid_glass::appearance::use_glass_appearance;
+use crate::ui::liquid_glass::glass::use_provide_glass_presence;
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, motion};
 use freya::animation::*;
 use freya::prelude::*;
@@ -160,9 +164,15 @@ pub fn delayed_ease_out(elapsed_ms: f32, delay: Duration, duration: Duration) ->
     motion::zendia_ease_out(local, Ease::Out).clamp(0.0, 1.0)
 }
 
+/// How small a popup starts as it grows out of where it was opened: far enough that its spring's bounce reads.
+const GLASS_IN_SCALE: f32 = 0.88;
+/// How small it gets on its way back.
+const GLASS_OUT_SCALE: f32 = 0.92;
+
 /// Computes `(opacity, y_offset, scale)` for a [`PopupPresence`] frame.
 pub fn popup_transform(open: bool, progress: f32, animate_slide: bool, animate_scale: bool) -> (f32, f32, f32) {
     let opacity = progress.clamp(0.0, 1.0);
+    let progress = progress.clamp(0.0, 1.1);
     let y_offset = if !animate_slide {
         0.0
     } else if open {
@@ -173,9 +183,9 @@ pub fn popup_transform(open: bool, progress: f32, animate_slide: bool, animate_s
     let scale = if !animate_scale {
         1.0
     } else if open {
-        motion::FLOAT_IN_SCALE + (1.0 - motion::FLOAT_IN_SCALE) * progress
+        GLASS_IN_SCALE + (1.0 - GLASS_IN_SCALE) * progress
     } else {
-        motion::FLOAT_OUT_SCALE + (1.0 - motion::FLOAT_OUT_SCALE) * progress
+        GLASS_OUT_SCALE + (1.0 - GLASS_OUT_SCALE) * progress
     };
     (opacity, y_offset, scale)
 }
@@ -199,6 +209,7 @@ pub struct PopupPresence {
     animate_scale: bool,
     animate_slide: bool,
     animate_on_mount: bool,
+    glass: bool,
     on_backdrop_mouse_down: Option<EventHandler<Event<MouseEventData>>>,
     on_escape: Option<EventHandler<()>>,
     on_global_key_down: Option<EventHandler<Event<KeyboardEventData>>>,
@@ -231,6 +242,7 @@ impl PopupPresence {
             animate_scale: true,
             animate_slide: true,
             animate_on_mount: false,
+            glass: true,
             on_backdrop_mouse_down: None,
             on_escape: None,
             on_global_key_down: None,
@@ -251,6 +263,7 @@ impl PopupPresence {
             animate_scale: true,
             animate_slide: true,
             animate_on_mount: false,
+            glass: true,
             on_backdrop_mouse_down: None,
             on_escape: None,
             on_global_key_down: None,
@@ -271,6 +284,7 @@ impl PopupPresence {
             animate_scale: true,
             animate_slide: true,
             animate_on_mount: false,
+            glass: true,
             on_backdrop_mouse_down: None,
             on_escape: None,
             on_global_key_down: None,
@@ -321,6 +335,13 @@ impl PopupPresence {
         self
     }
 
+    /// Whether what it shows is glass (the default): glass materializes with the popup instead of fading, since a
+    /// faded layer hides what the glass would frost. Pass `false` for a popup that draws no glass, so it fades.
+    pub fn glass(mut self, glass: bool) -> Self {
+        self.glass = glass;
+        self
+    }
+
     /// Invoked when the user presses a mouse button on the backdrop outside the popup while open.
     pub fn on_backdrop_mouse_down(mut self, handler: impl Into<EventHandler<Event<MouseEventData>>>) -> Self {
         self.on_backdrop_mouse_down = Some(handler.into());
@@ -342,31 +363,37 @@ impl PopupPresence {
 
 impl Component for PopupPresence {
     fn render(&self) -> impl IntoElement {
-        let animate_on_mount = self.animate_on_mount;
-        let anim = use_animation_with_dependencies(&(self.open, self.open_seq), move |conf, (open, _)| {
-            conf.on_creation(if animate_on_mount && *open {
-                OnCreation::Run
-            } else {
-                OnCreation::Finish
-            });
-            conf.on_change(OnChange::Rerun);
-            if *open {
-                AnimNum::new(0.0, 1.0)
-                    .duration(motion::FLOAT_IN)
-                    .ease(Ease::Out)
-                    .function(motion::spring_fn())
-            } else {
-                AnimNum::new(1.0, 0.0)
-                    .duration(motion::FLOAT_OUT)
-                    .ease(Ease::In)
-                    .function(motion::ease_in_fn())
+        // Liquid glass motion (LiquidGlassMotion.md): a popup grows out of where it was opened on a spring with a
+        // little bounce (`MORPH_OPEN`) and goes back on one without (`MORPH_CLOSE`), and the glass in it bends light
+        // in and out with it rather than fading (see `GlassPresence`). With Reduce Motion it doesn't bounce, and the
+        // glass fades.
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let starts_open = self.open && !self.animate_on_mount;
+        let mut spring = use_spring_spec(if starts_open { 1.0 } else { 0.0 }, glass_motion::MORPH_OPEN);
+        let mut seen = use_state(|| (self.open, self.open_seq, starts_open || !self.open));
+        {
+            let (was_open, was_seq, started) = *seen.peek();
+            let reopened = self.open && was_open && self.open_seq != was_seq;
+            if was_open != self.open || reopened || !started {
+                if self.open {
+                    spring.spec(glass_motion::MORPH_OPEN.motion(reduce_motion));
+                    if reopened {
+                        spring.set(0.0, true, None);
+                    }
+                    spring.set(1.0, false, None);
+                } else {
+                    spring.spec(glass_motion::MORPH_CLOSE.motion(reduce_motion));
+                    spring.set(0.0, false, None);
+                }
+                seen.set((self.open, self.open_seq, true));
             }
-        });
+        }
 
-        let progress = anim.get().value().clamp(0.0, 1.05);
+        let progress = spring.value();
         let (opacity, y_offset, scale) = popup_transform(self.open, progress, self.animate_slide, self.animate_scale);
+        use_provide_glass_presence(progress);
 
-        if !self.open && opacity <= 0.01 {
+        if !self.open && progress <= 0.01 {
             return rect().into_element();
         }
 
@@ -378,10 +405,20 @@ impl Component for PopupPresence {
         let interactive_mode = if is_open { Interactive::Yes } else { Interactive::No };
 
         let anchored_slide = matches!(self.placement, PopupPlacement::Anchored { .. });
+        // Glass would find nothing to frost inside a faded layer, so only what isn't glass fades (a popup's own
+        // glass materializes with `progress` instead).
         let content_box = rect()
-            .opacity(opacity)
+            .opacity(if self.glass { 1.0 } else { opacity })
             .offset_y(if anchored_slide { 0.0 } else { y_offset })
             .scale(scale)
+            .transform_origin(if anchored_slide {
+                TransformOrigin {
+                    x: OriginValue::Fraction(0.5),
+                    y: OriginValue::Fraction(0.0),
+                }
+            } else {
+                TransformOrigin::center()
+            })
             .interactive(interactive_mode)
             .children(self.children.clone());
 
@@ -648,11 +685,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn popup_transform_uses_fork_float_constants() {
+    fn popup_transform_grows_out_of_its_anchor_with_a_bounce() {
         let (op_start, y_start, s_start) = popup_transform(true, 0.0, true, true);
         assert_eq!(op_start, 0.0);
         assert_eq!(y_start, motion::FLOAT_IN_Y);
-        assert!((s_start - motion::FLOAT_IN_SCALE).abs() < 1e-5);
+        assert!((s_start - GLASS_IN_SCALE).abs() < 1e-5);
+
+        // The spring's overshoot carries a little past full size, and back.
+        let (op_over, _, s_over) = popup_transform(true, 1.04, true, true);
+        assert_eq!(op_over, 1.0);
+        assert!(s_over > 1.0);
 
         let (op_end, y_end, s_end) = popup_transform(true, 1.0, true, true);
         assert_eq!(op_end, 1.0);
@@ -662,7 +704,7 @@ mod tests {
         let (op_out, y_out, s_out) = popup_transform(false, 0.0, true, true);
         assert_eq!(op_out, 0.0);
         assert_eq!(y_out, motion::FLOAT_OUT_Y);
-        assert!((s_out - motion::FLOAT_OUT_SCALE).abs() < 1e-5);
+        assert!((s_out - GLASS_OUT_SCALE).abs() < 1e-5);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 
 use crate::ui::chrome::menus::state::clamp_popup_origin;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, TextField};
 use crate::ui::spaces::state::{SpaceEditingState, try_use_space_editing_state};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
@@ -220,7 +221,7 @@ impl Component for GradientGeneratorCard {
         };
 
         let is_dark = theme.scheme == ResolvedScheme::Dark;
-        let (panel_bg, panel_border, pad_bg, dot_grid_sk, text_color, muted_icon) = if is_dark {
+        let (_panel_bg, _panel_border, pad_bg, dot_grid_sk, text_color, muted_icon) = if is_dark {
             (
                 Color::from_rgb(30, 30, 32),
                 Rgba::from_rgb_alpha(255, 255, 255, 0.12).to_color(),
@@ -1041,32 +1042,20 @@ impl Component for GradientGeneratorCard {
             .child(wave_slider)
             .child(texture_dial);
 
-        rect()
-            .a11y_role(AccessibilityRole::Dialog)
-            .a11y_alt("Space theme gradient generator")
-            .width(Size::px(GRADIENT_PANEL_WIDTH))
-            .padding(Gaps::new_all(PANEL_PADDING))
-            .spacing(10.0)
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(panel_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(panel_border),
-            )
-            .shadow(
-                Shadow::new()
-                    .x(0.0)
-                    .y(10.0)
-                    .blur(28.0)
-                    .color(Color::from_argb(110, 0, 0, 0)),
-            )
-            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .child(color_pad)
-            .child(swatches_row)
-            .child(controls_row)
-            .maybe_child(show_custom_hex().then_some(custom_color_section))
+        surface_glass(14.0).child(
+            rect()
+                .a11y_role(AccessibilityRole::Dialog)
+                .a11y_alt("Space theme gradient generator")
+                .width(Size::px(GRADIENT_PANEL_WIDTH))
+                .padding(Gaps::new_all(PANEL_PADDING))
+                .spacing(10.0)
+                .corner_radius(CornerRadius::new_all(8.0))
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .child(color_pad)
+                .child(swatches_row)
+                .child(controls_row)
+                .maybe_child(show_custom_hex().then_some(custom_color_section)),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
