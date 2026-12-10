@@ -2,7 +2,9 @@
 
 This is the list of everything the old Zendia (the Zen and Firefox fork in `~/zendia`) could do that this Zendia
 cannot do yet. It also lists the Ladybird features that the Freya UI has not picked up. It was checked on 2026-12-06
-against `dev` at `ae16c16ee34`.
+against `dev` at `ae16c16ee34`. **Updated 2026-12-10 against `a3238b894df`:** almost all of it is ported. What is
+still missing is in [What is left](#what-is-left); each section below opens with what was ported, and the rows of
+its table describe the state on 2026-12-06.
 
 **Compare functionality, not UI (user, 2026-12-06).** Zendia has its own Liquid Glass design and animation physics
 (`LiquidGlassPort.md`, `LiquidGlassMotion.md`, `IconGuide.md`). The old Zendia is the reference for **what a feature
@@ -79,6 +81,54 @@ shipped 45 locales (`~/zendia/locales`).
 Everything else is in this document, including features the old fork had switched off (see
 [Firefox's AI features](#firefoxs-ai-features)).
 
+## What is left
+
+As of 2026-12-10. Everything else in this document is ported on Linux and checked live (47 live suites in
+`.rport/run-all-live.sh`, all passing).
+
+**Engine work first** (Ladybird C++, upstream or as a seam listed in `FORK.md`):
+
+| Item | Why it is open | Section |
+| --- | --- | --- |
+| Print | Ladybird has no paged layout and no print message. Print, `window.print` and the PDF viewer's Print button do nothing; Reader view's "Simplify page" waits for it | [Print and Save Page](#print-and-save-page) |
+| HTTP login prompt (Basic and Digest) | The engine aborts these requests (`Fetching.cpp`: "Username/password prompt is not implemented"). Then a Freya dialog filled from the password store | [Web APIs](#web-apis) |
+| Screen sharing, passkeys and security keys, DRM, service workers and push, Web Share, `registerProtocolHandler`, storage access, origin private file system, document picture-in-picture | The engine lacks the API | [Web APIs](#web-apis) |
+| Camera and microphone capture, and the chosen device in the permission answer | The prompt, device card and "in use" indicators exist; the engine does not capture yet | [Notifications](#notifications) |
+| Keyboard lock (`navigator.keyboard.lock`) | Not in the engine. Pointer lock is done | [Fullscreen](#fullscreen) |
+| Dragging selected text out of a page | Ladybird does not start selection drags | [Drag and drop](#drag-and-drop) |
+| Per-view media session messages | The media card reads the global session; a tab's own metadata and actions need the engine | [Media controls](#media-controls) |
+| A PiP toggle message without user activation, and the Hub's PiP teardown order | Today a trusted click is sent to a one-shot target in the page | [Picture-in-picture](#picture-in-picture) |
+| Wheel events reported "handled" when nothing scrolled | Zendia asks the page whether it can scroll sideways instead | [Touchpad gestures](#touchpad-gestures) |
+| `app_open_navigation_in_new_tab` / `_window` | They carry `PreparedNavigationDescriptor`, LibWeb's whole navigation wire format | [Ladybird internal pages](#ladybird-internal-pages) |
+| Popup windows (`view_resize_window` and friends) | Zendia has no popup-window kind yet | [Page requests](#page-requests-freya-ignores) |
+| Containers | Need cookie and storage partitions per container. Until then the space form's "Profile" picker isolates nothing: hide it or label it | [Platform features](#platform-features) |
+
+**Zendia work, not built yet:**
+
+| Item | Section |
+| --- | --- |
+| PluginHost and the Module API docking (`Services/PluginHost` exits at once; the sample plugins are hidden) | [Services](#services) |
+| Sync phase 2: pairing by QR code, push (autopush), Zendia's own OAuth client registered with Mozilla | [Firefox account and sync](#firefox-account-and-sync) |
+| uBlock in private windows (extensions are not told about private windows yet) | [Services](#services) |
+| Address bar learning which result you pick (Zen's `ZenUBResultsLearner`) | [Zen features with no plan](#zen-features-with-no-plan) |
+| A home page setting (new tabs and windows open the address bar, as in Zen) | [Settings](#settings) |
+| Copy current URL as Markdown (Ctrl+Alt+Shift+C, the old fork's `cmd_zenCopyCurrentURLMarkdown`) | — |
+| Customize Toolbar (`toolbar.customize`, no port plan) | [Menu entries with no command](#menu-entries-with-no-command) |
+| Gamepads (`gamepad_*`, low priority) | [Web APIs](#web-apis) |
+| Stylesheet resources (`url()` in CSS) are not rewritten by Save Page As | [Print and Save Page](#print-and-save-page) |
+| "Always allow" for external apps is per site; Firefox's is per site and scheme | [Page requests](#page-requests-freya-ignores) |
+
+**Other platforms:** pinch on X11 (winit has no XInput 2.4 gestures); macOS and Windows backends for drag and drop,
+gestures (three-finger swipe, double tap), Look Up, packaging, the updater and the blurred window backdrop. On Linux
+the `.AppImage` and `.flatpak` files themselves are not built here (`appimagetool`, `flatpak-builder`), and the
+updater has no release server yet.
+
+**Not checked here:** Wayland drag and drop live (unit-checked only), translation model downloads from the network,
+a real IBus or Fcitx session, and a real video call.
+
+**Not ported, by decision:** live folders (user, 2026-12-07), Zen mods (user, 2026-12-10), Firefox's AI features (decision 6), native DevTools
+panels (decision 1), Boosts and the CAPTCHA subagent ([Excluded](#excluded)).
+
 ## Open decisions
 
 These are the user's to make; everything else in this document can start. Each links to where it is described.
@@ -88,10 +138,14 @@ These are the user's to make; everything else in this document can start. Each l
 | 1 | Native developer tools in Freya, beyond upstream's Firefox-client approach ([Developer tools](#developer-tools)) | Upstream's way first; native panels only if wanted later |
 | 2 | Several accounts per web chat site ([Web chat Ask](#web-chat-ask), `FreyaUIPort.md`) | One account per site, the browser's own, until the engine has cookie partitions |
 | 3 | A Zendia share server, or "Copy link" only ([Services](#services)) | — |
-| 4 | Zen mods ([Zen features with no plan](#zen-features-with-no-plan), `FreyaUIPort.md`) | Cover with theme overrides and plugins, drop the marketplace |
+| 4 | Zen mods ([Zen features with no plan](#zen-features-with-no-plan), `FreyaUIPort.md`) | **Decided (user, 2026-12-10): not ported**, neither the mods nor the marketplace |
 | 5 | Settings Ladybird's `about:settings` already has (search, privacy, DNS): link to it, or draw natively ([Settings](#settings)) | Draw natively |
 | 6 | Firefox's AI features ([Firefox's AI features](#firefoxs-ai-features)) | Don't port; the agent and web chat cover them |
 | 7 | Form history on or off by default ([Passwords and autofill](#passwords-and-autofill)) | On, with a switch in Settings → Privacy |
+
+Status (2026-12-10): 1, 5, 6 and 7 were taken as recommended and built that way (DevTools upstream's way, Settings
+drawn natively, no AI features, form history on with a switch). 4 is decided: Zen mods are not ported (user,
+2026-12-10). 2 and 3 are still open: the share service stays a stub link, and there is one web chat account per site.
 
 Already decided (user, 2026-12-06): only the CAPTCHA subagent and Boosts are excluded; UI translations wait (English
 only); Firefox account sign-in reuses Firefox desktop's client first and registers Zendia's own with Mozilla later;
@@ -100,38 +154,39 @@ as it is; must-have features come first; parity is judged on functionality, neve
 
 ## Summary
 
-Ordered by how much a user would notice.
+Ordered by how much a user would notice. The gaps are as found on 2026-12-06; the last column says where each
+stands on 2026-12-10.
 
-| # | Gap | Where it shows | Section |
-| --- | --- | --- | --- |
-| 1 | Pages cannot show `alert`, `confirm`, `prompt` or "Leave page?" dialogs | Any site that uses them hangs or misbehaves | [Page requests](#page-requests-freya-ignores) |
-| 2 | New Window opens a tab in the same window, and New Private Window does nothing | App menu, Ctrl+N, Ctrl+Shift+P, link menu | [Windows and private browsing](#windows-and-private-browsing) |
-| 3 | File upload does not work (`<input type=file>`), and there are no colour or date pickers | Any upload form | [Page requests](#page-requests-freya-ignores) |
-| 4 | Two-finger swipe left or right on a page doesn't go back or forward, and pinch doesn't zoom | Any page, on a touchpad | [Touchpad gestures](#touchpad-gestures) |
-| 5 | Visits are not recorded. History is the stub's sample list | Library History, address bar results | [Profile data](#profile-data) |
-| 6 | No password manager: logins are never saved, filled or generated, and address and card autofill is missing (all on by default in the old Zendia) | Every login form | [Passwords and autofill](#passwords-and-autofill) |
-| 7 | Ask, Summarize, Explain, Translate and the rest only open the web chat panel. The prompt never reaches the site | Page, tab and selection context menus, vim `<leader>a…` | [Web chat Ask](#web-chat-ask) |
-| 8 | No developer tools. "Developer Tools" and "Task Manager" do nothing, and Inspect Element has nothing to open | App menu, context menu | [Developer tools](#developer-tools) |
-| 9 | Print does nothing. Ladybird has no print pipeline | App menu, address bar actions, `Ctrl+P` | [Print and Save Page](#print-and-save-page) |
-| 10 | Save Page does nothing | App menu, `Ctrl+Shift+Alt+S` | [Print and Save Page](#print-and-save-page) |
-| 11 | Fullscreen is only half there. F11 makes the window fullscreen but keeps the sidebar, toolbar and card. A video's fullscreen button does nothing to the window | Video sites, F11 | [Fullscreen](#fullscreen) |
-| 12 | No picture-in-picture. The context menu's "Picture in Picture" and the media card's PiP button do nothing | Video sites, sidebar media card | [Picture-in-picture](#picture-in-picture) |
-| 13 | Drag and drop across boundaries is missing: page to agent, page to web chat, page to sidebar, files onto pages and into web chat, and downloads, media or history out to other apps | Agent, web chat, sidebar, library | [Drag and drop](#drag-and-drop) |
-| 14 | No Firefox account and no sync: bookmarks, history, passwords, extensions, open tabs, settings and spaces stay on one device. No Send Tab | Settings, sidebar, menus | [Firefox account and sync](#firefox-account-and-sync) |
-| 15 | No packaging (install, `.desktop`, Flatpak, AppImage, macOS app, Windows installer) and no updater; macOS and Windows get no blurred window backdrop | Installing, macOS, Windows | [macOS, Windows and packaging](#macos-windows-and-packaging) |
-| 16 | Profiles: Zendia's own data ignores `--profile`, so profiles would share it, and there is no profile picker | Startup, `-P` | [Profiles](#profiles) |
-| 17 | Notifications never show. The engine asks, and Freya ignores it | Any site with notifications (mail, chat, calendars) | [Notifications](#notifications) |
-| 18 | The sidebar media card (the controls that appear when you leave a playing tab) never shows for real media. Media keys and the desktop's now-playing widget don't work. Wake lock is not handled | Sidebar, any tab playing audio or video | [Media controls](#media-controls) |
-| 19 | Web APIs the old Zendia had are missing: screen sharing, passkeys, DRM (Netflix, Spotify), the HTTP login prompt, service workers and push, Web Share | Video calls, logins, streaming, web apps | [Web APIs](#web-apis) |
-| 20 | No spell checking, page translation, geolocation, IME composition or screen reader support | Text fields, foreign sites | [Platform features](#platform-features) |
-| 21 | Session restore is manual and keeps only URLs. "Continue where you left off" is never read | Startup | [Profile data](#profile-data) |
-| 22 | uBlock is not bundled, and the Shield switch is a stub | Onboarding, settings | [Services](#services) |
-| 23 | PluginHost and InputServer are placeholders that exit at once. Sample plugins still show | Settings, Plugins | [Services](#services) |
-| 24 | Main agent: region capture, the onboarding agent choice and full network capture are not connected | Agent panel, onboarding | [Main agent](#main-agent) |
-| 25 | Ten menu entries have no command behind them | App menu, context menus | [Menu entries with no command](#menu-entries-with-no-command) |
-| 26 | Zen features with no port plan: live folders, spaces sync, the shortcuts editor, import, default browser, updates, the share service | Various | [Zen features with no plan](#zen-features-with-no-plan) |
-| 27 | `about:history`, `about:bookmarks`, `about:downloads` and `about:version` stay blank, because Freya does not answer web UI pages | Internal pages | [Ladybird internal pages](#ladybird-internal-pages) |
-| 28 | Settings has no Privacy, Search, Passwords, Languages, Startup or Shortcuts groups | Settings window | [Settings](#settings) |
+| # | Gap | Where it shows | Section | Status (2026-12-10) |
+| --- | --- | --- | --- | --- |
+| 1 | Pages cannot show `alert`, `confirm`, `prompt` or "Leave page?" dialogs | Any site that uses them hangs or misbehaves | [Page requests](#page-requests-freya-ignores) | Ported, with the quit and window-close preflight |
+| 2 | New Window opens a tab in the same window, and New Private Window does nothing | App menu, Ctrl+N, Ctrl+Shift+P, link menu | [Windows and private browsing](#windows-and-private-browsing) | Ported |
+| 3 | File upload does not work (`<input type=file>`), and there are no colour or date pickers | Any upload form | [Page requests](#page-requests-freya-ignores) | Ported |
+| 4 | Two-finger swipe left or right on a page doesn't go back or forward, and pinch doesn't zoom | Any page, on a touchpad | [Touchpad gestures](#touchpad-gestures) | Ported. Open: pinch on X11, macOS gestures |
+| 5 | Visits are not recorded. History is the stub's sample list | Library History, address bar results | [Profile data](#profile-data) | Ported |
+| 6 | No password manager: logins are never saved, filled or generated, and address and card autofill is missing (all on by default in the old Zendia) | Every login form | [Passwords and autofill](#passwords-and-autofill) | Ported. Open: HTTP login prompt (engine) |
+| 7 | Ask, Summarize, Explain, Translate and the rest only open the web chat panel. The prompt never reaches the site | Page, tab and selection context menus, vim `<leader>a…` | [Web chat Ask](#web-chat-ask) | Ported, on all 8 built-in sites |
+| 8 | No developer tools. "Developer Tools" and "Task Manager" do nothing, and Inspect Element has nothing to open | App menu, context menu | [Developer tools](#developer-tools) | Ported, upstream's way |
+| 9 | Print does nothing. Ladybird has no print pipeline | App menu, address bar actions, `Ctrl+P` | [Print and Save Page](#print-and-save-page) | Save Page ported. Print open (engine) |
+| 10 | Save Page does nothing | App menu, `Ctrl+Shift+Alt+S` | [Print and Save Page](#print-and-save-page) | Ported |
+| 11 | Fullscreen is only half there. F11 makes the window fullscreen but keeps the sidebar, toolbar and card. A video's fullscreen button does nothing to the window | Video sites, F11 | [Fullscreen](#fullscreen) | Ported. Open: keyboard lock (engine) |
+| 12 | No picture-in-picture. The context menu's "Picture in Picture" and the media card's PiP button do nothing | Video sites, sidebar media card | [Picture-in-picture](#picture-in-picture) | Ported |
+| 13 | Drag and drop across boundaries is missing: page to agent, page to web chat, page to sidebar, files onto pages and into web chat, and downloads, media or history out to other apps | Agent, web chat, sidebar, library | [Drag and drop](#drag-and-drop) | Ported. Open: selected-text drags (engine), macOS and Windows |
+| 14 | No Firefox account and no sync: bookmarks, history, passwords, extensions, open tabs, settings and spaces stay on one device. No Send Tab | Settings, sidebar, menus | [Firefox account and sync](#firefox-account-and-sync) | Phase 1 ported. Open: QR pairing, push, own OAuth client |
+| 15 | No packaging (install, `.desktop`, Flatpak, AppImage, macOS app, Windows installer) and no updater; macOS and Windows get no blurred window backdrop | Installing, macOS, Windows | [macOS, Windows and packaging](#macos-windows-and-packaging) | Linux ported. Open: macOS, Windows, release server |
+| 16 | Profiles: Zendia's own data ignores `--profile`, so profiles would share it, and there is no profile picker | Startup, `-P` | [Profiles](#profiles) | Ported |
+| 17 | Notifications never show. The engine asks, and Freya ignores it | Any site with notifications (mail, chat, calendars) | [Notifications](#notifications) | Ported |
+| 18 | The sidebar media card (the controls that appear when you leave a playing tab) never shows for real media. Media keys and the desktop's now-playing widget don't work. Wake lock is not handled | Sidebar, any tab playing audio or video | [Media controls](#media-controls) | Ported. Open: per-view media sessions (engine) |
+| 19 | Web APIs the old Zendia had are missing: screen sharing, passkeys, DRM (Netflix, Spotify), the HTTP login prompt, service workers and push, Web Share | Video calls, logins, streaming, web apps | [Web APIs](#web-apis) | Clipboard, wake lock, geolocation done. The rest is engine work |
+| 20 | No spell checking, page translation, geolocation, IME composition or screen reader support | Text fields, foreign sites | [Platform features](#platform-features) | Ported |
+| 21 | Session restore is manual and keeps only URLs. "Continue where you left off" is never read | Startup | [Profile data](#profile-data) | Ported, on by default, with back and forward lists |
+| 22 | uBlock is not bundled, and the Shield switch is a stub | Onboarding, settings | [Services](#services) | Ported. Open: private windows |
+| 23 | PluginHost and InputServer are placeholders that exit at once. Sample plugins still show | Settings, Plugins | [Services](#services) | Sample plugins hidden; InputServer shows Running. Open: PluginHost |
+| 24 | Main agent: region capture, the onboarding agent choice and full network capture are not connected | Agent panel, onboarding | [Main agent](#main-agent) | Ported |
+| 25 | Ten menu entries have no command behind them | App menu, context menus | [Menu entries with no command](#menu-entries-with-no-command) | 8 of 10 ported. Open: Customize Toolbar, Look Up (macOS) |
+| 26 | Zen features with no port plan: live folders, spaces sync, the shortcuts editor, import, default browser, updates, the share service | Various | [Zen features with no plan](#zen-features-with-no-plan) | Import, default browser, shortcuts editor, updates, sync ported. Live folders and Zen mods not ported (decisions). Open: results learner, share service |
+| 27 | `about:history`, `about:bookmarks`, `about:downloads` and `about:version` stay blank, because Freya does not answer web UI pages | Internal pages | [Ladybird internal pages](#ladybird-internal-pages) | Ported (they open the Library's sections) |
+| 28 | Settings has no Privacy, Search, Passwords, Languages, Startup or Shortcuts groups | Settings window | [Settings](#settings) | Ported. Open: a home page setting |
 
 ## Main agent
 
@@ -408,6 +463,12 @@ What to build, all in Freya and the core:
 
 ## Page requests Freya ignores
 
+> **Ported (2026-12-07):** every request below is answered except `app_open_navigation_in_new_tab`/`_window` and the
+> popup window requests (see [What is left](#what-is-left)): dialog cards for `alert`, `confirm` and `prompt`,
+> "Leave page?" (also on window close and quit), the XDG file chooser, colour and date pickers anchored at the field,
+> validation bubbles, `title` tooltips, external URL confirmation and launch, engine errors as toasts, and Report
+> Website Issue. Code: `BrowserCore/src/page_dialog.rs`, `date_picker.rs`, `external_apps.rs`, `stub/page_dialogs.rs`.
+
 These are Hub requests that the engine sends to the UI. Freya's `messages.txt` does not list them, so they are
 dropped. A page that waits for an answer stays stuck.
 
@@ -639,6 +700,10 @@ fullscreen holds notifications, as downloads already do (`hold_notifications_in_
 
 ## Web APIs
 
+> **2026-12-10:** clipboard, notifications, geolocation (GeoClue), wake lock (XDG Inhibit portal), picture-in-picture,
+> fullscreen and pointer lock, and the camera and microphone prompt with its device card and "in use" indicators are
+> answered. Every other row the engine lacks; they are listed in [What is left](#what-is-left).
+
 Probe results on Linux, 2026-12-06. "Old" is the old Zendia release (Firefox 160). "Engine" is Ladybird's engine as
 built here. "UI" is whether Freya answers what the engine asks.
 
@@ -684,6 +749,12 @@ Rules for building them, so they stay one system:
 
 ## Profile data
 
+> **Ported (2026-12-07):** history is recorded from `view_visited_page` into the profile (`history_store.rs`,
+> `history.jsonl`) and read by the Library and the address bar. The session (`session_store.rs`, `session.json`:
+> spaces, folders, splits, windows, closed tabs and windows, each tab's back and forward list) is saved and restored at
+> every start ("Continue where you left off", on by default), with restored tabs loaded when selected; "Restore
+> Previous Session" is in the History submenu. Passwords and autofill: see below.
+
 | Data | Old Zendia | Now | What to do |
 | --- | --- | --- | --- |
 | History | Every visit recorded and kept (Firefox's Places), shown in the Library and in address bar results | The real window starts from `sample_model`, and its `history` is a fixed sample list (ladybird.org, freyaui.dev, Nov 2025). `view_visited_page` and `view_visited_page_title_change` are ignored, so visits are never recorded. `history.clear`, `history.clear_day` and `history.forget_site` change only the in-memory sample and log "persistent history store not connected yet" | A history store in the profile, fed by `view_visited_page`, read by the Library and the address bar |
@@ -695,6 +766,12 @@ Rules for building them, so they stay one system:
 | Bookmarks | Done (commit `2062be465f1`) | — | — |
 
 ## Passwords and autofill
+
+> **Ported (2026-12-07):** an AES-GCM logins store with its key in the OS keyring and an optional primary password
+> (`passwords.rs`); save, update and never-save prompts from the address bar; fill on load and from a list under the
+> field; the generator with `passwordrules`; the manager in Library → Passwords (with CSV import and export, breach
+> alerts); addresses, cards and form history (`autofill.rs`, on by default with a switch in Settings → Passwords and
+> Autofill). Open: the HTTP login prompt, which needs the engine.
 
 **Must-have (user, 2026-12-06):** people need these every day, so they come first in the
 [suggested order](#suggested-order).
@@ -867,6 +944,9 @@ plus Zen's Spaces engine (`~/zendia/src/zen/sync/*`) and Zendia's patches to the
 
 ## Menu entries with no command
 
+> **2026-12-10:** every entry below now has a command except Customize Toolbar (no port plan) and Look Up (macOS
+> only). A unit test (`every_in_scope_menu_item_parses_to_a_typed_command`) keeps it that way.
+
 Each of these is in a built-in menu, but no parser knows its command name. Clicking it logs "stub backend does not
 handle command".
 
@@ -906,7 +986,7 @@ These were in the old fork but are not in `FreyaUIPort.md`'s inventory.
 | `migration` (`ZenProfileMigrators`) and Firefox's importers | Import bookmarks, history, passwords and cookies from other browsers | The onboarding "Move in" page calls `import.start`, which logs "browser migrator not connected yet" | Importers for Firefox, Chrome, Chromium, Brave, Edge, Opera, Vivaldi, Arc and Dia (the old fork added Dia, `ChromeMigrationUtils-sys-mjs.patch`) and Zen profiles **with their spaces** (`ZenMigrationUtils`, `ZEN_SPACES`), picking which profile, plus bookmark HTML and password CSV files. The old fork imported bookmarks as pinned folders, up to 250 tabs (`zen.migration.bookmarks-as-pinned-folders`) |
 | Default browser | Firefox's default browser check and setting | `import.set_default_browser` logs "OS default browser integration not connected yet". `default_browser_*` Hub messages are ignored | `xdg-settings` on Linux (upstream reference: `DefaultBrowserLinux.cpp`), plus the platform calls |
 | `common/ZenUpdates.mjs` | **The old Zendia had no updater**: it was built with `--disable-updater` (`configs/common/mozconfig`: "Zendia has no update server yet"). Zen's module only showed a sidebar notification after the version changed, linking to the release notes (`zen.updates.last-version`, `zen.updates.show-update-notification`) | `about_update_status` is fixed to "Up to date"; the sidebar notification is drawn but only the gallery fills it | Match the old: the "updated to {version}" notification with release notes after an upgrade. A real updater is new work that users need: packages update themselves (Flatpak, distribution packages), and macOS and Windows need an updater with signed updates; see [macOS, Windows and packaging](#macos-windows-and-packaging) |
-| `mods` | Zen mods (CSS for the browser UI) and their marketplace | Nothing | Open decision in `FreyaUIPort.md`: cover with theme overrides and plugins, drop the marketplace |
+| `mods` | Zen mods (CSS for the browser UI) and their marketplace | Nothing | **Not ported (user decision, 2026-12-10).** |
 | `urlbar/ZenUBResultsLearner` | Address bar learns which result you pick | Nothing | Rank results by what was picked before |
 | `library/ZenLibraryDragAndDrop` | Drag between Library sections | Check against the fork | Add to the Library parity checks |
 | Window drag (`window-drag/nsZenWindowDragUtils`) | Native window moving from Zen's chrome | Freya's own window drag | No gap known. Check on macOS and Windows |

@@ -384,8 +384,8 @@ The UI stays as it is when the services behind it arrive. The stub backend gives
 
 ## Open decisions
 
-- **Zen Mods.** Zen's mods are CSS for Firefox's chrome, which has no counterpart in Freya. The recommendation is to
-  cover their use (restyling the browser) with the theme overrides and with plugins, and to drop the marketplace.
+- **Zen Mods.** Decided (user, 2026-12-10): not ported, neither the mods nor the marketplace. Zen's mods are CSS for
+  Firefox's chrome, which has no counterpart in Freya.
 - **Several accounts per chat site.** The chat sites run as ordinary websites on Ladybird, with the browser's cookies,
   so web chat needs no process of its own. The Ask flow is a browser core command that writes into the site's page
   through the Automation World, as the agent does. The open question is the fork's account menu, which signs one site
