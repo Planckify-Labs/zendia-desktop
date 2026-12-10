@@ -8,7 +8,7 @@ use core::fmt::Write;
 use core::ops::Deref;
 
 use ak::Utf16String;
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 use crate::gc::class::{Class, define_cell};
 use crate::interpreter::vm::{EvalMode, Vm};
@@ -53,12 +53,6 @@ impl GlobalObject {
         let base = Object::new_global_object(vm, class, realm, MayInterfereWithIndexedPropertyAccess::No);
         base.set_prototype(vm, Some(realm.object_prototype()));
         GlobalObject { base }
-    }
-}
-
-impl Object {
-    pub fn is_global_object(&self) -> bool {
-        self.is::<GlobalObject>()
     }
 }
 

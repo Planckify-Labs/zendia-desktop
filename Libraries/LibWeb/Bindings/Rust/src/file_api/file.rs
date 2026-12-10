@@ -24,7 +24,6 @@ pub(crate) struct FilePropertyBag {
 }
 
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct File {
     blob: Blob,
     // https://w3c.github.io/FileAPI/#dfn-name
@@ -37,10 +36,13 @@ pub(crate) struct File {
 
 impl Wrappable for File {
     const OWNS_EXTERNAL_MEMORY: bool = true;
-    const COUNTS_EXTERNAL_MEMORY_WHEN_ALLOCATED: bool = true;
 
     fn external_memory_size(&self) -> usize {
         self.blob.external_memory_size()
+    }
+
+    fn external_memory_size_when_allocated(&self) -> usize {
+        self.blob.external_memory_size_when_allocated()
     }
 }
 

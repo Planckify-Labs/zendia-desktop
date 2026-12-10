@@ -20,6 +20,7 @@
 #include <AK/Variant.h>
 #include <AK/Vector.h>
 #include <Compositor/BitmapExport.h>
+#include <Compositor/CompositorCoreRustFFI.h>
 #include <Compositor/DrawnResources.h>
 #include <Compositor/Forward.h>
 #include <Compositor/OpenGLContext.h>
@@ -52,24 +53,6 @@ class VideoFrameHolds;
 
 class CanvasHost {
 public:
-    struct HeldVideoFrame {
-        Media::VideoSinkHandle sink_handle;
-        u64 generation { 0 };
-    };
-    using WebGLImageSource = Variant<Compositing::ImageFrameResourceId, HeldVideoFrame>;
-
-    enum class WebGLPresentOutcome {
-        Presented,
-        ShowedPresentedFrame,
-        NoDrawingBuffer,
-    };
-
-    enum class WebGLImageConversion {
-        Converted,
-        UnknownImageFrame,
-        Failed,
-    };
-
     CanvasHost(RefPtr<Gfx::SkiaBackendContext>, CanvasSurfaceRegistry&, VideoFrameHolds const&);
     ~CanvasHost();
 
@@ -82,15 +65,18 @@ public:
     Canvas2DCommandPlayer& begin_2d_painting(Compositing::CanvasId, Compositing::RegisteredImageFrames const&);
     bool end_2d_painting_reporting_whether_video_frames_were_sampled_on_gpu();
     bool try_present_2d_context(Compositing::CanvasId);
+    // A canvas that is not double buffered shows the surface its context draws into, and holds no other.
+    bool try_stop_double_buffering_2d_context(Compositing::CanvasId);
+    bool try_resume_double_buffering_2d_context(Compositing::CanvasId);
     void flush_2d_contexts(ReadonlySpan<Compositing::CanvasId>);
 
     Compositing::CanvasSurfaceOwnerId canvas_surface_owner_id() const { return m_canvas_surface_owner_id; }
 
     OpenGLContext& webgl_context(Compositing::CanvasId);
-    WebGLPresentOutcome present_webgl_context(Compositing::CanvasId, bool preserve_drawing_buffer, bool show_presented_frame);
+    RustFFI::PresentOutcome present_webgl_context(Compositing::CanvasId, bool preserve_drawing_buffer, bool show_presented_frame);
     Optional<Gfx::IntSize> read_back_webgl_drawing_buffer(Compositing::CanvasId, bool from_presented_frame, Gfx::IntRect, Bytes pixels);
     RefPtr<Media::VideoFrame> held_video_frame(Media::VideoSinkHandle, u64 generation) const;
-    WebGLImageConversion convert_image_for_webgl_upload(WebGLImageSource, Compositing::RegisteredImageFrames const&, Gfx::ExportFormat, int export_flags, Optional<Gfx::IntSize> target_size, Gfx::BitmapExportResult& out_pixels) const;
+    RustFFI::FfiImageConversionOutcome convert_image_for_webgl_upload(RustFFI::FfiImageSource, Compositing::RegisteredImageFrames const&, Gfx::ExportFormat, int export_flags, Optional<Gfx::IntSize> target_size, Gfx::BitmapExportResult& out_pixels) const;
     // The pixels come back in the color space.
     Optional<Gfx::IntSize> read_back_canvas_2d_pixels(Compositing::CanvasId, Gfx::IntRect, Gfx::AlphaType, Gfx::ColorSpace const&, Bytes pixels);
     RefPtr<Gfx::PaintingSurface> presented_surface(Compositing::CanvasId);
@@ -105,6 +91,8 @@ private:
         NonnullOwnPtr<Canvas2DCommandPlayer> command_player;
         PresentableSurfacePool presented_surfaces;
         NonnullRefPtr<Gfx::PaintingSurface> presented_surface;
+
+        bool is_double_buffered() const;
     };
     using WebGLContext = NonnullOwnPtr<OpenGLContext>;
     using Context = Variant<Canvas2DContext, WebGLContext>;
@@ -112,7 +100,8 @@ private:
     Context* context(Compositing::CanvasId);
     OwnPtr<Canvas2DCommandPlayer> create_2d_command_player(Gfx::IntSize, bool alpha, bool will_read_frequently, Gfx::ColorSpace const&);
     Canvas2DContext& canvas_2d_context(Compositing::CanvasId);
-    sk_sp<SkImage> held_video_frame_image(Media::VideoSinkHandle, u64 generation, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context_of_canvas);
+    bool present_copy_of_2d_context(Compositing::CanvasId, Canvas2DContext&, bool content_is_new);
+    sk_sp<SkImage> held_video_frame_image(Media::VideoSinkHandle, u64 generation, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context_of_canvas, Gfx::IntSize& picture_size);
 
     RefPtr<Gfx::SkiaBackendContext> m_skia_backend_context;
     CanvasSurfaceRegistry& m_canvas_surface_registry;

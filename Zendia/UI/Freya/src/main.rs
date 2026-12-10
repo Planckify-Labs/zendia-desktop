@@ -40,6 +40,7 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         spell_checker_learns_for_every_tag: true,
         spell_checker_can_suggest: false,
         microphone_authorization: None,
+        camera_authorization: None,
         location_authorization,
         supports_selection_clipboard: false,
         scrollbars_always_shown: !cfg!(target_os = "macos"),

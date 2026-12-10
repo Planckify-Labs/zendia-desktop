@@ -18,7 +18,6 @@
 #include <LibWeb/Forward.h>
 #include <LibWeb/Layout/LayoutRustFFI.h>
 #include <LibWeb/Layout/TreeBuilderRustFFI.h>
-#include <LibWeb/SVG/AttributeParsing.h>
 
 namespace Web::CSS {
 
@@ -38,17 +37,13 @@ WEB_API void register_layout_host(NodeArena&, DOM::Document&);
 // identity. An element's attributes are layout input that no pass can change, so the document publishes them as
 // they are written rather than answering for them while a pass runs.
 void publish_svg_attribute_facts(DOM::Element&);
-void publish_math_attribute_facts(DOM::Element const&);
 void publish_svg_style_references(DOM::Element&);
+void publish_pseudo_element_clip_path_references(DOM::Element&);
 
-bool svg_style_references_differ(CSS::InstalledStyle const&, CSS::InstalledStyle const&);
-
-// Which shape an SVG geometry element draws, and the endpoints a <line> parses. The other fields keep their defaults.
-// Layout reads these from the published facts, and the DOM's geometry queries pass them to the same shape builders.
-RustFFI::FfiSvgAttributeFacts svg_geometry_facts(DOM::Element const&);
-
-// The points a <polygon> or <polyline> parses. Every other element has none.
-ReadonlySpan<Gfx::FloatPoint> svg_shape_points(DOM::Element const&);
+bool element_publishes_svg_style_references(DOM::Element const&);
+bool clip_path_is_url(CSS::InstalledStyle const&);
+bool css_box_references_clip_path(DOM::Element const&, Utf16FlyString const& id);
+bool svg_style_references_differ(DOM::Element const&, CSS::InstalledStyle const&, CSS::InstalledStyle const&);
 
 // Publishes whether a row built for the node sits in the user agent shadow tree of the focused text control, which is
 // what a caret is painted inside. The overflow pass reserves a pixel for the caret, so it reads the published answer
@@ -67,11 +62,6 @@ void publish_table_spans(DOM::Element const&);
 // Publishes the writing suggestion showing after the caret, at offset in text, or that none shows when text is null.
 // The tree build splits the text's box around it.
 void publish_writing_suggestion(DOM::Document&, DOM::Text const* text, size_t offset, Utf16View remainder);
-
-inline RustFFI::FfiSvgNumberPercentage to_ffi_number_percentage(SVG::NumberPercentage value)
-{
-    return { .value = value.value(), .is_percentage = value.is_percentage() };
-}
 
 }
 

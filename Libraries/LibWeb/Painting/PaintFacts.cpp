@@ -8,7 +8,6 @@
 #include <LibWeb/CSS/StyleValues/ImageSetStyleValue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/HTML/DecodedImageData.h>
-#include <LibWeb/HTML/HTMLAreaElement.h>
 #include <LibWeb/HTML/HTMLCanvasElement.h>
 #include <LibWeb/HTML/HTMLImageElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
@@ -158,10 +157,10 @@ static Layout::RustFFI::FfiImageContent image_content_facts(GC::Ptr<HTML::Decode
     Layout::RustFFI::FfiImageContent content {};
     if (!decoded_image_data)
         return content;
-    if (auto const* svg_image_data = as_if<SVG::SVGDecodedImageData>(*decoded_image_data)) {
+    if (decoded_image_data->is_vector()) {
         content.kind = Layout::RustFFI::FfiImageContentKind::Vector;
-        content.vector_content_identity = svg_image_data->vector_content_identity();
-        content.vector_has_active_view_box = svg_image_data->has_active_view_box();
+        content.vector_content_identity = decoded_image_data->vector_content_identity();
+        content.vector_has_active_view_box = decoded_image_data->has_active_view_box();
         return content;
     }
     content.kind = Layout::RustFFI::FfiImageContentKind::Raster;
@@ -336,38 +335,6 @@ void push_video_paint_facts(HTML::HTMLVideoElement const& video_element)
     request_document_repaint(video_element.document(), InvalidateDisplayList::PaintCommands);
 }
 
-// The `<area>` elements of the image map an image is associated with, in tree order, each named by its style-tree
-// identity, because that is what a hit hands back. An area is never rendered, so it has no row of its own to carry its
-// shape; the image whose map lists it does.
-static void push_image_map_area_facts_onto(GC::Ptr<HTML::HTMLMapElement> map_element, Layout::Node const& layout_node)
-{
-    // The values AreaShape::from_raw() reads.
-    static_assert(to_underlying(HTML::HTMLAreaElement::ShapeState::Circle) == 0);
-    static_assert(to_underlying(HTML::HTMLAreaElement::ShapeState::Default) == 1);
-    static_assert(to_underlying(HTML::HTMLAreaElement::ShapeState::Polygon) == 2);
-    static_assert(to_underlying(HTML::HTMLAreaElement::ShapeState::Rectangle) == 3);
-
-    Vector<Layout::RustFFI::FfiImageMapArea> areas;
-    Vector<double> coords;
-    if (map_element) {
-        // https://html.spec.whatwg.org/multipage/image-maps.html#image-map-processing-model
-        // 3. Otherwise, the user agent must collect all the area elements that are descendants of the map. Let areas
-        //    be that list.
-        map_element->for_each_in_subtree_of_type<HTML::HTMLAreaElement>([&](HTML::HTMLAreaElement& area_element) {
-            auto area_coords = area_element.shape_coords();
-            areas.append({
-                .style_node = DOM::NodeIdentity::of(area_element).style_node().value(),
-                .shape = to_underlying(area_element.shape_state()),
-                .coords_offset = static_cast<u32>(coords.size()),
-                .coords_count = static_cast<u32>(area_coords.size()),
-            });
-            coords.extend(move(area_coords));
-            return TraversalDecision::Continue;
-        });
-    }
-    Layout::RustFFI::render_state_publish_image_map_areas(layout_node.document_host(), Layout::Node::slot_id(&layout_node), areas.span(), coords.span());
-}
-
 // Which map an image is associated with is a hash-name reference resolved against the image's root, so any map or area
 // of the document can decide any image's areas and there is no smaller funnel than the document. The funnels only mark
 // the document, and this runs before the next hit test, after layout, so the association it reads is current and a
@@ -382,7 +349,7 @@ void publish_image_map_area_facts_if_needed(Layout::BegunRead const& read, DOM::
             return TraversalDecision::Continue;
         // NB: Any box an image has answers for its map, including the one it takes when it renders as its alt text.
         if (auto const* layout_node = image_element->unsafe_layout_node(read))
-            push_image_map_area_facts_onto(image_element->associated_map_element(), *layout_node);
+            DOM::RustFFI::rust_html_publish_image_map_areas(layout_node->document_host(), Layout::Node::slot_id(layout_node), image_element->associated_map_element().ptr());
         return TraversalDecision::Continue;
     });
 }
@@ -393,7 +360,7 @@ void push_paint_facts_after_style_attach(Layout::NodeWithStyle& layout_node, Sty
     //     its map, the document's publication pass clears what its row had.
     if (auto* image_element = as_if<HTML::HTMLImageElement>(layout_node.dom_node())) {
         if (auto map_element = image_element->associated_map_element())
-            push_image_map_area_facts_onto(map_element, layout_node);
+            DOM::RustFFI::rust_html_publish_image_map_areas(layout_node.document_host(), Layout::Node::slot_id(&layout_node), map_element.ptr());
     }
     if (style_holds_image_values == StyleHoldsImageValues::Yes)
         push_layer_image_paint_facts_onto(layout_node);
@@ -401,8 +368,8 @@ void push_paint_facts_after_style_attach(Layout::NodeWithStyle& layout_node, Sty
         Layout::RustFFI::render_state_set_layer_image_paint_facts(layout_node.document_host(), Layout::Node::slot_id(&layout_node), nullptr, 0);
     // NB: A box a layout built beside the removal of its element has no DOM node left to take facts from. It paints from
     //     its style until the removal takes it away.
-    // NB: LayoutNodeArena::owe_style_image_resources_once() lists the kinds this switch takes facts for, and the two
-    //     must stay in sync.
+    // NB: kind_takes_paint_facts_from_element() in Rust/src/layout/node_facts.rs lists the kinds this switch takes
+    //     facts for, and the two must stay in sync.
     auto* dom_node = layout_node.dom_node();
     switch (layout_node.kind()) {
     case Layout::RustFFI::NodeKind::CheckBox:

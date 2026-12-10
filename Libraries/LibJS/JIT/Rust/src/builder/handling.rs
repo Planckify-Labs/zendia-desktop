@@ -135,9 +135,11 @@ pub fn handling(opcode: OpCode) -> Handling {
         | O::SuperCallWithArgumentArray
         | O::SuperCall => GENERIC_CALL,
         O::BindThisFromSuperCall => GENERIC,
-        O::CallDirectEval | O::CallDirectEvalWithArgumentArray | O::SuperCallWithForwardedArguments => {
-            GENERIC_CALL_READS_WHOLE_FRAME
-        }
+        // NB: CallWithRestArguments passes on the arguments of the frame where the code made no array of them.
+        O::CallDirectEval
+        | O::CallDirectEvalWithArgumentArray
+        | O::SuperCallWithForwardedArguments
+        | O::CallWithRestArguments => GENERIC_CALL_READS_WHOLE_FRAME,
 
         O::CreateArguments | O::CreateRestParams | O::GetArgument | O::Debugger => GENERIC_READS_WHOLE_FRAME,
 
@@ -253,7 +255,6 @@ pub fn handling(opcode: OpCode) -> Handling {
         // Bindings at static environment coordinates.
         O::GetBinding
         | O::GetInitializedBinding
-        | O::GetCalleeAndThisFromEnvironment
         | O::SetLexicalBinding
         | O::SetVariableBinding
         | O::InitializeLexicalBinding
@@ -330,7 +331,6 @@ pub fn handling(opcode: OpCode) -> Handling {
         | O::GetLengthWithThis
         | O::GetMethod
         | O::GetObjectPropertyIterator
-        | O::IteratorNext
         | O::IteratorStep
         | O::SetVariableBindingOfBlockFunction
         | O::IteratorToArray
@@ -347,7 +347,6 @@ pub fn handling(opcode: OpCode) -> Handling {
         | O::DeleteById
         | O::DeleteByValue
         | O::DeleteVariable
-        | O::SetCompletionType
         | O::GetTemplateObject
         | O::GetPrivateById
         | O::PutPrivateById

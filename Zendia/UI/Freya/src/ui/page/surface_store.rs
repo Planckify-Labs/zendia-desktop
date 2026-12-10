@@ -18,7 +18,7 @@ use freya::elements::image::ImageHandle;
 use freya::prelude::*;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::{
-    Gfx_Color, Gfx_IntSize, Gfx_SharedImage, Web_DevicePixelPoint, Web_DevicePixelSize, Web_DragEvent,
+    Gfx_Color, Gfx_FloatPoint, Gfx_IntSize, Gfx_SharedImage, Web_DevicePixelPoint, Web_DevicePixelSize, Web_DragEvent,
     Web_DragEvent_Type, Web_HTML_SelectedFile, Web_HTML_SelectedFileContents, Web_HTML_VisibilityState, Web_KeyEvent,
     Web_KeyEvent_Type, Web_MouseEvent, Web_MouseEvent_Type, Web_PinchEvent, Web_ScrollGesturePhase,
     Web_UIEvents_KeyModifier as KeyModifier, Web_UIEvents_MouseButton as WebMouseButton,
@@ -360,10 +360,11 @@ impl PageSurfaceTracker {
         &mut self,
         view_id: u64,
         screen: &Web_DevicePixelPoint,
-    ) -> Option<(Web_DevicePixelPoint, Web_DevicePixelPoint)> {
+    ) -> Option<(Web_DevicePixelPoint, Web_DevicePixelPoint, Gfx_FloatPoint)> {
         let lock = self.pointer_lock.as_mut().filter(|lock| lock.view_id == view_id)?;
-        lock.virtual_screen.0 += screen.x - lock.last_real_screen.0;
-        lock.virtual_screen.1 += screen.y - lock.last_real_screen.1;
+        let movement = (screen.x - lock.last_real_screen.0, screen.y - lock.last_real_screen.1);
+        lock.virtual_screen.0 += movement.0;
+        lock.virtual_screen.1 += movement.1;
         lock.last_real_screen = (screen.x, screen.y);
         Some((
             lock.anchor.clone(),
@@ -371,7 +372,25 @@ impl PageSurfaceTracker {
                 x: lock.virtual_screen.0,
                 y: lock.virtual_screen.1,
             },
+            // The engine gives the page this as movementX/movementY (`MouseEvent::locked_pointer_movement`).
+            Gfx_FloatPoint {
+                x: movement.0 as f32,
+                y: movement.1 as f32,
+            },
         ))
+    }
+
+    /// The position, window position and locked movement of an event while `view_id` may hold the lock.
+    fn positions_for_event(
+        &mut self,
+        view_id: u64,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+    ) -> (Web_DevicePixelPoint, Web_DevicePixelPoint, Option<Gfx_FloatPoint>) {
+        match self.locked_positions(view_id, &screen_position) {
+            Some((position, screen_position, movement)) => (position, screen_position, Some(movement)),
+            None => (position, screen_position, None),
+        }
     }
 
     pub fn new(sink: Rc<dyn PageHubSink>) -> Self {
@@ -543,10 +562,10 @@ impl PageSurfaceTracker {
         screen_position: Web_DevicePixelPoint,
         button: WebMouseButton,
     ) {
-        let (position, screen_position) = self
-            .locked_positions(view_id, &screen_position)
-            .unwrap_or((position, screen_position));
-        let event = self.mouse_for(view_id).down(position, screen_position, button);
+        let (position, screen_position, locked_pointer_movement) =
+            self.positions_for_event(view_id, position, screen_position);
+        let mut event = self.mouse_for(view_id).down(position, screen_position, button);
+        event.locked_pointer_movement = locked_pointer_movement;
         self.sink.enqueue_mouse_event(view_id, 0, event);
     }
 
@@ -557,10 +576,10 @@ impl PageSurfaceTracker {
         screen_position: Web_DevicePixelPoint,
         button: WebMouseButton,
     ) {
-        let (position, screen_position) = self
-            .locked_positions(view_id, &screen_position)
-            .unwrap_or((position, screen_position));
-        let event = self.mouse_for(view_id).up(position, screen_position, button);
+        let (position, screen_position, locked_pointer_movement) =
+            self.positions_for_event(view_id, position, screen_position);
+        let mut event = self.mouse_for(view_id).up(position, screen_position, button);
+        event.locked_pointer_movement = locked_pointer_movement;
         self.sink.enqueue_mouse_event(view_id, 0, event);
     }
 
@@ -571,10 +590,10 @@ impl PageSurfaceTracker {
         screen_position: Web_DevicePixelPoint,
     ) {
         self.last_move = Some((view_id, position.clone(), screen_position.clone()));
-        let (position, screen_position) = self
-            .locked_positions(view_id, &screen_position)
-            .unwrap_or((position, screen_position));
-        let event = self.mouse_for(view_id).moved(position, screen_position);
+        let (position, screen_position, locked_pointer_movement) =
+            self.positions_for_event(view_id, position, screen_position);
+        let mut event = self.mouse_for(view_id).moved(position, screen_position);
+        event.locked_pointer_movement = locked_pointer_movement;
         self.sink.enqueue_mouse_event(view_id, 0, event);
     }
 
@@ -621,9 +640,11 @@ impl PageSurfaceTracker {
             .filter_map(|path| {
                 let file = std::fs::File::open(path).ok()?;
                 let name = path.file_name()?.to_string_lossy().into_owned();
+                let last_modified = hub_protocol::file_last_modified_millis(&file);
                 Some(Web_HTML_SelectedFile {
                     name: Utf16String::from(name.as_str()),
                     contents: Web_HTML_SelectedFileContents::File(WireFile(file.into())),
+                    last_modified,
                 })
             })
             .collect()

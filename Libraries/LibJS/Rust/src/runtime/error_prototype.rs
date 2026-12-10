@@ -5,7 +5,7 @@
  */
 
 use ak::{Utf16FlyString, Utf16String};
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 use crate::gc::class::{GcCell, define_cell};
 use crate::interpreter::vm::Vm;
@@ -37,7 +37,7 @@ define_object_class!(ErrorPrototype, extends: [Object], methods: {
 
 impl ErrorPrototype {
     pub fn create(vm: &Vm, realm: Gc<Realm>) -> Gc<ErrorPrototype> {
-        realm.create_object(vm, |_| ErrorPrototype {
+        realm.create_prototype_object(vm, |_| ErrorPrototype {
             base: Object::new_with_prototype(
                 vm,
                 Self::CLASS,

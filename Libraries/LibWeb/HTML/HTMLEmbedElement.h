@@ -17,7 +17,6 @@ class HTMLEmbedElement final
     : public NavigableContainer
     , public Layout::ImageProvider {
     WEB_WRAPPABLE(HTMLEmbedElement, NavigableContainer);
-    GC_DECLARE_ALLOCATOR(HTMLEmbedElement);
 
 public:
     virtual ~HTMLEmbedElement() override;
@@ -28,21 +27,21 @@ public:
     void ancestor_object_started_showing_fallback_content();
 
 private:
-    HTMLEmbedElement(DOM::Document&, DOM::QualifiedName);
-
-    virtual bool is_html_embed_element() const override { return true; }
-    virtual bool is_presentational_hint(Utf16FlyString const&) const override;
-    virtual void apply_presentational_hints(Vector<CSS::StyleProperty>&) const override;
+    explicit HTMLEmbedElement(DOM::RustMadePrefix);
 
     virtual void visit_edges(Cell::Visitor&) override;
     virtual void initialize_element() override;
     virtual void adopted_from(DOM::Document&) override;
     virtual void post_connection() override;
-    virtual bool has_post_connection_steps() const override { return true; }
     virtual void removed_from(IsSubtreeRoot, DOM::Node* old_ancestor, DOM::Node& old_root) override;
     virtual void attribute_changed(Utf16FlyString const&, Optional<Utf16String> const&, Optional<Utf16String> const&, Optional<Utf16FlyString> const&) override;
     virtual CSS::ElementBoxKind box_kind() const override;
+    virtual void finalize() override;
+
+    // ^Layout::ImageProvider
     virtual GC::Ptr<DecodedImageData> decoded_image_data() const override;
+    virtual DOM::Element const* element_showing_image() const override { return this; }
+    virtual bool decoded_image_data_may_be_rendered() const override;
 
     void queue_setup_steps();
     bool is_potentially_active();
@@ -59,12 +58,5 @@ private:
     GC::Ptr<Fetch::Infrastructure::FetchController> m_fetch_controller;
     Optional<DOM::DocumentLoadEventDelayer> m_load_event_delayer;
 };
-
-}
-
-namespace Web::DOM {
-
-template<>
-inline bool Node::fast_is<HTML::HTMLEmbedElement>() const { return is_html_embed_element(); }
 
 }

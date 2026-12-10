@@ -35,13 +35,13 @@ use crate::css::computed_value_types::{
     ComputedGridTrackList, ComputedLengthBox, ComputedLengthPercentageOrAuto, ComputedOverflowClipMargin,
     ComputedOverflowClipMarginSide, ComputedPositionTryFallback, ComputedResolvedTransform, ComputedScrollbarColor,
     ComputedShadow, ComputedSize, ComputedSizeKind, ComputedStyleValueHandle, ComputedSvgDash, ComputedSvgPaint,
-    ComputedTextIndent, ComputedTextUnderlineOffset, ComputedTextUnderlinePosition, ContentValues, EffectsValues,
-    FontValues, GRID_NO_INDEX, GridValues, InheritedListTableValues, InheritedSVGValues, InheritedTextValues,
-    InheritedUIValues, MaskValues, MiscInteractionValues, MiscLayoutValues, RetainedComputedCursorList,
-    RetainedComputedFilterOperationList, RetainedComputedResolvedTransformList, RetainedComputedShadowList,
-    RetainedComputedSvgDashList, RetainedGridAreaList, RetainedGridNameIndexList, RetainedGridTrackEntryList,
-    RetainedPositionAreaList, RetainedPositionTryFallbackList, RetainedWillChangePropertyList, SVGResetValues,
-    StyleColor, TransformValues,
+    ComputedTextBoxEdge, ComputedTextIndent, ComputedTextUnderlineOffset, ComputedTextUnderlinePosition, ContentValues,
+    EffectsValues, FontValues, GRID_NO_INDEX, GridValues, InheritedListTableValues, InheritedSVGValues,
+    InheritedTextValues, InheritedUIValues, MaskValues, MiscInteractionValues, MiscLayoutValues,
+    RetainedComputedCursorList, RetainedComputedFilterOperationList, RetainedComputedResolvedTransformList,
+    RetainedComputedShadowList, RetainedComputedSvgDashList, RetainedGridAreaList, RetainedGridNameIndexList,
+    RetainedGridTrackEntryList, RetainedPositionAreaList, RetainedPositionTryFallbackList,
+    RetainedWillChangePropertyList, SVGResetValues, StyleColor, TransformValues,
 };
 use crate::css::computed_values::{
     GroupFieldKind, GroupReads, GroupShares, GroupValueEntry, GroupValueLayout, GroupValues, LonghandID,
@@ -97,7 +97,8 @@ pub(crate) struct GroupBuildInputs<'a> {
 
 /// Platform font resources and derived facts supplied to the Rust-owned font
 /// group builder. The pointers borrow objects the caller keeps live for the
-/// call; the built group retains the cascade list itself.
+/// call; the built group retains the cascade list itself, which is null in a
+/// unit test.
 #[repr(C)]
 pub struct FfiFontGroupBuildInputs {
     pub font_size_raw: i32,
@@ -180,7 +181,7 @@ impl<'a> LonghandSource<'a> {
                     && property_id != property_id::COLOR
                     && !GroupValueLayout::reads(reads, GroupValueLayout::get().place(LonghandID::new(property_id)))
                 {
-                    eprintln!("a style group build reads longhand {property_id}, which its key does not cover");
+                    ak::warnln!("a style group build reads longhand {property_id}, which its key does not cover");
                     std::process::abort();
                 }
                 values.effective_value(property_id)
@@ -387,7 +388,7 @@ pub(crate) fn groups_reading_current_color_through_inherited_values<'a>(
 
 /// The computed color `data` is, as a group holds it: `currentcolor` stays for the group's reader
 /// to resolve against the element's color.
-fn style_color(data: &StyleValueData, input: &ColorResolutionInput) -> Option<StyleColor> {
+pub(crate) fn style_color(data: &StyleValueData, input: &ColorResolutionInput) -> Option<StyleColor> {
     if let StyleValueData::Keyword { keyword: code } = data
         && *code == keyword::CURRENTCOLOR
     {
@@ -444,7 +445,11 @@ fn gather_group_entries<'a>(
     assert!(descriptors.len() <= MAX_GROUP_FIELD_COUNT);
     let mut entries = GroupValueEntries::new();
     for descriptor in descriptors {
-        let handle = values.handle(descriptor.property_id);
+        // NB: A retained value is held as it is, so a gap decoration list keeps all of its values.
+        let handle = match descriptor.kind {
+            GroupFieldKind::RetainedData => values.unmapped_handle(descriptor.property_id),
+            _ => values.handle(descriptor.property_id),
+        };
         let data = handle.optional_data()?;
         let mut entry = GroupValueEntry {
             data: handle,
@@ -2511,6 +2516,36 @@ fn font_relative_length_to_css_pixels(data: &StyleValueData, input: &ColorResolu
     CssPixels::nearest_value_for(pixels)
 }
 
+fn text_box_edge_codes(data: &StyleValueData) -> ComputedTextBoxEdge {
+    use crate::css::css_enums::{
+        keyword_to_text_box_edge_over, keyword_to_text_box_edge_under, text_box_edge_over, text_box_edge_under,
+    };
+    let keywords = match data {
+        StyleValueData::Keyword { keyword: code } if *code == keyword::AUTO => {
+            return ComputedTextBoxEdge {
+                over: text_box_edge_over::AUTO,
+                under: text_box_edge_under::AUTO,
+            };
+        }
+        StyleValueData::Keyword { keyword: code } => vec![*code],
+        StyleValueData::ValueList { values, .. } => values
+            .as_slice()
+            .iter()
+            .map(|value| match value.data() {
+                StyleValueData::Keyword { keyword: code } => *code,
+                _ => unreachable!("a computed text-box-edge holds only keywords"),
+            })
+            .collect(),
+        _ => unreachable!("a computed text-box-edge is auto or a <text-edge>"),
+    };
+    let (over, under) = crate::css::parser::value_parser::text_edges_from_keywords(&keywords)
+        .expect("a computed text-box-edge is a valid <text-edge>");
+    ComputedTextBoxEdge {
+        over: keyword_to_text_box_edge_over(over).expect("an over edge keyword is a text-box-edge-over"),
+        under: keyword_to_text_box_edge_under(under).expect("an under edge keyword is a text-box-edge-under"),
+    }
+}
+
 /// Builds the complete inherited text payload in Rust.
 fn build_inherited_text_group(
     values: &LonghandSource,
@@ -2529,6 +2564,12 @@ fn build_inherited_text_group(
     else {
         unreachable!("a computed text-underline-position is a text-underline-position value");
     };
+
+    let text_box_edge = text_box_edge_codes(
+        values
+            .value(property_id::TEXT_BOX_EDGE)
+            .expect("the table holds text-box-edge"),
+    );
 
     let underline_offset_data = values
         .value(property_id::TEXT_UNDERLINE_OFFSET)
@@ -2584,6 +2625,7 @@ fn build_inherited_text_group(
                 horizontal: *horizontal,
                 vertical: *vertical,
             };
+            payload.text_box_edge = text_box_edge;
             payload.text_underline_offset = ComputedTextUnderlineOffset {
                 used_value: underline_offset_used,
                 is_auto: underline_offset_is_auto,
@@ -3165,7 +3207,7 @@ fn build_box_group(
     };
     use crate::css::css_enums::{
         keyword_to_baseline_source, keyword_to_continue_value, keyword_to_field_sizing, keyword_to_resize,
-        keyword_to_text_overflow, keyword_to_vertical_align,
+        keyword_to_text_box_trim, keyword_to_text_overflow, keyword_to_vertical_align,
     };
 
     let display = match values.value(property_id::DISPLAY) {
@@ -3395,6 +3437,7 @@ fn build_box_group(
         ),
         field_sizing: required_keyword_code(values, property_id::FIELD_SIZING, keyword_to_field_sizing),
         baseline_source: required_keyword_code(values, property_id::BASELINE_SOURCE, keyword_to_baseline_source),
+        text_box_trim: required_keyword_code(values, property_id::TEXT_BOX_TRIM, keyword_to_text_box_trim),
         resize: required_keyword_code(values, property_id::RESIZE, keyword_to_resize),
         text_overflow: required_keyword_code(values, property_id::TEXT_OVERFLOW, keyword_to_text_overflow),
         grid_auto_flow_row: grid_auto_flow.0,
@@ -3437,7 +3480,6 @@ unsafe fn build_font_group(
     use crate::css::css_pixels::CssPixels;
 
     assert!(!inputs.first_available_font.is_null());
-    assert!(!inputs.font_cascade_list.is_null());
     let retained = |property| ComputedStyleValueHandle::from_retained(values.handle(property));
     let built = FontValues {
         font_size: CssPixels::from_raw(inputs.font_size_raw),
@@ -3449,12 +3491,8 @@ unsafe fn build_font_group(
         resolved_font_cap_height: inputs.font_cap_height,
         resolved_font_zero_advance: inputs.font_zero_advance,
         resolved_first_available_font: inputs.first_available_font,
-        // SAFETY: The non-null check above and the caller's guarantee make the
-        // list live for the call; the handle keeps it live afterwards.
-        font_cascade_list: unsafe { libgfx_rust::font::FontCascadeListHandle::retain(inputs.font_cascade_list) },
-        // SAFETY: As above. A cascade the font computer published carries a frozen snapshot; one
-        // built for something else (canvas, a unit test) does not, and never reaches a stage.
-        frozen_font_list: unsafe { libgfx_rust::font::frozen_font_list_of(inputs.font_cascade_list) },
+        // SAFETY: The caller keeps the list live for the call.
+        frozen_font_list: unsafe { libgfx_rust::font::FrozenFontListRef::retain(inputs.font_cascade_list) },
         font_weight: inputs.font_weight,
         font_width: inputs.font_width,
         math_shift: inputs.math_shift,
@@ -3465,6 +3503,7 @@ unsafe fn build_font_group(
         font_optical_sizing: retained(property_id::FONT_OPTICAL_SIZING),
         font_synthesis_weight: retained(property_id::FONT_SYNTHESIS_WEIGHT),
         font_synthesis_style: retained(property_id::FONT_SYNTHESIS_STYLE),
+        font_synthesis_small_caps: retained(property_id::FONT_SYNTHESIS_SMALL_CAPS),
         font_feature_settings: retained(property_id::FONT_FEATURE_SETTINGS),
         font_kerning: retained(property_id::FONT_KERNING),
         font_language_override: retained(property_id::FONT_LANGUAGE_OVERRIDE),

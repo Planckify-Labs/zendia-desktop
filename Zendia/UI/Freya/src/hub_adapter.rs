@@ -89,6 +89,7 @@ impl PendingPermissionPrompt {
     pub fn permission_label(&self) -> &'static str {
         match self.request.name {
             Web_Permissions_PermissionName::Microphone => "microphone",
+            Web_Permissions_PermissionName::Camera => "camera",
             Web_Permissions_PermissionName::Geolocation => "location",
             Web_Permissions_PermissionName::Notifications => "notifications",
         }
@@ -256,6 +257,11 @@ impl HubTabAdapter {
             devtools: Mutex::new(devtools::DevToolsBridgeState::default()),
             media_state: Mutex::new(media::MediaAdapterState::default()),
         }
+    }
+
+    /// Tells the engine the window holds the pointer that the view's page asked to lock, so the page gets its lock.
+    pub fn did_capture_pointer(&self, view_id: u64) {
+        hub::connection().post_or_log(server::ViewDidCapturePointer { view_id });
     }
 
     pub fn tab_id_for_view(&self, view_id: u64) -> TabId {
@@ -1011,6 +1017,12 @@ impl HubTabAdapter {
     /// Updates cached tab indicator state when Hub sends `ViewTabIndicatorChange`.
     pub fn on_tab_indicator_change(&self, view_id: u64, indicator: WebView_TabIndicator, visible: bool) {
         match indicator {
+            WebView_TabIndicator::UsingCamera => {
+                if !self.is_auxiliary_view(view_id) {
+                    self.core
+                        .feed_tab_device_usage(self.tab_id_for_view(view_id), Some(visible), None, None, None);
+                }
+            }
             WebView_TabIndicator::UsingMicrophone => {
                 {
                     let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
@@ -1101,7 +1113,7 @@ impl HubTabAdapter {
                 view_id,
                 display_id: None,
                 maximum_frames_per_second: frames_per_second,
-                screen_shows_high_dynamic_range: false,
+                high_dynamic_range_headroom: None,
             });
         }
     }
@@ -1121,7 +1133,7 @@ impl HubTabAdapter {
                 device_pixel_ratio: dpr,
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: None,
-                screen_shows_high_dynamic_range: false,
+                high_dynamic_range_headroom: None,
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
                 owner_view_id: None,
@@ -1418,6 +1430,7 @@ impl HubTabAdapter {
                 event: Web_KeyEvent {
                     r#type,
                     key,
+                    physical_key: key,
                     modifiers,
                     code_point,
                     repeat: false,
@@ -1529,7 +1542,7 @@ impl HubTabAdapter {
                 device_pixel_ratio,
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: None,
-                screen_shows_high_dynamic_range: false,
+                high_dynamic_range_headroom: None,
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
                 owner_view_id: None,
@@ -1575,7 +1588,7 @@ impl HubTabAdapter {
                 device_pixel_ratio,
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: None,
-                screen_shows_high_dynamic_range: false,
+                high_dynamic_range_headroom: None,
                 system_theme: Core_AnonymousBuffer::default(),
                 screen_rects: None,
                 owner_view_id: None,
@@ -1933,7 +1946,7 @@ impl HubTabAdapter {
                     device_pixel_ratio,
                     maximum_frames_per_second: page_frame_rate(),
                     display_id: None,
-                    screen_shows_high_dynamic_range: false,
+                    high_dynamic_range_headroom: None,
                     system_theme: crate::page_style::system_theme(),
                     screen_rects: None,
                     owner_view_id: None,
@@ -2219,6 +2232,7 @@ fn click_event(
         scrollbar_dragged_by_compositor: None,
         pointer_data: Web_PointerInputData { properties: None },
         wheel_gesture_mark: None,
+        locked_pointer_movement: None,
     }
 }
 
@@ -2235,6 +2249,7 @@ fn editing_key_event(
             Web_KeyEvent_Type::KeyUp
         },
         key: Web_UIEvents_KeyCode::Key_Backspace,
+        physical_key: Web_UIEvents_KeyCode::Key_Backspace,
         modifiers,
         code_point: 0x08,
         repeat: false,
@@ -2570,7 +2585,8 @@ impl TabSource for HubTabAdapter {
         query: &str,
         match_case: bool,
         _whole_words: bool,
-        highlight_all: bool,
+        // NB: A find always shows every match since upstream removed the Highlight All option.
+        _highlight_all: bool,
     ) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "page.find")?;
         hub::connection().post_or_log(server::ViewFindInPage {
@@ -2581,7 +2597,6 @@ impl TabSource for HubTabAdapter {
             } else {
                 AK_CaseSensitivity::CaseInsensitive
             },
-            highlight_all_matches: highlight_all,
         });
         Ok(())
     }
@@ -2775,7 +2790,7 @@ impl TabSource for HubTabAdapter {
                         device_pixel_ratio,
                         maximum_frames_per_second: page_frame_rate(),
                         display_id: None,
-                        screen_shows_high_dynamic_range: false,
+                        high_dynamic_range_headroom: None,
                         system_theme: crate::page_style::system_theme(),
                         screen_rects: None,
                         owner_view_id: None,

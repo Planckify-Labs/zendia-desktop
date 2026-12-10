@@ -363,6 +363,37 @@ impl Filter {
         Self::deserialize(bytes).is_some_and(|filter| filter.has_mirroring_blur())
     }
 
+    /// Whether the graph reads its source graphic only inside the edge that its blurs mirror at, where only the part
+    /// of its output inside that edge shows: every operation in it is such a blur, or paints each pixel from that
+    /// pixel of its inputs alone.
+    fn reads_source_only_inside_edge_its_blurs_mirror_at(&self) -> bool {
+        let operation_does = match self {
+            Self::Blur {
+                mirrors_at_backdrop_edge,
+                ..
+            } => *mirrors_at_backdrop_edge,
+            Self::Compose { .. }
+            | Self::ColorFilter { .. }
+            | Self::ColorMatrix { .. }
+            | Self::ColorTable { .. }
+            | Self::Saturate { .. }
+            | Self::HueRotate { .. }
+            | Self::ColorSpaceConversion { .. } => true,
+            _ => false,
+        };
+        let mut every_input_does = true;
+        self.for_each_input(&mut |input| {
+            every_input_does = every_input_does && input.reads_source_only_inside_edge_its_blurs_mirror_at();
+        });
+        operation_does && every_input_does
+    }
+
+    /// [`Self::reads_source_only_inside_edge_its_blurs_mirror_at`] for a serialized graph. Bytes that do not hold a
+    /// graph are assumed to read past that edge.
+    pub fn serialized_reads_source_only_inside_edge_its_blurs_mirror_at(bytes: &[u8]) -> bool {
+        Self::deserialize(bytes).is_some_and(|filter| filter.reads_source_only_inside_edge_its_blurs_mirror_at())
+    }
+
     /// [`Self::may_affect_output_bounds`] for a serialized graph, answered without building it.
     /// Bytes that do not hold a graph are assumed to affect the bounds.
     pub fn serialized_may_affect_output_bounds(bytes: &[u8]) -> bool {
@@ -576,6 +607,26 @@ impl Filter {
         let mut fits = true;
         self.for_each_input(&mut |input| fits = fits && input.nests_no_deeper_than(depth - 1));
         fits
+    }
+
+    /// The number of nodes of the graph, counting an input as often as the graph holds it, or `limit + 1` for a graph
+    /// with more than `limit` nodes. Counts no further than that, so the count costs no more than `limit` steps.
+    pub fn node_count_up_to(&self, limit: usize) -> usize {
+        fn count(filter: &Filter, remaining: &mut usize) -> bool {
+            if *remaining == 0 {
+                return false;
+            }
+            *remaining -= 1;
+            let mut fits = true;
+            filter.for_each_input(&mut |input| fits = fits && count(input, remaining));
+            fits
+        }
+        let mut remaining = limit;
+        if count(self, &mut remaining) {
+            limit - remaining
+        } else {
+            limit + 1
+        }
     }
 
     pub fn serialize(&self) -> Vec<u8> {
@@ -1213,6 +1264,17 @@ mod tests {
         (1..depth).fold(Filter::hue_rotate(0.0, None), |input, _| {
             Filter::hue_rotate(0.0, Some(input))
         })
+    }
+
+    #[test]
+    fn a_node_count_counts_every_copy_of_an_input_up_to_its_limit() {
+        assert_eq!(nested(3).node_count_up_to(10), 3);
+        let doubled = Filter::Merge {
+            inputs: vec![Some(nested(3)), Some(nested(3))],
+        };
+        assert_eq!(doubled.node_count_up_to(7), 7);
+        assert_eq!(doubled.node_count_up_to(6), 7);
+        assert_eq!(doubled.node_count_up_to(0), 1);
     }
 
     #[test]

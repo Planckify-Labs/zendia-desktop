@@ -14,7 +14,7 @@ use hub_protocol::{
     Core_GeolocationAuthorization, Core_GeolocationCoordinates, Core_GeolocationError, Core_GeolocationError_Type,
     Gfx_ShareableBitmap, URL_Host, URL_Origin, URL_OriginTuple, URL_URL, Web_Bindings_NotificationDirection,
     Web_NotificationsAPI_NotificationData, Web_Permissions_PermissionName, Web_Permissions_PromptOutcome,
-    WebView_MicrophoneAuthorization, WebView_PermissionDecision, WebView_PermissionPromptKind,
+    WebView_CaptureAuthorization, WebView_CaptureDevice, WebView_PermissionDecision, WebView_PermissionPromptKind,
     WebView_PermissionPromptRequest,
 };
 use libipc_rust::wire::Utf8String;
@@ -54,6 +54,7 @@ pub(super) fn prompt_kind_from_hub(name: Web_Permissions_PermissionName) -> Perm
         Web_Permissions_PermissionName::Notifications => PermissionPromptKind::Notifications,
         Web_Permissions_PermissionName::Geolocation => PermissionPromptKind::Geolocation,
         Web_Permissions_PermissionName::Microphone => PermissionPromptKind::Microphone,
+        Web_Permissions_PermissionName::Camera => PermissionPromptKind::Camera,
     }
 }
 
@@ -453,10 +454,13 @@ impl HubTabAdapter {
         }
     }
 
-    /// Handles Hub's `MicrophoneRequestAuthorization` message (on Linux, desktop audio servers grant directly).
-    pub fn on_microphone_request_authorization(&self) {
-        hub::connection().post_or_log(server::MicrophoneAuthorizationChanged {
-            authorization: WebView_MicrophoneAuthorization::Authorized,
+    /// Handles Hub's `CaptureRequestAuthorization` message: on Linux the system has no consent of its own for capture
+    /// devices (desktop audio and video servers grant directly), so the browser is authorized at once. Each site still
+    /// asks through the permission prompt.
+    pub fn on_capture_request_authorization(&self, device: WebView_CaptureDevice) {
+        hub::connection().post_or_log(server::CaptureAuthorizationChanged {
+            device,
+            authorization: WebView_CaptureAuthorization::Authorized,
         });
     }
 

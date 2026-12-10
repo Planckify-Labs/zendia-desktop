@@ -342,9 +342,11 @@ pub fn lowering_info(node: &Node) -> LoweringInfo {
             }
         }
         // Native accessor calls build the callee's frame in temps, and return
-        // the result.
+        // the result. In inlined callees, they run without the frames of the
+        // inlined calls they are in.
         Op::CallNativeAccessor { .. } => LoweringInfo {
             output: OutputConstraint::Return,
+            may_leave_from_inlined_callee: true,
             ..plain.with_temps(DIRECT_CALL_TEMPS)
         },
         Op::ArgumentCount | Op::LoadFrameField { .. } | Op::LoadArgument { .. } => plain,
@@ -380,7 +382,10 @@ pub fn lowering_info(node: &Node) -> LoweringInfo {
         // The object's address.
         Op::CheckElements { .. } | Op::CheckTypedArray | Op::CheckArray => plain.with_temps(1),
         Op::CheckPropertyAbsenceCacheable => plain.with_temps(2),
-        Op::CheckNonNegativeInt32 | Op::LoadTypedArrayLength | Op::LoadTypedArrayDataOffset => plain,
+        Op::CheckNonNegativeInt32
+        | Op::CheckUint32IsInt32
+        | Op::LoadTypedArrayLength
+        | Op::LoadTypedArrayDataOffset => plain,
         Op::TypedArrayDataAddress => LoweringInfo {
             reuses_first_input: true,
             ..plain
@@ -552,6 +557,7 @@ fn branch_lowering_info(condition: BranchCondition, plain: LoweringInfo) -> Lowe
         | BranchCondition::Extensible
         | BranchCondition::ArrayIterator
         | BranchCondition::GeneratorObject
+        | BranchCondition::ProxyObject
         | BranchCondition::HoldsValidWatchpointSet
         | BranchCondition::Shape(_)
         | BranchCondition::Float64(_)

@@ -77,6 +77,11 @@ public:
     void api_call(u64 context_id, u64 request_id, u64 view_id, StringView name, StringView args_json);
 
     void report_network_stage(WeakPtr<WebContentClient> client, u64 token, StringView stage, bool is_tab, JsonObject const& details);
+    // A stage of a request the UI process fetches itself, as navigations are. Its answer goes to the UI process's
+    // Web::Fetch::ExtensionHooks.
+    void report_network_stage_of_ui_process(u64 token, StringView stage, bool is_tab, JsonObject const& details);
+    // webNavigation for a navigation the UI process fetches ("beforeNavigate").
+    static void report_navigation_of_ui_process(CanonicalNavigable const&, StringView event, URL::URL const&);
 
     u32 network_interest() const { return m_network_interest; }
     bool is_background_view(u64 view_id) const;
@@ -135,7 +140,10 @@ private:
     struct PendingNetworkAnswer {
         WeakPtr<WebContentClient> client;
         u64 token { 0 };
+        // The answer is the UI process's own, for a request it fetches.
+        bool is_for_ui_process { false };
     };
+    void answer_pending_network_stage(PendingNetworkAnswer const&, String const& answer_json);
     HashMap<u64, PendingNetworkAnswer> m_pending_network_answers;
     u64 m_next_network_token { 1 };
     HashMap<u64, NonnullOwnPtr<PendingDownload>> m_downloads;

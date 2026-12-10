@@ -21,19 +21,26 @@ network hook in `Services/RequestServer/`.
 ### Isolated worlds (seam)
 
 Script contexts for the Automation World, plugin page scripts and extension content scripts, with realm-scoped CSP,
-Trusted Types, error reporting and timers.
+Trusted Types, error reporting and timers. Since the 2026-12-10 merge a world is upstream's own kind of world
+(`Bindings::create_a_realm_of_wrapper_world_for_window`, `WrapperWorld::Type::Extension`), with the window's settings
+object. LibWeb's C++ can no longer run script for a result, wrap an object or call a callback, so
+`Bindings/Rust/src/html/zendia_worlds.rs` exports those for `ExtensionWorld`. Upstream moved the VM's host hooks,
+exception reporting and promise rejection tracking to Rust, so their extension checks are in the Rust bindings, which
+ask C++ through `web_internals_is_extension_host_defined` (`ExtensionWorld.cpp`).
 
-- `Libraries/LibWeb/Bindings/MainThreadVM.cpp`
-- `Libraries/LibWeb/Bindings/Wrappable.cpp`
+- `Libraries/LibFetch/ContentSecurityPolicy/FetchIntegration.cpp`
+- `Libraries/LibWeb/Bindings/Rust/src/bindings/environment_settings_object.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/exception_reporting.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/host_hooks.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/mod.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/promise_rejection_tracking.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/zendia_worlds.rs`
 - `Libraries/LibWeb/CMakeLists.txt`
-- `Libraries/LibWeb/ContentSecurityPolicy/FetchIntegration.cpp`
 - `Libraries/LibWeb/DOM/Document.cpp`
 - `Libraries/LibWeb/DOM/Document.h`
 - `Libraries/LibWeb/Forward.h`
 - `Libraries/LibWeb/HTML/LocalNavigable.cpp`
 - `Libraries/LibWeb/HTML/Parser/HTMLParser.cpp`
-- `Libraries/LibWeb/HTML/Scripting/Environments.cpp`
-- `Libraries/LibWeb/HTML/Scripting/ExceptionReporter.cpp`
 - `Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp`
 - `Libraries/LibWeb/Internals/ExtensionBridge.cpp`
 - `Libraries/LibWeb/Internals/ExtensionBridge.h`
@@ -47,17 +54,24 @@ Trusted Types, error reporting and timers.
 ### Module schemes and network hook (seams)
 
 Extension origins, CORS-free extension fetches, and the hook for declarativeNetRequest, webRequest and webNavigation.
+Fetching lives in `LibFetch` since upstream's 2026-11-29 split and knows no pages, so it asks extensions through
+`Fetch::ExtensionHooks`, whose host each process installs: WebContent's (`Loader/ExtensionNetwork.cpp`) reports through
+the request's page, the UI process's (`EmbedderExtensionBridge.cpp`) for the navigations it now fetches itself.
 
+- `Libraries/LibFetch/CMakeLists.txt`
+- `Libraries/LibFetch/Fetch/Fetching/ExtensionHooks.cpp`
+- `Libraries/LibFetch/Fetch/Fetching/ExtensionHooks.h`
+- `Libraries/LibFetch/Fetch/Fetching/Fetching.cpp`
+- `Libraries/LibFetch/Fetch/Infrastructure/HTTP/Requests.cpp`
+- `Libraries/LibFetch/Fetch/Infrastructure/HTTP/Requests.h`
 - `Libraries/LibURL/Rust/src/origin.rs`
-- `Libraries/LibWeb/Fetch/Fetching/Fetching.cpp`
-- `Libraries/LibWeb/Fetch/Infrastructure/HTTP/Requests.cpp`
-- `Libraries/LibWeb/Fetch/Infrastructure/HTTP/Requests.h`
 - `Libraries/LibWeb/Loader/ExtensionNetwork.cpp`
 - `Libraries/LibWeb/Loader/ExtensionNetwork.h`
 - `Libraries/LibWebCommon/Fetch/Infrastructure/URL.h`
 - `Libraries/LibWebCommon/Loader/SiteCompatibility.cpp`
 - `Libraries/LibWebCommon/Loader/SiteCompatibility.h`
 - `Libraries/LibWebCommon/SecureContexts/AbstractOperations.cpp`
+- `Libraries/LibWebView/NavigationParamsCreation.cpp`
 
 ### Embedder channel in the Hub, LibWebView and WebContent (seam)
 
@@ -170,39 +184,6 @@ native settings use the engine settings and the clearing that Ladybird's `about:
 - `Services/Hub/HubServer.ipc`
 - `UI/Qt/HubConnection.h`
 
-### Pointer lock
-
-Ladybird had `requestPointerLock()` and `exitPointerLock()` as stubs. Now they follow the Pointer Lock spec for one
-document (a user gesture to take it, `pointerLockElement`, `pointerlockchange`/`pointerlockerror`, the lock released
-when its document unloads), the page tells the UI (`view_pointer_lock_changed`), and the UI releases it on Escape
-(`view_exit_pointer_lock`). Zendia hides and holds the pointer and sends the page its motion, from which
-`movementX`/`movementY` come.
-
-- `Libraries/LibWeb/DOM/Document.cpp`
-- `Libraries/LibWeb/DOM/Document.h`
-- `Libraries/LibWeb/DOM/Document.idl`
-- `Libraries/LibWeb/DOM/Element.cpp`
-- `Libraries/LibWeb/HTML/EventNames.h`
-- `Libraries/LibWeb/Page/Page.h`
-- `Libraries/LibWebView/ViewImplementation.cpp`
-- `Libraries/LibWebView/ViewImplementation.h`
-- `Libraries/LibWebView/WebContentPage.cpp`
-- `Libraries/LibWebView/WebContentPage.h`
-- `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
-- `Services/Hub/HubClient.ipc`
-- `Services/Hub/HubServer.ipc`
-- `Services/Hub/View.cpp`
-- `Services/WebContent/ConnectionFromClient.cpp`
-- `Services/WebContent/ConnectionFromClient.h`
-- `Services/WebContent/PageClient.cpp`
-- `Services/WebContent/PageClient.h`
-- `Services/WebContent/WebContentClient.ipc`
-- `Services/WebContent/WebContentServer.ipc`
-- `Tests/LibWeb/Text/expected/DOM/Element-requestPointerLock.txt` (a disconnected element now rejects with the spec's
-  `WrongDocumentError`, not the stub's `NotSupportedError`)
-- `UI/Qt/HubConnection.h`
-
 ### Network events for Zendia's agent (seam)
 
 `zendia_watch_network(view_id, enabled)` makes a view's page report its network events (request with headers and a
@@ -261,3 +242,16 @@ A rule for addons.mozilla.org that names the site, which the combined WebCompat 
 upstream.
 
 - `Base/res/ladybird/WebCompat.json`
+
+### Font rules of style sheets
+
+Inserting or removing a CSS rule reads the document's font rules again only when the rule is, or holds, an
+`@font-face`, `@font-feature-values` or `@import` rule (`rust_rule_may_hold_font_rules`), so a page that inserts many
+style rules stays fast.
+
+- `Libraries/LibWeb/CSS/CSSGroupingRule.cpp`
+- `Libraries/LibWeb/CSS/RustRule.h`
+- `Libraries/LibWeb/CSS/StyleSheetState.cpp`
+- `Libraries/LibWeb/Rust/src/css/rule.rs`
+- `Libraries/LibWeb/Rust/src/css/rule/compilation.rs`
+- `Libraries/LibWeb/Rust/src/css/rule/read.rs`

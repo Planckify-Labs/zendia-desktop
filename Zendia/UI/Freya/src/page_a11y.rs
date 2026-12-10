@@ -125,16 +125,20 @@ pub fn page_ime_state_from_hub(state: &WebView_ViewImplementation_InputMethodSta
 
 /// Converts one `hub_protocol::WebView_AccessibilityNodeData` into [`PageAccessibilityNode`].
 pub fn a11y_node_from_hub(raw: &WebView_AccessibilityNodeData) -> PageAccessibilityNode {
+    // The details that fewer nodes have come apart, and a node without any has the defaults.
+    let default_details = hub_protocol::WebView_AccessibilityNodeDetails::default();
+    let details = raw.details.as_ref().unwrap_or(&default_details);
+    let text = |value: &hub_protocol::IpcUtf8String| value.as_str().unwrap_or_default().to_string();
     PageAccessibilityNode {
         id: raw.id,
         parent_id: raw.parent_id,
         child_ids: raw.child_ids.clone(),
-        role: raw.role.as_str().unwrap_or_default().to_string(),
-        name: raw.name.as_str().unwrap_or_default().to_string(),
-        description: raw.description.as_str().unwrap_or_default().to_string(),
-        value: raw.value.as_str().unwrap_or_default().to_string(),
-        url: raw.url.as_str().unwrap_or_default().to_string(),
-        language: raw.language.as_str().unwrap_or_default().to_string(),
+        role: raw.role.to_string_lossy(),
+        name: text(&raw.name),
+        description: text(&details.description),
+        value: text(&details.value),
+        url: text(&details.url),
+        language: text(&details.language),
         bounds: AccessibilityRect {
             x: raw.bounds.x,
             y: raw.bounds.y,
@@ -145,21 +149,21 @@ pub fn a11y_node_from_hub(raw: &WebView_AccessibilityNodeData) -> PageAccessibil
         is_disabled: raw.is_disabled,
         heading_level: raw.heading_level,
         hierarchical_level: raw.hierarchical_level,
-        live: raw.live.as_str().unwrap_or_default().to_string(),
-        column_span: raw.column_span,
-        row_span: raw.row_span,
-        cell_column_index: raw.cell_column_index,
-        table_row_count: raw.table_row_count,
-        table_column_count: raw.table_column_count,
-        table_caption_id: raw.table_caption_id,
-        table_summary: raw.table_summary.as_str().unwrap_or_default().to_string(),
-        column_header_ids: raw.column_header_ids.clone(),
-        row_header_ids: raw.row_header_ids.clone(),
-        keybinding: raw.keybinding.as_str().unwrap_or_default().to_string(),
-        value_numeric: raw.value_numeric,
-        value_minimum: raw.value_minimum,
-        value_maximum: raw.value_maximum,
-        value_step: raw.value_step,
+        live: text(&details.live),
+        column_span: details.column_span,
+        row_span: details.row_span,
+        cell_column_index: details.cell_column_index,
+        table_row_count: details.table_row_count,
+        table_column_count: details.table_column_count,
+        table_caption_id: details.table_caption_id,
+        table_summary: text(&details.table_summary),
+        column_header_ids: details.column_header_ids.clone(),
+        row_header_ids: details.row_header_ids.clone(),
+        keybinding: text(&details.keybinding),
+        value_numeric: details.value_numeric,
+        value_minimum: details.value_minimum,
+        value_maximum: details.value_maximum,
+        value_step: details.value_step,
         is_selected: raw.is_selected,
         checked_state: match raw.checked_state {
             WebView_AccessibilityNodeData_CheckedState::NotApplicable => CheckedState::NotApplicable,

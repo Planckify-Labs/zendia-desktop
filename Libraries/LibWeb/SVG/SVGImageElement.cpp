@@ -8,7 +8,6 @@
 #include <LibGC/Heap.h>
 #include <LibGfx/DecodedImageFrame.h>
 #include <LibWeb/Bindings/SVGImageElement.h>
-#include <LibWeb/CSS/ElementBoxKind.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/DocumentObserver.h>
@@ -18,6 +17,7 @@
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/SharedResourceRequest.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
+#include <LibWeb/Layout/LayoutRustFFI.h>
 #include <LibWeb/Namespace.h>
 #include <LibWeb/PaintTiming/PaintTiming.h>
 #include <LibWeb/Painting/PaintFacts.h>
@@ -25,10 +25,8 @@
 
 namespace Web::SVG {
 
-GC_DEFINE_ALLOCATOR(SVGImageElement);
-
-SVGImageElement::SVGImageElement(DOM::Document& document, DOM::QualifiedName qualified_name)
-    : SVGGraphicsElement(document, move(qualified_name))
+SVGImageElement::SVGImageElement(DOM::RustMadePrefix prefix)
+    : SVGGraphicsElement(prefix)
 {
 }
 
@@ -43,17 +41,7 @@ void SVGImageElement::finalize()
 void SVGImageElement::visit_edges(Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
-    SVGURIReferenceMixin::visit_edges(visitor);
     visitor.visit(m_resource_request);
-    visitor.visit(m_preserve_aspect_ratio);
-}
-
-// https://svgwg.org/svg2-draft/embedded.html#__svg__SVGImageElement__preserveAspectRatio
-GC::Ref<SVGAnimatedPreserveAspectRatio> SVGImageElement::preserve_aspect_ratio_for_bindings()
-{
-    if (!m_preserve_aspect_ratio)
-        m_preserve_aspect_ratio = SVGAnimatedPreserveAspectRatio::create(*this);
-    return *m_preserve_aspect_ratio;
 }
 
 void SVGImageElement::adopted_from(DOM::Document& old_document)
@@ -62,6 +50,10 @@ void SVGImageElement::adopted_from(DOM::Document& old_document)
 
     if (m_load_event_delayer.has_value())
         m_load_event_delayer.emplace(document());
+
+    // NB: A task queued for the old document is dropped with it, so the new document gets the pending event instead.
+    if (m_pending_event.has_value())
+        fire_event_for_fetch(m_pending_event->fetch_id, m_pending_event->event_name);
 
     // NB: See process_the_url().
     if (old_document.is_temporary_document_for_fragment_parsing()) {
@@ -100,10 +92,10 @@ void SVGImageElement::attribute_changed(Utf16FlyString const& name, Optional<Utf
 SVG::PreserveAspectRatio SVGImageElement::preserve_aspect_ratio() const
 {
     // An unparseable value is the initial value, xMidYMid meet.
-    auto value = get_attribute(SVG::AttributeNames::preserveAspectRatio);
-    if (!value.has_value())
-        return {};
-    return parse_preserve_aspect_ratio(*value).value_or({});
+    u8 align = 0;
+    u8 meet_or_slice = 0;
+    Layout::RustFFI::rust_svg_preserve_aspect_ratio(this, &align, &meet_or_slice);
+    return { static_cast<PreserveAspectRatio::Align>(align), static_cast<PreserveAspectRatio::MeetOrSlice>(meet_or_slice) };
 }
 
 // https://www.w3.org/TR/SVG2/linking.html#processingURL
@@ -166,7 +158,6 @@ void SVGImageElement::fetch_the_document(URL::URL const& url)
             if (fetch_id != self.m_current_fetch_id)
                 return;
 
-            self.m_load_event_delayer.clear();
             self.register_with_decoded_image_data_if_needed();
             CSS::record_element_replaced_content_input(self);
             Painting::push_replaced_image_paint_facts(self, self);
@@ -178,17 +169,13 @@ void SVGImageElement::fetch_the_document(URL::URL const& url)
             // inputs.
             PaintTiming::process_an_image_that_finished_loading(self, PaintTiming::image_request_info(Utf16String::from_utf8(self.m_resource_request->url().serialize()), self.m_resource_request->image_data()));
 
-            self.dispatch_event(DOM::Event::create(HTML::EventNames::load,
-                HighResolutionTime::current_high_resolution_time(HTML::relevant_global_object(self))));
+            self.fire_event_for_fetch(fetch_id, HTML::EventNames::load);
         }),
         GC::create_function<void()>(GC::Heap::the(), GC::captures(*this, fetch_id), [](SVGImageElement& self, auto& fetch_id) {
             if (fetch_id != self.m_current_fetch_id)
                 return;
 
-            self.m_load_event_delayer.clear();
-
-            self.dispatch_event(DOM::Event::create(HTML::EventNames::error,
-                HighResolutionTime::current_high_resolution_time(HTML::relevant_global_object(self))));
+            self.fire_event_for_fetch(fetch_id, HTML::EventNames::error);
         }),
         GC::create_function<void()>(GC::Heap::the(), GC::captures(*this, fetch_id), [](SVGImageElement& self, auto& fetch_id) {
             if (fetch_id != self.m_current_fetch_id)
@@ -197,11 +184,6 @@ void SVGImageElement::fetch_the_document(URL::URL const& url)
             self.m_load_event_delayer.clear();
         }));
 
-    // NB: A request that has already completed runs its callbacks right away, and an event handler can change href.
-    //     Then this fetch is no longer the current one.
-    if (fetch_id != m_current_fetch_id)
-        return;
-
     if (resource_request->needs_fetching()) {
         auto request = HTML::create_potential_CORS_request(url, Fetch::Infrastructure::Request::Destination::Image, HTML::CORSSettingAttribute::NoCORS);
         request->set_client(document().relevant_settings_object().address());
@@ -209,9 +191,20 @@ void SVGImageElement::fetch_the_document(URL::URL const& url)
     }
 }
 
-CSS::ElementBoxKind SVGImageElement::box_kind() const
+// NB: Like an img element's, the events are fired from a task, even for a request that has already completed.
+void SVGImageElement::fire_event_for_fetch(u64 fetch_id, Utf16FlyString const& event_name)
 {
-    return CSS::ElementBoxKind::SvgImage;
+    auto task_id = ++m_current_event_task_id;
+    m_pending_event = PendingEvent { fetch_id, event_name };
+    queue_an_element_task(HTML::Task::Source::DOMManipulation, GC::create_function<void()>(GC::Heap::the(), GC::captures(*this, task_id, fetch_id, event_name), [](SVGImageElement& self, auto& task_id, auto& fetch_id, auto& event_name) {
+        if (task_id != self.m_current_event_task_id)
+            return;
+        self.m_pending_event.clear();
+        if (fetch_id != self.m_current_fetch_id)
+            return;
+        self.m_load_event_delayer.clear();
+        self.dispatch_event(DOM::Event::create(event_name, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(self))));
+    }));
 }
 
 GC::Ptr<HTML::DecodedImageData> SVGImageElement::decoded_image_data() const
@@ -219,13 +212,6 @@ GC::Ptr<HTML::DecodedImageData> SVGImageElement::decoded_image_data() const
     if (!m_resource_request)
         return nullptr;
     return m_resource_request->image_data();
-}
-
-void SVGImageElement::decoded_image_data_did_update()
-{
-    // An SVG image works out its natural size again after it redraws itself or changes color scheme.
-    CSS::record_element_replaced_content_input(*this);
-    Painting::push_replaced_image_paint_facts(*this, *this);
 }
 
 }

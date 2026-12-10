@@ -28,19 +28,15 @@ process currently share its `SimilarOriginWindowAgent`, so they also share this
 cell; proper agent-cluster separation is future work (including the same-process
 COOP/`noopener` popup case noted in `PageClient.cpp`).
 
-Non-main worlds are realm-local wrapper-cache cells. The current concrete types
-are `Internal` and `Extension`; each has its own wrapper cache and must not
-share main-world slots. Non-main worlds that may preserve wrappers must be
-explicitly detached before the embedder drops them. The destructor verifies
-this unconditionally, except during `CollectEverything` collection where weak
-wrappable references cannot be walked safely. Wrapping, preserving, or cache
-insertion through a detached world is likewise rejected by unconditional
-`VERIFY`s, including in release builds.
+Non-main worlds are realm-local: a non-main world has one realm. The current
+concrete types are `Internal` and `Extension`; each has its own wrapper cache
+and must not share main-world slots.
 
-`Wrappable` keeps an inline weak main-world wrapper as a fast-path
-representative, but the authoritative cache is the `WrapperWorld` map. This is
-important because the same implementation object can be visible through
-different realms in the same agent without splitting identity. A main-world
+The Rust bindings own the storage of wrappers
+(`Libraries/LibWeb/Bindings/Rust/src/bindings/wrapper.rs`). The wrapper of an
+implementation object in the main world is in an inline weak slot of its
+`Wrappable`, which Rust reads and writes in place. The wrappers of a non-main
+world are in a weak map in the Rust data of the world's realm. A main-world
 wrapper cache hit from a different main-world cell is treated as an invariant
 violation; cross-agent object graphs are not directly shared.
 
@@ -115,14 +111,147 @@ the local wrapper reference, then re-acquires through the implementation object.
 Ordinary wrapper/implementation edges are:
 
 - wrapper to implementation: strong, generated wrapper member;
-- implementation to cached wrapper: weak, through `WrapperWorld` and the
-  inline main-world representative;
-- implementation to preserved wrapper: strong, visited by `Wrappable`.
+- implementation to cached wrapper: weak, through the inline main-world slot
+  and the map of a non-main world;
+- implementation to preserved wrapper: strong, visited by `Wrappable` in the
+  main world, and an ephemeron of the implementation in the Rust data of the
+  realm of any other world.
 
 LibGC finalization clears wrapper cache entries before weak pointers are
 observed as live again. Code that depends on weak wrapper caches relies on that
 ordering: wrapper finalization removes the cache entry, then weak references can
 clear.
+
+## Values of a wrapper world
+
+Script of one world must never get a JS object of another world. Objects that
+keep script values beyond a call, such as `CustomEvent.detail` or
+`Animation.ready`, are the place where that can go wrong: the value comes from
+one world and a getter may return it to another. The Rust bindings make the
+compiler check this with the types of
+`Libraries/LibWeb/Bindings/Rust/src/bindings/world.rs`:
+
+- `BrandedCallContext<'w>` is the context of one call. `'w` is its brand: a
+  lifetime that names no data and that no other call shares.
+  `CallContext::with_brand()` creates one for a closure that must accept any
+  lifetime, so each call gets a fresh brand. It derefs to `CallContext`, so code
+  that does not know the brand yet takes it as it is.
+- `Value<'w>` is a script value of the world of that call, and `Promise<'w>` a
+  Promise object of it. Both are `Copy` and as large as the raw value they wrap.
+  They cannot outlive the call or pass to another call, as no other code can name
+  `'w`.
+- `StoredValue` and `StoredPromise` keep a value or a promise in an object.
+  `StoredValue::store()` takes a `Value<'_>` of any call, and `From` takes a raw
+  value. The only way back is `load(cx)`, which converts the value for the world
+  of the call: the value itself for a primitive or an object of that world, the
+  wrapper of the same platform object in that world, a structured clone, or the
+  promise of the call's realm that mirrors the stored promise. An object that
+  cannot be cloned loads as null in another world, as a function stored as
+  `CustomEvent.detail` does: an object may not stay an object.
+
+The generated bindings declare the members of an interface that take or return
+`any`, `object` or a promise type with these types: the getter of a stored value
+is `fn detail<'w>(&self, cx: &mut BrandedCallContext<'w>) ->
+WebIdlResult<world::Value<'w>>`. Returning the stored value without `load()`
+does not compile, and neither does returning a value that another call gave.
+Dictionaries hold their `any` and `object` members as `StoredValue`. Only the
+generated bindings brand the arguments of a call, through
+`BrandedCallContext::argument_unchecked()`. `raw()` leaves the brand, for code
+that does not take branded values yet.
+
+A `StoredPromise` also settles and reacts without leaving the brand.
+`StoredPromise::create()` makes one in a realm, and `resolve()` and `reject()`
+take any `ToWorldValue`: a branded or a stored value, a platform object, a
+primitive, or a raw value, which they convert for the world of the promise.
+`react()`, `upon_fulfillment()` and `upon_rejection()` take plain `fn` steps
+whose captures are `'static` and traced, and give them a `BrandedCallContext`
+of the promise's realm with the value as that world sees it. Each method takes
+the `StoredPromise` by value: copy it out of a `GcRefCell` before the call, as
+settling a promise can run script.
+
+Callbacks take their arguments the same way. `CallbackFunction::invoke(cx,
+this, (a, b))` converts the this value and a tuple of `ToWorldValue` arguments
+for the world of the callback in its realm, and returns the result as a
+`Value<'w>` of the caller's world. `invoke_detached()` and
+`invoke_and_report()` are for steps that run outside of a call, and
+`PromiseCallbackFunction::invoke()` returns a `StoredPromise`.
+`CallbackFunction::construct()`,
+`CallbackInterface::call_user_object_operation()` and
+`CallbackInterface::call_handle_event()` convert as `invoke()` does. A list of
+raw or stored values, as the variadic arguments of a call or the arguments of a
+timer, converts as a tuple does, and is lent as it is if each value is of the
+world of the callback already. No form takes raw arguments.
+An implementation gets a callback whose results are plain data, such as a
+`NodeFilter`, as a `TypedCallbackFunction<T>` or a `TypedCallbackInterface<T>`.
+Its `invoke()` or `call()` converts the result to the return type `T` in the
+realm of the callback, with the conversion that the generated bindings give
+it, and it has no method that returns a script value. A value is converted to
+its IDL type in the realm it comes from, before it crosses into another world;
+a branded value is never coerced, and the lint rejects a `to_*` method on the
+branded types.
+
+An exception that script threw stays raw in `Exception::Thrown`, and
+`Exception::throw()` converts its value for the world of the realm it throws
+into, as `load()` converts a stored value: script of another world gets a clone
+of an Error and its own wrapper of a DOMException.
+
+Two lists track the code that does not use the brand yet. Both only shrink:
+
+- `Meta/Generators/libweb_bindings/raw_script_value_definitions.txt` names the
+  interfaces and dictionaries whose bindings still pass raw values. A definition
+  that is not on it gets branded bindings. The generator fails when a definition
+  on the list no longer takes, returns or holds a script value.
+- `Meta/Linters/libweb_raw_script_value_files.txt` names the Rust files that may
+  still keep raw values in their structs and enums.
+  `Meta/Linters/check_libweb_raw_script_values.py` fails when any other file
+  does, when a file on the list no longer names a raw value type, and when a file
+  outside `world.rs` uses the conversions of `world_value.rs` or brands a raw
+  value. It also rejects a type alias of a raw value type in a file that is not
+  on the list. It reads text only, so it does not see a raw value that a struct
+  keeps through an alias declared in a file on the list or in another crate.
+
+To convert an interface: remove it and its dictionaries from the first list, and
+its files from the second. Then let the compiler list the members whose
+signatures must take a `BrandedCallContext<'w>` and `Value<'w>` or
+`Promise<'w>`, and the fields that must become `StoredValue` or `StoredPromise`.
+Code outside the converted files keeps passing raw values: `.into()` stores one,
+and `.raw()` reads one back where the implementation serializes a value. Files
+off the second list settle and react to promises only through `StoredPromise`:
+the lint rejects the raw promise functions there.
+
+Some member shapes need support in the generator first. The generator then
+stops before any Rust error, with a message such as `Permissions.query() takes
+a value of the type object, which the Rust bindings do not brand yet` or `...
+has the type sequence<any>, which holds script values of a wrapper world that
+the Rust bindings do not brand yet`.
+
+`load()` may run script, as a structured clone runs getters. Hold no borrow of
+a cell across it. Keep a stored value of its own in a `Cell`, whose `get()`
+copies it out; where it shares a `GcRefCell` with other state, copy it out and
+end the borrow before the load. The lint rejects a `GcRefCell<StoredValue>`, a
+load after a borrow in the same statement, and a load while a guard that a
+`let` binds is alive. It reads text only, so it misses a borrow that the
+scrutinee of a `match` or an `if let` holds across a load in an arm, and a
+guard of a `let` whose initializer does not end in the borrow call, such as
+`Some(cell.borrow())`.
+
+### How to read these errors
+
+The brand shows up in compiler errors as a lifetime, usually `'w`. Three errors
+mean that a value would cross from one call to another:
+
+- `expected Value<'_>, found StoredValue` (E0308): a member returns a stored
+  value without `load(cx)`.
+- `lifetime may not live long enough ... returning this value requires that 'w
+  must outlive 'static`, with a note that `world::Value<'w>` is invariant: a
+  member returns a value that it did not get or load in this call.
+- `borrowed data escapes outside of method ... cx escapes the method body here`
+  (E0521): code keeps a value of the call in a place that outlives it. The error
+  names `cx` because the value carries the brand of `cx`, not because `cx`
+  itself is kept.
+
+In each case, keep the value as a `StoredValue` or a `StoredPromise`, and
+`load()` it with the context of the call that returns it.
 
 ## Window and Location cross-origin descriptors
 
@@ -172,7 +301,7 @@ Keep new wrapper work behind the narrow binding surface:
 - `wrap()`;
 - `impl_from<T>()` / `wrappable_impl()`;
 - `preserve_wrapper()`;
-- `WrapperWorld` caches;
+- the wrapper caches of the worlds;
 - the generated root wrapper's implementation member.
 
 Do not add ad-hoc implementation-pointer plumbing or new GC-specific liveness

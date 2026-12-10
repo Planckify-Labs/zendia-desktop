@@ -23,17 +23,24 @@ use crate::layout::node_data::{
     GENERATED_FOR_MARKER, NodeData, NodeFlag, NodeKind, NodeSlotId, pseudo_kind_of,
 };
 use crate::layout::quote_depth::QuoteDepthCursor;
-use crate::layout::text_chunker::{GraphemeSegmenter, code_point_at, code_unit_length_for_code_point};
+use crate::layout::text_chunker::GraphemeSegmenter;
 use crate::layout::tree_mutation::{HostCalls, OwedHostWork, UnplacedLayoutNode};
 use crate::layout::tree_plan::planner::StaleSubtreeScope;
-use crate::layout::tree_plan::table_fixup::{AnonymousTableBoxKind, display_for_table_fixup, is_tabular_container};
+use crate::layout::tree_plan::table_fixup::{
+    AnonymousTableBoxKind, child_list_change_fixes_table_up_again, display_for_table_fixup, is_tabular_container,
+};
 use crate::layout::tree_update_marks::layout_tree_update_reuse_reason;
 use crate::layout::{ComputedValuesView, FfiDisplay};
 use crate::painting::paint_read::PaintRead;
+use ak::character_types::is_ascii_space;
+use ak::unicode_utils::{code_point_at, code_unit_length_for_code_point};
 
 mod driver;
 mod list_unit;
 mod planned_build;
+
+pub(crate) use driver::PendingBuildChildLists;
+pub(in crate::layout) use driver::pending_build_keeps_boxes_of;
 
 type LayoutNode = NodeSlotId;
 
@@ -44,6 +51,9 @@ pub(crate) struct TreeBuilderState {
     /// reached beyond what such a relayout confines.
     rebuilt_subtree_roots: Vec<LayoutNode>,
     layout_tree_update_escaped_rebuild_roots: bool,
+    /// The new boxes whose subtrees the build built whole, holding no box the tree had: what counters they show is
+    /// resolved again. A rebuilt subtree root of a child list planned again may hold kept boxes, which keep theirs.
+    fresh_subtree_roots: Vec<LayoutNode>,
     /// The boxes of the child lists that gained boxes, each with the boxes that went into it.
     child_lists_that_gained_boxes: Vec<(LayoutNode, Vec<LayoutNode>)>,
     /// The boxes whose `::first-letter` is split out again once the build is over, see
@@ -103,8 +113,16 @@ pub(crate) fn used_display_of_box(kind: NodeKind, flags: u32, display: FfiDispla
     // https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements
     // If the computed outer display type is inline, the fieldset is expected to behave as inline-block.
     // Otherwise, it is expected to behave as flow-root. This does not change the computed value.
-    if kind == NodeKind::FieldSetBox && display.is_flow_inside() {
-        return FfiDisplay::outside_and_inside(display.outside, display_inside::FLOW_ROOT, false);
+    // NB: A flex or grid fieldset keeps its display, as its anonymous content box takes that layout. A legacy
+    //     -webkit-box fieldset is not a flex one, which matches other engines.
+    let keeps_display = (display.is_flex_inside() && !display.is_webkit_box_inside()) || display.is_grid_inside();
+    if kind == NodeKind::FieldSetBox && !keeps_display && !display.is_none() {
+        let outside = if display.is_inline_outside() {
+            display_outside::INLINE
+        } else {
+            display_outside::BLOCK
+        };
+        return FfiDisplay::outside_and_inside(outside, display_inside::FLOW_ROOT, false);
     }
     if flags & NodeFlag::IsReplacedElement as u32 == 0 {
         return display;
@@ -368,15 +386,22 @@ fn has_unrendered_flat_tree_ancestor(host: &TreeBuilderHost<'_>, style_node: Opt
     let arena = host.arena();
     let mut ancestor = style_node.and_then(|style_node| arena.flat_tree_parent(style_node));
     while let Some(current) = ancestor {
-        if !arena
-            .published_box_facts(Some(current))
-            .is_some_and(|facts| !facts.display.is_none())
-        {
+        let Some(facts) = arena.published_box_facts(Some(current)) else {
+            return true;
+        };
+        if facts.display.is_none() || skips_contents(facts) {
             return true;
         }
         ancestor = arena.flat_tree_parent(current);
     }
     false
+}
+
+// https://drafts.csswg.org/css-contain-2/#valdef-content-visibility-hidden
+/// Whether a box with `facts` skips its contents, which keeps a top-layer element among them from rendering too.
+pub(crate) fn skips_contents(facts: crate::css::style::PublishedBoxFacts) -> bool {
+    facts.content_visibility == crate::css::css_enums::content_visibility::HIDDEN
+        && crate::css::computed_value_views::containment_applies_to_principal_box(facts.display)
 }
 
 /// A document's layout tree build, which the host sends its render state: builds or updates the
@@ -407,6 +432,13 @@ impl TreeBuildAnswer {
             .iter()
             .any(|report| report.kind == crate::layout::commit::FfiCommitMessageKind::ListItemCounterValueRendered)
     }
+
+    /// Whether the build left the `list-item` counter values of some kept boxes as they were, which a change moved.
+    pub(crate) fn leaves_list_item_counters_stale(&self) -> bool {
+        self.reports
+            .iter()
+            .any(|report| report.kind == crate::layout::commit::FfiCommitMessageKind::ListItemCountersLeftStale)
+    }
 }
 
 impl TreeBuildJob {
@@ -424,8 +456,13 @@ impl TreeBuildJob {
 
     /// Runs the build over the arena of `state`. The host calls the walk owes go into `work`, as the
     /// walk, holding no main thread token, can only queue them; what the host hears of the boxes
-    /// nodes gain and lose must be queued already.
-    pub(crate) fn run(self, state: &mut ArenaHandle, work: &OwedHostWork) -> TreeBuildAnswer {
+    /// nodes gain and lose must be queued already. Answers too the nodes of the new boxes whose subtrees the build built
+    /// whole, see `TreeBuilderState::fresh_subtree_roots`.
+    pub(crate) fn run(
+        self,
+        state: &mut ArenaHandle,
+        work: &OwedHostWork,
+    ) -> (TreeBuildAnswer, Vec<crate::painting::host::FfiNodeIdentity>) {
         let host = &mut TreeBuilderHost {
             arena: state.arena_mut(),
             work,
@@ -522,6 +559,13 @@ impl TreeBuildJob {
             );
         }
         arena.set_pending_rebuilt_subtree_roots(live_rebuilt_subtree_roots);
+        // NB: Table fixup can free a fresh root too.
+        let fresh_dom_roots = state
+            .fresh_subtree_roots
+            .iter()
+            .filter(|&&root| arena.slot_is_live(root) && arena.node_is_dom_backed(root))
+            .map(|&root| crate::painting::hit_test::resolve::row_node_identity(arena, root, false))
+            .collect();
         let viewport = arena.layout_root();
         assert!(!viewport.is_invalid(), "a layout tree build places the viewport");
         state.release_pinned_style_records(arena);
@@ -529,12 +573,13 @@ impl TreeBuildJob {
             viewport,
             needs_another_build_pass: state.asks_for_every_box_again || state.reached_unstyled_element,
         };
-        TreeBuildAnswer {
+        let answer = TreeBuildAnswer {
             outcome,
             reports: state.reports,
             built_scroll_containers,
             rebuilt_whole_tree,
-        }
+        };
+        (answer, fresh_dom_roots)
     }
 }
 
@@ -1086,11 +1131,6 @@ struct TreeBuilderHost<'a> {
 /// box values must skip it.
 pub(crate) fn node_kind_is_node_with_style(kind: NodeKind) -> bool {
     !node_facts::kind_is_text(kind) && !matches!(kind, NodeKind::Unset | NodeKind::Node)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn layout_node_kind_is_replaced_box(kind: NodeKind) -> bool {
-    node_facts::kind_is_replaced_box(kind)
 }
 
 /// Whether a box of `kind`, built for an element whose style was `built_for`, can show the style `style` as it is. A box
@@ -1792,7 +1832,10 @@ fn find_first_letter_in_block(host: &mut TreeBuilderHost<'_>, block: LayoutNode)
                 return TraversalDecision::Continue;
             }
             let data = host.data(node);
-            if is_marker_content(data) || node_is_out_of_flow(host, node) {
+            if is_marker_content(data)
+                || node_is_out_of_flow(host, node)
+                || node_facts::kind_is_svg_resource_box(data.kind.get())
+            {
                 return TraversalDecision::SkipChildrenAndContinue;
             }
             if node_facts::kind_is_text(data.kind.get()) {
@@ -1825,7 +1868,10 @@ fn find_first_letter_in_block(host: &mut TreeBuilderHost<'_>, block: LayoutNode)
     while !child.is_invalid() {
         let data = host.data(child);
         let is_anonymous = node_facts::has_flag(data, NodeFlag::Anonymous);
-        if is_marker_content(data) || node_is_out_of_flow(host, child) {
+        if is_marker_content(data)
+            || node_is_out_of_flow(host, child)
+            || node_facts::kind_is_svg_resource_box(data.kind.get())
+        {
             child = host.next_sibling(child);
             continue;
         }
@@ -1893,7 +1939,7 @@ impl crate::layout::tree_plan::table_fixup::TableFixupTree for TreeBuilderHost<'
             .expect("text was just refreshed")
             .text
             .iter()
-            .all(|unit| matches!(unit, 0x09..=0x0d | 0x20))
+            .all(|&unit| is_ascii_space(unit))
     }
 
     fn remove(&mut self, nodes: &[LayoutNode]) {

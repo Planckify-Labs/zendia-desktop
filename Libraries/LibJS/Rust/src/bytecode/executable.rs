@@ -28,7 +28,7 @@ use crate::gc::class::{ExternalMemorySize, Finalize, GcCell, define_cell};
 use crate::gc::defer_gc::DeferGc;
 use crate::gc::root::MarkedVec;
 use crate::gc::sweep::Sweep;
-use crate::gc::visitor::{Trace, Visitor};
+use crate::gc::visitor::Visitor;
 use crate::gc::weak::SweptAfterCollection;
 use crate::interpreter::vm::Vm;
 use crate::jit::InterpreterTier;
@@ -65,7 +65,7 @@ use crate::source_code::SourceCode;
 use crate::source_range::{Position, SourceRange};
 use crate::utf16::Utf16View;
 use crate::utf16::to_utf16_fly_string;
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 /// The contents of a cache entry, copied out of the cache so that no reference into its storage outlives a call that
 /// may update the cache and free that storage.
@@ -230,7 +230,7 @@ impl Default for PropertyLookupCacheEntry {
 pub const MAX_NUMBER_OF_SHAPES_TO_REMEMBER: usize = 4;
 // NB: GetById probes the entries of polymorphic caches unrolled.
 const _: () = assert!(MAX_NUMBER_OF_SHAPES_TO_REMEMBER == 4);
-pub const MEGAMORPHIC_INDEX_BITS: u32 = 4;
+pub const MEGAMORPHIC_INDEX_BITS: u32 = 3;
 pub const MEGAMORPHIC_PRIMARY_CACHE_SIZE: usize = 1 << MEGAMORPHIC_INDEX_BITS;
 pub const MEGAMORPHIC_SECONDARY_CACHE_SIZE: usize = 1 << MEGAMORPHIC_INDEX_BITS;
 /// Fibonacci hashing (see megamorphic_hash()).
@@ -339,6 +339,15 @@ fn megamorphic_slot_for_shape(data: &MegamorphicData, shape: Gc<Shape>, key: u64
         .or_else(|| Some(&data.secondary_entries[megamorphic_secondary_index(shape, key)]).filter(is_for_shape))
 }
 
+/// Notes for the JIT hints that `cache` learned a shape or moved to another tier (see `jit::hints`).
+#[inline(always)]
+fn note_feedback_change(cache: &PropertyLookupCache) {
+    #[cfg(feature = "jit")]
+    crate::jit::hints::note_cache_change_of_running_executable(cache);
+    #[cfg(not(feature = "jit"))]
+    let _ = cache;
+}
+
 fn insert_megamorphic_entry(data: &MegamorphicData, entry: &PropertyLookupCacheEntryData) {
     let lookup_shape = entry.shape.expect("a megamorphic entry has a shape").shape;
 
@@ -350,18 +359,6 @@ fn insert_megamorphic_entry(data: &MegamorphicData, entry: &PropertyLookupCacheE
         data.secondary_entries[megamorphic_secondary_index(displaced_shape, primary.key)].set(primary);
     }
     primary_entry.set(*entry);
-}
-
-/// The entries of a cache that may hold a shape, copied out by PropertyLookupCache::entries_for_shape().
-pub struct PropertyLookupCacheEntries {
-    entries: [PropertyLookupCacheEntryData; MAX_NUMBER_OF_SHAPES_TO_REMEMBER],
-    count: usize,
-}
-
-impl PropertyLookupCacheEntries {
-    pub fn as_slice(&self) -> &[PropertyLookupCacheEntryData] {
-        &self.entries[..self.count]
-    }
 }
 
 // Represents one tiered inline cache used for property lookups. The tier is in the low bits of the data pointer.
@@ -488,26 +485,9 @@ impl PropertyLookupCache {
         &[]
     }
 
-    fn copy_entries(entries: &[PropertyLookupCacheEntry]) -> PropertyLookupCacheEntries {
-        let mut copied = PropertyLookupCacheEntries {
-            entries: [PropertyLookupCacheEntryData::default(); MAX_NUMBER_OF_SHAPES_TO_REMEMBER],
-            count: entries.len(),
-        };
-        for (copy, entry) in copied.entries.iter_mut().zip(entries) {
-            *copy = entry.get();
-        }
-        copied
-    }
-
     /// The entries that may be for `shape` and `key` (see PropertyLookupCacheEntry::key; 0 for named accesses).
     /// Callers check each entry's shape and key. A megamorphic cache finds the one for the shape and key and moves it
-    /// first, where the interpreter looks.
-    pub fn entries_for_shape(&self, shape: Gc<Shape>, key: u64) -> PropertyLookupCacheEntries {
-        Self::copy_entries(self.entry_slots_for_shape(shape, key))
-    }
-
-    /// entries_for_shape() in place, for the cache-only fast paths. The entries must not be held across anything that
-    /// may update the cache.
+    /// first, where the interpreter looks. The entries must not be held across anything that may update the cache.
     #[inline]
     pub fn entry_slots_for_shape(&self, shape: Gc<Shape>, key: u64) -> &[PropertyLookupCacheEntry] {
         let Some(data) = self.megamorphic_data() else {
@@ -563,6 +543,7 @@ impl PropertyLookupCache {
                 if data.keyed_misses.get() > MAX_KEYED_MEGAMORPHIC_MISSES {
                     self.clear();
                     self.data.set(PROPERTY_LOOKUP_CACHE_KEYED_GENERIC_DATA);
+                    note_feedback_change(self);
                     return;
                 }
             }
@@ -578,14 +559,18 @@ impl PropertyLookupCache {
                 }),
                 0,
             );
+            note_feedback_change(self);
             return;
         }
 
         if let Some(data) = self.monomorphic_data() {
             let old_entry = data.entry.get();
-            if old_entry.entry_type == PropertyLookupCacheEntryType::Empty
-                || old_entry.has_same_cache_key_as(&new_entry)
-            {
+            if old_entry.entry_type == PropertyLookupCacheEntryType::Empty {
+                data.entry.set(new_entry);
+                note_feedback_change(self);
+                return;
+            }
+            if old_entry.has_same_cache_key_as(&new_entry) {
                 data.entry.set(new_entry);
                 return;
             }
@@ -597,6 +582,7 @@ impl PropertyLookupCache {
             new_data.entries[1].set(old_entry);
             self.clear();
             self.set_data(new_data, POLYMORPHIC_DATA_TAG);
+            note_feedback_change(self);
             return;
         }
 
@@ -613,11 +599,13 @@ impl PropertyLookupCache {
             && entries[entries.len() - 1].entry_type.get() != PropertyLookupCacheEntryType::Empty
         {
             self.move_full_polymorphic_entries_to_megamorphic_tier(&new_entry);
+            note_feedback_change(self);
             return;
         }
 
         if insertion_index == entries.len() {
             insertion_index = entries.len() - 1;
+            note_feedback_change(self);
         }
 
         for index in (1..=insertion_index).rev() {
@@ -652,6 +640,37 @@ impl PropertyLookupCache {
         new_data.entry.set(*new_entry);
         self.clear();
         self.set_data(new_data, MEGAMORPHIC_DATA_TAG);
+    }
+
+    /// Moves the cache to the megamorphic tier with the entries it has, as if it had seen more shapes than a
+    /// polymorphic cache holds, for a cache that went megamorphic in the last run of its script (see `jit::hints`).
+    /// Returns whether it did.
+    #[cfg(feature = "jit")]
+    #[cold]
+    #[inline(never)]
+    pub fn start_megamorphic(&self) -> bool {
+        if self.is_uncacheable() || self.is_keyed_generic() || self.is_megamorphic() {
+            return false;
+        }
+        let new_data = Box::new(MegamorphicData {
+            entry: PropertyLookupCacheEntry::new(),
+            primary_entries: core::array::from_fn(|_| PropertyLookupCacheEntry::new()),
+            secondary_entries: core::array::from_fn(|_| PropertyLookupCacheEntry::new()),
+            keyed_misses: Cell::new(0),
+            vm_cache_lessons: Cell::new(0),
+        });
+        for entry in self.entries().iter().rev() {
+            let entry = entry.get();
+            if entry.shape.is_some() {
+                insert_megamorphic_entry(&new_data, &entry);
+            }
+        }
+        if let Some(first) = self.first_entry() {
+            new_data.entry.set(first);
+        }
+        self.clear();
+        self.set_data(new_data, MEGAMORPHIC_DATA_TAG);
+        true
     }
 
     /// Forgets the entries, but keeps the storage of a monomorphic cache, whose next entry then takes the place of the
@@ -826,7 +845,6 @@ define_static_property_lookup_cache_sites! {
     SetIterationIsUnobservableNextMethod,
     RegExpIncrementLastIndexGetLastIndex,
     RegExpIncrementLastIndexSetLastIndex,
-    RegExpLastIndexUnobservableLastIndex,
     RegExpBuiltinExecGetLastIndex,
     RegExpBuiltinExecResetLastIndexPastEnd,
     RegExpBuiltinExecResetLastIndexNoMatch,
@@ -864,6 +882,19 @@ define_static_property_lookup_cache_sites! {
     RegExpPrototypeToStringSource,
     RegExpPrototypeToStringFlags,
     IteratorConcatIteratorMethod,
+    ProxyGetPrototypeOf,
+    ProxySetPrototypeOf,
+    ProxyIsExtensible,
+    ProxyPreventExtensions,
+    ProxyGetOwnPropertyDescriptor,
+    ProxyDefineProperty,
+    ProxyHas,
+    ProxyGet,
+    ProxySet,
+    ProxyDeleteProperty,
+    ProxyOwnKeys,
+    ProxyApply,
+    ProxyConstruct,
 }
 
 /// The caches of the static call sites, one set per VM, which prunes them like the caches of executables.
@@ -1124,13 +1155,20 @@ impl Default for KeyedPropertyLookupCache {
 // https://tc39.es/ecma262/#sec-gettemplateobject
 // Template objects are cached at the call site.
 #[repr(C)]
-#[derive(Trace)]
 pub struct TemplateObjectCache {
     header: CellHeader,
     cached_template_object: Cell<Option<Gc<Array>>>,
 }
 
 define_cell!(TemplateObjectCache, Other);
+
+// SAFETY: Visits the template object, the only cell a cache reaches.
+unsafe impl Trace for TemplateObjectCache {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
+        // NB: The template object is visited in place, so that a collection that moves it rewrites it here.
+        self.cached_template_object.trace(visitor);
+    }
+}
 
 impl TemplateObjectCache {
     pub fn create(vm: &Vm) -> Gc<TemplateObjectCache> {
@@ -1174,7 +1212,7 @@ const _: () = assert!(size_of::<ObjectPropertyIteratorCacheData>() == 72);
 
 // SAFETY: Visits the shape, the validity, the materialized key values and the keys.
 unsafe impl Trace for ObjectPropertyIteratorCacheData {
-    fn trace(&self, visitor: &mut Visitor) {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         self.shape.trace(visitor);
         self.prototype_chain_validity.trace(visitor);
         // SAFETY: The values are written once, when the cell is made, and only its finalizer frees them.
@@ -1317,6 +1355,8 @@ impl ObjectPropertyIteratorCacheData {
 /// The parts of an executable that few executables need.
 #[derive(Default)]
 struct ExecutableRareData {
+    /// Annex B assignments enabled when this script or eval was instantiated. Each evaluation links its own executable.
+    enabled_block_functions: RefCell<Vec<bool>>,
     /// The global variable caches of the dynamic binding accesses that found their binding in the global environment,
     /// indexed like the environment coordinate caches. Made when the first such access needs one.
     dynamic_global_variable_caches: OnceCell<Box<[GlobalVariableCache]>>,
@@ -1600,7 +1640,7 @@ impl Executable {
             let shared_function_data = if let Some(flushed_code) = flushed_code {
                 tables.slice(flushed_code.shared_function_data.iter().copied())
             } else {
-                match Arc::get_mut(&mut data) {
+                let functions = match Arc::get_mut(&mut data) {
                     Some(code) => tables.slice(code.shared_function_data.take_elements().map(|pending| {
                         SharedFunctionInstanceData::create_from_owned_pending_shared_function_data(
                             vm,
@@ -1617,7 +1657,15 @@ impl Executable {
                             source_code,
                         )
                     })),
+                };
+                for class in &data.class_blueprints {
+                    functions[class.constructor_sfd_index as usize].initialize_class_constructor(
+                        class.has_super_class,
+                        class.source_text_offset,
+                        class.source_text_length,
+                    );
                 }
+                functions
             };
             let template_object_caches = flushed_code.map(|flushed_code| &flushed_code.template_object_caches[..]);
             vm.heap().allocate(|defer_gc| {
@@ -1637,7 +1685,7 @@ impl Executable {
             .did_allocate_external_memory(executable.external_memory_size());
 
         if let Some(debugger) = vm.debugger() {
-            debugger.register_executable(vm, executable);
+            debugger.register_executable(executable);
         }
 
         executable
@@ -1678,7 +1726,7 @@ impl Executable {
         let class_blueprints: ThinSlice<ClassBlueprint> = data
             .class_blueprints
             .iter()
-            .map(|blueprint| ClassBlueprint::create(vm, blueprint, source_code, defer_gc))
+            .map(|blueprint| ClassBlueprint::create(vm, blueprint, defer_gc))
             .collect();
         let property_keys = match Arc::get_mut(&mut data) {
             Some(code) => tables.slice(code.property_key_table.take_elements().map(PropertyKey::from)),
@@ -1748,9 +1796,13 @@ impl Executable {
 
     /// Visits what outlives a flush of the executable, for its shared data while it leaves the executable unvisited
     /// (see `bytecode::flushing`).
-    pub fn trace_what_outlives_a_flush(&self, visitor: &mut Visitor) {
-        self.shared_function_data.trace(visitor);
-        self.template_object_caches().trace(visitor);
+    pub fn trace_what_outlives_a_flush<'c>(&'c self, visitor: &mut Visitor<'c>) {
+        // SAFETY: The tables are the executable's own, which nothing writes once it is built, and the rare data only
+        //         the mutator changes. Only the executable's destructor frees them, after the collection.
+        unsafe {
+            visitor.visit_owned_slots(&self.shared_function_data);
+            visitor.visit_owned_slots(self.template_object_caches());
+        }
     }
 
     pub fn class_blueprint(&self, index: u32) -> &ClassBlueprint {
@@ -1916,9 +1968,9 @@ impl Executable {
         ranges.get(index).is_some_and(|range| range.start_offset <= pc)
     }
 
-    /// The index of the length in the property key table, if it is there.
-    pub fn length_identifier(&self) -> Option<usize> {
-        self.code.length_identifier().map(|index| index.0 as usize)
+    /// Whether CreateRestParams of the code creates no array (see `ExecutableData::rest_parameter_is_only_forwarded`).
+    pub fn rest_parameter_is_only_forwarded(&self) -> bool {
+        self.code.rest_parameter_is_only_forwarded
     }
 
     pub fn is_strict_mode(&self) -> bool {
@@ -1931,6 +1983,20 @@ impl Executable {
 
     pub fn number_of_arguments(&self) -> u32 {
         self.code.number_of_arguments
+    }
+
+    pub fn enable_block_function(&self, candidate: usize) {
+        let mut enabled = self.rare_data().enabled_block_functions.borrow_mut();
+        if candidate >= enabled.len() {
+            enabled.resize(candidate + 1, false);
+        }
+        enabled[candidate] = true;
+    }
+
+    pub fn block_function_is_enabled(&self, candidate: usize) -> bool {
+        self.rare_data
+            .get()
+            .is_some_and(|data| data.enabled_block_functions.borrow().get(candidate) == Some(&true))
     }
 
     fn rare_data_mut(&mut self) -> &mut ExecutableRareData {
@@ -2045,6 +2111,7 @@ impl Executable {
         self.feedback().map_or(&[], ExecutableFeedback::call_caches)
     }
 
+    #[cfg(feature = "jit")]
     fn clear_call_caches(&self) {
         for cache in self.call_caches() {
             cache.clear();
@@ -2133,6 +2200,11 @@ impl Executable {
     /// executable ever left the plain tier.
     pub fn feedback(&self) -> Option<&ExecutableFeedback> {
         self.feedback.get().map(Box::as_ref)
+    }
+
+    /// The JIT state, if anything created it.
+    pub fn jit_state_if_created(&self) -> Option<&ExecutableJitState> {
+        self.jit.get().map(|state| &**state)
     }
 
     pub fn jit_state(&self) -> &ExecutableJitState {
@@ -2425,7 +2497,7 @@ fn parse_big_int_literal(literal: &str) -> SignedBigInteger {
 // SAFETY: Visits the constants, the only cells that the head holds. Its inline caches do not keep what they remember
 // alive.
 unsafe impl Trace for ExecutableHead {
-    fn trace(&self, visitor: &mut Visitor) {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         // NB: The constants are visited as owned values, so that a collection that moves their cells rewrites them where
         //     they are. They are in the tables of the executable, which nothing writes once it is built, and only its
         //     destructor frees. JIT code that embeds a constant lists its cell among the cells it embeds, which keeps
@@ -2439,7 +2511,7 @@ unsafe impl Trace for ExecutableHead {
 // shapes. The dynamic
 // global variable caches do not keep what they remember alive, and the breakpoint sites hold no cells.
 unsafe impl Trace for ExecutableRareData {
-    fn trace(&self, visitor: &mut Visitor) {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         self.template_object_caches.trace(visitor);
         for cache in &self.object_property_iterator_caches {
             cache.data.trace(visitor);
@@ -2453,11 +2525,16 @@ unsafe impl Trace for ExecutableRareData {
 // functions the bytecode creates and the literal values of its classes, which are all the cells an executable keeps
 // alive so far. The inline caches do not keep the shapes and objects they remember alive.
 unsafe impl Trace for Executable {
-    fn trace(&self, visitor: &mut Visitor) {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         self.head.trace(visitor);
         self.property_keys.trace(visitor);
-        self.shared_function_data.trace(visitor);
-        self.rare_data.trace(visitor);
+        // NB: The shared data of the functions the bytecode creates and the rare data are visited as owned slots, so
+        //     that a collection that moves their cells rewrites them where they are.
+        // SAFETY: As in trace_what_outlives_a_flush(). The caches in the rare data are written by the mutator alone.
+        unsafe {
+            visitor.visit_owned_slots(&self.shared_function_data);
+            visitor.visit_owned_slots(&self.rare_data);
+        }
         self.trace_jit_code(visitor);
     }
 }

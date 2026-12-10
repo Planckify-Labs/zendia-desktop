@@ -5,7 +5,6 @@
  */
 
 use crate::css::css_string::CssString;
-use crate::css::ffi_support::{FfiUtf16View, OwnedArc};
 use crate::css::parser::query_parser::{
     CONTAINER_QUERY_REQUIRES_BLOCK_SIZE, CONTAINER_QUERY_REQUIRES_HEIGHT, CONTAINER_QUERY_REQUIRES_INLINE_SIZE,
     CONTAINER_QUERY_REQUIRES_SCROLL_STATE, CONTAINER_QUERY_REQUIRES_WIDTH, FfiQueryHandle,
@@ -28,12 +27,17 @@ const _: () = {
     assert_send_sync::<ContainerConditionsData>();
 };
 
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_container_conditions_contains_size_feature(conditions: &ContainerConditionsData) -> bool {
-    conditions.contains_size_feature()
-}
-
 impl ContainerConditionsData {
+    /// Notes the attribute names an `attr()` in the value of one of the conditions' `style()` features reads, which
+    /// compute against the container.
+    pub(crate) fn note_attr_names_read(&self, host: &crate::render_state::DocumentHost) {
+        for query in self.conditions.iter().filter_map(|condition| condition.query.as_ref()) {
+            query.for_each_style_feature_value(&mut |values| {
+                crate::css::style::host_atoms::note_attr_names_read_by_tokens(host, values);
+            });
+        }
+    }
+
     // A scroll-state feature is answered from the container's post-layout snapshot, so a style that
     // asks one depends on its container the same way a size feature makes it.
     pub(crate) fn contains_size_feature(&self) -> bool {
@@ -50,45 +54,4 @@ impl ContainerConditionsData {
             })
         })
     }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_container_conditions_retain(
-    conditions: *const ContainerConditionsData,
-) -> *const ContainerConditionsData {
-    if !conditions.is_null() {
-        unsafe { Arc::increment_strong_count(conditions) };
-    }
-    conditions
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_container_conditions_release(conditions: OwnedArc<ContainerConditionsData>) {
-    drop(conditions);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_container_conditions_count(conditions: &ContainerConditionsData) -> usize {
-    conditions.conditions.len()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_container_conditions_name(
-    conditions: &ContainerConditionsData,
-    index: usize,
-) -> FfiUtf16View<'_> {
-    let name = conditions.conditions[index].name.as_ref();
-    let units = name.map_or(&[][..], CssString::units);
-    FfiUtf16View::from_utf16(units)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_container_conditions_query(
-    conditions: &ContainerConditionsData,
-    index: usize,
-) -> *const FfiQueryHandle {
-    conditions.conditions[index]
-        .query
-        .as_ref()
-        .map_or(std::ptr::null(), Arc::as_ptr)
 }

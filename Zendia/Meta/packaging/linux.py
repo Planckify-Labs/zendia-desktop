@@ -157,7 +157,8 @@ def resolve_engine_build_dir(source_root: Path, explicit: Path | None) -> Path:
     # Git worktree sibling fallback (e.g. `../ladybird/Build/release`).
     candidates.append(source_root.parent / "ladybird" / "Build" / "release")
     for candidate in candidates:
-        if (candidate / "libexec" / "Hub").is_file() and (candidate / "share" / "Lagom").is_dir():
+        has_hub = (candidate / "libexec" / "ladybird-hub").is_file() or (candidate / "libexec" / "Hub").is_file()
+        if has_hub and (candidate / "share" / "Lagom").is_dir():
             return candidate
     searched = ", ".join(str(c) for c in candidates)
     raise FileNotFoundError(f"Could not find Ladybird Build/release (checked: {searched})")
@@ -466,8 +467,9 @@ class LinuxPackager(PlatformPackager):
                 _copy_or_link(entry, dst, link=self.link_engine)
                 dst.chmod(0o755)
                 installed_bins.append(dst)
-        if not (libexec_dir / "Hub").is_file():
-            raise FileNotFoundError(f"Expected `Hub` executable in {engine_libexec}")
+        # NB: Ladybird names its helper processes `ladybird-*` since December 2026; `Hub` is the name before that.
+        if not (libexec_dir / "ladybird-hub").is_file() and not (libexec_dir / "Hub").is_file():
+            raise FileNotFoundError(f"Expected `ladybird-hub` executable in {engine_libexec}")
 
         # 3. Runtime shared libraries referenced by `bin/*` and `libexec/*`.
         allowed_lib_roots = [

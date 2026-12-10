@@ -67,28 +67,6 @@ private:
     Parser::ValueParserFFI::NativeRule const* m_rule;
 };
 
-class RustCompiledFunction {
-public:
-    // Adopt immutable compilation output, independent of live CSSOM owners.
-    explicit RustCompiledFunction(Parser::ValueParserFFI::CompiledFunction const* function)
-        : m_function(function)
-    {
-    }
-    RustCompiledFunction(RustCompiledFunction const& other)
-        : m_function(Parser::ValueParserFFI::rust_compiled_function_retain(other.m_function))
-    {
-    }
-    RustCompiledFunction(RustCompiledFunction&& other)
-        : m_function(exchange(other.m_function, nullptr))
-    {
-    }
-    ~RustCompiledFunction() { Parser::ValueParserFFI::rust_compiled_function_release(m_function); }
-    auto* handle() const { return m_function; }
-
-private:
-    Parser::ValueParserFFI::CompiledFunction const* m_function;
-};
-
 // A callback-scoped view of shared parsed data or an explicitly mutated rule.
 class RustRuleView {
 public:
@@ -101,23 +79,10 @@ public:
     // AD-HOC: Zendia: Whether the rule is, or holds, an @font-face, @font-feature-values or @import rule.
     bool may_hold_font_rules() const { return Parser::ValueParserFFI::rust_rule_view_may_hold_font_rules(&m_view); }
     auto* property() const { return Parser::ValueParserFFI::rust_rule_view_property(&m_view); }
-    auto* container() const { return Parser::ValueParserFFI::rust_rule_view_container(&m_view); }
     RustDescriptorBlock descriptors() const { return RustDescriptorBlock { Parser::ValueParserFFI::rust_rule_view_descriptors(&m_view) }; }
     RustImportRule import_rule() const { return RustImportRule { Parser::ValueParserFFI::rust_rule_view_import(&m_view) }; }
     RustMediaList import_media() const { return RustMediaList { Parser::ValueParserFFI::rust_rule_view_import_media(&m_view) }; }
     RustFontFeatureValuesSnapshot font_feature_values() const { return RustFontFeatureValuesSnapshot { Parser::ValueParserFFI::rust_rule_view_font_feature_values(&m_view) }; }
-    RustCompiledFunction compile_function() const { return RustCompiledFunction { Parser::ValueParserFFI::rust_rule_view_compile_function(&m_view) }; }
-    // The declarations of a @position-try rule, retained for the caller.
-    Parser::ValueParserFFI::DeclarationBlockHeader const* position_try_declarations() const { return Parser::ValueParserFFI::rust_rule_view_position_try_declarations(&m_view); }
-    Utf16String name() const
-    {
-        Utf16String name;
-        Parser::ValueParserFFI::rust_rule_view_name(&m_view, &name, [](void* context, u16 const* units, size_t length) {
-            *static_cast<Utf16String*>(context) = Utf16String::from_utf16({ reinterpret_cast<char16_t const*>(units), length });
-        });
-        return name;
-    }
-    Parser::ValueParserFFI::NativeRuleView const& native_view() const { return m_view; }
 
 private:
     Parser::ValueParserFFI::NativeRuleView const& m_view;

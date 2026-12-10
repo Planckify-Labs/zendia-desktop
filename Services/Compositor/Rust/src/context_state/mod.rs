@@ -11,12 +11,13 @@ mod gestures_and_scrollbars;
 mod keys_and_pointer;
 mod scroller_moves;
 mod scrolling;
+mod use_of_scrollers;
 mod wheel;
 
 use crate::async_scroll_update_outbox::{
     AsyncScrollUpdateOutbox, FIRST_OPERATION_ID_THE_MAIN_THREAD_REQUESTS, UserScrollGestureState,
 };
-use crate::context_scene::ContextScene;
+use crate::context_scene::{ContextScene, PreparedVisualContextTree};
 use crate::display_list_coverage_watch::{DisplayListCoverageWatch, ShownOfDisplayList};
 use crate::elastic_overscroll_controller::ElasticOverscrollController;
 use crate::frame_inputs::FrameInputs;
@@ -27,39 +28,72 @@ use crate::overlays::{ContextOverlays, UIOverlays};
 use crate::scroll_fling_controller::ScrollFlingController;
 use crate::scroll_snap_controller::{ScrollSnapController, SnapScrollStart, StepDecision};
 use crate::scrollbar_controller::{Drag, ScrollbarController};
+use crate::scrollers_in_use::ScrollersInUse;
 use crate::wheel_gesture_routing::{ResolvedLatch, WheelGestureIdAllocator, WheelGestureRouting};
-use libcompositing_rust::display_list::commands::EffectNodeIndex;
-use libcompositing_rust::display_list::layers::UnvalidatedLayerPlan;
+use libcompositing_rust::css_pixels::CssPixels;
+use libcompositing_rust::display_list::commands::{CanvasId, EffectNodeIndex};
 use libcompositing_rust::display_list::replay::layer_filter_cache_key;
 use libcompositing_rust::ipc_types::{
     Compositing_AsyncScrollOperationTracking as AsyncScrollOperationTracking,
     Compositing_ContextVisibility as ContextVisibility, Compositing_RequestedRelativeScroll as RequestedRelativeScroll,
     Compositing_SmoothScrollInitiator as SmoothScrollInitiator, Web_CompositorScrollOffset as CompositorScrollOffset,
-    Web_InputTraceRecord as InputTraceRecord, compositor_web_content_client, render_clock_client,
+    Web_InputTraceRecord as InputTraceRecord, Web_InputTraceStage as InputTraceStage, compositor_web_content_client,
+    render_clock_client,
 };
 use libcompositing_rust::scrolling::smooth_scroll_animation::SmoothScrollAnimation;
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
 use libcompositing_rust::scrolling::*;
 use libcompositing_rust::time::{Duration, MonotonicTime};
 use libcompositing_rust::visual_context::{ClipNodeData, EffectNodeData};
-use libgfx_rust::{FloatPoint, IntRect, IntSize, Orientation};
+use libgfx_rust::{FloatPoint, FloatSize, IntRect, IntSize, Orientation};
 use scroller_moves::{ScrollerMoveCause, VisualViewportMoveCause};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-#[derive(Default)]
-pub struct AsyncScrollEnqueueResult {
-    pub accepted: bool,
-    pub operation_id: Option<AsyncScrollOperationID>,
-    /// Why the compositor took or turned away a wheel step, and the scroller it routed the step to.
-    pub routing_decision: Option<InputRoutingDecision>,
-    pub routed_scroller: Option<AsyncScrollNodeStableID>,
+pub struct PreparedDisplayListInstallation {
+    display_list: DisplayList,
+    tree: PreparedVisualContextTree,
+    scroll_state_snapshot: ScrollStateSnapshot,
+    keyboard_scroll_state: KeyboardScrollState,
+    async_scrolling_state: Option<AsyncScrollingState>,
+    caret_blink_cycle_start_time_ns: Option<i64>,
 }
 
-#[derive(Default)]
-pub struct AsyncScrollResult {
-    pub enqueue_result: AsyncScrollEnqueueResult,
-    pub frame_to_present: Option<PendingFrame>,
+impl PreparedDisplayListInstallation {
+    pub fn new(
+        display_list: DisplayList,
+        tree: PreparedVisualContextTree,
+        mut scroll_state_snapshot: ScrollStateSnapshot,
+        keyboard_scroll_state: KeyboardScrollState,
+    ) -> Self {
+        assert_eq!(
+            display_list.compatible_visual_context_tree_structural_epoch(),
+            tree.published.structural_epoch
+        );
+        let async_scrolling_state = async_scrolling_state_from(&display_list, &tree.published);
+        let async_scrolling_state = (scroll_state_snapshot.has_only_finite_offsets()
+            && async_scrolling_state.has_only_numbers_scrolls_can_be_calculated_with())
+        .then_some(async_scrolling_state);
+        let mut caret_blink_cycle_start_time_ns = None;
+        if async_scrolling_state.is_some() {
+            scroll_state_snapshot.set_node_count(tree.published.spatial_nodes.len());
+            // These transforms can be used for wheel hit testing if the compositor keeps this tree and its offsets.
+            let _ = scroll_state_snapshot.world_transforms(&tree.published);
+            display_list.for_each_caret(|caret| {
+                if caret.should_blink {
+                    caret_blink_cycle_start_time_ns = Some(caret.blink_cycle_start_time_ns);
+                }
+            });
+        }
+        Self {
+            display_list,
+            tree,
+            scroll_state_snapshot,
+            keyboard_scroll_state,
+            async_scrolling_state,
+            caret_blink_cycle_start_time_ns,
+        }
+    }
 }
 
 /// A wheel step that goes to a context nested in this one: the first step of a gesture over the content of the
@@ -71,9 +105,38 @@ pub struct NestedContextWheelStep {
 }
 
 /// An operation that a wheel step asked to follow, whose end the scroll updates of the context report.
+#[derive(Clone, Copy)]
 pub struct TrackedScrollOperation {
     pub context_id: CompositorContextId,
     pub operation_id: AsyncScrollOperationID,
+}
+
+// The wheel steps of gestures the page let through that scrolled a box after the last scroll request the page had made
+// for it. Requests up to that one come before those steps, even where they arrive after them.
+#[derive(Clone, Copy, Default)]
+struct WheelStepsAfterScrollRequests {
+    last_request_id: u64,
+    delta_in_css_pixels: FloatPoint,
+    wheel_delta_precision: Option<WheelDeltaPrecision>,
+    is_momentum: bool,
+}
+
+impl WheelStepsAfterScrollRequests {
+    fn add(&mut self, step: &WheelStepAfterScrollRequests) {
+        if step.delta_in_css_pixels == FloatPoint::default() {
+            return;
+        }
+        self.delta_in_css_pixels.x += step.delta_in_css_pixels.x;
+        self.delta_in_css_pixels.y += step.delta_in_css_pixels.y;
+        self.wheel_delta_precision = Some(step.wheel_delta_precision);
+        self.is_momentum = step.scroll_gesture_phase == ScrollGesturePhase::Momentum;
+    }
+}
+
+pub struct WheelStepAfterScrollRequests {
+    pub delta_in_css_pixels: FloatPoint,
+    pub wheel_delta_precision: WheelDeltaPrecision,
+    pub scroll_gesture_phase: ScrollGesturePhase,
 }
 
 #[derive(Default)]
@@ -106,8 +169,7 @@ impl ContextUpdateResult {
     }
 }
 
-/// A step of a wheel gesture at a position in this context's device pixels. The delta is in CSS pixels, with the axes
-/// already swapped for Shift.
+/// A step of a wheel gesture at a position in this context's device pixels. The delta is in CSS pixels.
 pub struct WheelStep {
     pub position: FloatPoint,
     pub delta_in_css_pixels: FloatPoint,
@@ -162,7 +224,7 @@ pub enum FirstWheelStepRouteKind {
 
 /// What a presenting context keeps of the contexts nested in it that the pointer is in, with positions in the device
 /// pixels of those contexts.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct PointerInNestedContexts {
     /// The context whose scrollbar the pointer is dragging, which takes the pointer wherever it goes until the drag
     /// ends.
@@ -184,6 +246,8 @@ pub struct ScrollCapabilities {
     pub scrolls_elastically: bool,
     pub scrollbar_track_press_jumps: bool,
     pub scrollbars_always_shown: bool,
+    // Whether user scrolls jump to their destinations rather than animating there, as reduced motion asks.
+    pub user_scrolls_jump: bool,
     pub touchpad_gesture_end: TouchpadGestureEnd,
 }
 
@@ -194,6 +258,7 @@ impl Default for ScrollCapabilities {
             scrolls_elastically: false,
             scrollbar_track_press_jumps: false,
             scrollbars_always_shown: false,
+            user_scrolls_jump: false,
             touchpad_gesture_end: TouchpadGestureEnd::AfterIdleDelay,
         }
     }
@@ -203,6 +268,19 @@ pub struct ScreenshotInputs {
     pub frame_inputs: FrameInputs,
     /// Whether a scrollbar fade changed for the screenshot, which a frame then presents on screen.
     pub scrollbar_fades_changed: bool,
+}
+
+/// An offset in device pixels at `from_scale` device pixels per CSS pixel, taken to `to_scale` through the CSS pixels
+/// the main thread holds offsets in, so that it comes out as the main thread would give it at that scale.
+fn device_offset_at_another_scale(offset: FloatPoint, from_scale: f64, to_scale: f64) -> FloatPoint {
+    let take = |value: f32| {
+        let css_value = CssPixels::nearest_value_for(value as f64 / from_scale);
+        css_value.to_float() * to_scale as f32
+    };
+    FloatPoint {
+        x: take(offset.x),
+        y: take(offset.y),
+    }
 }
 
 struct ActiveSmoothScrollAnimation {
@@ -265,15 +343,31 @@ impl InputTraceRecorder {
     pub fn begin(&mut self) {
         self.records = Some(Vec::new());
     }
-    pub fn is_recording(&self) -> bool {
-        self.records.is_some()
-    }
-    pub fn record(&mut self, record: InputTraceRecord) {
+    pub fn record(
+        &mut self,
+        input_event_id: u64,
+        decision: InputRoutingDecision,
+        scroller: Option<AsyncScrollNodeStableID>,
+    ) {
         // A test that never takes its trace must not grow it without bound.
         let Some(records) = self.records.as_mut().filter(|records| records.len() < 10_000) else {
             return;
         };
-        records.push(record);
+        records.push(InputTraceRecord {
+            input_event_id,
+            stage: InputTraceStage::Compositor,
+            decision,
+            scroller,
+            dom_target: None,
+        });
+    }
+    pub fn record_routing_of(&mut self, input_event_id: u64, result: &ContextUpdateResult) {
+        if let Some(decision) = result.nested_context_hand_off {
+            self.record(input_event_id, decision, None);
+        }
+        if let Some(decision) = result.routing_decision {
+            self.record(input_event_id, decision, result.routed_scroller);
+        }
     }
     /// Returns what was recorded since the trace began, and stops recording.
     pub fn take(&mut self) -> Vec<InputTraceRecord> {
@@ -308,6 +402,8 @@ pub struct ContextState {
     // How many times this context scrolled each box for user input of its own, which the reports are marked with too.
     user_input_scroll_counts: HashMap<AsyncScrollNodeStableID, u64>,
     context_user_input_scroll_count: u64,
+    wheel_steps_after_scroll_requests: HashMap<AsyncScrollNodeStableID, WheelStepsAfterScrollRequests>,
+    scrollers_in_use: ScrollersInUse,
     // The boxes the last frame brought, whose offsets came from that frame's snapshot.
     scroll_nodes_seeded_by_last_frame: HashSet<AsyncScrollNodeStableID>,
     scroll_offsets_differ_from_last_frame: bool,
@@ -324,11 +420,13 @@ pub struct ContextState {
     scrollbar_press_scroll_operation: Option<AsyncScrollOperationID>,
     scrollbar_paging: Option<ScrollbarPaging>,
     scrollbar_track_press_jumps: bool,
+    user_scrolls_jump: bool,
     presentation_synthesizes_scroll_momentum: bool,
     scrollbar_paging_timer_is_armed: bool,
     pointer_in_nested_contexts: PointerInNestedContexts,
     pointer_position: Option<FloatPoint>,
     animated_content_was_under_pointer: bool,
+    reported_raster_scale_of_embedding: Option<f64>,
     scroll_fling_controller: ScrollFlingController,
     last_reported_scroll_momentum_step: Option<MouseEvent>,
     reported_scroll_momentum_was_interrupted: bool,
@@ -415,6 +513,8 @@ impl ContextState {
             async_scroll_update_outbox: Default::default(),
             applied_scroll_request_ids: Default::default(),
             user_input_scroll_counts: Default::default(),
+            wheel_steps_after_scroll_requests: Default::default(),
+            scrollers_in_use: Default::default(),
             context_user_input_scroll_count: Default::default(),
             scroll_nodes_seeded_by_last_frame: Default::default(),
             scroll_offsets_differ_from_last_frame: Default::default(),
@@ -428,11 +528,13 @@ impl ContextState {
             scrollbar_press_scroll_operation: Default::default(),
             scrollbar_paging: Default::default(),
             scrollbar_track_press_jumps: Default::default(),
+            user_scrolls_jump: Default::default(),
             presentation_synthesizes_scroll_momentum: Default::default(),
             scrollbar_paging_timer_is_armed: Default::default(),
             pointer_in_nested_contexts: Default::default(),
             pointer_position: Default::default(),
             animated_content_was_under_pointer: Default::default(),
+            reported_raster_scale_of_embedding: None,
             scroll_fling_controller: Default::default(),
             last_reported_scroll_momentum_step: Default::default(),
             reported_scroll_momentum_was_interrupted: Default::default(),
@@ -446,6 +548,22 @@ impl ContextState {
     }
     pub fn web_content_client_id(&self) -> WebContentClientId {
         self.web_content_client_id
+    }
+    /// Tells the main thread the scale the parent of a nested context draws it at, by which it decodes the images the
+    /// context shows, each time that changes.
+    pub fn report_raster_scale_of_embedding(&mut self, raster_scale: FloatSize) {
+        let raster_scale = f64::from(raster_scale.width.max(raster_scale.height));
+        if self.reported_raster_scale_of_embedding == Some(raster_scale) || !raster_scale.is_finite() {
+            return;
+        }
+        self.reported_raster_scale_of_embedding = Some(raster_scale);
+        self.host.post_to_web_content(
+            self.web_content_client_id,
+            compositor_web_content_client::messages::RasterScaleOfEmbeddingChanged {
+                context_id: self.context_id,
+                raster_scale,
+            },
+        );
     }
     pub fn can_dispatch_input_to_web_content(&self) -> bool {
         self.page_id.is_some()
@@ -465,20 +583,6 @@ impl ContextState {
     pub fn display_list(&self) -> Option<Rc<DisplayList>> {
         self.scene.display_list().clone()
     }
-    /// The handles of the video sinks that the display list draws.
-    pub fn video_sink_handles_drawn(&self) -> Vec<u64> {
-        match self.scene.display_list() {
-            Some(display_list) => display_list.storage().summary().video_sink_handles.clone(),
-            None => Vec::new(),
-        }
-    }
-    /// The ids of the fonts that the display list draws.
-    pub fn font_ids_drawn(&self) -> Vec<u64> {
-        match self.scene.display_list() {
-            Some(display_list) => display_list.storage().summary().font_ids.clone(),
-            None => Vec::new(),
-        }
-    }
     /// The ids of the image frames that the display list and the filters of the visual context tree draw.
     pub fn image_frame_ids_drawn(&self) -> Vec<u64> {
         let mut image_frame_ids = match self.scene.display_list() {
@@ -486,9 +590,7 @@ impl ContextState {
             None => Vec::new(),
         };
         if let Some(visual_context_tree) = self.scene.visual_context_tree() {
-            visual_context_tree
-                .as_arc()
-                .for_each_effects_filter_image_frame_id(&mut |id| image_frame_ids.push(id));
+            visual_context_tree.for_each_effects_filter_image_frame_id(&mut |id| image_frame_ids.push(id));
         }
         image_frame_ids
     }
@@ -498,7 +600,6 @@ impl ContextState {
             return Vec::new();
         };
         visual_context_tree
-            .as_arc()
             .clip_nodes
             .iter()
             .filter_map(|node| match &node.data {
@@ -513,7 +614,7 @@ impl ContextState {
         let Some(visual_context_tree) = self.scene.visual_context_tree() else {
             return Vec::new();
         };
-        let tree = visual_context_tree.as_arc();
+        let tree = visual_context_tree;
         tree.effect_nodes
             .iter()
             .enumerate()
@@ -524,13 +625,6 @@ impl ContextState {
             .map(|(effect_index, _)| layer_filter_cache_key(tree, EffectNodeIndex(effect_index as u32)))
             .collect()
     }
-    /// The ids of the SVG images that the display list draws.
-    pub fn vector_image_ids_drawn(&self) -> Vec<u64> {
-        match self.scene.display_list() {
-            Some(display_list) => display_list.storage().summary().vector_image_ids.clone(),
-            None => Vec::new(),
-        }
-    }
     pub fn context_id(&self) -> CompositorContextId {
         self.context_id
     }
@@ -540,17 +634,8 @@ impl ContextState {
     pub fn has_captured_scrollbar(&self) -> bool {
         self.scrollbar_controller.has_captured_scrollbar()
     }
-    pub fn pointer_in_nested_contexts(&mut self) -> &mut PointerInNestedContexts {
-        &mut self.pointer_in_nested_contexts
-    }
-    pub fn pointer_in_nested_contexts_copy(&self) -> PointerInNestedContexts {
-        PointerInNestedContexts {
-            context_with_captured_scrollbar: self.pointer_in_nested_contexts.context_with_captured_scrollbar,
-            last_position_in_context_with_captured_scrollbar: self
-                .pointer_in_nested_contexts
-                .last_position_in_context_with_captured_scrollbar,
-            context_under_pointer: self.pointer_in_nested_contexts.context_under_pointer,
-        }
+    pub fn pointer_in_nested_contexts(&self) -> PointerInNestedContexts {
+        self.pointer_in_nested_contexts
     }
     pub fn set_pointer_in_nested_contexts(&mut self, pointer: PointerInNestedContexts) {
         self.pointer_in_nested_contexts = pointer;
@@ -569,6 +654,35 @@ impl ContextState {
     }
     pub fn note_page_let_wheel_gesture_through(&mut self, gesture_id: u64) {
         self.wheel_gesture_routing.note_page_let_gesture_through(gesture_id);
+    }
+    pub fn note_wheel_step_the_page_let_through(
+        &mut self,
+        scroller: AsyncScrollNodeStableID,
+        last_request_id: u64,
+        step: &WheelStepAfterScrollRequests,
+    ) {
+        // A box the page never asked to scroll has no request for the step to come after.
+        if last_request_id == 0 || step.delta_in_css_pixels == FloatPoint::default() {
+            return;
+        }
+        let steps = self.wheel_steps_after_scroll_requests.entry(scroller).or_default();
+        if last_request_id > steps.last_request_id {
+            *steps = WheelStepsAfterScrollRequests {
+                last_request_id,
+                ..Default::default()
+            };
+        }
+        steps.add(step);
+    }
+    // A later step of a gesture the page let through skips the page, and comes after the same requests.
+    pub fn note_later_wheel_step_of_gesture_the_page_let_through(
+        &mut self,
+        scroller: AsyncScrollNodeStableID,
+        step: &WheelStepAfterScrollRequests,
+    ) {
+        if let Some(steps) = self.wheel_steps_after_scroll_requests.get_mut(&scroller) {
+            steps.add(step);
+        }
     }
     pub fn forget_page_let_wheel_gesture_through(&mut self, gesture_id: u64) {
         self.wheel_gesture_routing.forget_page_let_gesture_through(gesture_id);
@@ -591,9 +705,6 @@ impl ContextState {
     }
     pub fn end_wheel_gesture_stretch(&mut self, now: MonotonicTime) {
         self.elastic_overscroll_controller.end_gesture(now);
-    }
-    pub fn admits_async_pinch(&self) -> bool {
-        self.wheel_gesture_routing.admits_async_pinch()
     }
     pub fn pinch_gesture_was_let_through(&self) -> bool {
         self.pinch_gesture_was_let_through
@@ -624,9 +735,6 @@ impl ContextState {
     pub fn presentation_synthesizes_scroll_momentum(&self) -> bool {
         self.presentation_synthesizes_scroll_momentum
     }
-    pub fn input_trace(&mut self) -> &mut InputTraceRecorder {
-        &mut self.input_trace
-    }
     pub fn input_trace_mut(&mut self) -> &mut InputTraceRecorder {
         &mut self.input_trace
     }
@@ -642,6 +750,10 @@ impl ContextState {
 
     pub fn is_owned_by(&self, web_content_client_id: WebContentClientId) -> bool {
         self.web_content_client_id == web_content_client_id
+    }
+
+    pub fn set_still_canvases(&mut self, still_canvases: Vec<CanvasId>) -> bool {
+        self.scene.set_still_canvases(still_canvases)
     }
 
     pub fn request_display_ticks_if_needed(&mut self, now: MonotonicTime) {
@@ -675,6 +787,9 @@ impl ContextState {
             }
             ContextTimer::ScrollbarFadeOut => self.request_display_ticks_if_needed(now),
             ContextTimer::RasterScaleOfZoomSettles => return self.scene.settle_raster_scale(),
+            // The frame plans layers for the scrollers now in use.
+            ContextTimer::PointerRest => return self.pointer_came_to_rest(),
+            ContextTimer::CheckOfScrollersInUse => return self.check_scrollers_in_use(),
             ContextTimer::CaretBlink => {
                 self.schedule_next_caret_blink(now);
                 // The frame finds what the blink changes in the content hashes of what draws each caret.
@@ -684,6 +799,8 @@ impl ContextState {
             ContextTimer::BackingStoreShrink
             | ContextTimer::SurplusStoreRetirement
             | ContextTimer::HiddenStoreRetirement
+            | ContextTimer::HiddenLastStoreRetirement
+            | ContextTimer::HiddenTileDrop
             | ContextTimer::SpareTileEviction
             | ContextTimer::TileRasterScratchSurfaceRelease => {}
         }
@@ -792,32 +909,15 @@ impl ContextState {
     }
 
     /// Returns false, leaving everything as it was, for scrolling state with numbers no scroll can be calculated with.
-    pub fn install_display_list_update(
-        &mut self,
-        display_list: Rc<DisplayList>,
-        visual_context_tree: AccumulatedVisualContextTree,
-        scroll_state_snapshot: ScrollStateSnapshot,
-        keyboard_scroll_state: KeyboardScrollState,
-        now: MonotonicTime,
-    ) -> bool {
-        assert_eq!(
-            display_list.compatible_visual_context_tree_structural_epoch(),
-            visual_context_tree.structural_epoch()
-        );
-        let async_scrolling_state = async_scrolling_state_from(&display_list, visual_context_tree.as_arc());
-        if !scroll_state_snapshot.has_only_finite_offsets()
-            || !async_scrolling_state.has_only_numbers_scrolls_can_be_calculated_with()
-        {
+    pub fn install_display_list_update(&mut self, update: PreparedDisplayListInstallation, now: MonotonicTime) -> bool {
+        let Some(async_scrolling_state) = update.async_scrolling_state else {
             return false;
-        }
+        };
         let scroll_offsets_of_known_nodes = self.scroll_offsets_by_stable_id();
-        self.scene.install(display_list, visual_context_tree, now);
+        self.scene.install(Rc::new(update.display_list), update.tree, now);
         self.keyboard_scroll_controller.forget_target();
-        self.scroll_state_snapshot = scroll_state_snapshot;
-        self.scroll_state_snapshot
-            .set_node_count(self.scene.visual_context_tree().as_ref().unwrap().spatial_node_count());
-        let display_list = self.scene.display_list().as_ref().unwrap().clone();
-        self.restart_caret_blink_for(&display_list, now);
+        let previous_scroll_state = std::mem::replace(&mut self.scroll_state_snapshot, update.scroll_state_snapshot);
+        self.restart_caret_blink(update.caret_blink_cycle_start_time_ns, now);
         // The visual viewport of another document is where that document's visual context tree has it.
         if self.scene.has_async_visual_viewport_transform()
             && async_scrolling_state.document_id != self.visual_viewport_document_id
@@ -829,8 +929,12 @@ impl ContextState {
         if async_scrolling_state.document_id != self.async_scroll_tree.document_id() {
             self.pinch_gesture_was_let_through = false;
         }
-        self.adopt_scrolling_state(async_scrolling_state, &scroll_offsets_of_known_nodes);
-        self.adopt_keyboard_scroll_state(keyboard_scroll_state);
+        self.adopt_scrolling_state(
+            async_scrolling_state,
+            &scroll_offsets_of_known_nodes,
+            Some(previous_scroll_state),
+        );
+        self.adopt_keyboard_scroll_state(update.keyboard_scroll_state);
         true
     }
 
@@ -838,6 +942,7 @@ impl ContextState {
         &mut self,
         async_scrolling_state: AsyncScrollingState,
         scroll_offsets_of_known_nodes: &HashMap<AsyncScrollNodeStableID, FloatPoint>,
+        previous_scroll_state: Option<ScrollStateSnapshot>,
     ) {
         let mut async_scrolling_viewport_rect = async_scrolling_state.viewport_rect;
         self.wheel_gesture_routing
@@ -855,27 +960,44 @@ impl ContextState {
             .did_install_scrolling_state(&self.async_scroll_tree);
         self.scroll_snap_controller
             .did_install_scrolling_state(&self.async_scroll_tree);
-        if self.async_scroll_tree.device_pixels_per_css_pixel() != device_pixels_per_css_pixel_before {
+        let device_pixels_per_css_pixel = self.async_scroll_tree.device_pixels_per_css_pixel();
+        let rescaled_scroll_offsets_of_known_nodes;
+        let scroll_offsets_of_known_nodes = if device_pixels_per_css_pixel != device_pixels_per_css_pixel_before {
             for &stable_node_id in scroll_offsets_of_known_nodes.keys() {
                 self.scroll_snap_controller.did_move_scroller(stable_node_id);
             }
-        }
+            // The offsets kept and those of running scrolls are in device pixels of the scale before: a box keeps where
+            // it is in CSS pixels, as the main thread has it, when a zoom changes the scale.
+            let to_scale = |offset| {
+                device_offset_at_another_scale(offset, device_pixels_per_css_pixel_before, device_pixels_per_css_pixel)
+            };
+            for running in &mut self.smooth_scroll_animations {
+                running.animation.take_to_scale(device_pixels_per_css_pixel, to_scale);
+            }
+            rescaled_scroll_offsets_of_known_nodes = scroll_offsets_of_known_nodes
+                .iter()
+                .map(|(&stable_node_id, &offset)| (stable_node_id, to_scale(offset)))
+                .collect::<HashMap<_, _>>();
+            &rescaled_scroll_offsets_of_known_nodes
+        } else {
+            scroll_offsets_of_known_nodes
+        };
         if let Some(offset) = self.keep_scroll_offsets_of_known_nodes(scroll_offsets_of_known_nodes) {
             async_scrolling_viewport_rect.x = offset.x as i32;
             async_scrolling_viewport_rect.y = offset.y as i32;
+        }
+        if let Some(previous_scroll_state) = previous_scroll_state {
+            // The scene can keep its previous tree. Reuse its transforms if the retained scroll offsets also agree.
+            let tree = self.scene.visual_context_tree_for_compositing();
+            self.scroll_state_snapshot
+                .reuse_world_transforms_from(previous_scroll_state, tree);
         }
         self.rebuild_wheel_hit_test_targets();
         self.async_scrolling_viewport_rect = async_scrolling_viewport_rect;
         self.has_async_scrolling_state = true;
     }
 
-    fn restart_caret_blink_for(&mut self, display_list: &DisplayList, now: MonotonicTime) {
-        let mut blink_cycle_start_time_ns = None;
-        display_list.for_each_caret(|caret| {
-            if caret.should_blink {
-                blink_cycle_start_time_ns = Some(caret.blink_cycle_start_time_ns);
-            }
-        });
+    fn restart_caret_blink(&mut self, blink_cycle_start_time_ns: Option<i64>, now: MonotonicTime) {
         if blink_cycle_start_time_ns == self.caret_blink_cycle_start_time_ns {
             return;
         }
@@ -901,29 +1023,10 @@ impl ContextState {
         );
     }
 
-    pub fn forget_layer_plan(&mut self) {
-        self.scene.forget_layer_plan();
-    }
-
-    pub fn take_layer_plan_of_installed_update(
-        &mut self,
-        layer_plan: Option<UnvalidatedLayerPlan>,
-    ) -> Result<(), &'static str> {
-        self.scene.take_layer_plan_of_installed_update(layer_plan)
-    }
-
-    pub fn take_layer_plan_of_scroll_state(
-        &mut self,
-        layer_plan: Option<UnvalidatedLayerPlan>,
-    ) -> Result<(), &'static str> {
-        self.scene.take_layer_plan_of_scroll_state(layer_plan)
-    }
-
-    /// Returns false for a tree that does not fit the installed display list, which keeps the tree it has and the
     /// scroll state that pairs with it.
     pub fn update_visual_context_tree(
         &mut self,
-        visual_context_tree: AccumulatedVisualContextTree,
+        visual_context_tree: PreparedVisualContextTree,
         scroll_state_snapshot: ScrollStateSnapshot,
         keyboard_scroll_state: KeyboardScrollState,
         now: MonotonicTime,
@@ -934,13 +1037,12 @@ impl ContextState {
             return false;
         }
         let compositor_scroll_table_changed = previous_visual_context_tree.is_some_and(|previous| {
-            previous.as_arc().compositor_scroll_table()
+            previous.compositor_scroll_table()
                 != self
                     .scene
                     .visual_context_tree()
                     .as_ref()
                     .unwrap()
-                    .as_arc()
                     .compositor_scroll_table()
         });
         self.update_scroll_state_with_known_offsets(
@@ -964,7 +1066,7 @@ impl ContextState {
             .scene
             .visual_context_tree()
             .as_ref()
-            .is_none_or(|tree| tree.structural_epoch() != visual_context_tree_structural_epoch)
+            .is_none_or(|tree| tree.structural_epoch != visual_context_tree_structural_epoch)
         {
             return false;
         }
@@ -991,7 +1093,7 @@ impl ContextState {
             self.scene
                 .visual_context_tree()
                 .as_ref()
-                .map_or(0, |tree| tree.spatial_node_count()),
+                .map_or(0, |tree| tree.spatial_nodes.len()),
         );
         if !self.has_async_scrolling_state {
             return;
@@ -999,9 +1101,9 @@ impl ContextState {
         if compositor_scroll_table_changed {
             let async_scrolling_state = async_scrolling_state_from(
                 self.scene.display_list().as_ref().unwrap(),
-                self.scene.visual_context_tree().as_ref().unwrap().as_arc(),
+                self.scene.visual_context_tree().as_ref().unwrap(),
             );
-            self.adopt_scrolling_state(async_scrolling_state, scroll_offsets_of_known_nodes);
+            self.adopt_scrolling_state(async_scrolling_state, scroll_offsets_of_known_nodes, None);
         } else {
             let kept_viewport_scroll_offset = self.keep_scroll_offsets_of_known_nodes(scroll_offsets_of_known_nodes);
             self.rebuild_wheel_hit_test_targets();
@@ -1026,7 +1128,7 @@ impl ContextState {
             .scene
             .visual_context_tree()
             .as_ref()
-            .map_or(0, |tree| tree.structural_epoch());
+            .map_or(0, |tree| tree.structural_epoch);
         if self
             .keyboard_scroll_controller
             .adopt_state(state, visual_context_tree_structural_epoch)

@@ -13,7 +13,9 @@
 #include <LibCore/ArgsParser.h>
 #include <LibCore/EventLoop.h>
 #include <LibIPC/Decoder.h>
+#include <LibURL/URL.h>
 #include <LibWebView/UpdateCheck.h>
+#include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
 
 namespace Hub {
@@ -74,6 +76,7 @@ void Application::set_ui_info(Hub::UIInfo info)
     auto scrollbars_always_shown_changed = !m_ui_info.has_value() || m_ui_info->scrollbars_always_shown != info.scrollbars_always_shown;
     auto prefers_reduced_motion_changed = !m_ui_info.has_value() || m_ui_info->prefers_reduced_motion != info.prefers_reduced_motion;
     auto prefers_more_contrast_changed = !m_ui_info.has_value() || m_ui_info->prefers_more_contrast != info.prefers_more_contrast;
+    auto system_font_family_changed = !m_ui_info.has_value() || m_ui_info->system_font_family != info.system_font_family;
     m_ui_info = move(info);
     if (scrollbar_track_press_jumps_changed)
         platform_scrollbar_track_press_behavior_changed();
@@ -83,15 +86,37 @@ void Application::set_ui_info(Hub::UIInfo info)
         platform_motion_preference_changed();
     if (prefers_more_contrast_changed)
         platform_contrast_preference_changed();
+    // NB: A WebContent process is told the family when it starts, so only the running ones are told of a change here.
+    //     The UI can learn the family after startup, from the desktop's settings portal.
+    if (auto family = system_font_family(); system_font_family_changed && family.has_value()) {
+        WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+            client.async_set_system_font_family(*family);
+            return IterationDecision::Continue;
+        });
+    }
 }
 
-View& Application::create_view(View::InitialState initial_state, Optional<WebView::CanonicalTraversable&> traversable)
+View& Application::create_view(View::InitialState initial_state, WebView::CanonicalTraversable& traversable)
 {
     auto view = make<View>(move(initial_state));
     auto& view_reference = *view;
     m_views.set(view->view_id(), move(view));
-    view_reference.initialize(traversable);
+    // Only opening a page can fail, and a view of an existing traversable opens none.
+    MUST(view_reference.initialize(traversable));
     return view_reference;
+}
+
+View* Application::create_view_for_new_tab(View::InitialState initial_state)
+{
+    auto view = make<View>(move(initial_state));
+    auto& view_reference = *view;
+    m_views.set(view->view_id(), move(view));
+    if (auto result = view_reference.initialize({}); result.is_error()) {
+        warnln("Failed to open a page for a new tab: {}", result.error());
+        m_views.remove(view_reference.view_id());
+        return nullptr;
+    }
+    return &view_reference;
 }
 
 void Application::notify_webdriver_window_created(String const& handle)
@@ -139,12 +164,14 @@ Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML
         initial_state = static_cast<View const&>(*related_view).initial_state_for_related_view();
     else if (auto active_view = active_web_view(); active_view.has_value())
         initial_state = static_cast<View&>(*active_view).initial_state_for_related_view();
-    auto& view = const_cast<Application&>(*this).create_view(move(initial_state));
+    auto* view = const_cast<Application&>(*this).create_view_for_new_tab(move(initial_state));
+    if (!view)
+        return {};
     Optional<u64> source_view_id;
     if (related_view)
         source_view_id = related_view->view_id();
-    ui->async_app_open_view_in_new_tab(view.view_id(), source_view_id, view.is_private(), activate_tab);
-    return view;
+    ui->async_app_open_view_in_new_tab(view->view_id(), source_view_id, view->is_private(), activate_tab);
+    return *view;
 }
 
 // NB: Which window a tab goes to must not depend on what is active once the UI reads the message. A tab must stay in
@@ -199,6 +226,9 @@ void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate
 void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) const
 {
     if (auto* ui = ConnectionFromUI::the()) {
+        // NB: The UI may wait to load a navigation that opens in the background.
+        if (activate_tab == Web::HTML::ActivateTab::No)
+            WebView::WebContentPage::hold_source_of_navigation(navigation);
         auto source = new_tab_source(source_view);
         ui->async_app_open_navigation_in_new_tab(move(navigation), activate_tab, source.view_id, source.is_private);
     } else {
@@ -272,12 +302,14 @@ void Application::display_update_check_result(WebView::UpdateCheckResult const& 
         return;
 
     Optional<String> version;
+    Optional<URL::URL> release_notes;
     auto install_method = WebView::InstallMethod::Source;
     if (result.update.has_value()) {
         version = result.update->version;
+        release_notes = result.update->release_notes;
         install_method = result.update->install_method;
     }
-    ui->async_app_display_update_check_result(result.kind, move(version), install_method, trigger);
+    ui->async_app_display_update_check_result(result.kind, move(version), move(release_notes), install_method, trigger);
 }
 #endif
 
@@ -378,15 +410,19 @@ NonnullOwnPtr<WebView::DefaultBrowser> Application::create_default_browser()
 {
     if (ui_info())
         return make<DefaultBrowserInUI>();
+    if (m_host) {
+        if (auto default_browser = m_host->create_default_browser())
+            return default_browser.release_nonnull();
+    }
     return WebView::Application::create_default_browser();
 }
 
-NonnullOwnPtr<WebView::MicrophoneAuthorizer> Application::create_microphone_authorizer()
+NonnullOwnPtr<WebView::CaptureAuthorizer> Application::create_capture_authorizer()
 {
-    // NB: The UI tells of no authorization where the system has no say over the microphone.
-    if (auto const* info = ui_info(); info && info->microphone_authorization.has_value())
-        return make<MicrophoneAuthorizerInUI>(*info->microphone_authorization);
-    return WebView::Application::create_microphone_authorizer();
+    // NB: The UI tells of no authorization where the system has no say over capture devices.
+    if (auto const* info = ui_info(); info && info->microphone_authorization.has_value() && info->camera_authorization.has_value())
+        return make<CaptureAuthorizerInUI>(*info->microphone_authorization, *info->camera_authorization);
+    return WebView::Application::create_capture_authorizer();
 }
 
 NonnullOwnPtr<WebView::NotificationBackend> Application::create_notification_backend()

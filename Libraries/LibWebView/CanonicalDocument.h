@@ -9,6 +9,7 @@
 #include <AK/NonnullRefPtr.h>
 #include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
+#include <AK/Vector.h>
 #include <AK/Weakable.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
@@ -17,6 +18,7 @@
 #include <LibWebCommon/HTML/EmbedderPolicy.h>
 #include <LibWebCommon/HTML/SandboxingFlagSet.h>
 #include <LibWebCommon/PermissionsPolicy/PermissionsPolicy.h>
+#include <LibWebCommon/ReferrerPolicy/ReferrerPolicy.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
 
@@ -41,6 +43,9 @@ public:
     // https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-creation-url
     URL::URL const& creation_url() const { return m_creation_url; }
 
+    Vector<URL::URL> const& favicon_redirect_sources() const { return m_favicon_redirect_sources; }
+    void set_favicon_redirect_sources(Vector<URL::URL> sources) { m_favicon_redirect_sources = move(sources); }
+
     // https://dom.spec.whatwg.org/#concept-document-origin
     URL::Origin const& origin() const { return m_origin; }
     void set_origin_for_testing(URL::Origin origin) { m_origin = move(origin); }
@@ -53,6 +58,11 @@ public:
 
     // https://html.spec.whatwg.org/multipage/browsers.html#active-sandboxing-flag-set
     Web::HTML::SandboxingFlagSet active_sandboxing_flag_set() const { return m_active_sandboxing_flag_set; }
+
+    // https://html.spec.whatwg.org/multipage/browsing-the-web.html#snapshotting-source-snapshot-params
+    // allows downloading: false if sourceDocument's active sandboxing flag set has the sandboxed downloads browsing
+    //                     context flag set; otherwise true
+    bool allows_downloading() const { return !has_flag(m_active_sandboxing_flag_set, Web::HTML::SandboxingFlagSet::SandboxedDownloads); }
 
     // https://html.spec.whatwg.org/multipage/dom.html#is-initial-about:blank
     bool is_initial_about_blank() const { return m_is_initial_about_blank == IsInitialAboutBlank::Yes; }
@@ -71,9 +81,21 @@ public:
     void set_permissions_policy(Web::PermissionsPolicy::PermissionsPolicy permissions_policy) { m_permissions_policy = move(permissions_policy); }
     bool is_allowed_to_use(Web::PermissionsPolicy::PolicyControlledFeature) const;
 
+    // https://html.spec.whatwg.org/multipage/dom.html#internal-ancestor-origin-objects-list-creation-steps
+    // The iframe referrer policy that the process hosting the document creates its internal ancestor origin objects
+    // list with. Processes that host a descendant of the document but not the document itself rebuild the list from it.
+    Web::ReferrerPolicy::ReferrerPolicy iframe_referrer_policy() const { return m_iframe_referrer_policy; }
+    void set_iframe_referrer_policy(Web::ReferrerPolicy::ReferrerPolicy policy) { m_iframe_referrer_policy = policy; }
+
     // https://html.spec.whatwg.org/multipage/dom.html#completely-loaded
     bool is_completely_loaded() const { return m_completely_loaded; }
     void set_completely_loaded() { m_completely_loaded = true; }
+
+    // https://w3c.github.io/pointerlock/#dom-element-requestpointerlock
+    // Whether the document has previously released a successful pointer lock with exitPointerLock(), and has not
+    // locked the pointer since. It may then lock the pointer again without a transient activation.
+    bool has_released_pointer_lock() const { return m_has_released_pointer_lock; }
+    void set_has_released_pointer_lock(bool released) { m_has_released_pointer_lock = released; }
 
     // https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-counter
     // NB: Nonzero from when unload a document and its descendants starts for the document until the task that unloads
@@ -102,7 +124,7 @@ public:
     // Whether this is local file content, whose process may read local files: a document created from a file: URL, or
     // from a blob: URL whose entry local file content added.
     bool is_local_file_content() const { return m_is_local_file_content; }
-    void determine_whether_it_is_local_file_content(BlobURLStore const*);
+    void determine_whether_it_is_local_file_content(BlobURLStore const*, URL::Origin const& resource_origin);
 
     // The host of the WebUI the document displays, if it was created from the about: URL of a page with a channel to
     // the UI process.
@@ -115,14 +137,17 @@ private:
 
     Web::HTML::CrossProcessId m_id;
     URL::URL m_creation_url;
+    Vector<URL::URL> m_favicon_redirect_sources;
     URL::Origin m_origin;
     NonnullRefPtr<CanonicalBrowsingContext> m_browsing_context;
     NonnullRefPtr<CanonicalWindow> m_relevant_global_object;
     Web::HTML::SandboxingFlagSet m_active_sandboxing_flag_set {};
     IsInitialAboutBlank m_is_initial_about_blank { IsInitialAboutBlank::No };
+    bool m_has_released_pointer_lock { false };
     Web::HTML::OpenerPolicy m_opener_policy;
     Web::HTML::EmbedderPolicy m_embedder_policy;
     Web::PermissionsPolicy::PermissionsPolicy m_permissions_policy { Web::PermissionsPolicy::PermissionsPolicy::empty_permissions_policy() };
+    Web::ReferrerPolicy::ReferrerPolicy m_iframe_referrer_policy { Web::ReferrerPolicy::ReferrerPolicy::EmptyString };
     bool m_completely_loaded { false };
     u32 m_unload_counter { 0 };
     bool m_is_local_file_content { false };

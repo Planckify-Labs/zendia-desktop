@@ -72,12 +72,13 @@ bool ExtensionBridge::is_extension_origin(URL::Origin const& origin)
     return scheme.has_value() && (*scheme == "chrome-extension"sv || *scheme == "moz-extension"sv);
 }
 
-void ExtensionBridge::install_for_extension_page(JS::Realm& realm, HTML::Window& window)
+void ExtensionBridge::install_for_extension_page(HTML::Window& window)
 {
     static auto const property_name = "__cgxBridge"_utf16_fly_string;
     auto bridge = create(window, String {});
     window.associated_document().set_extension_bridge(String {}, bridge);
-    realm.global_object().define_direct_property(property_name, Bindings::wrap(Bindings::host_defined_wrapper_world(realm), realm, bridge), JS::Attribute::Configurable | JS::Attribute::Writable);
+    auto& realm = ExtensionWorld::main_realm_of(window.relevant_settings_object());
+    realm.global_object().define_direct_property(property_name, ExtensionWorld::wrap_in_realm(realm, *bridge), JS::Attribute::Configurable | JS::Attribute::Writable);
 }
 
 void ExtensionBridge::inject_content_scripts(DOM::Document& document)
@@ -141,15 +142,14 @@ GC::Ptr<ExtensionBridge> ExtensionBridge::start_program(DOM::Document& document,
     auto bridge = create(*window, extension_id, kind, world);
     document.set_extension_bridge(document_key(extension_id, kind), bridge);
 
-    auto& settings = world ? world->settings() : document.relevant_settings_object();
-    auto& realm = settings.realm();
+    auto& settings = document.relevant_settings_object();
+    auto& realm = world ? world->realm() : ExtensionWorld::main_realm_of(settings);
     auto& vm = realm.vm();
 
-    // The program is a function expression; evaluating it yields the function to call. A classic script is not subject to
-    // the page's CSP, which governs the page's own scripts. Errors are not reported to the page: they are the extension's.
-    auto filename = ByteString::formatted("extension://{}/content-scripts", extension_id);
-    auto script = HTML::ClassicScript::create(filename, Utf16String::from_utf8(program), settings, document.url());
-    auto completion = script->run(HTML::ClassicScript::RethrowErrors::Yes);
+    // The program is a function expression; evaluating it yields the function to call. It is not subject to the page's
+    // CSP, which governs the page's own scripts. Errors are not reported to the page: they are the extension's.
+    auto source = Utf16String::from_utf8(program);
+    auto completion = world ? world->evaluate(source) : ExtensionWorld::evaluate_in_main_world(settings, source);
     if (completion.is_error() || !completion.value().is_function()) {
         dbgln("Content scripts of extension {} could not be set up", extension_id);
         return bridge;
@@ -158,7 +158,7 @@ GC::Ptr<ExtensionBridge> ExtensionBridge::start_program(DOM::Document& document,
     HTML::TemporaryExecutionContext execution_context { settings, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
     if (kind == Kind::MainScripts) {
         // No bridge: these scripts are the page's own as far as the page can tell, and the API is not theirs.
-        auto result = JS::call(vm, completion.value().as_function(), JS::js_undefined());
+        auto result = JS::call(vm, completion.value(), JS::js_undefined());
         if (result.is_error())
             dbgln("Page-world content scripts of extension {} threw while starting", extension_id);
         else if (auto runner = result.release_value(); runner.is_function())
@@ -166,8 +166,8 @@ GC::Ptr<ExtensionBridge> ExtensionBridge::start_program(DOM::Document& document,
         return bridge;
     }
 
-    auto bridge_value = Bindings::wrap(Bindings::host_defined_wrapper_world(realm), realm, bridge);
-    auto result = JS::call(vm, completion.value().as_function(), JS::js_undefined(), bridge_value);
+    auto bridge_value = ExtensionWorld::wrap_in_realm(realm, *bridge);
+    auto result = JS::call(vm, completion.value(), JS::js_undefined(), bridge_value);
     if (result.is_error())
         dbgln("Content scripts of extension {} threw while starting", extension_id);
     return bridge;
@@ -187,8 +187,7 @@ void ExtensionBridge::run_injection(DOM::Document& document, String const& exten
     auto window = document.window();
     if (!window)
         return;
-    auto& global = HTML::relevant_realm(*window).global_object();
-    HTML::queue_global_task(HTML::Task::Source::PostedMessage, global, GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { document }, extension_id, setup_program, move(injection.kind), move(injection.code), move(injection.binding), move(injection.run_at), move(injection.world), injection.token), [](DOM::Document& document, String const& extension_id, String const& setup_program, String& kind, String& code, String& binding, String& run_at, String& world, u64 token) {
+    HTML::queue_global_task(HTML::Task::Source::PostedMessage, window->relevant_settings_object(), GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { document }, extension_id, setup_program, move(injection.kind), move(injection.code), move(injection.binding), move(injection.run_at), move(injection.world), injection.token), [](DOM::Document& document, String const& extension_id, String const& setup_program, String& kind, String& code, String& binding, String& run_at, String& world, u64 token) {
         run_injection_now(document, extension_id, setup_program, { .kind = move(kind), .code = move(code), .binding = move(binding), .run_at = move(run_at), .world = move(world), .token = token });
     }));
 }
@@ -233,13 +232,13 @@ void ExtensionBridge::execute(Injection const& injection)
     auto& document = window().associated_document();
     auto& world = *m_world;
     auto& settings = world.settings();
-    auto& realm = settings.realm();
+    auto& realm = world.realm();
     auto& vm = realm.vm();
     HTML::TemporaryExecutionContext execution_context { settings, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
 
     // The content-script program put its hooks on the bridge's wrapper, which only this closure and the browser can reach.
-    auto wrapper = Bindings::wrap(world.wrapper_world(), realm, GC::Ref<ExtensionBridge> { *this });
-    JS::Object& hooks = *wrapper;
+    auto wrapper = world.wrap(*this);
+    JS::Object& hooks = wrapper.as_object();
     auto hook = [&](Utf16FlyString const& name) -> JS::Value {
         auto value = hooks.get(name);
         return value.is_error() ? JS::js_undefined() : value.release_value();
@@ -258,15 +257,14 @@ void ExtensionBridge::execute(Injection const& injection)
         Utf16FlyString binding = Utf16FlyString::from_utf8(injection.binding);
         if (!main_world)
             realm.global_object().define_direct_property(binding, hook("__cgxApi"_utf16_fly_string), JS::Attribute::Configurable | JS::Attribute::Writable);
-        auto filename = ByteString::formatted("extension://{}/injected", m_extension_id);
-        auto script = HTML::ClassicScript::create(filename, Utf16String::from_utf8(injection.code), main_world ? document.relevant_settings_object() : settings, document.url());
-        auto completion = script->run(HTML::ClassicScript::RethrowErrors::Yes);
+        auto code = Utf16String::from_utf8(injection.code);
+        auto completion = main_world ? ExtensionWorld::evaluate_in_main_world(document.relevant_settings_object(), code) : world.evaluate(code);
         // The code deletes the binding first thing; a script that did not parse never ran, so delete it here too.
         if (!main_world)
             (void)realm.global_object().internal_delete(binding);
         JS::Value arguments[3] = { token, JS::js_undefined(), JS::js_undefined() };
         if (completion.is_error())
-            arguments[2] = completion.value().is_undefined() ? JS::Value(JS::PrimitiveString::create(vm, Utf16String::from_utf8("Script failed"sv))) : completion.value();
+            arguments[2] = completion.error_value().is_undefined() ? JS::Value(JS::PrimitiveString::create(vm, Utf16String::from_utf8("Script failed"sv))) : completion.error_value();
         else
             arguments[1] = completion.value();
         (void)JS::call(vm, report.as_function(), JS::js_undefined(), arguments[0], arguments[1], arguments[2]);
@@ -297,7 +295,7 @@ void ExtensionBridge::run_stage(StringView stage)
         return;
     auto& settings = window().associated_document().relevant_settings_object();
     HTML::TemporaryExecutionContext execution_context { settings, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-    auto& vm = settings.realm().vm();
+    auto& vm = ExtensionWorld::main_realm_of(settings).vm();
     // An error in the extension's page-world script is the page's business, as it would be for any script of the page.
     (void)JS::call(vm, *m_stage_runner, JS::js_undefined(), JS::PrimitiveString::create(vm, Utf16String::from_utf8(stage)));
 }
@@ -318,7 +316,7 @@ void ExtensionBridge::install_firefox_helpers()
 
 JS::Realm& ExtensionBridge::bridge_realm() const
 {
-    return m_world ? m_world->realm() : HTML::relevant_realm(window());
+    return m_world ? m_world->realm() : ExtensionWorld::main_realm_of(window().relevant_settings_object());
 }
 
 HTML::CrossProcessId ExtensionBridge::document_id() const
@@ -334,7 +332,8 @@ Utf16String ExtensionBridge::context_init()
 
 GC::Ref<WebIDL::Promise> ExtensionBridge::call(Utf16String const& name, Utf16String const& args_json)
 {
-    auto promise = WebIDL::create_promise(bridge_realm());
+    // NB: WebIDL promises are made in the main world's realm; a content script awaits it like any thenable.
+    auto promise = WebIDL::create_promise_for(window().relevant_settings_object());
     auto request_id = m_next_request_id++;
     m_pending_calls.set(request_id, promise);
     page().client().page_did_call_extension_api(document_id(), m_extension_id, request_id, name.to_utf8(), args_json.to_utf8());
@@ -351,7 +350,7 @@ WebIDL::ExceptionOr<void> ExtensionBridge::import_script(Utf16String const& url)
 {
     // Only an extension's own page has a worker to stand in for; content scripts and store pages have no importScripts.
     if (m_kind != Kind::Page)
-        return WebIDL::NotSupportedError::create(bridge_realm(), "importScripts is only available to an extension's own pages"_utf16);
+        return WebIDL::NotSupportedError::create("importScripts is only available to an extension's own pages"_utf16);
 
     // Like a worker's importScripts, which the extension's CSP allows for its own files ('self'): the script must be one of
     // the extension's files, and its text comes from the extension's package in the browser process, never from the page.
@@ -367,11 +366,9 @@ WebIDL::ExceptionOr<void> ExtensionBridge::import_script(Utf16String const& url)
     if (source.is_error() || !source.value().is_string())
         return WebIDL::NetworkError::create(Utf16String::formatted("importScripts: could not load '{}'", url));
 
-    auto& settings = document.relevant_settings_object();
-    auto script = HTML::ClassicScript::create(resolved->serialize().to_byte_string(), Utf16String::from_utf8(source.value().as_string()), settings, *resolved);
-    auto completion = script->run(HTML::ClassicScript::RethrowErrors::Yes);
+    auto completion = ExtensionWorld::evaluate_in_main_world(document.relevant_settings_object(), Utf16String::from_utf8(source.value().as_string()));
     if (completion.is_error())
-        return completion;
+        return WebIDL::NetworkError::create(Utf16String::formatted("importScripts: '{}' threw while running", url));
     return {};
 }
 
@@ -395,7 +392,7 @@ GC::Ptr<ExtensionBridge> ExtensionBridge::for_extension_page_client(HTML::Enviro
 {
     if (!is_extension_origin(settings.origin()))
         return {};
-    auto* window = HTML::window_from_global_object(settings.global_object());
+    auto* window = as_if<HTML::Window>(settings.global_object_impl());
     if (!window)
         return {};
     auto bridge = window->associated_document().extension_bridge(String {});
@@ -411,7 +408,7 @@ void ExtensionBridge::set_message_handler(WebIDL::CallbackType& handler)
 
 void ExtensionBridge::complete_call(u64 request_id, bool ok, String const& json)
 {
-    HTML::queue_global_task(HTML::Task::Source::PostedMessage, HTML::relevant_realm(window()).global_object(), GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }, request_id, ok, json), [](ExtensionBridge& self, u64 request_id, bool ok, String const& json) {
+    HTML::queue_global_task(HTML::Task::Source::PostedMessage, window().relevant_settings_object(), GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }, request_id, ok, json), [](ExtensionBridge& self, u64 request_id, bool ok, String const& json) {
         self.complete_call_now(request_id, ok, json);
     }));
 }
@@ -422,17 +419,16 @@ void ExtensionBridge::complete_call_now(u64 request_id, bool ok, String const& j
     if (!promise.has_value())
         return;
 
-    auto& realm = (*promise)->promise()->shape().realm();
-    HTML::TemporaryExecutionContext execution_context { realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    HTML::TemporaryExecutionContext execution_context { window().relevant_settings_object(), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
     if (ok)
-        WebIDL::resolve_promise(realm, *promise, JS::PrimitiveString::create(realm.vm(), Utf16String::from_utf8(json)));
+        WebIDL::resolve_promise(**promise, Utf16String::from_utf8(json));
     else
-        WebIDL::reject_promise(realm, *promise, JS::Error::create(realm, Utf16String::from_utf8(json)));
+        WebIDL::reject_promise(**promise, Utf16String::from_utf8(json));
 }
 
 void ExtensionBridge::deliver(String const& json)
 {
-    HTML::queue_global_task(HTML::Task::Source::PostedMessage, HTML::relevant_realm(window()).global_object(), GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }, json), [](ExtensionBridge& self, String const& json) {
+    HTML::queue_global_task(HTML::Task::Source::PostedMessage, window().relevant_settings_object(), GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }, json), [](ExtensionBridge& self, String const& json) {
         self.deliver_now(json);
     }));
 }
@@ -441,10 +437,8 @@ void ExtensionBridge::deliver_now(String const& json)
 {
     if (!m_message_handler)
         return;
-    auto& realm = m_message_handler->associated_realm();
-    HTML::TemporaryExecutionContext execution_context { realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-    JS::Value argument = JS::PrimitiveString::create(realm.vm(), Utf16String::from_utf8(json));
-    (void)WebIDL::invoke_callback(*m_message_handler, {}, WebIDL::ExceptionBehavior::Report, { &argument, 1 });
+    HTML::TemporaryExecutionContext execution_context { m_message_handler->callback_context(), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    ExtensionWorld::invoke_with_string(*m_message_handler, Utf16String::from_utf8(json));
 }
 
 }

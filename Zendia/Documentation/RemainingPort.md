@@ -86,14 +86,23 @@ Everything else is in this document, including features the old fork had switche
 As of 2026-12-10. Everything else in this document is ported on Linux and checked live (47 live suites in
 `.rport/run-all-live.sh`, all passing).
 
+**Upstream Ladybird merged on 2026-12-10** (`merge/upstream-2026-12-10`, about 3,300 commits): pointer lock is now
+upstream's (Zendia's seam dropped, Zendia answers `view_pointer_lock_change` and sends `locked_pointer_movement`);
+upstream added passkeys and security keys (`view_request_security_key_prompt`, `view_request_pin`,
+`view_request_passkey_choice`, `view_show_passkey_message`) and a camera process with camera capture
+(`capture_request_authorization`, `UsingCamera`), which Zendia does not draw prompts for yet: a page asking for a
+passkey waits. Wheel events that scrolled nothing now say so (`NothingToScroll`). The Highlight All find option is gone
+upstream (a find always shows every match). Helper processes are named `ladybird-*` (the Hub is `ladybird-hub`).
+
 **Engine work first** (Ladybird C++, upstream or as a seam listed in `FORK.md`):
 
 | Item | Why it is open | Section |
 | --- | --- | --- |
 | Print | Ladybird has no paged layout and no print message. Print, `window.print` and the PDF viewer's Print button do nothing; Reader view's "Simplify page" waits for it | [Print and Save Page](#print-and-save-page) |
 | HTTP login prompt (Basic and Digest) | The engine aborts these requests (`Fetching.cpp`: "Username/password prompt is not implemented"). Then a Freya dialog filled from the password store | [Web APIs](#web-apis) |
-| Screen sharing, passkeys and security keys, DRM, service workers and push, Web Share, `registerProtocolHandler`, storage access, origin private file system, document picture-in-picture | The engine lacks the API | [Web APIs](#web-apis) |
-| Camera and microphone capture, and the chosen device in the permission answer | The prompt, device card and "in use" indicators exist; the engine does not capture yet | [Notifications](#notifications) |
+| Passkey and security key prompts | The engine asks now (upstream, 2026-12); Zendia draws no prompt yet, so the page waits. Zendia work, not engine | [Web APIs](#web-apis) |
+| Screen sharing, DRM, service workers and push, Web Share, `registerProtocolHandler`, storage access, origin private file system, document picture-in-picture | The engine lacks the API | [Web APIs](#web-apis) |
+| Camera capture, and the chosen device in the permission answer | Upstream added a camera process and capture (2026-12); Zendia grants the system authorization on Linux and shows the camera indicator, but a real camera is not checked here and the device choice is not sent | [Notifications](#notifications) |
 | Keyboard lock (`navigator.keyboard.lock`) | Not in the engine. Pointer lock is done | [Fullscreen](#fullscreen) |
 | Dragging selected text out of a page | Ladybird does not start selection drags | [Drag and drop](#drag-and-drop) |
 | Per-view media session messages | The media card reads the global session; a tab's own metadata and actions need the engine | [Media controls](#media-controls) |
@@ -115,6 +124,7 @@ As of 2026-12-10. Everything else in this document is ported on Linux and checke
 | Copy current URL as Markdown (Ctrl+Alt+Shift+C, the old fork's `cmd_zenCopyCurrentURLMarkdown`) | — |
 | Customize Toolbar (`toolbar.customize`, no port plan) | [Menu entries with no command](#menu-entries-with-no-command) |
 | Gamepads (`gamepad_*`, low priority) | [Web APIs](#web-apis) |
+| Later: native developer tools docked below the page (Inspector, Console, Network, Storage) as a Freya client of Ladybird's DevTools server; upstream's way (Firefox as the client) stays first (user, 2026-12-10) | [Developer tools](#developer-tools) |
 | Stylesheet resources (`url()` in CSS) are not rewritten by Save Page As | [Print and Save Page](#print-and-save-page) |
 | "Always allow" for external apps is per site; Firefox's is per site and scheme | [Page requests](#page-requests-freya-ignores) |
 
@@ -126,8 +136,7 @@ updater has no release server yet.
 **Not checked here:** Wayland drag and drop live (unit-checked only), translation model downloads from the network,
 a real IBus or Fcitx session, and a real video call.
 
-**Not ported, by decision:** live folders (user, 2026-12-07), Zen mods (user, 2026-12-10), Firefox's AI features (decision 6), native DevTools
-panels (decision 1), Boosts and the CAPTCHA subagent ([Excluded](#excluded)).
+**Not ported, by decision:** live folders (user, 2026-12-07), Zen mods (user, 2026-12-10), Firefox's AI features (decision 6), Boosts and the CAPTCHA subagent ([Excluded](#excluded)).
 
 ## Open decisions
 
@@ -262,7 +271,8 @@ follow how it does that.
 > Ctrl+Shift+J console, Inspect Element from the context menu, the element picker messages, View Source, Task Manager
 > window (Shift+Esc, Firefox's `about:processes` key) with End Process, tab performance monitor, compositor layers
 > window, the Developer submenu (dumps, debug switches, crash testing, page behaviour switches). Ctrl+Shift+C stays
-> Zen's Copy current URL, as in the old Zendia. Native panels (step 2) are not planned. Code: `BrowserCore/src/devtools.rs`,
+> Zen's Copy current URL, as in the old Zendia. Native panels (step 2) come later: upstream's way stays first (user,
+> 2026-12-10). Code: `BrowserCore/src/devtools.rs`,
 > `stub/devtools.rs`, `UI/Freya/src/hub_adapter/devtools.rs`, `ui/devtools/`.
 
 The old fork had Firefox's built-in developer tools: Inspector, Console, Debugger, Network, Style Editor,

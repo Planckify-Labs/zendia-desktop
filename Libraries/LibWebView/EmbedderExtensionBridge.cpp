@@ -17,10 +17,13 @@
 #include <LibRequests/Request.h>
 #include <LibRequests/RequestClient.h>
 #include <LibURL/Parser.h>
+#include <LibFetch/Fetch/Fetching/ExtensionHooks.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/Statuses.h>
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CanonicalNavigable.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/EmbedderExtensionBridge.h>
 #include <LibWebView/HeadlessWebView.h>
@@ -45,8 +48,11 @@ static constexpr u32 MAX_DOWNLOAD_REDIRECTS = 10;
 static constexpr int SYNC_TIMEOUT_MS = 5000;
 static constexpr auto DOWNLOAD_TIMEOUT = AK::Duration::from_seconds(120);
 
+static void install_ui_process_extension_fetch_host();
+
 NonnullOwnPtr<EmbedderExtensionBridge> EmbedderExtensionBridge::create(int socket_fd)
 {
+    install_ui_process_extension_fetch_host();
     return adopt_own(*new EmbedderExtensionBridge(socket_fd));
 }
 
@@ -84,10 +90,8 @@ void EmbedderExtensionBridge::disconnect()
 
     // Release any WebContent fetches waiting on a network answer from the dead ExtensionServer.
     auto pending_net = move(m_pending_network_answers);
-    for (auto const& [bridge_token, pending] : pending_net) {
-        if (auto client = pending.client.strong_ref())
-            client->async_extension_network_answer(pending.token, "{}"_string);
-    }
+    for (auto const& [bridge_token, pending] : pending_net)
+        answer_pending_network_stage(pending, "{}"_string);
 
     for (auto& [id, download] : m_downloads) {
         if (download->timeout)
@@ -99,6 +103,7 @@ void EmbedderExtensionBridge::disconnect()
 
     if (m_network_interest != 0) {
         m_network_interest = 0;
+        Web::Fetch::ExtensionHooks::set_interest(0);
         WebContentClient::for_each_client([](WebContentClient& client) {
             client.async_set_extension_network_interest(0);
             return IterationDecision::Continue;
@@ -484,6 +489,148 @@ void EmbedderExtensionBridge::report_network_stage(WeakPtr<WebContentClient> cli
     send_event(ev);
 }
 
+void EmbedderExtensionBridge::answer_pending_network_stage(PendingNetworkAnswer const& pending, String const& answer_json)
+{
+    if (pending.is_for_ui_process) {
+        Web::Fetch::ExtensionHooks::did_receive_answer(pending.token, answer_json);
+        return;
+    }
+    if (auto client = pending.client.strong_ref())
+        client->async_extension_network_answer(pending.token, answer_json);
+}
+
+void EmbedderExtensionBridge::report_network_stage_of_ui_process(u64 token, StringView stage, bool is_tab, JsonObject const& details)
+{
+    u64 bridge_token = 0;
+    if (token != 0) {
+        bridge_token = m_next_network_token++;
+        m_pending_network_answers.set(bridge_token, { {}, token, true });
+    }
+    JsonObject ev;
+    ev.set("op"sv, "network_stage"sv);
+    ev.set("token"sv, bridge_token);
+    ev.set("stage"sv, MUST(String::from_utf8(stage)));
+    ev.set("isTab"sv, is_tab);
+    ev.set("details"sv, details);
+    send_event(ev);
+}
+
+// The tab and frame of a navigable, as extensions name them: tabId -1 for views that are no tab, frameId 0 for the
+// top-level frame, parentFrameId -1 for the top-level frame.
+static bool set_extension_frame_details(EmbedderExtensionBridge& bridge, CanonicalNavigable const& navigable, JsonObject& details)
+{
+    auto view = navigable.top_level_traversable().view();
+    if (!view.has_value())
+        return false;
+    auto is_tab = !bridge.is_popup_view(view->view_id()) && !bridge.is_background_view(view->view_id());
+    details.set("tabId"sv, is_tab ? static_cast<i64>(view->view_id()) : -1);
+    i64 frame_id = 0;
+    i64 parent_frame_id = -1;
+    if (!navigable.is_top_level_traversable()) {
+        frame_id = static_cast<i64>(navigable.id().local_id);
+        auto const* parent = navigable.parent();
+        parent_frame_id = parent && !parent->is_top_level_traversable() ? static_cast<i64>(parent->id().local_id) : 0;
+    }
+    details.set("frameId"sv, frame_id);
+    details.set("parentFrameId"sv, parent_frame_id);
+    return is_tab;
+}
+
+static Optional<CanonicalNavigable const&> find_navigable_in_any_view(Web::HTML::CrossProcessId navigable_id)
+{
+    Optional<CanonicalNavigable const&> found;
+    ViewImplementation::for_each_view([&](ViewImplementation& view) {
+        if (!view.has_traversable())
+            return IterationDecision::Continue;
+        if (auto navigable = view.traversable().find(navigable_id); navigable.has_value()) {
+            found = *navigable;
+            return IterationDecision::Break;
+        }
+        return IterationDecision::Continue;
+    });
+    return found;
+}
+
+void EmbedderExtensionBridge::report_navigation_of_ui_process(CanonicalNavigable const& navigable, StringView event, URL::URL const& url)
+{
+    auto* bridge = Application::extension_bridge();
+    if (!bridge || !bridge->is_connected() || (bridge->network_interest() & (1u << 16)) == 0)
+        return;
+    JsonObject details;
+    details.set("event"sv, event);
+    details.set("url"sv, url.serialize());
+    details.set("timeStamp"sv, UnixDateTime::now().milliseconds_since_epoch());
+    auto is_tab = set_extension_frame_details(*bridge, navigable, details);
+    bridge->report_network_stage_of_ui_process(0, "navigation"sv, is_tab, details);
+}
+
+// AD-HOC (cgx-webext): The UI process fetches navigations itself, so extensions watch them and serve their pages here.
+class UIProcessExtensionFetchHost final : public Web::Fetch::ExtensionHooks::Host {
+public:
+    virtual bool report_stage(Web::Fetch::Infrastructure::Request const& request, u64 token, StringView stage, Optional<Web::HTML::CrossProcessId> navigable_id, JsonObject const& details) override
+    {
+        auto* bridge = Application::extension_bridge();
+        if (!bridge || !bridge->is_connected())
+            return false;
+        if (!navigable_id.has_value()) {
+            if (auto const& target = request.extension_navigation_target(); target.has_value())
+                navigable_id = target->navigable_id;
+        }
+        auto with_frame = details;
+        auto is_tab = false;
+        if (auto navigable = navigable_id.has_value() ? find_navigable_in_any_view(*navigable_id) : Optional<CanonicalNavigable const&> {}; navigable.has_value()) {
+            is_tab = set_extension_frame_details(*bridge, *navigable, with_frame);
+        } else {
+            with_frame.set("tabId"sv, -1);
+            with_frame.set("frameId"sv, 0);
+            with_frame.set("parentFrameId"sv, -1);
+        }
+        bridge->report_network_stage_of_ui_process(token, stage, is_tab, with_frame);
+        return true;
+    }
+
+    virtual bool may_fetch_without_cors(Web::Fetch::Infrastructure::Request const&, URL::Origin const&) override
+    {
+        // NB: Extension pages fetch from their own process.
+        return false;
+    }
+
+    virtual Optional<Web::Fetch::ExtensionHooks::ExtensionResource> request_extension_resource(Web::Fetch::Infrastructure::Request const&, URL::URL const& url, ByteString const& initiator_origin) override
+    {
+        auto* bridge = Application::extension_bridge();
+        if (!bridge)
+            return {};
+        auto packed = bridge->serve_resource(url, initiator_origin);
+        if (packed.size() < 4)
+            return {};
+        u32 meta_length = 0;
+        __builtin_memcpy(&meta_length, packed.data(), 4);
+        if (meta_length > packed.size() - 4)
+            return {};
+        auto meta = JsonValue::from_string(StringView { packed.data() + 4, meta_length });
+        if (meta.is_error() || !meta.value().is_object())
+            return {};
+        auto const& object = meta.value().as_object();
+        Web::Fetch::ExtensionHooks::ExtensionResource resource;
+        resource.status = object.get_u16("status"sv).value_or(500);
+        resource.mime_type = object.get_string("mime"sv).value_or("application/octet-stream"_string);
+        if (auto csp = object.get_string("csp"sv); csp.has_value())
+            resource.content_security_policy = *csp;
+        auto body = ByteBuffer::copy(packed.bytes().slice(4 + meta_length));
+        if (body.is_error())
+            return {};
+        resource.body = body.release_value();
+        return resource;
+    }
+};
+
+static UIProcessExtensionFetchHost s_ui_process_extension_fetch_host;
+
+static void install_ui_process_extension_fetch_host()
+{
+    Web::Fetch::ExtensionHooks::set_host(&s_ui_process_extension_fetch_host);
+}
+
 bool EmbedderExtensionBridge::is_background_view(u64 view_id) const
 {
     for (auto const& [id, view] : m_background_views) {
@@ -526,6 +673,7 @@ void EmbedderExtensionBridge::dispatch_incoming_frame(Frame const& frame)
         if (stages == m_network_interest)
             return;
         m_network_interest = stages;
+        Web::Fetch::ExtensionHooks::set_interest(stages);
         WebContentClient::for_each_client([stages](WebContentClient& client) {
             client.async_set_extension_network_interest(stages);
             return IterationDecision::Continue;
@@ -535,10 +683,8 @@ void EmbedderExtensionBridge::dispatch_incoming_frame(Frame const& frame)
     if (op == "network_answer"sv) {
         auto token = frame.json.get_integer<u64>("token"sv).value_or(0);
         auto answer_json = frame.json.get_string("answerJson"sv).value_or("{}"_string);
-        if (auto pending = m_pending_network_answers.take(token); pending.has_value()) {
-            if (auto client = pending->client.strong_ref())
-                client->async_extension_network_answer(pending->token, answer_json);
-        }
+        if (auto pending = m_pending_network_answers.take(token); pending.has_value())
+            answer_pending_network_stage(*pending, answer_json);
         return;
     }
     if (op == "start_background_page"sv) {

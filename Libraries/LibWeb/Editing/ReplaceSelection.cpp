@@ -42,7 +42,7 @@ static bool begins_with_list_content(DOM::Node const& node)
 
 static bool can_merge_paragraph_contents(DOM::Node const& node)
 {
-    return is<HTML::HTMLElement>(node) && is_non_list_single_line_container(const_cast<DOM::Node&>(node));
+    return is<HTML::HTMLElement>(node) && DOM::RustFFI::rust_editing_is_non_list_single_line_container(&node);
 }
 
 static bool are_same_list_type(DOM::Node const& first, DOM::Node const& second)
@@ -96,7 +96,7 @@ static bool has_mergeable_visible_children(DOM::Node& node)
 {
     if (node.child_count() == 1 && is<HTML::HTMLBRElement>(*node.first_child()))
         return false;
-    return has_visible_children(node);
+    return DOM::RustFFI::rust_editing_has_visible_children(&node);
 }
 
 static void restore_trailing_break(DOM::Node& block, HTML::HTMLBRElement& trailing_break)
@@ -175,9 +175,9 @@ static DOM::BoundaryPoint canonicalize_inserted_content_end(DOM::BoundaryPoint b
 
     auto visible_end = VisiblePosition::create(boundary.node->document(), boundary);
     auto next = visible_end.next();
-    auto end_block = block_node_of_node(*visible_end.deep_equivalent().node);
+    GC::Ptr<DOM::Node> end_block = DOM::RustFFI::rust_editing_block_node_of_node(&*visible_end.deep_equivalent().node);
     if (end_block && is<HTML::HTMLLIElement>(*end_block) && next.has_value()) {
-        auto next_block = block_node_of_node(*next->deep_equivalent().node);
+        GC::Ptr<DOM::Node> next_block = DOM::RustFFI::rust_editing_block_node_of_node(&*next->deep_equivalent().node);
         if (next_block && is<HTML::HTMLLIElement>(*next_block) && next_block != end_block
             && next_block->parent() == end_block->parent())
             return next->deep_equivalent();
@@ -200,7 +200,7 @@ static DOM::BoundaryPoint canonicalize_inserted_content_end(DOM::BoundaryPoint b
     if (is_empty_placeholder && plan.selection_end_was_end_of_paragraph)
         return boundary;
     if (!is_empty_placeholder) {
-        auto block = block_node_of_node(*boundary.node);
+        GC::Ptr<DOM::Node> block = DOM::RustFFI::rust_editing_block_node_of_node(&*boundary.node);
         if (!block || !is_at_end_of(boundary, *block))
             return boundary;
         traversal_start = block;
@@ -237,7 +237,7 @@ static void replace_selection_with_block_fragment(Layout::BegunRead const& read,
         if (destination_block->child_count() == 1 && is<HTML::HTMLBRElement>(*destination_block->first_child()))
             remove_node(*destination_block->first_child());
         else
-            remove_extraneous_line_breaks_at_the_end_of_node(*destination_block);
+            DOM::RustFFI::rust_editing_remove_extraneous_line_breaks(&*destination_block, DOM::RustFFI::ExtraneousLineBreaks::AtTheEndOf);
         inserted_content.insert_before(*destination_block, nullptr);
     } else if (plan.insertion_mode == BlockInsertionMode::InsertAtInternalParagraphBoundary) {
         auto insertion_boundary = split_inline_ancestors_at_boundary(range->start(), *destination_block);
@@ -269,15 +269,15 @@ static void replace_selection_with_block_fragment(Layout::BegunRead const& read,
     if (!paragraph_integration.merge_start) {
         // INTEROP: Splitting a block before a fragment whose first paragraph cannot merge can leave collapsible
         //          whitespace at the end of the destination prefix. Blink protects that rendered space.
-        canonicalize_whitespace_after_node_insertion(inserted_content.insertion_boundary());
+        canonicalize_whitespace(inserted_content.insertion_boundary(), DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
     }
 
     if (paragraph_integration.merge_start) {
         if (plan.insertion_mode == BlockInsertionMode::InsertAfterContainingBlock && destination_trailing_break)
             remove_node(*destination_trailing_break);
         auto merge_offset = static_cast<WebIDL::UnsignedLong>(destination_block->child_count());
-        if (has_visible_children(*destination_block))
-            remove_extraneous_line_breaks_at_the_end_of_node(first_inserted);
+        if (DOM::RustFFI::rust_editing_has_visible_children(&*destination_block))
+            DOM::RustFFI::rust_editing_remove_extraneous_line_breaks(&*first_inserted, DOM::RustFFI::ExtraneousLineBreaks::AtTheEndOf);
         auto destination = plan.insertion_mode == BlockInsertionMode::InsertInsideListItem
                 || plan.insertion_mode == BlockInsertionMode::InsertAtInternalParagraphBoundary
             ? DOM::BoundaryPoint { *destination_block, static_cast<WebIDL::UnsignedLong>(first_inserted->index()) }
@@ -288,12 +288,12 @@ static void replace_selection_with_block_fragment(Layout::BegunRead const& read,
                 : ParagraphTransferStyle::PreserveVisualAppearance,
         };
         auto transferred_paragraph = transfer_paragraph_contents(first_inserted, destination, transfer_options);
-        canonicalize_whitespace_after_node_insertion({ *destination_block, merge_offset });
+        canonicalize_whitespace({ *destination_block, merge_offset }, DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
         inserted_content.did_replace_node(first_inserted, *destination_block);
         inserted_content.did_move_start_paragraph(transferred_paragraph.start);
         if (plan.insertion_mode == BlockInsertionMode::InsertAfterContainingBlock && destination_trailing_break)
             restore_trailing_break(*destination_block, *destination_trailing_break);
-    } else if (!has_visible_children(*destination_block)) {
+    } else if (!DOM::RustFFI::rust_editing_has_visible_children(&*destination_block)) {
         remove_node(*destination_block);
     }
 
@@ -302,8 +302,8 @@ static void replace_selection_with_block_fragment(Layout::BegunRead const& read,
         || plan.insertion_mode == BlockInsertionMode::InsertAtInternalParagraphBoundary;
     if (plan.insertion_mode == BlockInsertionMode::InsertInsideListItem && paragraph_integration.merge_end
         && last_inserted->parent() && can_merge_paragraph_contents(*last_inserted) && has_mergeable_visible_children(*last_inserted)) {
-        if (has_visible_children(*destination_block))
-            remove_extraneous_line_breaks_at_the_end_of_node(last_inserted);
+        if (DOM::RustFFI::rust_editing_has_visible_children(&*destination_block))
+            DOM::RustFFI::rust_editing_remove_extraneous_line_breaks(&*last_inserted, DOM::RustFFI::ExtraneousLineBreaks::AtTheEndOf);
         auto caret = inserted_content.end_boundary();
         inserted_content.will_integrate_end_paragraph(*last_inserted);
         auto transferred_paragraph = transfer_paragraph_contents(last_inserted,
@@ -350,9 +350,9 @@ static void replace_selection_with_block_fragment(Layout::BegunRead const& read,
             }
         }
         if (whitespace_boundary.has_value())
-            canonicalize_whitespace_after_node_insertion(*whitespace_boundary);
+            canonicalize_whitespace(*whitespace_boundary, DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
         else
-            canonicalize_whitespace_after_node_insertion({ last_inserted, merge_offset });
+            canonicalize_whitespace({ last_inserted, merge_offset }, DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
         caret = finalize_inserted_content(inserted_content, caret);
         caret = canonicalize_inserted_content_end(caret, replacement_fragment, plan);
         MUST(selection.collapse(caret.node, caret.offset));
@@ -360,7 +360,7 @@ static void replace_selection_with_block_fragment(Layout::BegunRead const& read,
         auto caret = inserted_content.end_boundary();
         if (plan.insertion_mode != BlockInsertionMode::SplitDestination) {
             // The insertion remained inside its destination block, so there is no separate right block to merge.
-        } else if (!has_visible_children(*right_block)) {
+        } else if (!DOM::RustFFI::rust_editing_has_visible_children(&*right_block)) {
             remove_node(*right_block);
         } else if (auto leading_text = first_text_descendant(*right_block); leading_text && !leading_text->data().is_empty()
             && is_ascii_space(leading_text->data().code_unit_at(0))) {
@@ -372,7 +372,7 @@ static void replace_selection_with_block_fragment(Layout::BegunRead const& read,
             else
                 MUST(replace_data(*leading_text, 0, 1, "\u00a0"_utf16));
         } else {
-            canonicalize_whitespace_after_node_insertion({ *right_block, 0 });
+            canonicalize_whitespace({ *right_block, 0 }, DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
         }
         caret = finalize_inserted_content(inserted_content, caret);
         caret = canonicalize_inserted_content_end(caret, replacement_fragment, plan);
@@ -391,10 +391,10 @@ static void replace_selection_with_inline_fragment(Layout::BegunRead const& read
         return TraversalDecision::Continue;
     });
 
-    if (is_block_node(range->start_container())) {
+    if (DOM::RustFFI::rust_editing_is_block_node(&*range->start_container())) {
         GC::RootVector<GC::Ref<DOM::Node>> collapsed_block_props;
         range->start_container()->for_each_child([&](GC::Ref<DOM::Node> child) {
-            if (child->is_editable() && is_collapsed_block_prop(child) && child->index() >= range->start_offset())
+            if (child->is_editable() && DOM::RustFFI::rust_editing_is_collapsed_block_prop(&*child) && child->index() >= range->start_offset())
                 collapsed_block_props.append(child);
             return IterationDecision::Continue;
         });
@@ -402,7 +402,7 @@ static void replace_selection_with_inline_fragment(Layout::BegunRead const& read
             remove_node(node);
     }
 
-    auto containing_block = block_node_of_node(*range->start_container());
+    GC::Ptr<DOM::Node> containing_block = DOM::RustFFI::rust_editing_block_node_of_node(&*range->start_container());
     VERIFY(containing_block);
     auto insertion = prepare_inline_insertion_boundary(range->start(), *containing_block);
     MUST(range->set_start(insertion.boundary.node, insertion.boundary.offset));
@@ -414,14 +414,14 @@ static void replace_selection_with_inline_fragment(Layout::BegunRead const& read
 
     auto first_inserted = inserted_content.first_node();
     if (insertion.split_destination_style)
-        canonicalize_whitespace_after_node_insertion({ first_inserted, 0 });
+        canonicalize_whitespace({ first_inserted, 0 }, DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
 
     // INTEROP: Clipboard serialization has already protected whitespace adjacent to atomic inline content. Chromium
     //          only rebalances the outer replacement boundary here; re-canonicalizing each inserted atomic node can
     //          turn the protected space after it back into collapsible whitespace.
     if (!is<DOM::Text>(*first_inserted))
-        canonicalize_whitespace_after_node_insertion({ first_inserted, 0 });
-    canonicalize_whitespace_after_node_insertion(inserted_content.end_boundary());
+        canonicalize_whitespace({ first_inserted, 0 }, DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
+    canonicalize_whitespace(inserted_content.end_boundary(), DOM::RustFFI::CanonicalizeWhitespaceMode::AfterNodeInsertion);
 
     auto caret = inserted_content.end_boundary();
     if (auto* last_text = as_if<DOM::Text>(*inserted_content.last_node()); last_text
@@ -435,7 +435,7 @@ static void replace_selection_with_inline_fragment(Layout::BegunRead const& read
     caret = finalize_inserted_content(inserted_content, caret);
 
     auto current_range = active_range(document);
-    if (is_block_node(current_range->start_container()) && !has_visible_children(current_range->start_container())) {
+    if (DOM::RustFFI::rust_editing_is_block_node(&*current_range->start_container()) && !DOM::RustFFI::rust_editing_has_visible_children(&*current_range->start_container())) {
         auto line_break = MUST(DOM::create_element(document, HTML::TagNames::br, Namespace::HTML));
         MUST(append_node(line_break, *current_range->start_container()));
     }
@@ -456,7 +456,7 @@ void replace_selection_with_fragment(DOM::Document& document, DOM::DocumentFragm
     if (inserted_content.is_empty())
         return;
 
-    auto destination_block = block_node_of_node(*range->start_container());
+    GC::Ptr<DOM::Node> destination_block = DOM::RustFFI::rust_editing_block_node_of_node(&*range->start_container());
     if (replacement_fragment.contains_block_content() && destination_block
         && destination_block != range->start_container()->editing_host()) {
         replace_selection_with_block_fragment(read, document, *range, *destination_block, replacement_fragment, inserted_content);

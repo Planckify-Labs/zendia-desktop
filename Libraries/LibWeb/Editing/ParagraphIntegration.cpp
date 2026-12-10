@@ -52,8 +52,8 @@ static bool can_merge_paragraphs(VisiblePosition const& source, VisiblePosition 
 {
     auto source_position = source.deep_equivalent();
     auto destination_position = destination.deep_equivalent();
-    auto source_block = block_node_of_node(source_position.node);
-    auto destination_block = block_node_of_node(destination_position.node);
+    GC::Ptr<DOM::Node> source_block = DOM::RustFFI::rust_editing_block_node_of_node(&*source_position.node);
+    GC::Ptr<DOM::Node> destination_block = DOM::RustFFI::rust_editing_block_node_of_node(&*destination_position.node);
     if (!source_block || !destination_block)
         return false;
 
@@ -83,12 +83,12 @@ static bool can_merge_paragraphs(VisiblePosition const& source, VisiblePosition 
         && !destination.is_before_or_after_containing_block();
 }
 
-static Optional<VisiblePosition> adjacent_position(VisiblePosition const& position, Web::Selection::SelectionDirection direction)
+static Optional<VisiblePosition> adjacent_position(VisiblePosition const& position, DOM::RustFFI::SelectionDirection direction)
 {
     return position.move(
-        Web::Selection::SelectionAlteration::Move,
+        DOM::RustFFI::SelectionAlteration::Move,
         direction,
-        Web::Selection::SelectionGranularity::Character);
+        DOM::RustFFI::SelectionGranularity::Character);
 }
 
 bool ParagraphIntegration::should_merge_start() const
@@ -97,15 +97,15 @@ bool ParagraphIntegration::should_merge_start() const
         return false;
 
     auto start = VisiblePosition::create(m_document, m_inserted_content.start_boundary());
-    auto previous = adjacent_position(start, Web::Selection::SelectionDirection::Backward);
+    auto previous = adjacent_position(start, DOM::RustFFI::SelectionDirection::Backward);
     if (!previous.has_value() || !start.is_start_of_paragraph())
         return false;
     if (is<HTML::HTMLBRElement>(*start.deep_equivalent().node))
         return false;
 
-    auto source_block = block_node_of_node(start.deep_equivalent().node);
-    if (source_block && start.deep_equivalent().node == source_block && is_non_list_single_line_container(*source_block)
-        && !has_visible_children(*source_block)) {
+    GC::Ptr<DOM::Node> source_block = DOM::RustFFI::rust_editing_block_node_of_node(&*start.deep_equivalent().node);
+    if (source_block && start.deep_equivalent().node == source_block && DOM::RustFFI::rust_editing_is_non_list_single_line_container(&*source_block)
+        && !DOM::RustFFI::rust_editing_has_visible_children(&*source_block)) {
         // INTEROP: A boundary-only clipboard paragraph may be represented by an empty block with no rendered caret
         //          inside it. Blink folds that transport wrapper into the preceding paragraph instead of leaving an
         //          empty nested block behind.
@@ -120,7 +120,7 @@ bool ParagraphIntegration::should_merge_end() const
         return false;
 
     auto end = VisiblePosition::create(m_document, m_inserted_content.end_boundary());
-    auto next = adjacent_position(end, Web::Selection::SelectionDirection::Forward);
+    auto next = adjacent_position(end, DOM::RustFFI::SelectionDirection::Forward);
     if (!next.has_value() || !end.is_end_of_paragraph())
         return false;
     if (is<HTML::HTMLBRElement>(*end.deep_equivalent().node))

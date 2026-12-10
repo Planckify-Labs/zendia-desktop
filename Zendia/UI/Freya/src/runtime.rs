@@ -290,8 +290,10 @@ fn cursor_icon(cursor: &Gfx_Cursor) -> CursorIcon {
         Gfx_StandardCursor::OpenHand => CursorIcon::Grab,
         Gfx_StandardCursor::Drag => CursorIcon::Grabbing,
         Gfx_StandardCursor::DragCopy => CursorIcon::Copy,
+        Gfx_StandardCursor::DragLink => CursorIcon::Alias,
         Gfx_StandardCursor::Move => CursorIcon::Move,
         Gfx_StandardCursor::Wait => CursorIcon::Wait,
+        Gfx_StandardCursor::Progress => CursorIcon::Progress,
         Gfx_StandardCursor::Disallowed => CursorIcon::NotAllowed,
         Gfx_StandardCursor::Eyedropper => CursorIcon::Crosshair,
         Gfx_StandardCursor::ZoomIn => CursorIcon::ZoomIn,
@@ -929,6 +931,7 @@ impl BrowserRuntime {
                             view_id: ev.view_id,
                             node_id: ev.engine_node_id,
                             action: libipc_rust::wire::Utf8String::from(action.as_hub_action()),
+                            value: None,
                         });
                     }
                 }
@@ -1859,7 +1862,7 @@ impl BrowserRuntime {
             HubMessage::ViewTitleChange(client::ViewTitleChange { view_id, title }) => {
                 adapter.on_title_changed(view_id, title.to_string_lossy());
             }
-            HubMessage::ViewFaviconChange(client::ViewFaviconChange { view_id, favicon }) => {
+            HubMessage::ViewFaviconChange(client::ViewFaviconChange { view_id, favicon, .. }) => {
                 let image = favicon
                     .and_then(|bitmap| bitmap.0)
                     .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap))
@@ -1959,7 +1962,7 @@ impl BrowserRuntime {
                     .devtools_network()
                     .feed_hub_body(view_id, request_id, data.as_ref());
             }
-            HubMessage::ViewPointerLockChanged(client::ViewPointerLockChanged { view_id, locked }) => {
+            HubMessage::ViewPointerLockChange(client::ViewPointerLockChange { view_id, locked, .. }) => {
                 if let Some(tx) = self.sender_for_view(view_id) {
                     let _ = tx.try_send(WindowInboxMsg::PointerLockChanged { view_id, locked });
                 }
@@ -2134,10 +2137,15 @@ impl BrowserRuntime {
                     let _ = adapter.open_url_tab(Some(url), None, true);
                 }
             }
-            HubMessage::AppOpenNewWindow(client::AppOpenNewWindow { urls }) => {
+            HubMessage::AppOpenNewWindow(client::AppOpenNewWindow { urls, is_private }) => {
                 let first = urls.first().map(|u| u.as_str().to_string());
                 let source = Arc::clone(adapter) as Arc<dyn TabSource>;
-                if let Ok(new_wid) = core.open_window(WindowKind::Normal, first, Some(&source)) {
+                let kind = if is_private == WebView_IsPrivate::Yes {
+                    WindowKind::Private
+                } else {
+                    WindowKind::Normal
+                };
+                if let Ok(new_wid) = core.open_window(kind, first, Some(&source)) {
                     for url in urls.into_iter().skip(1) {
                         let _ = adapter.create_and_adopt_tab_in_window(new_wid, Some(url), None, true, false);
                     }
@@ -2333,7 +2341,9 @@ impl BrowserRuntime {
             HubMessage::GeolocationStopWatching(client::GeolocationStopWatching { id }) => {
                 adapter.on_geolocation_stop_watching(id);
             }
-            HubMessage::MicrophoneRequestAuthorization(_) => adapter.on_microphone_request_authorization(),
+            HubMessage::CaptureRequestAuthorization(client::CaptureRequestAuthorization { device }) => {
+                adapter.on_capture_request_authorization(device)
+            }
             HubMessage::ViewTabIndicatorChange(client::ViewTabIndicatorChange {
                 view_id,
                 indicator,
@@ -2760,8 +2770,12 @@ impl BrowserRuntime {
             HubMessage::ViewAccessibilityTreeReceived(client::ViewAccessibilityTreeReceived {
                 view_id,
                 sequence,
-                nodes,
+                tree,
             }) => {
+                let Ok(nodes) = tree.decode_nodes() else {
+                    eprintln!("zendia: view {view_id}: could not read its accessibility tree");
+                    return;
+                };
                 let converted: Vec<_> = nodes.iter().map(crate::page_a11y::a11y_node_from_hub).collect();
                 let snapshot = {
                     let mut trees = self.page_a11y_trees.lock().unwrap_or_else(|e| e.into_inner());
@@ -2780,6 +2794,10 @@ impl BrowserRuntime {
                 sequence,
                 delta,
             }) => {
+                let Ok(delta) = delta.decode_delta() else {
+                    hub.post_or_log(server::ViewRequestAccessibilityTree { view_id });
+                    return;
+                };
                 let converted = crate::page_a11y::a11y_delta_from_hub(&delta);
                 let result = {
                     let mut trees = self.page_a11y_trees.lock().unwrap_or_else(|e| e.into_inner());

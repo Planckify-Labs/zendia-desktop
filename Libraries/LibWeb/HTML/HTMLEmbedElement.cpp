@@ -4,20 +4,19 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibFetch/Fetch/Fetching/Checks.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibWeb/CSS/ElementBoxKind.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleValues/DisplayStyleValue.h>
-#include <LibWeb/CSS/StyleValues/KeywordStyleValue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/DocumentLoading.h>
 #include <LibWeb/DOM/DocumentObserver.h>
 #include <LibWeb/DOM/Event.h>
-#include <LibWeb/Fetch/Fetching/Checks.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
 #include <LibWeb/Fetch/Infrastructure/FetchAlgorithms.h>
 #include <LibWeb/Fetch/Infrastructure/FetchController.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/ResponseView.h>
 #include <LibWeb/HTML/DecodedImageData.h>
 #include <LibWeb/HTML/HTMLEmbedElement.h>
@@ -25,23 +24,27 @@
 #include <LibWeb/HTML/HTMLObjectElement.h>
 #include <LibWeb/HTML/Navigable.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
-#include <LibWeb/HTML/PolicyContainers.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/SharedResourceRequest.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWebCommon/Fetch/Infrastructure/URL.h>
+#include <LibWebCommon/HTML/PolicyContainers.h>
 #include <LibWebCommon/MimeSniff/MimeType.h>
 
 namespace Web::HTML {
 
-GC_DEFINE_ALLOCATOR(HTMLEmbedElement);
-
-HTMLEmbedElement::HTMLEmbedElement(DOM::Document& document, DOM::QualifiedName qualified_name)
-    : NavigableContainer(document, move(qualified_name))
+HTMLEmbedElement::HTMLEmbedElement(DOM::RustMadePrefix prefix)
+    : NavigableContainer(prefix)
 {
 }
 
 HTMLEmbedElement::~HTMLEmbedElement() = default;
+
+void HTMLEmbedElement::finalize()
+{
+    Base::finalize();
+    unregister_with_decoded_image_data_if_needed();
+}
 
 void HTMLEmbedElement::visit_edges(Cell::Visitor& visitor)
 {
@@ -109,7 +112,7 @@ void HTMLEmbedElement::stop_loading()
 {
     ++m_setup_generation;
     if (m_fetch_controller)
-        m_fetch_controller->abort(relevant_realm(*this), {});
+        m_fetch_controller->abort(relevant_settings_object(*this));
     m_fetch_controller = nullptr;
     m_load_event_delayer.clear();
     if (!m_image_request && !m_content_navigable)
@@ -118,6 +121,7 @@ void HTMLEmbedElement::stop_loading()
     // NB: An image that is still being decoded from the response body delays the load event until it ends, so end it.
     if (m_image_request)
         m_image_request->response_body_fetch_was_stopped();
+    unregister_with_decoded_image_data_if_needed();
     m_image_request = nullptr;
 
     // 1. Destroy a child navigable given element.
@@ -137,6 +141,12 @@ CSS::ElementBoxKind HTMLEmbedElement::box_kind() const
     if (m_image_request && m_image_request->image_data())
         return CSS::ElementBoxKind::Image;
     return Base::box_kind();
+}
+
+// NB: An embed whose box is not an image box shows its document instead of its image.
+bool HTMLEmbedElement::decoded_image_data_may_be_rendered() const
+{
+    return has_layout_box() && box_kind() == CSS::ElementBoxKind::Image;
 }
 
 GC::Ptr<DecodedImageData> HTMLEmbedElement::decoded_image_data() const
@@ -267,14 +277,14 @@ void HTMLEmbedElement::run_setup_steps(u64 generation)
     // 4. Fetch request, with processResponse set to the following steps given response response:
     // NB: A fetch from an earlier run of these steps is no longer wanted, so abort it.
     if (m_fetch_controller)
-        m_fetch_controller->abort(relevant_realm(*this), {});
+        m_fetch_controller->abort(relevant_settings_object(*this));
     Fetch::Infrastructure::FetchAlgorithms::Input algorithms { Fetch::Engine::BodyIntent::DeliverStreamToConsumerAgent };
     algorithms.process_response = GC::create_function(heap(), GC::captures(*this, generation), [](auto& self, auto generation, GC::Ref<Fetch::Infrastructure::ResponseView> response) {
         // 1. If another task has since been queued to run the embed element setup steps for element, then return.
         if (generation == self.m_setup_generation)
             self.handle_response(response, generation);
     });
-    m_fetch_controller = Fetch::Fetching::fetch(relevant_realm(*this), request, Fetch::Infrastructure::FetchAlgorithms::create(move(algorithms)));
+    m_fetch_controller = Fetch::Fetching::fetch(relevant_settings_object(*this), request, Fetch::Infrastructure::FetchAlgorithms::create(move(algorithms)));
 
     // Fetching the resource must delay the load event of element's node document.
     // NB: The delay that queue_setup_steps() started lasts until the response has been handled.
@@ -302,7 +312,7 @@ void HTMLEmbedElement::handle_response(Fetch::Infrastructure::ResponseView& resp
     // AD-HOC: The spec leaves whatever a previous src loaded in place. Instead, display no plugin, as nothing loaded.
     auto handle_network_error = [&] {
         stop_loading();
-        dispatch_event(DOM::Event::create(EventNames::load, HighResolutionTime::current_high_resolution_time(relevant_global_object(*this))));
+        dispatch_event(DOM::Event::create(EventNames::load, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(*this))));
     };
     // NB: A response without a URL has nothing to navigate to, so it's handled as a network error.
     if (response.is_network_error() || !response.url().has_value()) {
@@ -344,14 +354,16 @@ void HTMLEmbedElement::handle_response(Fetch::Infrastructure::ResponseView& resp
         }
         destroy_the_child_navigable();
         m_natural_size = {};
+        unregister_with_decoded_image_data_if_needed();
         m_image_request = SharedResourceRequest::create_from_image_response_body(document(), *response.url(), *response.body(), !document().origin().is_same_origin(response.url()->origin()), {});
         auto complete = GC::create_function(heap(), GC::captures(*this, generation), [](auto& self, auto generation) {
             if (generation != self.m_setup_generation)
                 return;
+            self.register_with_decoded_image_data_if_needed();
             self.update_representation();
             self.m_load_event_delayer.clear();
             self.m_fetch_controller = nullptr;
-            self.dispatch_event(DOM::Event::create(EventNames::load, HighResolutionTime::current_high_resolution_time(relevant_global_object(self))));
+            self.dispatch_event(DOM::Event::create(EventNames::load, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(self))));
         });
         auto discard = GC::create_function(heap(), GC::captures(*this, generation), [](auto& self, auto generation) {
             if (generation == self.m_setup_generation)
@@ -381,6 +393,7 @@ void HTMLEmbedElement::handle_response(Fetch::Infrastructure::ResponseView& resp
     }
 
     //    Otherwise
+    unregister_with_decoded_image_data_if_needed();
     m_image_request = nullptr;
     m_natural_size = {};
 
@@ -403,7 +416,7 @@ void HTMLEmbedElement::handle_response(Fetch::Infrastructure::ResponseView& resp
     //     And the navigation fetches the document itself, so this fetch can stop.
     m_load_event_delayer.clear();
     if (m_fetch_controller)
-        m_fetch_controller->abort(relevant_realm(*this), {});
+        m_fetch_controller->abort(relevant_settings_object(*this));
     m_fetch_controller = nullptr;
 
     //        3. element now represents its content navigable.
@@ -427,54 +440,6 @@ void HTMLEmbedElement::ancestor_object_started_showing_fallback_content()
     //     delays that load event until the embed has loaded.
     if (has_attribute(AttributeNames::src))
         queue_setup_steps();
-}
-
-bool HTMLEmbedElement::is_presentational_hint(Utf16FlyString const& name) const
-{
-    if (Base::is_presentational_hint(name))
-        return true;
-
-    return first_is_one_of(name,
-        HTML::AttributeNames::align,
-        HTML::AttributeNames::height,
-        HTML::AttributeNames::hspace,
-        HTML::AttributeNames::vspace,
-        HTML::AttributeNames::width);
-}
-
-void HTMLEmbedElement::apply_presentational_hints(Vector<CSS::StyleProperty>& properties) const
-{
-    Base::apply_presentational_hints(properties);
-    for_each_attribute([&](Utf16FlyString const& name, Utf16View value) {
-        if (name == HTML::AttributeNames::align) {
-            // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images
-            // When an embed, iframe, img, or object element, or an input element whose type attribute is in the Image Button state,
-            // has an align attribute whose value is an ASCII case-insensitive match for the string "center" or the string "middle",
-            // the user agent is expected to act as if the element's 'vertical-align' property was set to a value that aligns the
-            // vertical middle of the element with the parent element's baseline.
-            if (value.equals_ignoring_ascii_case(u"center"sv) || value.equals_ignoring_ascii_case(u"middle"sv))
-                properties.append({ .property_id = CSS::PropertyID::VerticalAlign, .value = CSS::KeywordStyleValue::create(CSS::Keyword::LibwebBaselineMiddle) });
-        } else if (name == HTML::AttributeNames::height) {
-            if (auto parsed_value = parse_dimension_value(value))
-                properties.append({ .property_id = CSS::PropertyID::Height, .value = *parsed_value });
-        }
-        // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:maps-to-the-dimension-property
-        else if (name == HTML::AttributeNames::hspace) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::MarginLeft, .value = *parsed_value });
-                properties.append({ .property_id = CSS::PropertyID::MarginRight, .value = *parsed_value });
-            }
-        } else if (name == HTML::AttributeNames::vspace) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::MarginTop, .value = *parsed_value });
-                properties.append({ .property_id = CSS::PropertyID::MarginBottom, .value = *parsed_value });
-            }
-        } else if (name == HTML::AttributeNames::width) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::Width, .value = *parsed_value });
-            }
-        }
-    });
 }
 
 }

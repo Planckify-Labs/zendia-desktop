@@ -14,7 +14,7 @@ use libjs_rust::api::{Gc, GcRefCell, MarkedVec, PropertyKey, Realm, ThrowComplet
 
 use crate::bindings::callback::CallbackFunction;
 use crate::bindings::conversions::{ToJs, frozen_array_to_js, sequence_to_js};
-use crate::bindings::interface::{Ref, Wrappable, allocate, create_dictionary_object, realm_is_window, wrap};
+use crate::bindings::interface::{Ref, Wrappable, allocate, create_dictionary_object, realm_is_window};
 use crate::bindings::realm_data::realm_data;
 use crate::bindings::{CallContext, Exception, WebIdlResult};
 use crate::performance_timeline::entry_types::supported_entry_types;
@@ -42,7 +42,6 @@ enum ObserverType {
 
 // https://w3c.github.io/performance-timeline/#dom-performanceobserver
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct PerformanceObserver {
     realm: Gc<Realm>,
 
@@ -111,10 +110,10 @@ impl PerformanceObserver {
         }
 
         // 3. If options's entryTypes is present and any other member is also present, then throw a "TypeError".
-        if options.entry_types.is_some() && (options.r#type.is_some() || options.buffered.is_some()) {
-            return Err(Exception::type_error(
-                "Cannot specify type or buffered if entryTypes is specified",
-            ));
+        // INTEROP: Other engines only throw when type is present too. A buffered member next to entryTypes is ignored,
+        //          as WPT's tentative buffered-flag-with-entryTypes tests expect.
+        if options.entry_types.is_some() && options.r#type.is_some() {
+            return Err(Exception::type_error("Cannot specify type if entryTypes is specified"));
         }
 
         // 4. Update or check this's observer type by running these steps:
@@ -345,15 +344,13 @@ impl PerformanceObserver {
                 None,
             )?;
         }
-        let observer = Value::from_object(wrap(cx, this));
-        this.callback.invoke(
-            Some(observer),
-            &[
-                Value::from_object(wrap(cx, observer_entry_list)),
-                observer,
-                Value::from_object(callback_options),
-            ],
-        )?;
+        this.callback
+            .invoke_detached(
+                vm,
+                this,
+                (observer_entry_list, this, Value::from_object(callback_options)),
+            )
+            .map_err(|exception| exception.throw(cx))?;
         Ok(())
     }
 }

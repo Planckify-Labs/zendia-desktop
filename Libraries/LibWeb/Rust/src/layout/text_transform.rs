@@ -5,8 +5,8 @@
  */
 
 use super::rendered_text::{RenderedTextBoundary, RenderedTextEdit, rendered_text_offset_for_dom_offset};
-use super::text_chunker::{code_point_at, code_unit_length_for_code_point};
 use crate::css::css_enums::{text_security, text_transform, white_space_collapse};
+use ak::unicode_utils::{code_point_at, code_point_to_utf16, code_unit_length_for_code_point};
 use std::ffi::c_void;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +188,12 @@ fn unicode_mapping(source: &[u16], transform: u8, locale: Option<&[u16]>) -> Tra
 }
 
 pub(super) fn may_require_bidi_processing(text: &[u16]) -> bool {
-    if text.iter().all(|unit| *unit <= 0x7f) {
+    // NB: No code point below U+0590 (Hebrew) or in U+2010..=U+2027 (general punctuation: dashes,
+    //     curly quotes, bullets, ellipsis) has a right-to-left or explicit bidi formatting class.
+    if text
+        .iter()
+        .all(|&unit| unit < 0x0590 || (0x2010..=0x2027).contains(&unit))
+    {
         return false;
     }
     // SAFETY: The Unicode lookup only reads this borrowed text during the call.
@@ -211,14 +216,7 @@ fn map_code_points(source: &[u16], mapping: impl Fn(u32) -> u32) -> TransformedT
             result.text.len(),
             code_unit_length_for_code_point(mapped),
         );
-        if mapped < 0x10000 {
-            // Preserve lone surrogates, as AK::Utf16View does.
-            result.text.push(mapped as u16);
-        } else {
-            let value = mapped - 0x10000;
-            result.text.push(0xd800 + (value >> 10) as u16);
-            result.text.push(0xdc00 + (value & 0x3ff) as u16);
-        }
+        code_point_to_utf16(mapped, |code_unit| result.text.push(code_unit));
         offset += source_length;
     }
     result

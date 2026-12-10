@@ -20,6 +20,7 @@ use std::sync::Arc;
 pub type Web_DevicePixels = i32;
 pub type Web_UniqueNodeID = i64;
 pub type Web_CompositorContextId = u64;
+pub type Web_PageId = u64;
 
 /// `UnixDateTime`: nanoseconds since the epoch.
 pub type UnixDateTime = i64;
@@ -58,7 +59,7 @@ macro_rules! wire_enum {
 // NB: A C++ enum class declared without an underlying type has int as its type, and goes as one.
 wire_enum!(AK_CaseSensitivity: i32 { CaseInsensitive, CaseSensitive });
 wire_enum!(Web_Bindings_NavigationHistoryBehavior: u8 { Auto, Push, Replace });
-wire_enum!(Web_EventResult: i32 { Accepted, Handled, Dropped, Cancelled });
+wire_enum!(Web_EventResult: i32 { Accepted, Handled, Dropped, Cancelled, NothingToScroll });
 wire_enum!(Web_HTML_ActivateTab: i32 { Yes, No });
 wire_enum!(Web_HTML_AllowMultipleFiles: i32 { No, Yes });
 wire_enum!(WebView_HistoryVisitTransition: u8 { Omnibox, Link, Redirect, Reload, Restore, Other });
@@ -67,7 +68,7 @@ wire_enum!(Web_HTML_FileFilter_FileType: i32 { Audio, Image, Video });
 wire_enum!(Web_HTML_MuteState: i32 { Muted, Unmuted });
 wire_enum!(Web_HTML_VisibilityState: u8 { Visible, Hidden });
 wire_enum!(Web_NavigatorCompatibilityMode: i32 { Chrome, Gecko, WebKit });
-wire_enum!(Web_Permissions_PermissionName: u8 { Geolocation, Microphone, Notifications });
+wire_enum!(Web_Permissions_PermissionName: u8 { Camera, Geolocation, Microphone, Notifications });
 wire_enum!(Web_Permissions_PromptOutcome: u8 { AllowAlways, AllowOnce, Block, Dismissed, Ignored, Cancelled });
 wire_enum!(WebView_Application_ClipboardType: u8 { Text, Selection });
 wire_enum!(WebView_BypassCache: u8 { No, Yes });
@@ -76,7 +77,7 @@ wire_enum!(WebView_FileDownloader_DownloadStatus: u8 { InProgress, Paused, Compl
 wire_enum!(WebView_IsPrivate: u8 { No, Yes });
 wire_enum!(WebView_PermissionDecision: u8 { Allow, AllowOnce, Block });
 wire_enum!(WebView_PermissionPromptKind: u8 { Question, SystemDeniedNotice });
-wire_enum!(WebView_TabIndicator: u8 { PlayingAudio, UsingLocation, UsingMicrophone });
+wire_enum!(WebView_TabIndicator: u8 { PlayingAudio, UsingLocation, UsingMicrophone, UsingCamera });
 wire_enum!(WebView_ViewImplementation_WebContentCrashReason: i32 { ProcessCrash, RejectedIPC, ExceededMemoryLimit });
 wire_enum!(WebView_ViewImplementation_ScreenshotType: i32 { Visible, Full });
 wire_enum!(Web_CSS_PreferredColorScheme: i32 { Auto, Dark, Light });
@@ -92,11 +93,12 @@ wire_enum!(WebView_ProcessType: u8 {
     ImageDecoder,
     MediaServer,
     AudioServer,
+    CameraServer,
     VideoDecoderServer,
     WebRTCClient,
 });
 wire_enum!(WebView_ProcessPageKind: u8 { TopLevel, Frame });
-wire_enum!(WebView_MicrophoneAuthorization: u8 { NotDetermined, Authorized, Denied });
+wire_enum!(WebView_CaptureDevice: u8 { Microphone, Camera });
 wire_enum!(Core_GeolocationAuthorization: u8 { NotDetermined, Authorized, Denied, Unknown });
 wire_enum!(Core_GeolocationError_Type: u8 { PermissionDenied, PositionUnavailable, Timeout });
 wire_enum!(Web_Bindings_NotificationDirection: u8 { Auto, Ltr, Rtl });
@@ -541,8 +543,10 @@ wire_enum!(Gfx_StandardCursor: i32 {
     OpenHand,
     Drag,
     DragCopy,
+    DragLink,
     Move,
     Wait,
+    Progress,
     Disallowed,
     Eyedropper,
     ZoomIn,
@@ -564,18 +568,11 @@ pub enum Gfx_Cursor {
 
 // Context menu, media action, clipboard paste, and `<select>` dropdown wire types.
 wire_enum!(WebView_ContextMenuKind: u8 { Page, Link, Image, Media });
-wire_enum!(WebView_ContextMenuMediaAction: u8 {
-    TogglePlay,
-    ToggleMute,
-    ToggleControls,
-    ToggleLoop,
-    TogglePictureInPicture,
-    ToggleFullscreen,
-});
+wire_enum!(WebView_ContextMenuMediaAction: u8 { TogglePlay, ToggleMute, ToggleControls, ToggleLoop, ToggleStatistics, TogglePictureInPicture, ToggleFullscreen });
 wire_enum!(Web_Clipboard_PasteMode: u8 { AllMimeTypes, PlainTextOnly });
 
 /// `Web::MediaContextMenu` (field order matches `Libraries/LibWebCommon/Page/MediaContextMenu.cpp`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, Default, PartialEq, Encode, Decode)]
 pub struct Web_MediaContextMenu {
     pub media_url: Option<URL_URL>,
     pub is_video: bool,
@@ -583,9 +580,12 @@ pub struct Web_MediaContextMenu {
     pub is_muted: bool,
     pub has_user_agent_controls: bool,
     pub is_looping: bool,
+    pub is_showing_statistics: bool,
     pub is_fullscreen: bool,
     pub is_picture_in_picture: bool,
     pub can_enter_picture_in_picture: bool,
+    /// None when the element ignores changes to its playback rate.
+    pub playback_rate: Option<f64>,
 }
 
 /// `Web::HTML::SelectItemOption` (wire field order matches `Libraries/LibWebCommon/HTML/SelectItem.cpp`:
@@ -776,6 +776,7 @@ pub struct Web_HTML_SerializedEnvironmentSettingsObject {
     pub api_base_url: URL_URL,
     pub origin: URL_Origin,
     pub has_cross_site_ancestor: bool,
+    pub is_part_of_the_browser: bool,
     pub policy_container: Web_HTML_SerializedPolicyContainer,
     pub cross_origin_isolated_capability: Web_HTML_CanUseCrossOriginIsolatedAPIs,
     pub prohibits_mixed_security_contexts: Web_MixedContent_ProhibitsMixedSecurityContexts,
@@ -792,7 +793,6 @@ pub struct Web_HTML_NavigationSourceSnapshot {
     pub allows_downloading: bool,
     pub fetch_client: Option<Web_HTML_SerializedEnvironmentSettingsObject>,
     pub source_policy_container: Web_HTML_SerializedPolicyContainer,
-    pub text_directive_user_activation: bool,
     pub browsing_context_group_has_multiple_contexts: bool,
     pub browsing_context_group_has_remote_contexts: bool,
 }
@@ -811,6 +811,8 @@ pub struct Web_HTML_PreparedNavigationDescriptor {
     pub source_snapshot_params: Web_HTML_NavigationSourceSnapshot,
     pub initiator_origin_snapshot: URL_Origin,
     pub initiator_base_url_snapshot: URL_URL,
+    /// The page hosting the source document, which the Hub sets.
+    pub source_page_id: Option<Web_PageId>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/HubProtocol.rs"));
@@ -939,11 +941,13 @@ pub enum Web_HTML_SelectedFileContents {
     Bytes(ByteString),
 }
 
-/// `Web::HTML::SelectedFile`: a file the user picked or copied, its name and then its contents.
+/// `Web::HTML::SelectedFile`: a file the user picked or copied, its name, its contents, and when it was last modified
+/// (milliseconds since the epoch, the page's `File.lastModified`), if known.
 #[derive(Debug, Encode, Decode)]
 pub struct Web_HTML_SelectedFile {
     pub name: Utf16String,
     pub contents: Web_HTML_SelectedFileContents,
+    pub last_modified: Option<i64>,
 }
 
 /// What a `Web::Clipboard::SystemClipboardRepresentation` holds: an `AK::Variant` of bytes (text, or what a page
@@ -1032,4 +1036,196 @@ pub struct Web_TranslationUnit {
 pub struct Web_TranslationLanguageSample {
     pub declared_language: Option<Utf8String>,
     pub text: Utf16String,
+}
+
+wire_enum!(WebView_CaptureAuthorization: u8 { NotDetermined, Authorized, Denied });
+wire_enum!(WebView_NewWindow: i32 { No, Yes, Private });
+
+// The accessibility tree a view's page has, as LibWebCommon/WebView/AccessibilityNodeData.cpp writes it: the nodes go
+// IPC-encoded in shared memory, and the details, text style and text geometry a node shares with others go as whether
+// it has any, then the value.
+wire_enum!(WebView_AccessibilityNodeData_CheckedState: u8 { NotApplicable, Unchecked, Checked, Mixed });
+wire_enum!(WebView_AccessibilityNodeData_ExpandedState: u8 { NotApplicable, Collapsed, Expanded });
+wire_enum!(WebView_AccessibilityNodeData_PressedState: u8 { NotApplicable, NotPressed, Pressed, Mixed });
+
+/// `WebView::AccessibilityNodeDetails`: what fewer nodes have, kept apart so that nodes can share it.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct WebView_AccessibilityNodeDetails {
+    pub description: Utf8String,
+    pub value: Utf8String,
+    pub url: Utf8String,
+    pub language: Utf8String,
+    pub live: Utf8String,
+    pub keybinding: Utf8String,
+    pub column_span: i32,
+    pub row_span: i32,
+    pub cell_column_index: i32,
+    pub table_row_index: i32,
+    pub table_row_count: i32,
+    pub table_column_count: i32,
+    pub table_caption_id: i64,
+    pub table_summary: Utf8String,
+    pub column_header_ids: Vec<i64>,
+    pub row_header_ids: Vec<i64>,
+    pub value_numeric: Option<f64>,
+    pub value_minimum: Option<f64>,
+    pub value_maximum: Option<f64>,
+    pub value_step: Option<f64>,
+}
+
+impl Default for WebView_AccessibilityNodeDetails {
+    fn default() -> Self {
+        Self {
+            description: Utf8String::default(),
+            value: Utf8String::default(),
+            url: Utf8String::default(),
+            language: Utf8String::default(),
+            live: Utf8String::default(),
+            keybinding: Utf8String::default(),
+            column_span: 1,
+            row_span: 1,
+            cell_column_index: -1,
+            table_row_index: -1,
+            table_row_count: -1,
+            table_column_count: -1,
+            table_caption_id: -1,
+            table_summary: Utf8String::default(),
+            column_header_ids: Vec::new(),
+            row_header_ids: Vec::new(),
+            value_numeric: None,
+            value_minimum: None,
+            value_maximum: None,
+            value_step: None,
+        }
+    }
+}
+
+/// `WebView::AccessibilityTextStyle`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct WebView_AccessibilityTextStyle {
+    pub font_family: Utf8String,
+    pub font_size: Utf8String,
+    pub font_weight: Utf8String,
+    pub font_style: Utf8String,
+    pub color: Utf8String,
+    pub background_color: Utf8String,
+    pub text_decoration: Utf8String,
+}
+
+/// `WebView::AccessibilityTextGeometry`: the character offsets and lines of a text node, packed into one array.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct WebView_AccessibilityTextGeometry {
+    pub data: Vec<i32>,
+}
+
+/// `WebView::AccessibilityNodeData`.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct WebView_AccessibilityNodeData {
+    pub id: i64,
+    pub parent_id: i64,
+    pub child_ids: Vec<i64>,
+    pub role: Utf16String,
+    pub name: Utf8String,
+    pub display: Utf16String,
+    pub bounds: Gfx_IntRect,
+    pub is_focused: bool,
+    pub is_disabled: bool,
+    pub heading_level: i32,
+    pub hierarchical_level: i32,
+    pub is_selected: bool,
+    pub checked_state: WebView_AccessibilityNodeData_CheckedState,
+    pub expanded_state: WebView_AccessibilityNodeData_ExpandedState,
+    pub is_editable: bool,
+    pub is_multi_line: bool,
+    pub is_password: bool,
+    pub is_read_only: bool,
+    pub is_required: bool,
+    pub is_invalid: bool,
+    pub is_multi_selectable: bool,
+    pub pressed_state: WebView_AccessibilityNodeData_PressedState,
+    pub is_visited: bool,
+    pub caret_offset: i32,
+    pub selection_start: i32,
+    pub selection_end: i32,
+    pub details: Option<WebView_AccessibilityNodeDetails>,
+    pub text_style: Option<WebView_AccessibilityTextStyle>,
+    pub text_geometry: Option<WebView_AccessibilityTextGeometry>,
+}
+
+/// `WebView::AccessibilityTreeDelta`.
+#[derive(Clone, Debug, Default, PartialEq, Encode, Decode)]
+pub struct WebView_AccessibilityTreeDelta {
+    pub changed_nodes: Vec<WebView_AccessibilityNodeData>,
+    pub removed_ids: Vec<i64>,
+}
+
+/// `WebView::EncodedAccessibilityTree`: the nodes of a tree, IPC-encoded in shared memory.
+#[derive(Clone, Debug, Default, PartialEq, Encode, Decode)]
+pub struct WebView_EncodedAccessibilityTree {
+    pub buffer: Core_AnonymousBuffer,
+}
+
+/// `WebView::EncodedAccessibilityTreeDelta`: a change to a tree, IPC-encoded in shared memory.
+#[derive(Clone, Debug, Default, PartialEq, Encode, Decode)]
+pub struct WebView_EncodedAccessibilityTreeDelta {
+    pub buffer: Core_AnonymousBuffer,
+}
+
+impl WebView_EncodedAccessibilityTree {
+    pub fn decode_nodes(&self) -> Result<Vec<WebView_AccessibilityNodeData>, DecodeError> {
+        self.buffer.decode_contents()
+    }
+}
+
+impl WebView_EncodedAccessibilityTreeDelta {
+    pub fn decode_delta(&self) -> Result<WebView_AccessibilityTreeDelta, DecodeError> {
+        self.buffer.decode_contents()
+    }
+}
+
+impl Core_AnonymousBuffer {
+    /// Decodes the IPC-encoded value the shared memory holds.
+    pub fn decode_contents<T: Decode>(&self) -> Result<T, DecodeError> {
+        let Some((size, fd)) = &self.shared_memory else {
+            return Err(DecodeError::UnexpectedEnd);
+        };
+        let size = usize::try_from(*size).map_err(|_| DecodeError::UnexpectedEnd)?;
+        if size == 0 {
+            return Err(DecodeError::UnexpectedEnd);
+        }
+        use std::os::fd::AsRawFd;
+        // SAFETY: Maps the descriptor read-only for the length the sender gave, and unmaps it before returning.
+        let mapping = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                size,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if mapping == libc::MAP_FAILED {
+            return Err(DecodeError::UnexpectedEnd);
+        }
+        // SAFETY: The mapping holds `size` readable bytes until it is unmapped below.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a successful mapping of a non-empty size is never null"
+        )]
+        let bytes = unsafe { core::slice::from_raw_parts(mapping.cast::<u8>(), size) }.to_vec();
+        // SAFETY: The mapping is the one made above.
+        unsafe { libc::munmap(mapping, size) };
+        Decoder::new(&bytes, std::iter::empty()).decode()
+    }
+}
+
+/// The C++ `String` of the wire, for code outside this crate that names it.
+pub type IpcUtf8String = Utf8String;
+
+/// When a file was last modified, in milliseconds since the epoch, for `Web_HTML_SelectedFile::last_modified`.
+pub fn file_last_modified_millis(file: &std::fs::File) -> Option<i64> {
+    let modified = file.metadata().ok()?.modified().ok()?;
+    let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since_epoch.as_millis()).ok()
 }

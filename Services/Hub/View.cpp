@@ -104,7 +104,7 @@ View::View(InitialState initial_state)
     m_device_pixel_ratio = initial_state.device_pixel_ratio;
     m_maximum_frames_per_second = initial_state.maximum_frames_per_second;
     m_display_id = initial_state.display_id;
-    m_screen_shows_high_dynamic_range = initial_state.screen_shows_high_dynamic_range;
+    m_high_dynamic_range_headroom = initial_state.high_dynamic_range_headroom;
     set_scales_frames_to_fit(initial_state.scales_frames_to_fit);
     m_backing_stores = make<BackingStoresInUI>(*this);
     forward_callbacks_to_ui(initial_state.is_tab);
@@ -116,9 +116,9 @@ View::View(InitialState initial_state)
     set_page_background_color_to_system_canvas(m_websites_prefer_dark);
 }
 
-void View::initialize(Optional<WebView::CanonicalTraversable&> traversable)
+ErrorOr<void> View::initialize(Optional<WebView::CanonicalTraversable&> traversable)
 {
-    initialize_tab(Web::HTML::VisibilityState::Hidden, traversable);
+    return initialize_tab(Web::HTML::VisibilityState::Hidden, traversable);
 }
 
 View::InitialState View::initial_state_for_related_view() const
@@ -128,7 +128,7 @@ View::InitialState View::initial_state_for_related_view() const
         .device_pixel_ratio = device_pixel_ratio(),
         .maximum_frames_per_second = maximum_frames_per_second(),
         .display_id = display_id(),
-        .screen_shows_high_dynamic_range = m_screen_shows_high_dynamic_range,
+        .high_dynamic_range_headroom = m_high_dynamic_range_headroom,
         .system_theme = m_system_theme,
         .screen_rects = m_screen_rects,
         .owner_view_id = {},
@@ -175,6 +175,18 @@ void View::did_get_permission_answer(u64 answer_id, Web::Permissions::PromptOutc
         (*on_answer)(outcome);
 }
 
+void View::did_get_passkey_choice(u64 answer_id, Optional<u32> index)
+{
+    if (auto on_choice = m_pending_passkey_choices.take(answer_id); on_choice.has_value())
+        (*on_choice)(index);
+}
+
+void View::did_get_pin(u64 answer_id, Optional<String> pin)
+{
+    if (auto on_pin = m_pending_pins.take(answer_id); on_pin.has_value())
+        (*on_pin)(move(pin));
+}
+
 // NB: The UI may keep the tab, such as when the user sees it after all. It then stays as it is.
 void View::did_request_discard()
 {
@@ -184,10 +196,13 @@ void View::did_request_discard()
 
 void View::forward_callbacks_to_ui(bool is_tab)
 {
-    on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon) {
+    on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon, Optional<URL::URL const&> icon_url) {
         if (auto* ui = ConnectionFromUI::the()) {
             push_state_to_ui();
-            ui->async_view_favicon_change(view_id(), favicon.map([](auto const& bitmap) { return bitmap.to_shareable_bitmap(); }));
+            Vector<URL::URL> redirect_sources;
+            if (favicon.has_value())
+                redirect_sources = traversable().active_document().favicon_redirect_sources();
+            ui->async_view_favicon_change(view_id(), favicon.map([](auto const& bitmap) { return bitmap.to_shareable_bitmap(); }), icon_url.copy(), move(redirect_sources));
         }
     };
 
@@ -235,6 +250,64 @@ void View::forward_callbacks_to_ui(bool is_tab)
             m_pending_answers.set(answer_id, move(on_complete));
             push_state_to_ui();
             ui->async_view_request_external_url_confirmation(view_id(), answer_id, url, initiator_origin, handler.application_name());
+        };
+
+        on_request_security_key_prompt = [this](WebView::SecurityKeyPromptKind kind, String const& rp_id, ReadonlyBytes qr_code, Function<void()> on_cancel) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui) {
+                on_cancel();
+                return;
+            }
+            // NB: The UI answers only when the user cancels the prompt. A prompt that is dismissed has no answer.
+            if (m_security_key_prompt_answer_id.has_value())
+                m_pending_answers.remove(*m_security_key_prompt_answer_id);
+            auto answer_id = m_next_answer_id++;
+            m_security_key_prompt_answer_id = answer_id;
+            m_pending_answers.set(answer_id, [on_cancel = move(on_cancel)](bool) { on_cancel(); });
+            push_state_to_ui();
+            ui->async_view_request_security_key_prompt(view_id(), answer_id, kind, rp_id, MUST(ByteBuffer::copy(qr_code)));
+        };
+
+        on_update_phone_prompt = [this](WebView::PhonePromptState state) {
+            if (auto* ui = ConnectionFromUI::the())
+                ui->async_view_update_phone_prompt(view_id(), state);
+        };
+
+        on_dismiss_passkey_prompt = [this] {
+            if (m_security_key_prompt_answer_id.has_value())
+                m_pending_answers.remove(*m_security_key_prompt_answer_id);
+            m_security_key_prompt_answer_id.clear();
+            if (auto* ui = ConnectionFromUI::the())
+                ui->async_view_dismiss_passkey_prompt(view_id());
+        };
+
+        on_request_pin = [this](WebView::PinPromptReason reason, String const& rp_id, Function<void(Optional<String>)> on_pin) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui) {
+                on_pin({});
+                return;
+            }
+            auto answer_id = m_next_answer_id++;
+            m_pending_pins.set(answer_id, move(on_pin));
+            push_state_to_ui();
+            ui->async_view_request_pin(view_id(), answer_id, reason, rp_id);
+        };
+
+        on_show_passkey_message = [this](WebView::PasskeyMessage message, String const& rp_id) {
+            if (auto* ui = ConnectionFromUI::the())
+                ui->async_view_show_passkey_message(view_id(), message, rp_id);
+        };
+
+        on_request_passkey_choice = [this](WebView::PasskeyChoiceKind kind, String const& rp_id, Vector<Utf16String> const& options, WebView::PasskeyChoiceCallback on_choice) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui) {
+                on_choice({});
+                return;
+            }
+            auto answer_id = m_next_answer_id++;
+            m_pending_passkey_choices.set(answer_id, move(on_choice));
+            push_state_to_ui();
+            ui->async_view_request_passkey_choice(view_id(), answer_id, kind, rp_id, options);
         };
 
         on_request_date_picker = [this](auto const&... arguments) {
@@ -376,11 +449,6 @@ void View::forward_callbacks_to_ui(bool is_tab)
             push_state_to_ui();
             ui->async_view_input_method_state_change(view_id());
         }
-    };
-
-    on_pointer_lock_change = [this](bool locked) {
-        if (auto* ui = ConnectionFromUI::the())
-            ui->async_view_pointer_lock_changed(view_id(), locked);
     };
 
     on_start_drag = [this](auto const&... arguments) {
@@ -542,6 +610,13 @@ void View::forward_callbacks_to_ui(bool is_tab)
         }
     };
 
+    on_pointer_lock_change = [this](bool locked, String const& host) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_pointer_lock_change(view_id(), locked, host);
+        else if (locked)
+            did_capture_pointer();
+    };
+
     on_request_color_picker = [this](auto const&... arguments) {
         if (auto* ui = ConnectionFromUI::the()) {
             push_state_to_ui();
@@ -568,6 +643,23 @@ void View::forward_callbacks_to_ui(bool is_tab)
             push_state_to_ui();
             ui->async_view_cancel_permission_prompt(view_id(), arguments...);
         }
+    };
+
+    on_request_paste_confirmation = [this](Function<void(bool)> on_answer) {
+        auto* ui = ConnectionFromUI::the();
+        if (!ui) {
+            on_answer(false);
+            return;
+        }
+        auto answer_id = m_next_answer_id++;
+        m_pending_answers.set(answer_id, move(on_answer));
+        push_state_to_ui();
+        ui->async_view_request_paste_confirmation(view_id(), answer_id);
+    };
+
+    on_cancel_paste_confirmation = [this] {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_cancel_paste_confirmation(view_id());
     };
 
     on_tab_indicator_change = [this](auto const&... arguments) {
@@ -699,6 +791,7 @@ ViewState View::current_state() const
     state.uses_location_indicator_visible = tab_indicator_visible(WebView::TabIndicator::UsingLocation);
     state.uses_microphone_indicator_visible = tab_indicator_visible(WebView::TabIndicator::UsingMicrophone);
     state.is_capturing_audio = is_capturing_audio();
+    state.uses_camera_indicator_visible = tab_indicator_visible(WebView::TabIndicator::UsingCamera);
     state.page_background_color = page_background_color();
     state.crash_overlay_active = crash_overlay_active();
     state.crash_report_name = crash_report_name();

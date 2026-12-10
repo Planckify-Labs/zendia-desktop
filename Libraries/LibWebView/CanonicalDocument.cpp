@@ -94,22 +94,19 @@ void CanonicalDocument::set_host(RefPtr<WebContentPage> host)
         m_relevant_global_object->agent().set_hosting_process_if_unset(m_host->client());
         // The process makes the document's requests through the RequestServer of the document's top-level site.
         m_host->client().request_server_site_bindings().bind_sites_of(*this);
-        // NB: The PDF viewer has an origin of its own, but it only ever replaces a document in the process of the PDF's
-        //     site, so it brings no second site along.
-        auto is_pdf_viewer = !m_origin.is_opaque() && m_origin.scheme() == "resource"sv;
-        if (auto site = URL::Site::serialize_for_partitioning(m_origin); site.has_value() && !is_pdf_viewer)
+        if (auto site = URL::Site::serialize_for_partitioning(m_origin); site.has_value())
             m_host->client().did_host_document_of_site(site.release_value());
         m_host->client().note_hosted_document(*this);
     }
 }
 
 // NB: Only a navigation the UI process admitted to a file: URL creates a document from one.
-void CanonicalDocument::determine_whether_it_is_local_file_content(BlobURLStore const* blob_url_store)
+void CanonicalDocument::determine_whether_it_is_local_file_content(BlobURLStore const* blob_url_store, URL::Origin const& resource_origin)
 {
     m_is_local_file_content = m_creation_url.scheme() == "file"sv
         || (m_creation_url.scheme() == "blob"sv
             && blob_url_store
-            && blob_url_store->is_entry_of_local_file_content(Utf16String::from_utf8(m_creation_url.serialize(URL::ExcludeFragment::Yes)), m_origin));
+            && blob_url_store->is_entry_of_local_file_content(Utf16String::from_utf8(m_creation_url.serialize(URL::ExcludeFragment::Yes)), resource_origin));
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#make-active

@@ -185,7 +185,7 @@ pub fn open_hub_context_menu(
         has_link_navigation: request.link_navigation.is_some(),
         navigation_url: request.navigation.as_ref().map(|n| n.url.as_str().to_string()),
         has_navigation: request.navigation.is_some(),
-        has_image_bitmap: request.image_bitmap.as_ref().is_some_and(|bmp| bmp.0.is_some()),
+        has_image_bitmap: request.image_can_be_copied,
         image_mime_type: request
             .image_mime_type
             .as_ref()

@@ -18,10 +18,10 @@
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CookieJar.h>
+#include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/CrashReportStore.h>
 #include <LibWebView/DefaultBrowser.h>
 #include <LibWebView/GamepadManager.h>
-#include <LibWebView/MicrophoneAuthorizer.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/ReportSubmission.h>
@@ -29,6 +29,7 @@
 #include <LibWebView/TabPerformanceMonitor.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/WebCompatReport.h>
+#include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebUI/ApplicationWebUI.h>
 
 namespace Hub {
@@ -54,7 +55,7 @@ ConnectionFromUI::ConnectionFromUI(NonnullOwnPtr<IPC::Transport> transport)
 
     auto& browser_process = Application::the().browser_process();
     browser_process.on_new_tab = [this](auto const& urls) { async_app_open_new_tab(urls); };
-    browser_process.on_new_window = [this](auto const& urls) { async_app_open_new_window(urls); };
+    browser_process.on_new_window = [this](auto const& urls, WebView::IsPrivate is_private) { async_app_open_new_window(urls, is_private); };
 }
 
 ConnectionFromUI::~ConnectionFromUI()
@@ -164,6 +165,18 @@ void ConnectionFromUI::view_answer_permission_request(u64 view_id, u64 answer_id
         view->did_get_permission_answer(answer_id, outcome);
         view->push_state_to_ui();
     }
+}
+
+void ConnectionFromUI::view_answer_passkey_choice(u64 view_id, u64 answer_id, Optional<u32> index)
+{
+    if (auto* view = find_view(view_id))
+        view->did_get_passkey_choice(answer_id, index);
+}
+
+void ConnectionFromUI::view_answer_pin(u64 view_id, u64 answer_id, Optional<String> pin)
+{
+    if (auto* view = find_view(view_id))
+        view->did_get_pin(answer_id, move(pin));
 }
 
 void ConnectionFromUI::active_view_changed(Optional<u64> view_id)
@@ -289,10 +302,12 @@ void ConnectionFromUI::geolocation_authorization_changed(Core::GeolocationAuthor
         provider->did_change_authorization(authorization);
 }
 
-void ConnectionFromUI::microphone_authorization_changed(WebView::MicrophoneAuthorization authorization)
+void ConnectionFromUI::capture_authorization_changed(WebView::CaptureDevice device, WebView::CaptureAuthorization authorization)
 {
-    if (auto* authorizer = MicrophoneAuthorizerInUI::the())
-        authorizer->did_change_authorization(authorization);
+    // The authorizer starts from what the UI reported when it connected, so it has to exist to take a change.
+    Application::the().capture_authorizer();
+    if (auto* authorizer = CaptureAuthorizerInUI::the())
+        authorizer->did_change_authorization(device, authorization);
 }
 
 void ConnectionFromUI::default_browser_status_changed(WebView::DefaultBrowserStatus status)
@@ -366,6 +381,12 @@ void ConnectionFromUI::spell_checker_suggested(u64 request_id, Optional<Web::Wri
         spell_checker->did_suggest(request_id, move(suggestion));
 }
 
+void ConnectionFromUI::spell_checker_found_text_replacement(u64 request_id, Optional<Web::TextReplacement> replacement)
+{
+    if (auto* spell_checker = SpellCheckerInUI::the())
+        spell_checker->did_find_text_replacement(request_id, move(replacement));
+}
+
 void ConnectionFromUI::system_time_zone_changed()
 {
     WebView::WebContentClient::for_each_client([](WebView::WebContentClient& client) {
@@ -427,10 +448,18 @@ void ConnectionFromUI::view_did_show_permission_prompt(u64 view_id, WebView::Per
         view->did_show_permission_prompt(request);
 }
 
+void ConnectionFromUI::view_did_choose_permission_prompt_device(u64 view_id, WebView::PermissionPromptRequest request, ByteString device_id)
+{
+    if (auto* view = find_view(view_id))
+        view->did_choose_permission_prompt_device(request, device_id);
+}
+
 void ConnectionFromUI::view_load_navigation(u64 view_id, Web::HTML::PreparedNavigationDescriptor navigation)
 {
     if (auto* view = find_view(view_id))
         view->load(move(navigation));
+    else
+        WebView::WebContentPage::release_held_source_of_navigation(navigation.navigation_id);
 }
 
 void ConnectionFromUI::view_open_navigation_in_new_tab(u64 view_id, Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab)
@@ -615,6 +644,7 @@ Messages::HubServer::InitializeResponse ConnectionFromUI::initialize()
     state.downloads = downloads();
     state.urls = options.urls;
     state.raw_urls = options.raw_urls;
+    state.new_window = options.new_window;
     state.crash_report_directory = WebView::CrashReportStore::the().directory();
     state.devtools_port = options.devtools_port;
     auto const& profile = Application::profile();
@@ -630,19 +660,28 @@ Messages::HubServer::InitializeResponse ConnectionFromUI::initialize()
 
 Messages::HubServer::CreateViewResponse ConnectionFromUI::create_view(Hub::NewViewRequest request)
 {
-    auto& view = Application::the().create_view({
+    auto* view = Application::the().create_view_for_new_tab({
         .is_private = request.is_private,
         .device_pixel_ratio = request.device_pixel_ratio,
         .maximum_frames_per_second = request.maximum_frames_per_second,
         .display_id = request.display_id,
-        .screen_shows_high_dynamic_range = request.screen_shows_high_dynamic_range,
+        .high_dynamic_range_headroom = request.high_dynamic_range_headroom,
         .system_theme = move(request.system_theme),
         .screen_rects = move(request.screen_rects),
         .owner_view_id = request.owner_view_id,
         .websites_prefer_dark = request.websites_prefer_dark,
         .is_tab = request.is_tab,
     });
-    return { view.view_id(), view.current_state() };
+    if (!view) {
+        Hub::ViewState state {};
+        // IPC can't carry an empty URL.
+        state.url = URL::about_blank();
+        state.displayed_url = URL::about_blank();
+        state.permission_origin = URL::Origin::create_opaque();
+        state.crash_overlay_active = true;
+        return { 0, move(state) };
+    }
+    return { view->view_id(), view->current_state() };
 }
 
 Messages::HubServer::ViewDescriptionResponse ConnectionFromUI::view_description(u64 view_id)
@@ -900,9 +939,28 @@ void ConnectionFromUI::view_decline_discard(u64 view_id)
         view->did_decline_discard();
 }
 
+Messages::HubServer::ViewUnloadByUserCheckResponse ConnectionFromUI::view_unload_by_user_check(u64 view_id)
+{
+    auto* view = find_view(view_id);
+    if (!view)
+        return Optional<Vector<u64>> {};
+    return view->other_tabs_to_unload_by_user(MonotonicTime::now());
+}
+
+void ConnectionFromUI::view_unload_by_user(u64 view_id)
+{
+    if (auto* view = find_view(view_id))
+        view->unload_by_user();
+}
+
 void ConnectionFromUI::forget_state_of_discarded_tab(u64 discarded_tab_state_id)
 {
     WebView::ViewImplementation::forget_state_of_discarded_tab(discarded_tab_state_id);
+}
+
+void ConnectionFromUI::release_held_source_of_navigation(Utf16String navigation_id)
+{
+    WebView::WebContentPage::release_held_source_of_navigation(navigation_id);
 }
 
 Messages::HubServer::ViewHistoryStepAtDeltaResponse ConnectionFromUI::view_history_step_at_delta(u64 view_id, i32 delta)
@@ -1007,10 +1065,10 @@ void ConnectionFromUI::view_load_html(u64 view_id, ByteString html)
     }
 }
 
-void ConnectionFromUI::view_find_in_page(u64 view_id, Utf16String query, AK::CaseSensitivity case_sensitivity, bool highlight_all_matches)
+void ConnectionFromUI::view_find_in_page(u64 view_id, Utf16String query, AK::CaseSensitivity case_sensitivity)
 {
     if (auto* view = find_view(view_id)) {
-        view->find_in_page(query, case_sensitivity, highlight_all_matches);
+        view->find_in_page(query, case_sensitivity);
         view->push_state_to_ui();
     }
 }
@@ -1253,6 +1311,18 @@ void ConnectionFromUI::view_do_context_menu_media_action(u64 view_id, WebView::C
         view->do_context_menu_media_action(action);
 }
 
+void ConnectionFromUI::view_copy_context_menu_image(u64 view_id)
+{
+    if (auto* view = find_view(view_id))
+        view->copy_context_menu_image();
+}
+
+void ConnectionFromUI::view_set_context_menu_media_playback_rate(u64 view_id, double playback_rate)
+{
+    if (auto* view = find_view(view_id))
+        view->set_context_menu_media_playback_rate(playback_rate);
+}
+
 void ConnectionFromUI::view_debug_request(u64 view_id, ByteString request, ByteString argument)
 {
     if (auto* view = find_view(view_id))
@@ -1321,10 +1391,10 @@ void ConnectionFromUI::connect_embedder_channel(String name, IPC::File socket)
         Application::the().connect_extension_bridge(socket.take_fd());
 }
 
-void ConnectionFromUI::view_set_display_metadata(u64 view_id, Optional<u64> display_id, double maximum_frames_per_second, bool screen_shows_high_dynamic_range)
+void ConnectionFromUI::view_set_display_metadata(u64 view_id, Optional<u64> display_id, double maximum_frames_per_second, Optional<float> high_dynamic_range_headroom)
 {
     if (auto* view = find_view(view_id)) {
-        view->set_display_metadata(display_id, maximum_frames_per_second, screen_shows_high_dynamic_range);
+        view->set_display_metadata(display_id, maximum_frames_per_second, high_dynamic_range_headroom);
         view->push_state_to_ui();
     }
 }
@@ -1400,10 +1470,10 @@ void ConnectionFromUI::view_request_accessibility_tree(u64 view_id)
     }
 }
 
-void ConnectionFromUI::view_perform_accessibility_action(u64 view_id, i64 node_id, String action)
+void ConnectionFromUI::view_perform_accessibility_action(u64 view_id, i64 node_id, String action, Optional<double> value)
 {
     if (auto* view = find_view(view_id)) {
-        view->perform_accessibility_action(node_id, action);
+        view->perform_accessibility_action(node_id, action, value);
         view->push_state_to_ui();
     }
 }
@@ -1540,6 +1610,18 @@ void ConnectionFromUI::view_deny_fullscreen_window(u64 view_id)
 {
     if (auto* view = find_view(view_id))
         view->deny_fullscreen_window();
+}
+
+void ConnectionFromUI::view_exit_pointer_lock(u64 view_id)
+{
+    if (auto* view = find_view(view_id))
+        view->exit_pointer_lock();
+}
+
+void ConnectionFromUI::view_did_capture_pointer(u64 view_id)
+{
+    if (auto* view = find_view(view_id))
+        view->did_capture_pointer();
 }
 
 void ConnectionFromUI::view_exit_fullscreen(u64 view_id)
@@ -1709,12 +1791,6 @@ void ConnectionFromUI::zendia_clear_browsing_data(u64 request_id, String options
 Messages::HubServer::ZendiaImportCookiesResponse ConnectionFromUI::zendia_import_cookies(String cookies_json)
 {
     return { Application::the().zendia_import_cookies(cookies_json) };
-}
-
-void ConnectionFromUI::view_exit_pointer_lock(u64 view_id)
-{
-    if (auto* view = find_view(view_id))
-        view->exit_pointer_lock();
 }
 
 void ConnectionFromUI::zendia_watch_network(u64 view_id, bool enabled)

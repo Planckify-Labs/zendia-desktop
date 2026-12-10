@@ -19,7 +19,7 @@ use crate::css::style::tree::StyleNodeID;
 use crate::layout::text_queries::FfiDomTextRange;
 use crate::painting::ffi::FfiBoxModelMetrics;
 use crate::painting::host::FfiCaretPaintKind;
-use crate::painting::paint_read::{GeometryRead, PaintRead, PaintRow, PaintSource};
+use crate::painting::paint_read::{GeometryRead, PaintRead, PaintSource};
 use crate::painting::viewport_mapping::{FfiViewportMapping, ViewportSpace};
 use crate::render_state::{DocumentHost, ScriptForcedRead};
 use std::ffi::c_void;
@@ -35,26 +35,6 @@ const SCRIPT_ENTRY: ScriptEntry = ScriptEntry { _private: () };
 /// forced read. Every entry here is called with a live document host, on its document's thread.
 fn read_rows<R>(host: &DocumentHost, read: impl FnOnce(&PaintSource<'_>) -> R) -> R {
     host.read_rows(ScriptForcedRead::at_script_entry(&SCRIPT_ENTRY), false, read)
-}
-
-/// # Safety
-///
-/// The callback must be sound to call with `context`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_script_client_rects(
-    host: &DocumentHost,
-    layout_node: NodeSlotId,
-    viewport_mapping: FfiViewportMapping<'_>,
-    context: *mut c_void,
-    push_rect: unsafe extern "C" fn(*mut c_void, FfiCssPixelRect),
-) {
-    let viewport_mapping = viewport_mapping.resolve();
-    read_rows(host, |arena| {
-        crate::painting::client_rects::for_each_client_rect(arena, layout_node, &viewport_mapping.mapping(), |rect| {
-            // SAFETY: The consumer copies the plain-data rect synchronously.
-            unsafe { push_rect(context, rect.into()) };
-        });
-    });
 }
 
 #[unsafe(no_mangle)]
@@ -171,74 +151,114 @@ pub unsafe extern "C" fn layout_script_text_range_rects(
 ) {
     let viewport_mapping = viewport_mapping.resolve();
     read_rows(host, |arena| {
-        let paintable_rows = arena;
-        let viewport_mapping = viewport_mapping.mapping();
-
-        // A collapsed range has the rect of the caret it is in text, with no width.
-        if selection_state == crate::painting::paintable_data::SELECTION_STATE_START_AND_END
-            && range_start_offset == range_end_offset
-        {
-            let cursor = InlineCursor::new(arena);
-            if let Some(position) = cursor.line_of(primary, range_start_offset, true)
-                && let Some(index) = position.fragment
-            {
-                let root = position.line.root;
-                let side = arena.committed_side_data(root);
-                let fragment = &side.fragments()[index as usize];
-                let mut rect = cursor
-                    .caret_rect_in_fragment(root, fragment, range_start_offset, true)
-                    .rect;
-                if crate::painting::text_fragment::is_horizontal(fragment) {
-                    rect.width = CssPixels::default();
-                } else {
-                    rect.height = CssPixels::default();
-                }
-                let rect = viewport_mapping.line_content_rect_to_viewport(
-                    arena,
-                    root,
-                    fragment.layout_node,
-                    rect,
-                    ViewportSpace::LayoutViewport,
-                );
-                // SAFETY: The consumer copies the plain-data rect synchronously.
-                unsafe { push_rect(context, rect.into()) };
-            }
-            return;
-        }
-
-        let fragments = arena.text_fragments(primary);
-        let node_slots = fragments.as_slice();
-        crate::painting::text_fragment::for_each_fragment_of_nodes(paintable_rows, node_slots, |block, _, fragment| {
-            let fragment_dom_start = fragment.dom_start_offset_in_node;
-            let fragment_dom_end = fragment.dom_end_offset_in_node;
-            if fragment_dom_end <= filter_dom_start || fragment_dom_start >= filter_dom_end {
-                return true;
-            }
-
-            let rect = crate::painting::text_fragment::range_rect(
-                paintable_rows,
-                fragment,
+        text_range_rects(
+            arena,
+            primary,
+            TextRange {
                 selection_state,
                 range_start_offset,
                 range_end_offset,
-            );
-
-            let rect_in_viewport_space = if arena.slot_is_live(block) {
-                viewport_mapping.line_content_rect_to_viewport(
-                    paintable_rows,
-                    block,
-                    fragment.layout_node,
-                    rect,
-                    ViewportSpace::LayoutViewport,
-                )
-            } else {
-                rect
-            };
-
+                filter_dom_start,
+                filter_dom_end,
+            },
+            &viewport_mapping.mapping(),
             // SAFETY: The consumer copies the plain-data rect synchronously.
-            unsafe { push_rect(context, rect_in_viewport_space.into()) };
-            true
-        });
+            |rect| unsafe { push_rect(context, rect.into()) },
+        );
+    });
+}
+
+/// The part of a text node that a range selects, see [`text_range_rects`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextRange {
+    /// How the range selects the node, a selection state.
+    pub(crate) selection_state: u8,
+    pub(crate) range_start_offset: usize,
+    pub(crate) range_end_offset: usize,
+    /// The DOM offsets in the node outside which a fragment of it is left out.
+    pub(crate) filter_dom_start: usize,
+    pub(crate) filter_dom_end: usize,
+}
+
+/// Hands `push_rect` the rects of the part of the text node `primary` that `range` selects, in the coordinates of the
+/// viewport that `viewport_mapping` maps to.
+pub(crate) fn text_range_rects(
+    arena: &PaintSource<'_>,
+    primary: NodeSlotId,
+    range: TextRange,
+    viewport_mapping: &crate::painting::viewport_mapping::ViewportMapping<'_>,
+    mut push_rect: impl FnMut(CssPixelRect),
+) {
+    let TextRange {
+        selection_state,
+        range_start_offset,
+        range_end_offset,
+        filter_dom_start,
+        filter_dom_end,
+    } = range;
+    let paintable_rows = arena;
+
+    // A collapsed range has the rect of the caret it is in text, with no width.
+    if selection_state == crate::painting::paintable_data::SELECTION_STATE_START_AND_END
+        && range_start_offset == range_end_offset
+    {
+        let cursor = InlineCursor::new(arena);
+        if let Some(position) = cursor.line_of(primary, range_start_offset, true)
+            && let Some(index) = position.fragment
+        {
+            let root = position.line.root;
+            let side = arena.committed_side_data(root);
+            let fragment = &side.fragments()[index as usize];
+            let mut rect = cursor
+                .caret_rect_in_fragment(root, fragment, range_start_offset, true)
+                .rect;
+            if crate::painting::text_fragment::is_horizontal(fragment) {
+                rect.width = CssPixels::default();
+            } else {
+                rect.height = CssPixels::default();
+            }
+            push_rect(viewport_mapping.line_content_rect_to_viewport(
+                arena,
+                root,
+                fragment.layout_node,
+                rect,
+                ViewportSpace::LayoutViewport,
+            ));
+        }
+        return;
+    }
+
+    let fragments = arena.text_fragments(primary);
+    let node_slots = fragments.as_slice();
+    crate::painting::text_fragment::for_each_fragment_of_nodes(paintable_rows, node_slots, |block, _, fragment| {
+        let fragment_dom_start = fragment.dom_start_offset_in_node;
+        let fragment_dom_end = fragment.dom_end_offset_in_node;
+        if fragment_dom_end <= filter_dom_start || fragment_dom_start >= filter_dom_end {
+            return true;
+        }
+
+        let rect = crate::painting::text_fragment::range_rect(
+            paintable_rows,
+            fragment,
+            selection_state,
+            range_start_offset,
+            range_end_offset,
+        );
+
+        let rect_in_viewport_space = if arena.slot_is_live(block) {
+            viewport_mapping.line_content_rect_to_viewport(
+                paintable_rows,
+                block,
+                fragment.layout_node,
+                rect,
+                ViewportSpace::LayoutViewport,
+            )
+        } else {
+            rect
+        };
+
+        push_rect(rect_in_viewport_space);
+        true
     });
 }
 
@@ -453,40 +473,6 @@ pub extern "C" fn layout_script_paintable_absolute_padding_box_rect(
     });
 }
 
-/// Whether the box or one of its ancestors is sticky positioned, which moves the box by an offset that depends on the
-/// scroll position.
-#[unsafe(no_mangle)]
-pub extern "C" fn layout_script_has_sticky_positioned_inclusive_ancestor(
-    host: &DocumentHost,
-    slot: NodeSlotId,
-) -> bool {
-    read_rows(host, |arena| {
-        let mut node = slot;
-        while let Some(row) = arena.node(node) {
-            if let Some(style) = row.style()
-                && crate::painting::style_queries::is_sticky_position(style)
-            {
-                return true;
-            }
-            node = row.parent();
-        }
-        false
-    })
-}
-
-/// The offset by which sticky positioning moves the box, as the sum of the offsets of the sticky positioned box and
-/// its sticky positioned ancestors.
-#[unsafe(no_mangle)]
-pub extern "C" fn layout_script_accumulated_sticky_offset(
-    host: &DocumentHost,
-    slot: NodeSlotId,
-    viewport_mapping: FfiViewportMapping<'_>,
-    out: &mut FfiCssPixelPoint,
-) {
-    let viewport_mapping = viewport_mapping.resolve();
-    *out = read_rows(host, |arena| viewport_mapping.mapping().sticky_offset(arena, slot)).into();
-}
-
 /// The offset by which scrolling, sticky positioning and anchor scroll shifts move the box, without its transforms.
 #[unsafe(no_mangle)]
 pub extern "C" fn layout_script_offset_to_viewport_ignoring_transforms(
@@ -543,23 +529,17 @@ pub extern "C" fn layout_script_paintable_box_fragment_count(host: &DocumentHost
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn layout_script_paintable_unbroken_border_box_size(
-    host: &DocumentHost,
-    slot: NodeSlotId,
-    out: &mut FfiCssPixelSize,
-) {
-    *out = read_rows(host, |arena| {
+pub(crate) fn paintable_unbroken_border_box_size(host: &DocumentHost, slot: NodeSlotId) -> FfiCssPixelSize {
+    read_rows(host, |arena| {
         if !arena.paintable_row_is_populated(slot) {
             return FfiCssPixelSize::default();
         }
         crate::painting::paintable_geometry::unbroken_border_box_size(arena, slot)
-    });
+    })
 }
 
 /// Whether the forced break `forced_break` ends an empty line of `block`.
-#[unsafe(no_mangle)]
-pub extern "C" fn layout_script_forced_break_ends_empty_line(
+pub(crate) fn layout_script_forced_break_ends_empty_line(
     host: &DocumentHost,
     block: NodeSlotId,
     forced_break: NodeSlotId,
@@ -716,8 +696,10 @@ pub extern "C" fn layout_script_generated_content_accessible_text(
     ak::Utf16String::from_utf16(&text).into_raw()
 }
 
-/// Where `query` occurs in the searchable text below `viewport`, each match handed to `append`. The text of a DOM
-/// text node `is_searchable` turns down is not searched.
+/// Where `query` occurs in the searchable text below `viewport`, each match handed to `append`, which returns
+/// whether it takes the match. The text of a DOM text node `is_searchable` turns down is not searched.
+/// `compare_to_search_start` compares a DOM position to the search start, and a match that starts before the search
+/// start is not handed over.
 ///
 /// # Safety
 ///
@@ -730,8 +712,10 @@ pub unsafe extern "C" fn layout_script_find_matching_text(
     query: FfiUtf16View,
     case_sensitive: bool,
     is_searchable: unsafe extern "C" fn(*mut c_void, u32) -> bool,
+    compare_to_search_start: Option<unsafe extern "C" fn(*mut c_void, u32, usize) -> i8>,
+    first_match_only: bool,
     context: *mut c_void,
-    append: unsafe extern "C" fn(*mut c_void, FfiDomTextRange),
+    append: unsafe extern "C" fn(*mut c_void, FfiDomTextRange) -> bool,
 ) {
     // SAFETY: The host lends the query for this synchronous call.
     let query = query.to_utf16().expect("query carries no storage");
@@ -747,13 +731,34 @@ pub unsafe extern "C" fn layout_script_find_matching_text(
         .filter(|text| !unsafe { is_searchable(context, text.raw()) })
         .collect();
     excluded.sort_unstable();
-    let matches = read_arena(host, |arena| {
-        crate::layout::text_queries::find_matching_text(arena, viewport, &query, case_sensitive, &excluded)
-    });
-    for range in matches {
-        // SAFETY: The host resolves each identity's DOM node itself, synchronously.
-        unsafe { append(context, range) };
-    }
+    let mut search = crate::layout::text_queries::TextSearch::new(&query, case_sensitive);
+    // SAFETY: The host resolves each identity's DOM node itself, synchronously.
+    let mut compare = |text_node, offset| {
+        let compare_to_search_start = compare_to_search_start.expect("a search start is compared to");
+        unsafe { compare_to_search_start(context, text_node, offset) }.cmp(&0)
+    };
+    let mut start_position_at = |candidate: &crate::layout::text_queries::TextMatchCandidate, offset| {
+        read_arena(host, |arena| {
+            crate::layout::text_queries::start_position_at(arena, candidate, offset)
+        })
+    };
+    let search_start = compare_to_search_start
+        .is_some()
+        .then_some(crate::layout::text_queries::SearchStart {
+            compare: &mut compare,
+            start_position_at: &mut start_position_at,
+        });
+    crate::layout::text_queries::select_matches(
+        |position, limit| {
+            read_arena(host, |arena| {
+                search.candidates(arena, viewport, &excluded, position, limit)
+            })
+        },
+        search_start,
+        first_match_only,
+        // SAFETY: As above.
+        |range| unsafe { append(context, range) },
+    );
 }
 
 /// A min or max sizing property, whose anchor-size() functions the abspos engine resolves.
@@ -764,6 +769,19 @@ pub enum FfiAnchorSizedProperty {
     MinHeight,
     MaxWidth,
     MaxHeight,
+}
+
+/// Whether the committed layout of the absolutely positioned box `slot` uses one of its position-try-fallbacks
+/// entries rather than its base styles.
+pub fn layout_script_uses_position_try_fallback(host: &DocumentHost, slot: NodeSlotId) -> bool {
+    read_rows(host, |arena| {
+        arena.paintable_row_is_populated(slot)
+            && arena.with_committed_fragment_link(slot, |link| {
+                link.and_then(|link| link.placement.abspos_layout_inputs())
+                    .and_then(|inputs| inputs.position_option)
+                    .is_some_and(|choice| choice.option != 0)
+            })
+    })
 }
 
 /// Writes the size `property` of the absolutely positioned box `slot` resolved to in the committed layout to `out`,
@@ -781,7 +799,7 @@ pub fn layout_script_anchor_resolved_size(
         }
         arena.with_committed_fragment_link(slot, |link| {
             let link = link?;
-            let inputs = link.placement.abspos_layout_inputs.as_ref()?;
+            let inputs = link.placement.abspos_layout_inputs()?;
             let sizes = inputs.resolved_anchor_sizes;
             // NB: The sizes lie in the frame the box was laid out in, whose axes a vertical writing mode transposes.
             let (physical_width, physical_height) = if inputs.frame.is_transposed() {

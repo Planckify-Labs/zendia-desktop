@@ -22,8 +22,9 @@ use libjs_jit::snapshot::{
     FeedbackSnapshot, ForwardedCallSnapshot, Forwarding, FunctionFrameFields, GlobalCacheSnapshot, GlobalValueSnapshot,
     GlobalsSnapshot, InlinedFunctionSnapshot, InliningLimits, Intrinsic, KeyedFeedbackSnapshot,
     LexicalEnvironmentTemplateSnapshot, List, NativeCallTarget, ObjectShapeCacheSnapshot, OrdinaryHasInstanceSnapshot,
-    PropertyCacheEntrySnapshot, PropertyCacheEntryType, PropertyCacheKind, PropertyCacheSnapshot, Row, ShapeSnapshot,
-    Snapshot, SnapshotWriter, StressOptions, SuperBaseSnapshot, SuperConstructTarget, TypedArraySnapshot,
+    PrimitiveMethodSnapshot, PrimitiveReceiver, PropertyCacheEntrySnapshot, PropertyCacheEntryType, PropertyCacheKind,
+    PropertyCacheSnapshot, Row, ShapeSnapshot, Snapshot, SnapshotWriter, StressOptions, SuperBaseSnapshot,
+    SuperConstructTarget, TypedArraySnapshot,
 };
 
 use super::allocation::{
@@ -49,6 +50,7 @@ use crate::layout::object::{Object, TYPED_ARRAY_CACHED_DATA_OFFSET_INVALID, Type
 use crate::layout::property_lookup_cache::{GlobalVariableCache, PropertyLookupCache, PropertyLookupCacheEntryType};
 use crate::layout::value::Value;
 use crate::layout_forward::RawNativeFunctionPointer;
+use crate::runtime::array_constructor;
 use crate::runtime::array_constructor::ArrayConstructor;
 use crate::runtime::array_prototype;
 use crate::runtime::boolean_constructor::BooleanConstructor;
@@ -210,9 +212,10 @@ fn intrinsic_of(vm: &Vm, cell: Option<Gc<CellHeader>>) -> Option<Intrinsic> {
 }
 
 /// The intrinsics the compiler knows by their native functions (of any realm).
-static NATIVE_INTRINSICS: [(&RawNativeFunctionPointer, Intrinsic); 24] = [
+static NATIVE_INTRINSICS: [(&RawNativeFunctionPointer, Intrinsic); 25] = [
     (&function_prototype::APPLY_FUNCTION, Intrinsic::FunctionPrototypeApply),
     (&function_prototype::CALL_FUNCTION, Intrinsic::FunctionPrototypeCall),
+    (&array_constructor::IS_ARRAY_FUNCTION, Intrinsic::ArrayIsArray),
     (&array_prototype::PUSH_FUNCTION, Intrinsic::ArrayPrototypePush),
     (&array_prototype::SLICE_FUNCTION, Intrinsic::ArrayPrototypeSlice),
     (&array_prototype::SPLICE_FUNCTION, Intrinsic::ArrayPrototypeSplice),
@@ -347,7 +350,11 @@ fn entry_accessor_function(entry: &PropertyLookupCacheEntryData) -> Option<Gc<Fu
             )
         }
     };
-    if setter { accessor.setter() } else { accessor.getter() }
+    if setter {
+        accessor.setter_if_made()
+    } else {
+        accessor.getter_if_made()
+    }
 }
 
 /// Whether the property of an entry held an accessor: the accessor the interpreter last called the getter of for a
@@ -380,7 +387,13 @@ fn native_call_target(vm: &Vm, feedback: &CallFeedback) -> Option<(Gc<NativeFunc
     if feedback.flags.get() & call_feedback_flags::POLYMORPHIC != 0 {
         return None;
     }
-    let function = feedback.target()?.downcast::<NativeFunction>()?;
+    native_function_call_target(vm, feedback.target()?)
+}
+
+/// `target` if it is a native function that JIT code can call like `native_call_target()` describes, and the entry
+/// it calls it at, if it can.
+fn native_function_call_target(vm: &Vm, target: Gc<CellHeader>) -> Option<(Gc<NativeFunction>, Option<NonZeroU64>)> {
+    let function = target.downcast::<NativeFunction>()?;
     let entry = if let Some(raw) = function.downcast::<RawNativeFunction>() {
         if FunctionPrototype::is_call_function(vm, &raw) || FunctionPrototype::is_apply_function(vm, &raw) {
             return None;
@@ -400,16 +413,16 @@ fn function_frame_fields(function: Gc<EcmascriptFunctionObject>) -> FunctionFram
     let shared_data = function.shared_data();
     FunctionFrameFields {
         script_or_module: shared_data.script_or_module.word(),
-        environment: function
-            .environment()
-            .map_or(0, |environment| environment.as_ptr() as u64),
+        environment: function.environment().map_or(CellId::NULL, |environment| {
+            CellId::from_address(environment.as_ptr() as u64)
+        }),
     }
 }
 
 /// Adds `cell` to `cells`, the cells a snapshot refers to, and returns what the snapshot knows it as.
 fn note_cell<T: Extends<CellHeader>>(cells: &mut Vec<Gc<CellHeader>>, cell: Gc<T>) -> CellId {
     cells.push(cell.upcast::<CellHeader>());
-    CellId(cell.as_ptr() as u64)
+    CellId::from_address(cell.as_ptr() as u64)
 }
 
 /// Adds the environment of `function`, whose address its FunctionFrameFields hold, to `cells`.
@@ -482,6 +495,12 @@ impl SnapshotBuilder<'_> {
             realm.boolean_prototype(self.vm).shape(),
         ];
         let mut sees_primitives = false;
+        let primitive_method = [
+            (PrimitiveReceiver::String, realm.string_prototype(self.vm)),
+            (PrimitiveReceiver::Number, realm.number_prototype(self.vm)),
+        ]
+        .into_iter()
+        .find_map(|(receiver, prototype)| self.primitive_method(cache, receiver, prototype));
         let entries = self.snapshot.begin();
         let known_shape_slot = known_shape.and_then(|shape| cache.megamorphic_entry_for_shape(shape, 0));
         let slots = match known_shape_slot {
@@ -587,7 +606,51 @@ impl SnapshotBuilder<'_> {
         PropertyCacheSnapshot {
             kind,
             entries: self.snapshot.end(entries),
+            primitive_method,
         }
+    }
+
+    /// The object `prototype`, the prototype of the primitives of `receiver`, holds in the property of `cache`, if the
+    /// cache only ever looked the property up for such primitives and found an object there (such as a method), whose
+    /// slot can be watched.
+    fn primitive_method(
+        &mut self,
+        cache: &PropertyLookupCache,
+        receiver: PrimitiveReceiver,
+        prototype: Gc<Object>,
+    ) -> Option<PrimitiveMethodSnapshot> {
+        if cache.tier() != PropertyLookupCacheTier::Monomorphic {
+            return None;
+        }
+        let shape = prototype.shape();
+        let mut entries = cache
+            .entries()
+            .iter()
+            .map(|slot| slot.get())
+            .filter(|entry| entry.entry_type != PropertyLookupCacheEntryType::Empty);
+        let (entry, None) = (entries.next()?, entries.next()) else {
+            return None;
+        };
+        if entry.entry_type != PropertyLookupCacheEntryType::GetOwnProperty
+            || entry.shape != Some(ShapeKey::of(shape))
+            || entry.prototype.is_some()
+            || shape.is_dictionary()
+            || entry.property_offset >= shape.property_count()
+            || shape.was_slot_replaced(entry.property_offset)
+        {
+            return None;
+        }
+        let value = prototype.get_direct(entry.property_offset);
+        if !value.is_object() {
+            return None;
+        }
+        let watchpoint = shape.watch_slot_for_replacements(self.vm, entry.property_offset)?;
+        Some(PrimitiveMethodSnapshot {
+            receiver,
+            method: self.cell(value.as_object()),
+            intrinsic: intrinsic_of(self.vm, Some(value.as_cell())),
+            watchpoint: self.cell(watchpoint),
+        })
     }
 
     /// What the global variable caches of `executable`, whose frames run in the realm of `caller`, know about the global
@@ -815,6 +878,11 @@ impl SnapshotBuilder<'_> {
             return None;
         }
         let executable = builtin.shared_data().executable()?;
+        // NB: A callee still in WarmingUp has collected no feedback, so inlining it would only fill the caller with
+        //     NoFeedback exits. Its own calls warm it up.
+        if executable.interpreter_tier() == super::InterpreterTier::WarmingUp {
+            return None;
+        }
         let index = u32::try_from(self.entries.len()).expect("the executable count fits in u32");
         self.entries.push(Entry {
             executable,
@@ -834,6 +902,11 @@ impl SnapshotBuilder<'_> {
             return Some(*index);
         }
         let executable = function.bytecode_executable()?;
+        // NB: A callee still in WarmingUp has collected no feedback, so inlining it would only fill the caller with
+        //     NoFeedback exits. Its own calls warm it up.
+        if executable.interpreter_tier() == super::InterpreterTier::WarmingUp {
+            return None;
+        }
         if caller.depth + 1 > self.vm.jit.options.inline_depth {
             return None;
         }
@@ -876,7 +949,18 @@ impl SnapshotBuilder<'_> {
             bound_this: 0,
             bound_arguments_start: 0,
             bound_argument_count: 0,
+            native_call: None,
         };
+        if forwarding == Forwarding::Call
+            && let Some((function, entry)) = native_function_call_target(self.vm, target)
+        {
+            snapshot.native_call = Some(NativeCallTarget {
+                function: self.cell(function),
+                realm: self.cell(function.realm()),
+                entry,
+                direct_getter: None,
+            });
+        }
         // NB: Only calls of inlining candidates use the bound values.
         if let Some(bound) = bound
             && snapshot.inline_executable.is_some()
@@ -1342,6 +1426,7 @@ impl SnapshotBuilder<'_> {
         ExecutableSnapshot {
             frames_read_private_environment_from_function,
             frames_read_variable_environment_from_function,
+            rest_parameter_is_only_forwarded: executable.rest_parameter_is_only_forwarded(),
             bytecode: self.snapshot.add(bytecode),
             bytecode_address: bytecode.as_ptr() as u64,
             layout: FrameLayout {
@@ -1364,12 +1449,8 @@ impl SnapshotBuilder<'_> {
             })),
             exit_sites: self.snapshot.add(&executable.jit_exit_sites_for_recompile()),
             builtin_exit_sites: if entry.function.is_none() {
-                self.list(
-                    executable
-                        .jit_builtin_exit_sites()
-                        .into_iter()
-                        .map(|(builtin, pc, kind)| (CellId(builtin), pc, kind)),
-                )
+                let sites = executable.map_jit_builtin_exit_sites(|builtin, pc, kind| (self.cell(builtin), pc, kind));
+                self.list(sites)
             } else {
                 List::empty()
             },
@@ -1401,7 +1482,7 @@ impl SnapshotBuilder<'_> {
                 .unwrap_or_default(),
             builtin: matches!(entry.function, Some(InlinedFunction::Builtin(_))),
             mapped_arguments_alias_parameters: arguments_function
-                .is_some_and(|function| !function.mapped_argument_names().is_empty()),
+                .is_some_and(|function| !function.shared_data().mapped_argument_names().is_empty()),
             supports_legacy_arguments: arguments_function
                 .is_some_and(|function| function.supports_legacy_caller_or_arguments()),
             new_object_shape: Some(self.shape(intrinsics.new_object_shape())),
@@ -1578,8 +1659,7 @@ fn captured_binding_accesses(executable: &Executable, zone: &mut Zone) -> Captur
             }
             match decoded.instruction {
                 Instruction::GetBinding { cache: coordinate, .. }
-                | Instruction::GetInitializedBinding { cache: coordinate, .. }
-                | Instruction::GetCalleeAndThisFromEnvironment { cache: coordinate, .. } => {
+                | Instruction::GetInitializedBinding { cache: coordinate, .. } => {
                     loads.push((coordinate, decoded.pc));
                 }
                 Instruction::SetLexicalBinding { cache: coordinate, .. } => stores.push(coordinate),

@@ -11,7 +11,6 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
-use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -21,27 +20,51 @@ pub use crate::receive_queue::ReceivedMessage;
 pub use crate::transport_mach_port::{MachPortPair, TransportMachPort};
 #[cfg(all(unix, not(target_vendor = "apple")))]
 pub use crate::transport_socket::{SocketHandle, TransportSocket};
+#[cfg(windows)]
+pub use crate::transport_windows::{PipeHandle, TransportWindows};
 
 /// The transport of this platform.
 #[cfg(target_vendor = "apple")]
 pub type Transport = TransportMachPort;
 #[cfg(all(unix, not(target_vendor = "apple")))]
 pub type Transport = TransportSocket;
+#[cfg(windows)]
+pub type Transport = TransportWindows;
 
 /// What the IO thread shows every message that arrives, before the transport's owner gets to see it, and empty bytes
 /// once the peer is gone.
 pub type IncomingMessageObserver = Box<dyn Fn(&[u8]) + Send>;
 
+/// What the IO thread tells of every arrival, as it hands it to the transport's owner: how many messages there are to
+/// take that it has not told of before, and whether none can come after them. All transports share the IO thread, so
+/// what it tells of first arrived first, whichever transport it arrived at.
+pub type ArrivalListener = Box<dyn Fn(usize, bool) + Send>;
+
 /// The bytes of a message that waits to be sent, which it owns, wherever they are.
 pub type OwnedPayload = Box<dyn AsRef<[u8]> + Send>;
 
 /// The time on `CLOCK_MONOTONIC`, which AK's `MonotonicTime` reads, and which keeps counting while the system sleeps.
+#[cfg(unix)]
 #[allow(unsafe_code)]
 pub(crate) fn clock_monotonic_nanoseconds() -> i64 {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // NB: now points to a local that the call writes to, and the clock always exists.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
     now.tv_sec * 1_000_000_000 + now.tv_nsec
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn clock_monotonic_nanoseconds() -> i64 {
+    use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    static TICKS_PER_NANOSECOND: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+        let mut ticks_per_second = 0;
+        unsafe { QueryPerformanceFrequency(&raw mut ticks_per_second) };
+        ticks_per_second as f64 / 1_000_000_000.0
+    });
+    let mut now = 0;
+    unsafe { QueryPerformanceCounter(&raw mut now) };
+    (now as f64 / *TICKS_PER_NANOSECOND) as i64
 }
 
 /// A point in time on `CLOCK_MONOTONIC`, the clock of AK's `MonotonicTime`, which keeps counting while the system
@@ -165,6 +188,7 @@ pub(crate) struct Incoming<Barrier> {
     wait_until_readable_interrupted: bool,
     read_notification_pending: bool,
     read_notification_pipe: Option<File>,
+    arrival_listener: Option<ArrivalListener>,
     // NB: The owner mostly hears of messages through the pipe, so a change wakes the condition variable only when
     //     something waits on it.
     waiter_count: usize,
@@ -184,11 +208,11 @@ pub(crate) struct Inbox<Barrier> {
 impl<Barrier: Default> Inbox<Barrier> {
     /// An inbox that writes a byte to the pipe when messages are there to read, or the peer is gone, and nothing more
     /// until `acknowledge_read_notification()`.
-    pub(crate) fn new(read_notification_pipe: Option<OwnedFd>) -> Self {
+    pub(crate) fn new(read_notification_pipe: Option<File>) -> Self {
         Self {
             peer_eof: AtomicBool::new(false),
             incoming: Mutex::new(Incoming {
-                read_notification_pipe: read_notification_pipe.map(File::from),
+                read_notification_pipe,
                 ..Incoming::default()
             }),
             changed: Condvar::new(),
@@ -240,7 +264,7 @@ impl<Barrier> Inbox<Barrier> {
         self.peer_eof.load(Ordering::Acquire)
     }
 
-    #[cfg(all(test, not(target_vendor = "apple")))]
+    #[cfg(all(test, unix, not(target_vendor = "apple")))]
     pub(crate) fn has_waiters(&self) -> bool {
         self.lock().waiter_count > 0
     }
@@ -252,6 +276,25 @@ impl<Barrier> Inbox<Barrier> {
                 observer(bytes);
             }
         }
+    }
+
+    fn tell_of_arrival(incoming: &Incoming<Barrier>, message_count: usize, is_over: bool) {
+        if let Some(listener) = &incoming.arrival_listener
+            && (message_count > 0 || is_over)
+        {
+            listener(message_count, is_over);
+        }
+    }
+
+    /// Sets what hears of every arrival from now on, after it has heard of what is there to take already.
+    pub(crate) fn set_arrival_listener(&self, listener: ArrivalListener) {
+        let mut incoming = self.lock();
+        incoming.arrival_listener = Some(listener);
+        Self::tell_of_arrival(
+            &incoming,
+            incoming.messages.len(),
+            self.peer_eof() || incoming.local_io_is_over,
+        );
     }
 
     fn schedule_read_notification(incoming: &mut Incoming<Barrier>) {
@@ -274,12 +317,13 @@ impl<Barrier> Inbox<Barrier> {
         change: impl FnOnce(&mut Incoming<Barrier>),
     ) {
         self.update(|incoming| {
-            let was_empty = incoming.messages.is_empty();
+            let message_count_before = incoming.messages.len();
             incoming.messages.extend(messages);
             change(incoming);
-            if was_empty && !incoming.messages.is_empty() {
+            if message_count_before == 0 && !incoming.messages.is_empty() {
                 Self::schedule_read_notification(incoming);
             }
+            Self::tell_of_arrival(incoming, incoming.messages.len() - message_count_before, false);
         });
     }
 
@@ -292,10 +336,12 @@ impl<Barrier> Inbox<Barrier> {
     ) {
         self.notify_incoming_message_observer([&[][..]]);
         self.update(|incoming| {
+            let message_count_before = incoming.messages.len();
             incoming.messages.extend(messages);
             change(incoming);
             self.peer_eof.store(true, Ordering::Release);
             Self::schedule_read_notification(incoming);
+            Self::tell_of_arrival(incoming, incoming.messages.len() - message_count_before, true);
         });
     }
 
@@ -306,7 +352,10 @@ impl<Barrier> Inbox<Barrier> {
     }
 
     pub(crate) fn end_local_io(&self) {
-        self.update(|incoming| incoming.local_io_is_over = true);
+        self.update(|incoming| {
+            incoming.local_io_is_over = true;
+            Self::tell_of_arrival(incoming, 0, true);
+        });
     }
 
     /// Waits for the next message, or returns `None` once the peer is gone and every message it sent was taken.
@@ -386,6 +435,13 @@ impl<Barrier> Inbox<Barrier> {
 pub(crate) struct IoThreadMembership {
     needs_attention: AtomicBool,
     io_is_finished: AtomicBool,
+}
+
+#[cfg(all(test, windows))]
+impl IoThreadMembership {
+    pub(crate) fn io_is_finished(&self) -> bool {
+        self.io_is_finished.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) trait SharesIoThread {

@@ -11,6 +11,7 @@
 #include <AK/HashTable.h>
 #include <AK/JsonValue.h>
 #include <AK/Optional.h>
+#include <AK/Platform.h>
 #include <AK/WeakPtr.h>
 #include <AK/Weakable.h>
 #include <LibGfx/Point.h>
@@ -36,6 +37,7 @@ enum class ShowBookmarksBar : u8 {
     Always,
     Never,
     OnHover,
+    OnNewTabPage,
 };
 
 // Whether something follows the system's light or dark appearance, or always uses one of them.
@@ -65,8 +67,15 @@ enum class ColorTheme : u8 {
 };
 
 struct Appearance {
+    bool show_all_tabs_button { true };
+    bool show_sidebar_button { true };
+    bool show_home_button { false };
     bool show_menu_bar { false };
+#if defined(AK_OS_MACOS)
     bool always_show_scrollbars { false };
+#else
+    bool always_show_scrollbars { true };
+#endif
     ShowBookmarksBar show_bookmarks_bar { ShowBookmarksBar::Never };
     ThemePreference interface_theme { ThemePreference::System };
     ThemePreference website_color_scheme { ThemePreference::System };
@@ -214,6 +223,7 @@ public:
     virtual void config_variable_changed(ConfigVariableID) { }
     virtual void background_networking_settings_changed() { }
     virtual void content_blocker_settings_changed() { }
+    virtual void save_failure_changed() { }
 
 private:
     WeakPtr<Settings> m_settings;
@@ -286,6 +296,8 @@ public:
     static void apply_changes(JsonObject& settings, JsonObject const& changes);
 
     bool first_run_complete() const { return m_first_run_complete; }
+
+    bool last_save_failed() const { return m_last_save_failed; }
     ErrorOr<void> complete_first_run();
 
     static WindowSettings parse_window_settings(JsonValue const&);
@@ -413,8 +425,10 @@ private:
     void load_from_json(JsonValue const&);
 
     void persist_settings();
+    ErrorOr<void> write_settings_file(JsonValue const&);
 
     ByteString m_settings_path;
+    bool m_last_save_failed { false };
     bool m_dns_override_by_command_line { false };
 
     Vector<SettingsObserver&> m_observers;

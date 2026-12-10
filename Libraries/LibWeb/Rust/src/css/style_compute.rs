@@ -174,6 +174,16 @@ pub(crate) fn px_length_unit() -> u8 {
     *PX.get_or_init(|| LENGTH_UNIT_NAMES.iter().position(|&name| name == "px").unwrap() as u8)
 }
 
+pub(crate) fn em_length_unit() -> u8 {
+    static EM: OnceLock<u8> = OnceLock::new();
+    *EM.get_or_init(|| LENGTH_UNIT_NAMES.iter().position(|&name| name == "em").unwrap() as u8)
+}
+
+pub(crate) fn ex_length_unit() -> u8 {
+    static EX: OnceLock<u8> = OnceLock::new();
+    *EX.get_or_init(|| LENGTH_UNIT_NAMES.iter().position(|&name| name == "ex").unwrap() as u8)
+}
+
 pub(crate) fn none_keyword() -> u16 {
     keyword::NONE
 }
@@ -299,6 +309,20 @@ pub(crate) fn length_unit_is_container_relative(unit: u8) -> bool {
     matches!(
         length_unit_kinds().get(unit as usize),
         Some(LengthUnitKind::ContainerRelative { .. })
+    )
+}
+
+pub(crate) fn length_unit_is_absolute(unit: u8) -> bool {
+    matches!(
+        length_unit_kinds().get(unit as usize),
+        Some(LengthUnitKind::Px | LengthUnitKind::Absolute { .. })
+    )
+}
+
+pub(crate) fn length_unit_is_absolute_or_local_font_relative(unit: u8) -> bool {
+    matches!(
+        length_unit_kinds().get(unit as usize),
+        Some(LengthUnitKind::Px | LengthUnitKind::Absolute { .. } | LengthUnitKind::FontRelative { root: false, .. })
     )
 }
 
@@ -623,18 +647,10 @@ pub extern "C" fn rust_compute_font_width(absolutized_value: &StyleValueData) ->
     compute_font_width(absolutized_value).into()
 }
 
-/// The font size the `<absolute-size>` `keyword` maps to for a default font size of
-/// `default_font_size_raw`, both in raw CSS pixels. Any other keyword maps to the default size.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_absolute_size_font_mapping(keyword: u16, default_font_size_raw: i32) -> i32 {
-    absolute_size_font_mapping(keyword, CssPixels::from_raw(default_font_size_raw))
-        .map_or(default_font_size_raw, |size| size.raw_value())
-}
-
 /// https://drafts.csswg.org/css-fonts-4/#absolute-size-mapping
 /// An <absolute-size> keyword refers to an entry in a table of font sizes computed and kept by
 /// the user agent. See 2.5.1 Absolute Size Keyword Mapping Table.
-fn absolute_size_font_mapping(keyword: u16, default_font_size: CssPixels) -> Option<CssPixels> {
+pub(crate) fn absolute_size_font_mapping(keyword: u16, default_font_size: CssPixels) -> Option<CssPixels> {
     let entry = |numerator: i64, denominator: i64| {
         Some(
             (default_font_size * CssPixels::from_integer(numerator))
@@ -787,8 +803,7 @@ fn compute_font_size(
 
 /// Computes the font-size property from its absolutized value. The font size
 /// inputs are raw CSSPixels values.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_compute_font_size(
+pub(crate) fn rust_compute_font_size(
     absolutized_value: &StyleValueData,
     computed_math_depth: i32,
     inherited_font_size_raw: i32,
@@ -5062,6 +5077,7 @@ pub(crate) fn font_value_computes_natively(property_id: u16, data: &StyleValueDa
         | prop::FONT_KERNING
         | prop::FONT_LANGUAGE_OVERRIDE
         | prop::FONT_OPTICAL_SIZING
+        | prop::FONT_SYNTHESIS_SMALL_CAPS
         | prop::FONT_SYNTHESIS_STYLE
         | prop::FONT_SYNTHESIS_WEIGHT
         | prop::FONT_VARIANT_ALTERNATES
@@ -8146,6 +8162,25 @@ pub extern "C" fn rust_style_record_longhand(
     crate::css::style::ViewLonghands::of_record(record)
         .handle(property)
         .map_or(std::ptr::null(), |value| value.pointer().cast())
+}
+
+/// Whether the style records `first` and `second` compute `property` to the same value, without their animations.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_style_records_compute_alike(
+    first: &crate::css::style::pipeline::Record,
+    second: &crate::css::style::pipeline::Record,
+    property: u16,
+) -> bool {
+    let value = |record| {
+        Some(
+            crate::css::style::ViewLonghands::of_record(record)
+                .handle(property)?
+                .pointer(),
+        )
+    };
+    value(first)
+        .zip(value(second))
+        .is_some_and(|(first, second)| crate::css::transition::values_equal(first, second))
 }
 
 /// One bit per longhand of the style `record`: whether its value is important.

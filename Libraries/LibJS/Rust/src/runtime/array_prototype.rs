@@ -8,7 +8,7 @@ use core::cell::RefCell;
 use std::collections::HashSet;
 
 use ak::Utf16String;
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 use crate::bytecode::executable::StaticPropertyLookupCacheSite;
 use crate::gc::class::{GcCell, define_cell};
@@ -127,7 +127,7 @@ pub(crate) static SPLICE_FUNCTION: RawNativeFunctionPointer = raw_native!(ArrayP
 
 impl ArrayPrototype {
     pub fn create(vm: &Vm, realm: Gc<Realm>) -> Gc<ArrayPrototype> {
-        realm.create_object(vm, |_| ArrayPrototype {
+        realm.create_prototype_object(vm, |_| ArrayPrototype {
             base: Array::new_with_class(vm, Self::CLASS, realm, realm.object_prototype()),
         })
     }

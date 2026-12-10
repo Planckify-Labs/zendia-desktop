@@ -280,7 +280,7 @@ private:
     bool m_has_completed_initial_paint { false };
     bool m_initial_paint_had_pending_fonts { false };
     u32 m_font_face_change_batch_depth { 0 };
-    u64 m_environment_generation { 1 };
+    u64 m_environment_generation { 0 };
     mutable RefPtr<FontFaceSnapshot const> m_font_face_snapshot;
     Vector<Utf16FlyString> m_batched_font_face_change_families;
     // What font resolution answers changed beside a style update that flew, which computed styles from the old
@@ -290,6 +290,7 @@ private:
     Vector<LoadedFaceFill> m_loaded_face_fills_beside_flown_transaction;
 };
 
-WEB_API Optional<FontComputer&> font_computer_for_font_source(JS::Object& global);
+// NB: This takes the relevant settings object of the global object.
+WEB_API Optional<FontComputer&> font_computer_for_font_source(HTML::EnvironmentSettingsObject&);
 
 }

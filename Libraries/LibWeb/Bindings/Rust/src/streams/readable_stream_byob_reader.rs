@@ -34,7 +34,6 @@ pub(crate) struct ReadableStreamBYOBReaderReadOptions {
 
 // https://streams.spec.whatwg.org/#readablestreambyobreader
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct ReadableStreamBYOBReader {
     generic: ReadableStreamGenericReader,
     // https://streams.spec.whatwg.org/#readablestreambyobreader-readintorequests
@@ -171,10 +170,12 @@ impl ReadableStreamBYOBReader {
         //        1. Resolve promise with «[ "value" → chunk, "done" → true ]».
         //    error steps, given e
         //        1. Reject promise with e.
-        let read_into_request = ReadIntoRequest::BYOBReaderRead(promise);
+        let read_into_request = ReadIntoRequest::BYOBReaderRead(promise.into());
 
         // 10. Perform ! ReadableStreamBYOBReaderRead(this, view, options["min"], readIntoRequest).
-        readable_stream_byob_reader_read(vm, *this, view, options.min, read_into_request);
+        this.generic.run_read_steps_in_reader_realm(vm, || {
+            readable_stream_byob_reader_read(vm, *this, view, options.min, read_into_request);
+        });
 
         // 11. Return promise.
         Ok(promise)

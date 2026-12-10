@@ -2,7 +2,7 @@
 // to the extension core in the browser process. Only documents with an extension origin get one.
 callback ExtensionBridgeMessageHandler = undefined (DOMString message);
 
-[Exposed=Nobody]
+[Exposed=Nobody, RustBindings]
 interface ExtensionBridge {
     DOMString contextInit();
     Promise<DOMString> call(DOMString name, DOMString argsJson);

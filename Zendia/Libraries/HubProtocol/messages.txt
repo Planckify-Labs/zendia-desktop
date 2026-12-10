@@ -15,6 +15,7 @@ zendia_clear_browsing_data
 zendia_watch_network
 zendia_import_cookies
 view_exit_pointer_lock
+view_did_capture_pointer
 zendia_take_screenshot
 update_settings
 ui_info_changed
@@ -112,7 +113,7 @@ notification_closed
 geolocation_position
 geolocation_error
 geolocation_authorization_changed
-microphone_authorization_changed
+capture_authorization_changed
 toggle_devtools_enabled
 launch_devtools_client
 view_clear_node_picker
@@ -181,7 +182,7 @@ zendia_browsing_data_estimated
 zendia_browsing_data_cleared
 zendia_network_event
 zendia_network_body
-view_pointer_lock_changed
+view_pointer_lock_change
 settings_changed
 app_open_new_tab
 app_open_new_window
@@ -270,7 +271,7 @@ geolocation_request_position
 geolocation_cancel_position_request
 geolocation_start_watching
 geolocation_stop_watching
-microphone_request_authorization
+capture_request_authorization
 app_did_enable_devtools
 app_did_disable_devtools
 view_performance_stats

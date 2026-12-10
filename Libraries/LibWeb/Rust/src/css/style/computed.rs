@@ -663,6 +663,12 @@ mod animation_overlay_slots {
             final_style_record
         }
 
+        /// How many slots hold a record: one that a target is assigned, or one that only a pin or a holder elsewhere
+        /// keeps.
+        pub(super) fn occupied_slots(&self) -> usize {
+            self.slots.len() - self.free.len()
+        }
+
         pub(super) fn retired_records(&self) -> usize {
             self.retired.len()
         }
@@ -1044,6 +1050,19 @@ impl ComputedGroupSets {
             && self.retired_animation_overlay_records() == 0
     }
 
+    /// Whether no record that an element or a box holds, and no animation overlay, opens or closes quotes in `content`.
+    pub(super) fn holds_no_records_opening_or_closing_quotes(&self) -> bool {
+        // NB: A box may pin an overlay after its target let the assignment go, so every occupied slot counts.
+        self.installed.holds_no_records_opening_or_closing_quotes()
+            && self.animation_overlay_slots.occupied_slots() == 0
+            && self.retired_animation_overlay_records() == 0
+    }
+
+    /// Whether no node holds any pseudo-element record.
+    pub(super) fn has_no_pseudo_rows_anywhere(&self) -> bool {
+        self.pseudo_rows_by_node.is_empty()
+    }
+
     /// Whether the node holds a record for no pseudo-element.
     pub(super) fn has_no_pseudo_rows(&self, node: StyleNodeID) -> bool {
         self.pseudo_rows(node).is_empty()
@@ -1263,6 +1282,9 @@ impl ComputedGroupSets {
 
     /// The nodes whose element or pseudo-element style depends on viewport metrics.
     pub(super) fn viewport_dependent_nodes(&self) -> Vec<u32> {
+        if self.installed.holds_no_records_depending_on_viewport_metrics() {
+            return Vec::new();
+        }
         let installed_depends_on_viewport = |installed: InstalledRecordID| {
             self.installed
                 .get(installed)

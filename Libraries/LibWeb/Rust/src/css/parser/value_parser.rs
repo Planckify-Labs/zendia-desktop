@@ -8,9 +8,10 @@ use crate::css::css_enums::{
     background_box, display_inside, display_outside, keyword, keyword_from_ascii_case_insensitive,
     keyword_to_background_box, keyword_to_counter_style_name_keyword, keyword_to_cross_origin_modifier_value,
     keyword_to_cursor_predefined, keyword_to_display_inside, keyword_to_display_outside,
-    keyword_to_referrer_policy_modifier_value, keyword_to_symbols_type, keyword_to_text_decoration_line,
-    keyword_to_text_underline_position_horizontal, keyword_to_text_underline_position_vertical, repetition,
-    symbols_type, text_underline_position_horizontal, text_underline_position_vertical,
+    keyword_to_referrer_policy_modifier_value, keyword_to_symbols_type, keyword_to_text_box_trim,
+    keyword_to_text_decoration_line, keyword_to_text_underline_position_horizontal,
+    keyword_to_text_underline_position_vertical, repetition, symbols_type, text_underline_position_horizontal,
+    text_underline_position_vertical,
 };
 use crate::css::css_pixels::CssPixels;
 use crate::css::css_string::{CssString, CssStringList};
@@ -280,6 +281,7 @@ fn property_uses_special_keyword_parser(property: u16) -> bool {
             | property_id::QUOTES
             | property_id::ROTATE
             | property_id::SCALE
+            | property_id::TEXT_BOX_EDGE
             | property_id::TEXT_DECORATION_LINE
             | property_id::TEXT_EMPHASIS_POSITION
             | property_id::TEXT_INDENT
@@ -699,8 +701,10 @@ pub(crate) fn parse_length_value(
         if !allows_unitless {
             return None;
         }
-        let value = if value == 0.0 {
-            0.0
+        // NB: An SVG presentation attribute's unitless number is a length in user units, which a transform can scale up
+        //     a lot, as objectBoundingBox units do, so it keeps its precision.
+        let value = if value == 0.0 || context.is_svg_presentation_attribute {
+            value
         } else {
             CssPixels::nearest_value_for(value).to_double()
         };
@@ -1992,6 +1996,93 @@ fn parse_text_emphasis_position_property(values: &[ComponentValue]) -> ParseOutc
         None => horizontal,
     };
     ParseOutcome::Parsed(shared_style_value(position))
+}
+
+// https://drafts.csswg.org/css-inline-3/#typedef-text-edge
+// [ text | ideographic | ideographic-ink ] | [ text | ideographic | ideographic-ink | cap | ex ] [ text | ideographic | ideographic-ink | alphabetic ]
+pub(crate) fn text_edges_from_keywords(keywords: &[u16]) -> Option<(u16, u16)> {
+    let is_over_edge = |keyword| {
+        matches!(
+            keyword,
+            keyword::TEXT | keyword::IDEOGRAPHIC | keyword::IDEOGRAPHIC_INK | keyword::CAP | keyword::EX
+        )
+    };
+    let is_under_edge = |keyword| {
+        matches!(
+            keyword,
+            keyword::TEXT | keyword::IDEOGRAPHIC | keyword::IDEOGRAPHIC_INK | keyword::ALPHABETIC
+        )
+    };
+    match *keywords {
+        // If only one value is specified, both edges are assigned that same keyword if possible; else text is
+        // assumed as the missing value.
+        [edge] if is_over_edge(edge) && is_under_edge(edge) => Some((edge, edge)),
+        [over] if is_over_edge(over) => Some((over, keyword::TEXT)),
+        [under] if is_under_edge(under) => Some((keyword::TEXT, under)),
+        [over, under] if is_over_edge(over) && is_under_edge(under) => Some((over, under)),
+        _ => None,
+    }
+}
+
+/// The shortest <text-edge> that sets both of these edges.
+fn text_edge_value(over: u16, under: u16) -> StyleValueData {
+    if let Some(&edge) = [over, under]
+        .iter()
+        .find(|&&edge| text_edges_from_keywords(&[edge]) == Some((over, under)))
+    {
+        return StyleValueData::Keyword { keyword: edge };
+    }
+    keyword_value_list(vec![over, under])
+}
+
+// https://drafts.csswg.org/css-inline-3/#text-box-edge
+// auto | <text-edge>
+fn parse_text_box_edge_property(values: &[ComponentValue]) -> ParseOutcome {
+    let Some(keywords) = keyword_sequence(values) else {
+        return ParseOutcome::Invalid;
+    };
+    if keywords == [keyword::AUTO] {
+        return ParseOutcome::Parsed(shared_style_value(StyleValueData::Keyword { keyword: keyword::AUTO }));
+    }
+    match text_edges_from_keywords(&keywords) {
+        Some((over, under)) => ParseOutcome::Parsed(shared_style_value(text_edge_value(over, under))),
+        None => ParseOutcome::Invalid,
+    }
+}
+
+// https://drafts.csswg.org/css-inline-3/#text-box-shorthand
+// normal | <'text-box-trim'> || <'text-box-edge'>
+fn parse_text_box_shorthand(values: &[ComponentValue]) -> ParseOutcome {
+    let Some(keywords) = keyword_sequence(values) else {
+        return ParseOutcome::Invalid;
+    };
+    // If the single keyword normal is specified, it sets text-box-trim to none and text-box-edge to auto.
+    let (trim, edge) = if keywords == [keyword::NORMAL] {
+        (keyword::NONE, StyleValueData::Keyword { keyword: keyword::AUTO })
+    } else {
+        let is_trim = |keyword: &u16| keyword_to_text_box_trim(*keyword).is_some();
+        let (trim, edge_keywords) = match keywords.iter().position(is_trim) {
+            Some(0) => (Some(keywords[0]), &keywords[1..]),
+            Some(index) if index == keywords.len() - 1 => (Some(keywords[index]), &keywords[..index]),
+            Some(_) => return ParseOutcome::Invalid,
+            None => (None, &keywords[..]),
+        };
+        let edge = match edge_keywords {
+            [] | [keyword::AUTO] => StyleValueData::Keyword { keyword: keyword::AUTO },
+            _ => match text_edges_from_keywords(edge_keywords) {
+                Some((over, under)) => text_edge_value(over, under),
+                None => return ParseOutcome::Invalid,
+            },
+        };
+        // Otherwise, omitting the text-box-trim value sets it to trim-both (not the initial value), while omitting
+        // the text-box-edge value sets it to auto (the initial value).
+        (trim.unwrap_or(keyword::TRIM_BOTH), edge)
+    };
+    ParseOutcome::Parsed(shared_style_value(shorthand_value(
+        property_id::TEXT_BOX,
+        vec![property_id::TEXT_BOX_TRIM, property_id::TEXT_BOX_EDGE],
+        vec![StyleValueData::Keyword { keyword: trim }, edge],
+    )))
 }
 
 fn parse_text_underline_position_property(values: &[ComponentValue]) -> ParseOutcome {
@@ -6326,6 +6417,9 @@ fn parse_css_value_after_substitution_scan(
         if property_id == property_id::FONT_SYNTHESIS {
             return parse_font_synthesis_shorthand(values);
         }
+        if property_id == property_id::TEXT_BOX {
+            return parse_text_box_shorthand(values);
+        }
         if property_id == property_id::FONT_VARIANT {
             return parse_font_variant_shorthand(context, values);
         }
@@ -6419,6 +6513,9 @@ fn parse_css_value_after_substitution_scan(
     }
     if property_id == property_id::TEXT_UNDERLINE_POSITION {
         return parse_text_underline_position_property(values);
+    }
+    if property_id == property_id::TEXT_BOX_EDGE {
+        return parse_text_box_edge_property(values);
     }
     if matches!(
         property_id,
@@ -6640,6 +6737,106 @@ pub(crate) enum FontDescriptorKind {
     UnicodeRangeList,
 }
 
+/// Parses `source` as a value of the property `property_id`.
+pub(crate) fn parse_css_value_from_source(
+    context: &ParseContext,
+    property_id: u16,
+    source: TokenizerInput<'_>,
+) -> ParseOutcome {
+    let mut source_utf16 = Vec::with_capacity(source.len());
+    source.append_to(&mut source_utf16);
+    match component_values_from_source(source) {
+        Ok(values) => {
+            if property_id == property_id::CUSTOM || contains_arbitrary_substitution_function(&values) {
+                match consume_a_list_of_component_values(tokenize_for_parser(source_utf16.as_slice())) {
+                    Ok(values) => parse_css_value_with_utf16_source(context, property_id, &values, &source_utf16),
+                    Err(()) => ParseOutcome::NotHandled,
+                }
+            } else {
+                parse_css_value_after_substitution_scan(context, property_id, &values, &[], Default::default())
+            }
+        }
+        Err(()) => ParseOutcome::NotHandled,
+    }
+}
+
+/// Parses an attribute value as a value of the property `property_id`, as C++'s parse_css_value() does with the parsing
+/// params of a document, which is in quirks mode or not.
+pub(crate) fn parse_attribute_as_css_value(
+    in_quirks_mode: bool,
+    property_id: u16,
+    source: &[u16],
+) -> Option<StyleValueArc> {
+    if source.is_empty() {
+        return None;
+    }
+    let value_contexts = [FfiValueParsingContext {
+        kind: FfiValueParsingContextKind::Property,
+        value: property_id,
+        secondary_value: 0,
+        name: FfiUtf16View::default(),
+    }];
+    let random_function_index = RandomFunctionIndex::new(0);
+    let context = ParseContext {
+        in_quirks_mode,
+        value_contexts: ak::Span::new(&value_contexts),
+        random_function_index: Some(&random_function_index),
+        ..ParseContext::default()
+    };
+    match parse_css_value_from_source(&context, property_id, TokenizerInput::Utf16(source)) {
+        ParseOutcome::Parsed(value) => Some(value),
+        ParseOutcome::Invalid | ParseOutcome::NotHandled => None,
+    }
+}
+
+/// Parses an attribute value as one value of the primitive CSS value type `value_type`, as C++'s parse_css_type() does
+/// with the parsing params of a document, which is in quirks mode or not.
+pub(crate) fn parse_attribute_as_css_type(
+    in_quirks_mode: bool,
+    value_type: u8,
+    source: &[u16],
+) -> Option<StyleValueArc> {
+    if source.is_empty() {
+        return None;
+    }
+    let random_function_index = RandomFunctionIndex::new(0);
+    let context = ParseContext {
+        in_quirks_mode,
+        random_function_index: Some(&random_function_index),
+        ..ParseContext::default()
+    };
+    // NB: C++ accepts any value of the type that a float can hold.
+    parse_entire_css_primitive_from_source(
+        &context,
+        value_type,
+        TokenizerInput::Utf16(source),
+        f64::from(f32::MIN),
+        f64::from(f32::MAX),
+    )
+}
+
+/// Parses an attribute value as one value of the primitive CSS value type `value_type`, as C++'s parse_css_type() does
+/// with the parsing params of an SVG presentation attribute, which name no document.
+pub(crate) fn parse_svg_presentation_attribute_as_css_type(value_type: u8, source: &[u16]) -> Option<StyleValueArc> {
+    if source.is_empty() {
+        return None;
+    }
+    let random_function_index = RandomFunctionIndex::new(0);
+    let context = ParseContext {
+        is_svg_presentation_attribute: true,
+        random_function_index: Some(&random_function_index),
+        ..ParseContext::default()
+    };
+    // NB: C++ accepts any value of the type that a float can hold.
+    parse_entire_css_primitive_from_source(
+        &context,
+        value_type,
+        TokenizerInput::Utf16(source),
+        f64::from(f32::MIN),
+        f64::from(f32::MAX),
+    )
+}
+
 /// Tries the Rust value parser and returns a strong StyleValueData reference
 /// on success. A null return is disambiguated by `out_status`.
 ///
@@ -6659,22 +6856,7 @@ pub unsafe extern "C" fn rust_parse_css_value(
         *out_status = FfiParseStatus::NotHandled;
         return std::ptr::null();
     };
-    let mut source_utf16 = Vec::with_capacity(source.len());
-    source.append_to(&mut source_utf16);
-    let outcome = match component_values_from_source(source) {
-        Ok(values) => {
-            if property_id == property_id::CUSTOM || contains_arbitrary_substitution_function(&values) {
-                match consume_a_list_of_component_values(tokenize_for_parser(source_utf16.as_slice())) {
-                    Ok(values) => parse_css_value_with_utf16_source(context, property_id, &values, &source_utf16),
-                    Err(()) => ParseOutcome::NotHandled,
-                }
-            } else {
-                parse_css_value_after_substitution_scan(context, property_id, &values, &[], Default::default())
-            }
-        }
-        Err(()) => ParseOutcome::NotHandled,
-    };
-    let (status, value) = match outcome {
+    let (status, value) = match parse_css_value_from_source(context, property_id, source) {
         ParseOutcome::Parsed(value) => (FfiParseStatus::Parsed, StyleValueArc::into_raw(value).cast()),
         ParseOutcome::Invalid => (FfiParseStatus::Invalid, std::ptr::null()),
         ParseOutcome::NotHandled => (FfiParseStatus::NotHandled, std::ptr::null()),
@@ -6841,24 +7023,24 @@ pub unsafe extern "C" fn rust_parse_entire_css_primitive_from_source(
     let Some(source) = source.units() else {
         return std::ptr::null();
     };
-    let Ok(values) = component_values_from_source(source) else {
-        return std::ptr::null();
-    };
-    let Some((parsed, consumed)) = parse_css_primitive_values(context, value_type, &values, range_min, range_max)
-    else {
-        return std::ptr::null();
-    };
-    if values[consumed..].iter().all(ComponentValue::is_whitespace) {
-        crate::css::style_value_arc::StyleValueArc::into_raw(crate::css::style_value_arc::StyleValueArc::new(parsed))
-            .cast()
-    } else {
-        std::ptr::null()
-    }
+    parse_entire_css_primitive_from_source(context, value_type, source, range_min, range_max)
+        .map_or(std::ptr::null(), |parsed| StyleValueArc::into_raw(parsed).cast())
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_is_valid_animation_name_custom_ident(source: FfiUtf16View) -> bool {
-    source.units().is_some_and(is_valid_animation_name)
+/// Parses all of `source`, but for whitespace around it, as one value of the primitive CSS value type `value_type`.
+pub(crate) fn parse_entire_css_primitive_from_source(
+    context: &ParseContext,
+    value_type: u8,
+    source: TokenizerInput<'_>,
+    range_min: f64,
+    range_max: f64,
+) -> Option<StyleValueArc> {
+    let values = component_values_from_source(source).ok()?;
+    let (parsed, consumed) = parse_css_primitive_values(context, value_type, &values, range_min, range_max)?;
+    values[consumed..]
+        .iter()
+        .all(ComponentValue::is_whitespace)
+        .then(|| StyleValueArc::new(parsed))
 }
 
 pub(crate) fn is_valid_animation_name(source: TokenizerInput<'_>) -> bool {

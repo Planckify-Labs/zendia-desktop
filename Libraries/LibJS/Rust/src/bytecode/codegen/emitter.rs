@@ -22,13 +22,9 @@ pub struct AssembledBytecode {
     /// One past the highest `Operand::argument` index referenced by any
     /// instruction, or 0 if the bytecode never reads an argument.
     pub number_of_arguments: u32,
-}
-
-/// A place in the bytes of a block.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct BlockPosition {
-    pub(super) block: u32,
-    pub(super) offset: u32,
+    /// Whether the only instructions that refer to the rest parameter are the CreateRestParams that makes it and
+    /// CallWithRestArguments instructions.
+    pub rest_parameter_is_only_forwarded: bool,
 }
 
 /// The first frame slot that an operand cannot name, which is what an operand that is left out holds.
@@ -46,9 +42,8 @@ pub(super) struct OperandPosition {
 /// What the generated encoder writes an instruction with: the bytes of its block, and the notes for `finish()`.
 pub struct BlockEncoder<'a> {
     pub bytes: &'a mut Vec<u8>,
-    block: u32,
     operand_positions: &'a mut Vec<OperandPosition>,
-    label_positions: &'a mut Vec<BlockPosition>,
+    label_positions: &'a mut Vec<u32>,
     /// One past the highest argument that an instruction refers to so far.
     number_of_arguments: &'a mut u32,
     /// The register to note the position of the first time it comes up.
@@ -61,13 +56,12 @@ impl<'a> BlockEncoder<'a> {
     pub(super) fn for_stream(
         bytes: &'a mut Vec<u8>,
         operand_positions: &'a mut Vec<OperandPosition>,
-        label_positions: &'a mut Vec<BlockPosition>,
+        label_positions: &'a mut Vec<u32>,
         number_of_arguments: &'a mut u32,
         watched: Operand,
     ) -> Self {
         Self {
             bytes,
-            block: 0,
             operand_positions,
             label_positions,
             number_of_arguments,
@@ -113,10 +107,7 @@ impl BlockEncoder<'_> {
     /// Notes that the instruction about to be written has a label `offset` bytes in.
     #[inline(always)]
     pub fn note_label(&mut self, offset: usize) {
-        self.label_positions.push(BlockPosition {
-            block: self.block,
-            offset: u32_from_usize(self.bytes.len() + offset),
-        });
+        self.label_positions.push(u32_from_usize(self.bytes.len() + offset));
     }
 }
 

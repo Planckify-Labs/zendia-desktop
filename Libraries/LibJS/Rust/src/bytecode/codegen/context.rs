@@ -119,7 +119,6 @@ pub struct Generator<'t> {
     pub(super) enclosing_code: Arc<EnclosingCode>,
 
     pub(super) class_blueprints: Vec<PendingClassBlueprint>,
-    pub(super) length_identifier: Option<PropertyKeyTableIndex>,
 
     pub(super) next_property_lookup_cache: u32,
     pub(super) next_global_variable_cache: u32,
@@ -134,10 +133,15 @@ pub struct Generator<'t> {
     pub(super) next_keyed_feedback: u32,
 }
 
+// A dead segment discards the instruction and its placeholder index. Emission into a live function head
+// uses that segment's own cursor and reserves slots as usual.
 macro_rules! next_cache_method {
     ($method:ident, $field:ident) => {
         #[inline(always)]
         pub(super) fn $method(&mut self) -> u32 {
+            if self.is_stream_dead() {
+                return 0;
+            }
             let index = self.$field;
             self.$field += 1;
             index
@@ -149,6 +153,9 @@ macro_rules! next_shared_cache_method {
     ($method:ident, $field:ident) => {
         #[inline(always)]
         pub(super) fn $method(&mut self) -> u32 {
+            if self.is_stream_dead() {
+                return 0;
+            }
             let index = self.$field.min(UNCACHED_SITE);
             self.$field = index + 1;
             index
@@ -160,6 +167,9 @@ macro_rules! next_feedback_slot_method {
     ($method:ident, $field:ident) => {
         #[inline(always)]
         pub(super) fn $method(&mut self) -> u16 {
+            if self.is_stream_dead() {
+                return 0;
+            }
             let index = u16::try_from(self.$field).unwrap_or(u16::MAX);
             self.$field = (self.$field + 1).min(MAX_FEEDBACK_SLOT_COUNT);
             index
@@ -202,7 +212,6 @@ impl<'t> Generator<'t> {
             variable_environment_coordinate_scope_index: None,
             enclosing_code,
             class_blueprints: Vec::new(),
-            length_identifier: None,
             next_property_lookup_cache: 0,
             next_global_variable_cache: 0,
             next_environment_coordinate_cache: 0,
@@ -334,14 +343,12 @@ impl<'t> Generator<'t> {
         let ConstantValue::String(string) = context.constants.get(operand)? else {
             return None;
         };
-        if crate::bytecode::constant_fold::is_array_index(&string.to_utf16()) {
+        // NB: An array-index string is a number as a property key, so it can't be accessed by name.
+        let text = Utf16View::of_string(string);
+        if text.as_array_index().is_some() {
             return None;
         }
-        Some(
-            context
-                .names
-                .intern_property_key_text(self.tree, Utf16View::of_string(string)),
-        )
+        Some(context.names.intern_property_key_text(self.tree, text))
     }
 
     // --- Instruction emission ---

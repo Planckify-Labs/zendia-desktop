@@ -334,7 +334,7 @@ PreferredColorScheme ComputedStyleWorkingSet::color_scheme(PreferredColorScheme 
 
 CSSPixels normal_line_height(Gfx::FontPixelMetrics const& font_metrics)
 {
-    return CSSPixels { round_to<i32>(font_metrics.ascent) + round_to<i32>(font_metrics.descent) + round_to<i32>(font_metrics.line_gap) };
+    return CSSPixels { static_cast<i64>(round_to<i32>(font_metrics.ascent)) + round_to<i32>(font_metrics.descent) + round_to<i32>(font_metrics.line_gap) };
 }
 
 CSSPixels ComputedStyleWorkingSet::line_height(FontComputer const& font_computer) const
@@ -437,7 +437,6 @@ ValueComparingNonnullRefPtr<Gfx::FontCascadeList const> ComputedStyleWorkingSet:
                 .font_synthesis = font_synthesis(),
             });
         m_cached_computed_font_list_scope = tree_scope;
-        VERIFY(!m_cached_computed_font_list->is_empty());
     }
 
     return *m_cached_computed_font_list;
@@ -538,6 +537,8 @@ u8 ComputedStyleWorkingSet::font_synthesis() const
         synthesis |= StyleEngineFFI::FONT_SYNTHESIS_STYLE_NONE << StyleEngineFFI::FONT_SYNTHESIS_STYLE_SHIFT;
     else if (style == Keyword::ObliqueOnly)
         synthesis |= StyleEngineFFI::FONT_SYNTHESIS_STYLE_OBLIQUE_ONLY << StyleEngineFFI::FONT_SYNTHESIS_STYLE_SHIFT;
+    if (property(PropertyID::FontSynthesisSmallCaps).to_keyword() == Keyword::None)
+        synthesis |= StyleEngineFFI::FONT_SYNTHESIS_NO_SMALL_CAPS;
     return synthesis;
 }
 

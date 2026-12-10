@@ -27,6 +27,8 @@
 #include <LibDevTools/DevToolsServer.h>
 #include <LibDevTools/FirefoxClient.h>
 #include <LibDevTools/StorageHelpers.h>
+#include <LibFetch/Loader/ContentBlocker.h>
+#include <LibFetch/Loader/LoaderConfig.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibHTTP/Cache/CacheMode.h>
@@ -41,6 +43,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebCommon/CSS/PropertyList.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/Statuses.h>
+#include <LibWebCommon/Loader/ContentBlocking.h>
 #include <LibWebCommon/Loader/DownloadFilename.h>
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebCommon/Page/InputEvent.h>
@@ -54,14 +57,17 @@
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportStore.h>
 #include <LibWebView/EmbedderExtensionBridge.h>
+#include <LibWebView/FileSystemStore.h>
 #include <LibWebView/FontService.h>
 #include <LibWebView/FontServiceHost.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/HelperProcess.h>
 #include <LibWebView/ImageDecoderManager.h>
+#include <LibWebView/IndexedDBRegistry.h>
+#include <LibWebView/IndexedDBStore.h>
+#include <LibWebView/NoOpCaptureAuthorizer.h>
 #include <LibWebView/NoOpDefaultBrowser.h>
-#include <LibWebView/NoOpMicrophoneAuthorizer.h>
 #include <LibWebView/NoOpNotificationBackend.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/PermissionManager.h>
@@ -69,6 +75,9 @@
 #include <LibWebView/PictureInPictureWindow.h>
 #include <LibWebView/ProcessType.h>
 #include <LibWebView/RequestServerManager.h>
+#include <LibWebView/ServiceWorkerCacheStore.h>
+#include <LibWebView/ServiceWorkerRegistry.h>
+#include <LibWebView/ServiceWorkerStore.h>
 #include <LibWebView/SiteCompatibility.h>
 #include <LibWebView/SpellChecker.h>
 #include <LibWebView/StorageAreaRegistry.h>
@@ -100,6 +109,7 @@
 
 #if defined(AK_OS_WINDOWS)
 #    include <LibIPC/HandleBrokerServer.h>
+#    include <LibWebView/HelperOutputRelay.h>
 #endif
 
 #ifdef USE_DIRECTX
@@ -123,6 +133,7 @@ static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
 Application* Application::s_the = nullptr;
 
 static constexpr double default_display_refresh_rate = 60.0;
+static constexpr i32 browsing_database_busy_timeout_ms = 250;
 
 static double sanitized_display_refresh_rate(double refresh_rate)
 {
@@ -147,6 +158,11 @@ struct ApplicationSettingsObserver final : public SettingsObserver {
     virtual void languages_changed() override
     {
         Application::the().languages_changed({});
+    }
+
+    virtual void global_privacy_control_changed() override
+    {
+        Application::the().global_privacy_control_changed({});
     }
 
     virtual void dns_settings_changed() override
@@ -346,6 +362,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     Optional<u32> screenshot_delay;
     Optional<StringView> screenshot_path;
     bool new_window = false;
+    bool private_window = false;
     Optional<i64> replace_browser_from_before;
     StringView stats_log_directory;
     Optional<StringView> profile_name;
@@ -450,6 +467,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         .hide_mode = Core::ArgsParser::OptionHideMode::CommandLineAndMarkdown,
     });
     args_parser.add_option(new_window, "Force opening in a new window", "new-window", 'n');
+    args_parser.add_option(private_window, "Make the window opened by --new-window private", "private");
 #if !defined(AK_OS_WINDOWS)
     // FIXME: Offer this on Windows as well, once an unresponsive browser can be ended there.
     args_parser.add_option(replace_browser_from_before, "End a browser that is running for the profile if it is unresponsive and started before this time, and start in its place", "replace-unresponsive-browser-from-before", 0, "unix-time-in-milliseconds");
@@ -466,7 +484,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(file_scheme_urls_have_tuple_origins, "Treat file:// URLs as having tuple origins", "tuple-file-origins");
     args_parser.add_option(Core::ArgsParser::Option {
         .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
-        .help_string = "Wait for a debugger to attach to the given process name (WebContent, RequestServer, etc.)",
+        .help_string = "Wait for a debugger to attach to the given process name (ladybird-render, ladybird-net, etc.)",
         .long_name = "debug-process",
         .value_name = "process-name",
         .accept_value = [&](StringView value) {
@@ -476,7 +494,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
             debug_processes.append(value);
             return true;
         } });
-    args_parser.add_option(profile_process, "Profile the given process name (WebContent, RequestServer, etc.)", "profile-process", 0, "process-name");
+    args_parser.add_option(profile_process, "Profile the given process name (ladybird-render, ladybird-net, etc.)", "profile-process", 0, "process-name");
     args_parser.add_option(profile_tool, "Select the profiler to use: 'callgrind' (default) or 'cpu'", "profile-tool", 0, "tool");
     args_parser.add_option(profile_output, "Write CPU profiler output to the given path", "profile-output", 0, "path");
 #if defined(AK_OS_MACOS)
@@ -565,8 +583,10 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
     create_platform_arguments(args_parser);
     args_parser.parse(m_arguments);
+    if (private_window && !new_window)
+        return Error::from_string_literal("--private requires --new-window");
 
-    m_stats_log = TRY(Core::StatsLog::create(stats_log_directory, "Ladybird"sv));
+    m_stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird"sv));
 
     if (!dns_server_port.has_value())
         dns_server_port = use_dns_over_tls ? 853 : 53;
@@ -577,10 +597,19 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
     for (auto& process_name : debug_processes) {
         auto type = process_type_from_name(process_name);
-        debug_process_types.append(type);
+        if (!type.has_value()) {
+            warnln("Unknown process name '{}'. Processes are named after their executables, such as ladybird-render.", process_name);
+            return Error::from_string_literal("--debug-process was given an unknown process name");
+        }
+        debug_process_types.append(*type);
     }
-    if (profile_process.has_value())
+    if (profile_process.has_value()) {
         profile_process_type = process_type_from_name(*profile_process);
+        if (!profile_process_type.has_value()) {
+            warnln("Unknown process name '{}'. Processes are named after their executables, such as ladybird-render.", *profile_process);
+            return Error::from_string_literal("--profile-process was given an unknown process name");
+        }
+    }
     if (profile_tool.has_value()) {
         if (*profile_tool == "callgrind"sv)
             selected_profile_tool = ProfileTool::Callgrind;
@@ -600,7 +629,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         .urls = {},
         .raw_urls = move(raw_urls),
         .headless_mode = headless_mode,
-        .new_window = new_window ? NewWindow::Yes : NewWindow::No,
+        .new_window = private_window ? NewWindow::Private : (new_window ? NewWindow::Yes : NewWindow::No),
         .allow_popups = allow_popups ? AllowPopups::Yes : AllowPopups::No,
         .disable_scripting = disable_scripting ? DisableScripting::Yes : DisableScripting::No,
         .disable_sql_database = disable_sql_database ? DisableSQLDatabase::Yes : DisableSQLDatabase::No,
@@ -729,7 +758,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     rebuild_content_blocker_list_paths();
 
     if (!m_settings->first_run_complete() && !m_browser_options.headless_mode.has_value()
-        && !m_browser_options.webdriver_browser_endpoint.has_value()) {
+        && !m_browser_options.webdriver_browser_endpoint.has_value() && m_browser_options.new_window != NewWindow::Private) {
         if (m_browser_options.raw_urls.is_empty())
             m_browser_options.urls = { URL::about_welcome() };
         else if (!m_browser_options.urls.contains_slow(URL::about_welcome()))
@@ -912,6 +941,7 @@ ErrorOr<bool> Application::load_content_blocker_lists()
         if (m_content_blocker_list_buffer.has_value() && m_content_blocker_list_buffer->size() == 0)
             return false;
         m_content_blocker_list_buffer = TRY(Core::AnonymousBuffer::create_with_size(0));
+        install_content_blocker_rules_in_ui_process();
         return true;
     }
 
@@ -947,7 +977,24 @@ ErrorOr<bool> Application::load_content_blocker_lists()
         return false;
 
     m_content_blocker_list_buffer = move(blocker_list_buffer);
+    install_content_blocker_rules_in_ui_process();
     return true;
+}
+
+void Application::install_content_blocker_rules_in_ui_process()
+{
+    if (auto result = Web::ContentBlocker::the().set_rules_from_bytes(m_content_blocker_list_buffer->bytes()); result.is_error())
+        warnln("Unable to set the content blocker rules of the UI process: {}", result.error());
+}
+
+HashTable<String> Application::sites_without_content_blocking() const
+{
+    HashTable<String> sites;
+    for (auto const& site : m_settings->content_blocker_disabled_sites()) {
+        if (auto host = Web::canonical_content_blocking_host(site); host.has_value())
+            sites.set(host.release_value());
+    }
+    return sites;
 }
 
 void Application::start_content_blocker_list_update(ContentBlockerListUpdateTrigger trigger, Optional<StringView> requested_identifier)
@@ -1188,11 +1235,15 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
     if (!initial_document_state_id.has_value())
         initial_document_state_id = cross_process_id_allocator.allocate();
     auto initial_document_id = cross_process_id_allocator.allocate();
+    auto initial_environment_id = Web::HTML::EnvironmentId::generate();
 
     auto client = TRY(WebView::launch_web_content_process(session, initial_page_id, root_navigable_id));
     // A process launched while there is no Compositor is connected to it along with every other process once it is up.
-    if (m_compositor_client)
-        TRY(connect_web_content_to_compositor(*client));
+    // That goes for a Compositor that died too, whether we know of its death yet or learn of it from this connection.
+    if (m_compositor_client && m_compositor_client->is_open()) {
+        if (auto result = connect_web_content_to_compositor(*client); result.is_error() && m_compositor_client && m_compositor_client->is_open())
+            return result.release_error();
+    }
 
     // A tab's first process creates its traversable from this entry. A process hosting a navigable of an existing tab
     // stands in for the canonical current entry.
@@ -1205,10 +1256,10 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
         entry.document_state.origin = URL::Origin::create_opaque();
         return entry;
     }();
-    client->async_initialize(initial_page_id, move(remote_navigables), root_navigable_id, cross_process_id_allocator, initial_history_entry, initial_document_id, system_visibility_state);
+    client->async_initialize(initial_page_id, move(remote_navigables), root_navigable_id, cross_process_id_allocator, initial_history_entry, initial_document_id, initial_environment_id, system_visibility_state);
 
     if (!navigable_to_adopt.has_value())
-        client->set_initial_top_level_history_entry({}, move(initial_history_entry), initial_document_id);
+        client->set_initial_top_level_history_entry({}, move(initial_history_entry), initial_document_id, move(initial_environment_id));
 
     TRY(client->request_server_site_bindings().connect(session));
     client->async_set_site_compatibility_data(m_site_compatibility_data);
@@ -1230,6 +1281,7 @@ ErrorOr<void> Application::reload_site_compatibility_data()
 {
     auto data = TRY(load_site_compatibility_data());
     m_site_compatibility_data = move(data);
+    Web::set_site_compatibility_data(MUST(Web::SiteCompatibilityData::from_json(m_site_compatibility_data)));
 
     WebContentClient::for_each_client([&](auto& client) {
         client.async_set_site_compatibility_data(m_site_compatibility_data);
@@ -1283,21 +1335,15 @@ void Application::did_disconnect_request_server_client(int client_id)
 {
     m_request_server_client_sessions.remove(client_id);
     m_unrestricted_request_server_clients.remove(client_id);
-
-    WebContentClient::for_each_client([&](WebContentClient& client) {
-        client.request_server_site_bindings().did_disconnect(client_id);
-        return IterationDecision::Continue;
-    });
-    WorkerAgentManager::the().for_each_request_server_site_bindings([&](RequestServerSiteBindings& bindings) {
-        bindings.did_disconnect(client_id);
-        return IterationDecision::Continue;
-    });
 }
 
-bool Application::request_server_client_may_use_cookies_in(int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& context) const
+bool Application::request_server_client_may_use_cookies_in(int client_id, Optional<HTTP::Cookie::PartitionContext> const& context) const
 {
     if (m_unrestricted_request_server_clients.contains(client_id))
         return true;
+
+    if (auto instance = RequestServerManager::the().instance_for_client(client_id); instance && instance->has_navigation_client(client_id))
+        return context.has_value() && instance->navigation_client_may_use_cookies_under(client_id, context->top_level_site);
 
     // NB: A bound client makes a request without a context for a document under a top-level document with an opaque
     //     origin. That is a third-party context of no site, which has no cookies.
@@ -1308,7 +1354,7 @@ bool Application::request_server_client_may_use_cookies_in(int client_id, URL::U
     auto check_bindings = [&](RequestServerSiteBindings& bindings) {
         if (!bindings.has_client(client_id))
             return IterationDecision::Continue;
-        may_use_cookies = bindings.may_use_cookies_under(client_id, context->top_level_site, url);
+        may_use_cookies = bindings.may_use_cookies_under(client_id, context->top_level_site);
         return IterationDecision::Break;
     };
     WebContentClient::for_each_client([&](WebContentClient& client) { return check_bindings(client.request_server_site_bindings()); });
@@ -1543,13 +1589,13 @@ void Application::update_compositor_high_dynamic_range_surfaces()
     m_compositor_client->async_set_window_server_may_show_high_dynamic_range(!disabled);
 }
 
-void Application::update_compositor_display_metadata(Web::CompositorContextId context_id, Optional<u64> display_id, double refresh_rate)
+void Application::update_compositor_display_metadata(Web::CompositorContextId context_id, Optional<u64> display_id, double refresh_rate, Optional<float> high_dynamic_range_headroom)
 {
     if (!can_send_compositor_process_ipc(m_compositor_client))
         return;
     VERIFY(m_compositor_client);
 
-    m_compositor_client->async_set_display_metadata(context_id, display_id, sanitized_display_refresh_rate(refresh_rate));
+    m_compositor_client->async_set_display_metadata(context_id, display_id, sanitized_display_refresh_rate(refresh_rate), high_dynamic_range_headroom);
 }
 
 void Application::update_compositor_context_visibility(Web::CompositorContextId context_id, Web::HTML::VisibilityState visibility_state)
@@ -1787,7 +1833,8 @@ void Application::launch_spare_web_content_process()
     if (browser_options().webdriver_browser_endpoint.has_value())
         return;
 
-    // Disable spare processes when debugging WebContent. Otherwise, it breaks running `gdb attach -p $(pidof WebContent)`.
+    // Disable spare processes when debugging WebContent. Otherwise, it breaks running
+    // `gdb attach -p $(pidof ladybird-render)`.
     if (browser_options().debug_helper_processes.contains_slow(ProcessType::WebContent))
         return;
     // Disable spare processes when profiling WebContent. This reduces callgrind logging we are not interested in.
@@ -1818,6 +1865,9 @@ void Application::launch_spare_web_content_process()
 // keeps the page's storage under are two namings of one origin, and the tab's is the one its storage panel knows.
 static void notify_devtools_of_storage_change(StorageJar& jar, StorageChange const& change)
 {
+    if (change.storage_endpoint == Web::StorageAPI::StorageEndpointType::MediaDeviceIdSalt)
+        return;
+
     DevTools::DevToolsDelegate::StorageChange::Type type;
     switch (change.type) {
     case StorageChange::Type::Set:
@@ -1888,6 +1938,7 @@ ErrorOr<void> Application::launch_services()
 
 #if defined(AK_OS_WINDOWS)
     m_handle_broker_server = IPC::HandleBrokerServer::create();
+    m_helper_output_relay = HelperOutputRelay::create();
 #endif
     m_process_manager = make<ProcessManager>();
     m_process_manager->on_process_exited = [this](Process&& process, Optional<int> exit_status) {
@@ -1914,6 +1965,7 @@ ErrorOr<void> Application::launch_services()
     if (m_browser_options.disable_sql_database == DisableSQLDatabase::No) {
         auto database_path = profile().paths().data;
         auto database = TRY(Database::Database::create(database_path, "Ladybird"sv));
+        TRY(database->set_busy_timeout(browsing_database_busy_timeout_ms));
 
         // The browsing database is shared by several stores, so the decision to fall back is
         // made for the file as a whole: if any store's schema is too new, none of them may
@@ -1923,8 +1975,10 @@ ErrorOr<void> Application::launch_services()
         auto hsts_outcome = TRY(HSTSStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
         auto storage_outcome = TRY(StorageJar::migrate_schema(database, Database::MigrationMode::CheckOnly));
         auto downloads_outcome = TRY(DownloadStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
+        auto indexed_db_outcome = TRY(IndexedDBStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
+        auto service_workers_outcome = TRY(ServiceWorkerStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
 
-        if (cookies_outcome == Database::MigrationOutcome::Success && hsts_outcome == Database::MigrationOutcome::Success && storage_outcome == Database::MigrationOutcome::Success && downloads_outcome == Database::MigrationOutcome::Success) {
+        if (cookies_outcome == Database::MigrationOutcome::Success && hsts_outcome == Database::MigrationOutcome::Success && storage_outcome == Database::MigrationOutcome::Success && downloads_outcome == Database::MigrationOutcome::Success && indexed_db_outcome == Database::MigrationOutcome::Success && service_workers_outcome == Database::MigrationOutcome::Success) {
             // Apply in order, stopping at the first store that finds the database too new
             // (a concurrent process may have migrated it since the preflight).
             cookies_outcome = TRY(CookieJar::migrate_schema(database));
@@ -1937,17 +1991,25 @@ ErrorOr<void> Application::launch_services()
             downloads_outcome = storage_outcome == Database::MigrationOutcome::Success
                 ? TRY(DownloadStore::migrate_schema(database))
                 : Database::MigrationOutcome::DatabaseTooNew;
+            indexed_db_outcome = downloads_outcome == Database::MigrationOutcome::Success
+                ? TRY(IndexedDBStore::migrate_schema(database))
+                : Database::MigrationOutcome::DatabaseTooNew;
+            service_workers_outcome = indexed_db_outcome == Database::MigrationOutcome::Success
+                ? TRY(ServiceWorkerStore::migrate_schema(database))
+                : Database::MigrationOutcome::DatabaseTooNew;
         }
 
         // If any store finds the shared file too new, including a concurrent process migrating it
         // between the preflight and an apply above, none of them may persist this session, even if
         // an earlier store already migrated. Otherwise, we would keep writing to a vetoed database.
-        if (cookies_outcome != Database::MigrationOutcome::Success || hsts_outcome != Database::MigrationOutcome::Success || storage_outcome != Database::MigrationOutcome::Success || downloads_outcome != Database::MigrationOutcome::Success) {
-            warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, HSTS policies and unfinished downloads will not be persisted this session");
+        if (cookies_outcome != Database::MigrationOutcome::Success || hsts_outcome != Database::MigrationOutcome::Success || storage_outcome != Database::MigrationOutcome::Success || downloads_outcome != Database::MigrationOutcome::Success || indexed_db_outcome != Database::MigrationOutcome::Success || service_workers_outcome != Database::MigrationOutcome::Success) {
+            warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, IndexedDB databases, service worker registrations, caches of the Cache API, HSTS policies and unfinished downloads will not be persisted this session");
             cookies_outcome = Database::MigrationOutcome::DatabaseTooNew;
             hsts_outcome = Database::MigrationOutcome::DatabaseTooNew;
             storage_outcome = Database::MigrationOutcome::DatabaseTooNew;
             downloads_outcome = Database::MigrationOutcome::DatabaseTooNew;
+            indexed_db_outcome = Database::MigrationOutcome::DatabaseTooNew;
+            service_workers_outcome = Database::MigrationOutcome::DatabaseTooNew;
         }
 
         if (cookies_outcome == Database::MigrationOutcome::Success)
@@ -1965,16 +2027,29 @@ ErrorOr<void> Application::launch_services()
         else
             m_default_session->storage_jar = StorageJar::create();
 
+        // A headless run, a browser that WebDriver drives, and one that logs process statistics never join a browser
+        // already running on their profile.
+        auto might_share_profile = m_browser_options.headless_mode.has_value() || m_browser_options.webdriver_browser_endpoint.has_value() || m_stats_log;
+
+        // Backends sharing a profile would overwrite each other's records; potentially shared profiles use memory only.
+        if (indexed_db_outcome == Database::MigrationOutcome::Success && !might_share_profile)
+            m_default_session->indexed_db_store = TRY(IndexedDBStore::create(database));
+
+        if (service_workers_outcome == Database::MigrationOutcome::Success && !might_share_profile) {
+            auto service_worker_directory = LexicalPath::join(profile().paths().data, "ServiceWorkers"sv).string();
+            m_default_session->service_worker_store = TRY(ServiceWorkerStore::create(database, service_worker_directory));
+            m_default_session->service_worker_cache_store = TRY(ServiceWorkerCacheStore::create(database, service_worker_directory));
+            m_default_session->service_worker_registry->load_stored_registrations();
+            m_default_session->service_worker_registry->load_stored_caches();
+        }
+
         if (downloads_outcome == Database::MigrationOutcome::Success)
             m_download_store = TRY(DownloadStore::create(database));
         else
             m_download_store = DownloadStore::create_disabled();
 
-        // A headless run, a browser that WebDriver drives, and one that logs process statistics never join a browser
-        // already running on their profile. Yet startup recovery would still rewrite the saved session, reset the
-        // unclean-exit count, and demote the open windows of a browser running on this profile. So none of them keeps
-        // its session, leaving the Sessions database as the last run left it.
-        m_persists_sessions = !m_browser_options.headless_mode.has_value() && !m_browser_options.webdriver_browser_endpoint.has_value() && !m_stats_log;
+        // Recovery rewrites session state, so it must not run on a profile another browser may be using.
+        m_persists_sessions = !might_share_profile;
     } else {
         m_default_session->cookie_jar = CookieJar::create();
         m_default_session->hsts_store = HSTSStore::create();
@@ -1983,6 +2058,18 @@ ErrorOr<void> Application::launch_services()
     }
 
     m_default_session->blob_url_store = make<BlobURLStore>();
+
+    // NB: The entries of the origin private file systems are kept with the profile, unless nothing of it is.
+    auto file_system_store = m_browser_options.disable_sql_database == DisableSQLDatabase::No
+        ? FileSystemStore::create(LexicalPath::join(profile().paths().data, "FileSystem"sv).string())
+        : FileSystemStore::create_temporary();
+    // NB: A browser that is already running on the profile has its store, as a headless run finds, for one.
+    if (file_system_store.is_error() && m_browser_options.disable_sql_database == DisableSQLDatabase::No)
+        file_system_store = FileSystemStore::create_temporary();
+    if (file_system_store.is_error())
+        warnln("Unable to create the file system store, so pages get no origin private file system: {}", file_system_store.error());
+    else
+        m_default_session->file_system_store = file_system_store.release_value();
 
     m_file_downloader.adopt_download_store({}, *m_download_store);
 
@@ -2036,7 +2123,7 @@ ErrorOr<void> Application::launch_services()
     return {};
 }
 
-static constexpr u32 system_facts_cache_format = 2;
+static constexpr u32 system_facts_cache_format = 3;
 
 static ByteString platform_features_cache_path()
 {
@@ -2240,8 +2327,8 @@ ErrorOr<void> Application::launch_compositor_process()
     m_compositor_client->on_death = [this]() {
         handle_compositor_process_death();
     };
-    m_compositor_client->on_gpu_device_identity_reported = [this](Optional<Gfx::GpuDeviceIdentity> identity) {
-        compositor_reported_gpu_device_identity(move(identity));
+    m_compositor_client->on_gpu_device_reported = [this](Optional<Gfx::GpuDeviceIdentity> identity, Optional<Gfx::DrmRenderNode> render_node) {
+        compositor_reported_gpu_device({ move(identity), render_node });
     };
 
     update_compositor_high_dynamic_range_surfaces();
@@ -2260,6 +2347,7 @@ ErrorOr<void> Application::launch_compositor_process()
     m_compositor_presentation_id = presentation.presentation_id();
     m_compositor_presentation_client->async_set_scrollbar_track_press_jumps(platform_scrollbar_track_press_jumps());
     platform_scrollbar_visibility_changed();
+    send_motion_preference_to_compositor();
     m_compositor_presentation_client->on_death = [this, presentation_client = m_compositor_presentation_client->make_weak_ptr<CompositorPresentationClient>()] {
         // NB: This runs on a later turn, by which time a new Compositor can have replaced the one this belonged to.
         if (!presentation_client || presentation_client.ptr() != m_compositor_presentation_client.ptr())
@@ -2274,27 +2362,27 @@ ErrorOr<void> Application::launch_compositor_process()
     return {};
 }
 
-void Application::compositor_reported_gpu_device_identity(Optional<Gfx::GpuDeviceIdentity> identity)
+void Application::compositor_reported_gpu_device(CompositorGpuDevice device)
 {
-    auto previous_identity = exchange(m_compositor_gpu_device_identity, identity);
+    auto previous_device = exchange(m_compositor_gpu_device, device);
 
     // Frames decoded on another GPU cannot be displayed by this Compositor, so decoding starts over on its own. Each
     // MediaServer relaunches its server when it next asks for one.
-    if (previous_identity.has_value() && *previous_identity != identity)
+    if (previous_device.has_value() && *previous_device != device)
         shut_down_video_decoder_servers();
 
-    auto callbacks = move(m_callbacks_awaiting_compositor_gpu_device_identity);
+    auto callbacks = move(m_callbacks_awaiting_compositor_gpu_device);
     for (auto& callback : callbacks)
-        callback(identity);
+        callback(device);
 }
 
-void Application::when_compositor_gpu_device_identity_is_known(CompositorGpuDeviceIdentityCallback callback)
+void Application::when_compositor_gpu_device_is_known(CompositorGpuDeviceCallback callback)
 {
-    if (m_compositor_gpu_device_identity.has_value()) {
-        callback(*m_compositor_gpu_device_identity);
+    if (m_compositor_gpu_device.has_value()) {
+        callback(*m_compositor_gpu_device);
         return;
     }
-    m_callbacks_awaiting_compositor_gpu_device_identity.append(move(callback));
+    m_callbacks_awaiting_compositor_gpu_device.append(move(callback));
 }
 
 void Application::platform_scrollbar_track_press_behavior_changed()
@@ -2307,6 +2395,14 @@ void Application::platform_scrollbar_visibility_changed()
 {
     if (m_compositor_presentation_client)
         m_compositor_presentation_client->async_set_scrollbars_always_shown(m_settings->appearance().always_show_scrollbars || platform_scrollbars_always_shown());
+}
+
+void Application::send_motion_preference_to_compositor()
+{
+    if (!m_compositor_presentation_client)
+        return;
+    auto reduces_motion = m_motion == Web::CSS::PreferredMotion::Reduce || (m_motion == Web::CSS::PreferredMotion::Auto && platform_prefers_reduced_motion());
+    m_compositor_presentation_client->async_set_reduces_motion(reduces_motion);
 }
 
 void Application::notify_compositor_gpu_presentation_unavailable()
@@ -2465,7 +2561,7 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         if (!session)
             return;
 
-        if (the().request_server_client_may_use_cookies_in(client_id, url, partition_context)) {
+        if (the().request_server_client_may_use_cookies_in(client_id, partition_context)) {
             for (auto const& cookie : cookies)
                 session->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, partition_context, same_site_context);
         }
@@ -2478,7 +2574,7 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         auto session = the().session_for_request_server_client(client_id);
         if (!session)
             return {};
-        if (!the().request_server_client_may_use_cookies_in(client_id, url, partition_context))
+        if (!the().request_server_client_may_use_cookies_in(client_id, partition_context))
             return {};
         auto& cookie_jar = *session->cookie_jar;
         if constexpr (!REQUESTSERVER_WIRE_DEBUG)
@@ -2604,7 +2700,7 @@ ErrorOr<int> Application::execute()
             view = TRY(TerminalWebView::create(move(theme), m_browser_options.device_pixel_ratio));
         else
 #endif
-            view = HeadlessWebView::create(move(theme), { m_browser_options.window_width, m_browser_options.window_height });
+            view = TRY(HeadlessWebView::try_create(move(theme), { m_browser_options.window_width, m_browser_options.window_height }));
 
         if (!m_browser_options.webdriver_browser_endpoint.has_value()) {
             if (m_browser_options.urls.size() != 1)
@@ -2638,9 +2734,9 @@ Core::EventLoop& Application::create_platform_event_loop()
     return Core::EventLoop::initialize_for_current_thread();
 }
 
-NonnullOwnPtr<MicrophoneAuthorizer> Application::create_microphone_authorizer()
+NonnullOwnPtr<CaptureAuthorizer> Application::create_capture_authorizer()
 {
-    return make<NoOpMicrophoneAuthorizer>();
+    return make<NoOpCaptureAuthorizer>();
 }
 
 NonnullOwnPtr<DefaultBrowser> Application::create_default_browser()
@@ -2715,6 +2811,9 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
         // The connection's holder launches a new AudioServer when it next connects a client; the streams of the old
         // one report their loss and reopen.
         break;
+    case ProcessType::CameraServer:
+        // Likewise for the CameraServer and the streams of its cameras.
+        break;
     case ProcessType::VideoDecoderServer:
         // The MediaServer it served asks for a new one once its decoders notice the loss.
         video_decoder_server_exited(process.child_id(), exit_status.has_value() && !exited_on_its_own_without_error(*exit_status));
@@ -2766,14 +2865,15 @@ static bool download_path_is_available(LexicalPath const& path)
     return true;
 }
 
-static LexicalPath unique_download_path(ByteString const& downloads_directory, ByteString const& file)
+static LexicalPath unique_download_path(ByteString const& downloads_directory, String const& file)
 {
-    auto destination = LexicalPath::join(downloads_directory, file.view());
+    auto destination = LexicalPath::join(downloads_directory, file);
     if (download_path_is_available(destination))
         return destination;
 
+    auto file_bytes = file.to_byte_string();
     for (u64 index = 1;; ++index) {
-        auto candidate_filename = Web::numbered_download_filename(file, index);
+        auto candidate_filename = Web::numbered_download_filename(file_bytes, index);
         auto candidate = LexicalPath::join(downloads_directory, candidate_filename.view());
         if (download_path_is_available(candidate))
             return candidate;
@@ -2801,7 +2901,15 @@ NonnullRefPtr<Core::Promise<LexicalPath>> Application::path_for_downloaded_file(
         return Core::Promise<LexicalPath>::resolved(download_path.release_value());
     }
 
-    return ask_user_for_download_path(Web::sanitize_suggested_download_filename(file))->map<LexicalPath>([](auto& download_path) {
+    // NB: Suggest an absolute path whose name is free in the downloads directory, so that accepting the suggestion does
+    //     not replace an existing file, and so that the dialog opens in the directory that was checked.
+    auto suggested_file = Web::sanitize_suggested_download_filename(file).to_byte_string();
+    if (auto download_path = default_path_for_downloaded_file(file); !download_path.is_error()) {
+        if (auto absolute_path = FileSystem::absolute_path(download_path.value().string()); !absolute_path.is_error())
+            suggested_file = absolute_path.release_value();
+    }
+
+    return ask_user_for_download_path(suggested_file)->map<LexicalPath>([](auto& download_path) {
         return LexicalPath { download_path };
     });
 }
@@ -2882,14 +2990,30 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
         ->when_resolved([this, promise, since](Requests::CacheSizes cache_sizes) {
             auto cookie_sizes = m_default_session->cookie_jar->estimate_storage_size_accessed_since(since);
             auto storage_sizes = m_default_session->storage_jar->estimate_storage_size_accessed_since(since);
+            if (auto& store = m_default_session->file_system_store) {
+                auto file_system_sizes = store->estimate_storage_size_modified_since(since);
+                storage_sizes.since_requested_time += file_system_sizes.since_requested_time;
+                storage_sizes.total += file_system_sizes.total;
+            }
+            auto indexed_db_sizes = m_default_session->indexed_db_store
+                ? m_default_session->indexed_db_store->estimate_size_written_since(since)
+                : Requests::CacheSizes {};
+            auto service_worker_sizes = m_default_session->service_worker_store
+                ? m_default_session->service_worker_store->estimate_size_written_since(since)
+                : Requests::CacheSizes {};
+            if (auto& store = m_default_session->service_worker_cache_store) {
+                auto cache_storage_sizes = store->estimate_size_written_since(since);
+                service_worker_sizes.since_requested_time += cache_storage_sizes.since_requested_time;
+                service_worker_sizes.total += cache_storage_sizes.total;
+            }
 
             BrowsingDataSizes sizes;
 
             sizes.cache_size_since_requested_time = cache_sizes.since_requested_time;
             sizes.total_cache_size = cache_sizes.total;
 
-            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time;
-            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total;
+            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time + indexed_db_sizes.since_requested_time + service_worker_sizes.since_requested_time;
+            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total + indexed_db_sizes.total + service_worker_sizes.total;
 
             promise->resolve(sizes);
         })
@@ -3017,11 +3141,19 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         m_default_session->cookie_jar->expire_cookies_accessed_since(options.since);
         m_default_session->storage_jar->remove_items_accessed_since(options.since);
         m_default_session->hsts_store->remove_policies_observed_since(options.since);
+        if (auto& store = m_default_session->file_system_store)
+            store->remove_storage_keys_modified_since(options.since);
+        IndexedDBRegistry::the().clear_site_data_since(*m_default_session, options.since);
+        m_default_session->service_worker_registry->clear_site_data_since(options.since);
 
         if (auto private_session = m_private_session.strong_ref()) {
             private_session->cookie_jar->expire_cookies_accessed_since(options.since);
             private_session->storage_jar->remove_items_accessed_since(options.since);
             private_session->hsts_store->remove_policies_observed_since(options.since);
+            if (auto& store = private_session->file_system_store)
+                store->remove_storage_keys_modified_since(options.since);
+            IndexedDBRegistry::the().clear_site_data_since(*private_session, options.since);
+            private_session->service_worker_registry->clear_site_data_since(options.since);
         }
     }
 
@@ -3044,6 +3176,7 @@ void Application::initialize_page_options()
     m_user_agent_string = MUST(String::from_utf8(m_web_content_options.user_agent_preset.has_value()
             ? *WebView::user_agents.get(*m_web_content_options.user_agent_preset)
             : Web::default_user_agent));
+    update_ui_process_loader_config();
     m_scripting_enabled = m_browser_options.disable_scripting == DisableScripting::No;
     m_blocks_pop_ups = m_browser_options.allow_popups == AllowPopups::No;
     update_website_color_scheme();
@@ -3078,6 +3211,7 @@ void Application::set_preferred_motion(Web::CSS::PreferredMotion motion)
         view.set_preferred_motion(m_motion);
         return IterationDecision::Continue;
     });
+    send_motion_preference_to_compositor();
 }
 
 void Application::platform_motion_preference_changed()
@@ -3089,11 +3223,13 @@ void Application::platform_motion_preference_changed()
         view.set_preferred_motion(m_motion);
         return IterationDecision::Continue;
     });
+    send_motion_preference_to_compositor();
 }
 
 void Application::set_user_agent_string(String user_agent)
 {
     m_user_agent_string = move(user_agent);
+    update_ui_process_loader_config();
 
     // Workers take no debug requests; the worker process manager hands the new value to every live worker.
     WorkerAgentManager::the().update_user_agent(m_user_agent_string);
@@ -3200,7 +3336,7 @@ void Application::permissions_changed(Badge<ApplicationPermissionManagerObserver
     });
     WebContentClient::for_each_client([&](WebContentClient& client) {
         if (client.session().permission_manager.ptr() == &manager)
-            client.update_audio_capture_permission();
+            client.update_capture_permissions();
         return IterationDecision::Continue;
     });
 
@@ -3289,6 +3425,21 @@ void Application::update_permission_defaults()
 void Application::languages_changed(Badge<ApplicationSettingsObserver>)
 {
     WorkerAgentManager::the().update_preferred_languages(m_settings->languages());
+    update_ui_process_loader_config();
+}
+
+void Application::global_privacy_control_changed(Badge<ApplicationSettingsObserver>)
+{
+    update_ui_process_loader_config();
+}
+
+void Application::update_ui_process_loader_config()
+{
+    Web::update_loader_config([&](auto& config) {
+        config.user_agent = m_user_agent_string;
+        config.preferred_languages = m_settings->languages();
+        config.enable_global_privacy_control = m_settings->global_privacy_control() == GlobalPrivacyControl::Yes;
+    });
 }
 
 String Application::user_agent_string() const
@@ -3321,7 +3472,10 @@ Web::CSS::PreferredColorScheme Application::interface_color_scheme() const
 
 void Application::update_website_color_scheme()
 {
-    auto color_scheme = preferred_color_scheme_for(m_settings->appearance().website_color_scheme);
+    auto const& appearance = m_settings->appearance();
+    auto color_scheme = preferred_color_scheme_for(appearance.website_color_scheme);
+    if (color_scheme == Web::CSS::PreferredColorScheme::Auto)
+        color_scheme = preferred_color_scheme_for(appearance.interface_theme);
     if (color_scheme == m_color_scheme)
         return;
     m_color_scheme = color_scheme;
@@ -3445,11 +3599,11 @@ void Application::set_translator(OwnPtr<Translator> translator)
     };
 }
 
-MicrophoneAuthorizer& Application::microphone_authorizer()
+CaptureAuthorizer& Application::capture_authorizer()
 {
-    if (!m_microphone_authorizer)
-        m_microphone_authorizer = create_microphone_authorizer();
-    return *m_microphone_authorizer;
+    if (!m_capture_authorizer)
+        m_capture_authorizer = create_capture_authorizer();
+    return *m_capture_authorizer;
 }
 
 DefaultBrowser& Application::default_browser()

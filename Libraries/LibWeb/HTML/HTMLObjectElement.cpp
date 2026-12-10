@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibFetch/Fetch/Infrastructure/HTTP/MIME.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibGC/Heap.h>
 #include <LibGfx/DecodedImageFrame.h>
 #include <LibWeb/CSS/ElementBoxKind.h>
@@ -12,8 +14,6 @@
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleValues/DisplayStyleValue.h>
-#include <LibWeb/CSS/StyleValues/KeywordStyleValue.h>
-#include <LibWeb/CSS/StyleValues/LengthStyleValue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/DocumentLoadEventDelayer.h>
 #include <LibWeb/DOM/DocumentLoading.h>
@@ -22,15 +22,12 @@
 #include <LibWeb/Fetch/Fetching/Fetching.h>
 #include <LibWeb/Fetch/Infrastructure/FetchAlgorithms.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/Bodies.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/MIME.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/ResponseView.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/DecodedImageData.h>
 #include <LibWeb/HTML/HTMLEmbedElement.h>
 #include <LibWeb/HTML/HTMLMediaElement.h>
 #include <LibWeb/HTML/HTMLObjectElement.h>
-#include <LibWeb/HTML/ImageRequest.h>
 #include <LibWeb/HTML/Navigable.h>
 #include <LibWeb/HTML/Numbers.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
@@ -45,15 +42,13 @@
 
 namespace Web::HTML {
 
-GC_DEFINE_ALLOCATOR(HTMLObjectElement);
-
 static GC::Ref<DOM::Event> create_event_for_element(HTMLElement& element, Utf16FlyString const& event_name)
 {
-    return DOM::Event::create(event_name, HighResolutionTime::current_high_resolution_time(relevant_global_object(element)));
+    return DOM::Event::create(event_name, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(element)));
 }
 
-HTMLObjectElement::HTMLObjectElement(DOM::Document& document, DOM::QualifiedName qualified_name)
-    : NavigableContainer(document, move(qualified_name))
+HTMLObjectElement::HTMLObjectElement(DOM::RustMadePrefix prefix)
+    : NavigableContainer(prefix)
 {
     // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element:potentially-delays-the-load-event
     set_potentially_delays_the_load_event(true);
@@ -85,6 +80,12 @@ void HTMLObjectElement::initialize_element()
     }));
 }
 
+void HTMLObjectElement::finalize()
+{
+    Base::finalize();
+    unregister_with_decoded_image_data_if_needed();
+}
+
 void HTMLObjectElement::visit_edges(Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
@@ -103,8 +104,12 @@ void HTMLObjectElement::adopted_from(DOM::Document& old_document)
         delayer = DOM::DocumentLoadEventDelayer { document() };
 }
 
-void HTMLObjectElement::form_associated_element_attribute_changed(Utf16FlyString const& name, Optional<Utf16String> const&, Optional<Utf16String> const&, Optional<Utf16FlyString> const&)
+void HTMLObjectElement::attribute_changed(Utf16FlyString const& name, Optional<Utf16String> const& old_value, Optional<Utf16String> const& value, Optional<Utf16FlyString> const& namespace_)
 {
+    Base::attribute_changed(name, old_value, value, namespace_);
+    if (namespace_.has_value())
+        return;
+
     // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element
     // Whenever one of the following conditions occur:
     if (
@@ -120,75 +125,10 @@ void HTMLObjectElement::form_associated_element_attribute_changed(Utf16FlyString
     }
 }
 
-void HTMLObjectElement::form_associated_element_was_removed(DOM::Node*)
+void HTMLObjectElement::removed_from(IsSubtreeRoot is_subtree_root, DOM::Node* old_ancestor, DOM::Node& old_root)
 {
+    Base::removed_from(is_subtree_root, old_ancestor, old_root);
     destroy_the_child_navigable();
-}
-
-bool HTMLObjectElement::is_presentational_hint(Utf16FlyString const& name) const
-{
-    if (Base::is_presentational_hint(name))
-        return true;
-
-    return first_is_one_of(name,
-        HTML::AttributeNames::align,
-        HTML::AttributeNames::border,
-        HTML::AttributeNames::height,
-        HTML::AttributeNames::hspace,
-        HTML::AttributeNames::vspace,
-        HTML::AttributeNames::width);
-}
-
-void HTMLObjectElement::apply_presentational_hints(Vector<CSS::StyleProperty>& properties) const
-{
-    Base::apply_presentational_hints(properties);
-    for_each_attribute([&](Utf16FlyString const& name, Utf16View value) {
-        if (name == HTML::AttributeNames::align) {
-            // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images
-            // When an embed, iframe, img, or object element, or an input element whose type attribute is in the Image Button state,
-            // has an align attribute whose value is an ASCII case-insensitive match for the string "center" or the string "middle",
-            // the user agent is expected to act as if the element's 'vertical-align' property was set to a value that aligns the
-            // vertical middle of the element with the parent element's baseline.
-            if (value.equals_ignoring_ascii_case(u"center"sv) || value.equals_ignoring_ascii_case(u"middle"sv))
-                properties.append({ .property_id = CSS::PropertyID::VerticalAlign, .value = CSS::KeywordStyleValue::create(CSS::Keyword::LibwebBaselineMiddle) });
-        } else if (name == HTML::AttributeNames::border) {
-            if (auto parsed_value = parse_non_negative_integer(value); parsed_value.has_value()) {
-                auto width_style_value = CSS::LengthStyleValue::create(CSS::Length::make_px(*parsed_value));
-                properties.append({ .property_id = CSS::PropertyID::BorderTopWidth, .value = width_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderRightWidth, .value = width_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderBottomWidth, .value = width_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderLeftWidth, .value = width_style_value });
-
-                auto border_style_value = CSS::KeywordStyleValue::create(CSS::Keyword::Solid);
-                properties.append({ .property_id = CSS::PropertyID::BorderTopStyle, .value = border_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderRightStyle, .value = border_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderBottomStyle, .value = border_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderLeftStyle, .value = border_style_value });
-            }
-        }
-        // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:maps-to-the-dimension-property-3
-        else if (name == HTML::AttributeNames::height) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::Height, .value = *parsed_value });
-            }
-        }
-        // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:maps-to-the-dimension-property
-        else if (name == HTML::AttributeNames::hspace) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::MarginLeft, .value = *parsed_value });
-                properties.append({ .property_id = CSS::PropertyID::MarginRight, .value = *parsed_value });
-            }
-        } else if (name == HTML::AttributeNames::vspace) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::MarginTop, .value = *parsed_value });
-                properties.append({ .property_id = CSS::PropertyID::MarginBottom, .value = *parsed_value });
-            }
-        } else if (name == HTML::AttributeNames::width) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::Width, .value = *parsed_value });
-            }
-        }
-    });
 }
 
 CSS::ElementBoxKind HTMLObjectElement::box_kind() const
@@ -200,6 +140,10 @@ CSS::ElementBoxKind HTMLObjectElement::box_kind() const
         return CSS::ElementBoxKind::NavigableContainerViewport;
     case Representation::Image:
         return image_data() ? CSS::ElementBoxKind::Image : CSS::ElementBoxKind::NoBox;
+    case Representation::Unknown:
+        // AD-HOC: Until it is known what the element represents, it takes the box of an empty content navigable, as
+        //         it does in other engines, rather than none.
+        return CSS::ElementBoxKind::NavigableContainerViewport;
     default:
         return CSS::ElementBoxKind::NoBox;
     }
@@ -248,7 +192,6 @@ void HTMLObjectElement::queue_element_task_to_run_object_representation_steps()
         if (self.m_object_representation_task_count == task_number)
             self.m_document_of_queued_object_representation_task = nullptr;
 
-        auto& realm = HTML::relevant_realm(self);
         // FIXME: 1. If the user has indicated a preference that this object element's fallback content be shown instead of the
         //           element's usual behavior, then jump to the step below labeled fallback.
 
@@ -302,9 +245,6 @@ void HTMLObjectElement::queue_element_task_to_run_object_representation_steps()
             self.m_pending_resource_fetches.set(fetch_id);
 
             fetch_algorithms_input.process_response = GC::create_function(GC::Heap::the(), GC::captures(self, fetch_id), [](auto& self, auto fetch_id, GC::Ref<Fetch::Infrastructure::ResponseView> response) {
-                auto& realm = HTML::relevant_realm(self);
-                auto& global = self.document().relevant_settings_object().realm().global_object();
-
                 if (response->is_network_error()) {
                     self.resource_did_fail(fetch_id);
                     return;
@@ -316,8 +256,8 @@ void HTMLObjectElement::queue_element_task_to_run_object_representation_steps()
                     if (auto body = response->body()) {
                         auto ignore_chunk = GC::create_function(GC::Heap::the(), [](ByteBuffer) { });
                         auto ignore_end_of_body = GC::create_function(GC::Heap::the(), [] { });
-                        auto ignore_body_error = GC::create_function(GC::Heap::the(), [](JS::Value) { });
-                        (void)body->incrementally_read(realm, ignore_chunk, ignore_end_of_body, ignore_body_error, GC::Ref { global });
+                        auto ignore_body_error = GC::create_function(GC::Heap::the(), [](Streams::StreamError) { });
+                        (void)body->incrementally_read(HTML::relevant_settings_object(self), ignore_chunk, ignore_end_of_body, ignore_body_error, GC::Ref { self.document().relevant_settings_object() });
                     }
                     self.resource_did_fail(fetch_id);
                     return;
@@ -329,7 +269,7 @@ void HTMLObjectElement::queue_element_task_to_run_object_representation_steps()
                 auto on_data_read = GC::create_function(GC::Heap::the(), GC::captures(self, response, fetch_id), [](auto& self, auto& response, auto fetch_id, ByteBuffer data) {
                     self.resource_did_load(fetch_id, response, data);
                 });
-                auto on_error = GC::create_function(GC::Heap::the(), GC::captures(self, fetch_id), [](auto& self, auto fetch_id, JS::Value) {
+                auto on_error = GC::create_function(GC::Heap::the(), GC::captures(self, fetch_id), [](auto& self, auto fetch_id, Streams::StreamError) {
                     self.resource_did_fail(fetch_id);
                 });
 
@@ -338,11 +278,11 @@ void HTMLObjectElement::queue_element_task_to_run_object_representation_steps()
                     self.resource_did_load(fetch_id, response, {});
                     return;
                 }
-                response->body()->fully_read(realm, on_data_read, on_error, GC::Ref { global });
+                response->body()->fully_read(HTML::relevant_settings_object(self), on_data_read, on_error, GC::Ref { self.document().relevant_settings_object() });
             });
 
             // 5. Fetch request.
-            auto fetch_controller = Fetch::Fetching::fetch(realm, request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)));
+            auto fetch_controller = Fetch::Fetching::fetch(HTML::relevant_settings_object(self), request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)));
 
             //    Fetching the resource must delay the load event of the element's node document until the task that is
             //    queued by the networking task source once the resource has been fetched (defined next) has been run.
@@ -599,12 +539,14 @@ void HTMLObjectElement::load_image()
 
     m_document_load_event_delayer_for_resource_load.empend(document());
 
+    unregister_with_decoded_image_data_if_needed();
     m_resource_request = HTML::SharedResourceRequest::get_or_create(document(), *url, HTML::CORSSettingAttribute::NoCORS);
     // An image representation has a box only once the new request has image data.
     CSS::record_element_box_kind(*this);
     CSS::record_element_replaced_content_input(*this);
     m_resource_request->add_callbacks(
         GC::create_function(GC::Heap::the(), GC::captures(*this), [](auto& self) {
+            self.register_with_decoded_image_data_if_needed();
             CSS::record_element_replaced_content_input(self);
             self.run_object_representation_completed_steps(Representation::Image);
             self.m_document_load_event_delayer_for_resource_load.take_last();
@@ -620,6 +562,13 @@ void HTMLObjectElement::load_image()
     if (m_resource_request->needs_fetching()) {
         auto request = HTML::create_potential_CORS_request(*url, Fetch::Infrastructure::Request::Destination::Image, HTML::CORSSettingAttribute::NoCORS);
         request->set_client(document().relevant_settings_object().address());
+
+        // https://w3c.github.io/ServiceWorker/#handle-fetch
+        // 8. If request's destination is either "embed" or "object", then:
+        //    1. Return null.
+        // NB: This request stands in for the element's own request, whose destination is "object", so no service
+        //     worker handles it either.
+        request->set_service_workers_mode(Fetch::Infrastructure::Request::ServiceWorkersMode::None);
         m_resource_request->fetch_resource(request);
     }
 }
@@ -661,6 +610,12 @@ void HTMLObjectElement::set_natural_size_of_content_document(CSS::SizeWithAspect
     m_natural_size_of_content_document = natural_size;
     CSS::record_element_replaced_content_input(*this);
     set_needs_layout_update(DOM::SetNeedsLayoutReason::EmbeddedDocumentResized);
+}
+
+// NB: An object whose box is not an image box shows its document or its fallback content instead of its image.
+bool HTMLObjectElement::decoded_image_data_may_be_rendered() const
+{
+    return has_layout_box() && box_kind() == CSS::ElementBoxKind::Image;
 }
 
 GC::Ptr<DecodedImageData> HTMLObjectElement::image_data() const

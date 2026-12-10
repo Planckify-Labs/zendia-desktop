@@ -412,6 +412,7 @@ pub fn key_event(is_down: bool, key: &Key, code: Code, modifiers: Modifiers) -> 
             Web_KeyEvent_Type::KeyUp
         },
         key: key_code,
+        physical_key: key_code,
         modifiers: web_modifiers,
         code_point,
         repeat: false,
@@ -507,6 +508,7 @@ impl MouseState {
             scrollbar_dragged_by_compositor: None,
             pointer_data: Web_PointerInputData { properties: None },
             wheel_gesture_mark: None,
+            locked_pointer_movement: None,
         }
     }
 

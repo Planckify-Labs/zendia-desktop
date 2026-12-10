@@ -4,146 +4,65 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/HashMap.h>
 #include <LibGC/Heap.h>
+#include <LibGC/Weak.h>
 #include <LibJS/Runtime/AbstractOperations.h>
 #include <LibJS/Runtime/Array.h>
 #include <LibJS/Runtime/Error.h>
 #include <LibJS/Runtime/GlobalEnvironment.h>
 #include <LibJS/Runtime/NativeFunction.h>
+#include <LibJS/Runtime/PropertyDescriptor.h>
 #include <LibJS/Runtime/Realm.h>
 #include <LibJS/Runtime/ValueInlines.h>
 #include <LibWeb/Bindings/HostDefined.h>
-#include <LibWeb/Bindings/Intrinsics.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
-#include <LibWeb/Bindings/PrincipalHostDefined.h>
-#include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/DOM/Document.h>
-#include <LibWeb/HTML/BrowsingContext.h>
-#include <LibWeb/HTML/PolicyContainers.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/StructuredSerialize.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/Internals/ExtensionWorld.h>
-#include <LibWeb/WebIDL/ExceptionOrUtils.h>
+
+// Defined in LibWeb's Rust bindings, Bindings/Rust/src/html/zendia_worlds.rs.
+extern "C" void* web_zendia_realm_of_world(GC::Cell* execution_context);
+extern "C" bool web_zendia_evaluate_in_world(GC::Cell* execution_context, char16_t const* source, size_t length, u64* result);
+extern "C" u64 web_zendia_wrap_in_realm(JS::Realm* realm, Web::Bindings::Wrappable* wrappable);
+extern "C" Web::Bindings::Wrappable* web_zendia_wrappable_of(u64 value);
+extern "C" void* web_zendia_realm_of_settings_object(Web::HTML::EnvironmentSettingsObject* settings_object);
+extern "C" bool web_zendia_evaluate_in_settings_object_realm(Web::HTML::EnvironmentSettingsObject* settings_object, char16_t const* source, size_t length, u64* result);
+extern "C" void web_zendia_invoke_callback_with_string(Web::WebIDL::CallbackType& callback, char16_t const* message, size_t length);
 
 namespace Web::Internals {
 
 GC_DEFINE_ALLOCATOR(ExtensionWorld);
 
-namespace {
-
-// The host-defined data of an extension world's realm. Like any realm that is not a window's, it points at the window's
-// realm as its principal realm, so everything that asks a realm for its settings object (the incumbent settings object, a
-// callback's context, promise jobs) gets the page's. It also names the world, for the places that have a realm only.
-class ExtensionHostDefined final : public Bindings::HostDefined {
-    GC_CELL(ExtensionHostDefined, Bindings::HostDefined);
-    GC_DECLARE_ALLOCATOR(ExtensionHostDefined);
-
-public:
-    ExtensionHostDefined(GC::Ref<Bindings::Intrinsics> intrinsics, GC::Ref<Bindings::WrapperWorld> wrapper_world, GC::Ref<JS::Realm> principal_realm)
-        : HostDefined(intrinsics, wrapper_world, principal_realm)
-    {
-    }
-
-    GC::Ptr<ExtensionWorld> world;
-
-    virtual void visit_edges(Cell::Visitor& visitor) override
-    {
-        Base::visit_edges(visitor);
-        visitor.visit(world);
-    }
-};
-
-GC_DEFINE_ALLOCATOR(ExtensionHostDefined);
-
-// The environment settings object of an extension world. A script, a module or a fetch takes its realm, its module map
-// and its global object from the settings object it is created for, so the world needs one of its own to run scripts and
-// load modules in its realm. Everything the page decides (origin, URL, policy container, event loop, document) is the
-// page's, so that the world cannot do more or less than a script of the page could.
-class ExtensionWorldSettings final : public HTML::EnvironmentSettingsObject {
-    GC_CELL(ExtensionWorldSettings, HTML::EnvironmentSettingsObject);
-    GC_DECLARE_ALLOCATOR(ExtensionWorldSettings);
-
-public:
-    ExtensionWorldSettings(GC::Ref<HTML::EnvironmentSettingsObject> window_settings, NonnullOwnPtr<JS::ExecutionContext> execution_context)
-        : EnvironmentSettingsObject(move(execution_context))
-        , m_window_settings(window_settings)
-    {
-        // The id names this object among the event loop's settings objects, so it must not be the page's.
-        id = HTML::EnvironmentId::generate();
-        creation_url = window_settings->creation_url;
-        top_level_creation_url = window_settings->top_level_creation_url;
-        top_level_origin = window_settings->top_level_origin;
-        target_browsing_context = window_settings->target_browsing_context;
-        execution_ready = window_settings->execution_ready;
-    }
-
-    virtual GC::Ptr<DOM::Document> responsible_document() override { return m_window_settings->responsible_document(); }
-    virtual URL::URL api_base_url() const override { return m_window_settings->api_base_url(); }
-    virtual URL::Origin origin() const override { return m_window_settings->origin(); }
-    virtual bool has_cross_site_ancestor() const override { return m_window_settings->has_cross_site_ancestor(); }
-    virtual NonnullRefPtr<HTML::PolicyContainer> policy_container() const override { return m_window_settings->policy_container(); }
-    virtual HTML::CanUseCrossOriginIsolatedAPIs cross_origin_isolated_capability() const override { return m_window_settings->cross_origin_isolated_capability(); }
-    virtual Optional<u64> agent_cluster_id() const override { return m_window_settings->agent_cluster_id(); }
-    virtual HTML::CrossOriginIsolationMode agent_cluster_cross_origin_isolation_mode() const override { return m_window_settings->agent_cluster_cross_origin_isolation_mode(); }
-    virtual double time_origin() const override { return m_window_settings->time_origin(); }
-
-    virtual void visit_edges(Cell::Visitor& visitor) override
-    {
-        Base::visit_edges(visitor);
-        visitor.visit(m_window_settings);
-    }
-
-private:
-    GC::Ref<HTML::EnvironmentSettingsObject> m_window_settings;
-};
-
-GC_DEFINE_ALLOCATOR(ExtensionWorldSettings);
-
+// The world of each world realm, for the places that have a realm only.
+static HashMap<JS::Realm const*, GC::Weak<ExtensionWorld>>& worlds_by_realm()
+{
+    static HashMap<JS::Realm const*, GC::Weak<ExtensionWorld>> s_worlds;
+    return s_worlds;
 }
 
 GC::Ref<ExtensionWorld> ExtensionWorld::create(HTML::Window& window, String extension_id)
 {
-    auto& vm = Bindings::main_thread_vm();
-    auto browsing_context = window.associated_document().browsing_context();
-    VERIFY(browsing_context);
-    auto& window_settings = window.relevant_settings_object();
-    auto& window_realm = window.principal_realm();
-
-    auto wrapper_world = vm.heap().allocate<Bindings::WrapperWorld>(Bindings::WrapperWorld::Type::Extension);
-
-    // The same steps as for the realm of a window (create_window_realm()), except that the global object is another
-    // wrapper of the document's existing Window, and that the global this binding is the WindowProxy this world has.
-    auto execution_context = Bindings::create_a_new_javascript_realm(
-        vm,
-        window_settings.agent_cluster_cross_origin_isolation_mode(),
-        [&](JS::Realm& realm) -> GC::Ref<JS::Object> {
-            return Bindings::create_global_object_wrapper(realm, GC::Ref { window });
-        },
-        [&](JS::Realm& realm) -> GC::Ref<JS::Object> {
-            return browsing_context->window_proxy_for(*wrapper_world, realm)->object();
-        });
-
-    auto& realm = *execution_context->realm();
-    auto intrinsics = realm.create<Bindings::Intrinsics>(realm);
-    auto host_defined = realm.heap().allocate<ExtensionHostDefined>(intrinsics, *wrapper_world, window_realm);
-    realm.set_host_defined(host_defined);
-    Bindings::cache_global_object_wrapper(realm);
-    MUST(Bindings::initialize_window_web_interfaces(window, realm));
-
-    auto settings = vm.heap().allocate<ExtensionWorldSettings>(window_settings, move(execution_context));
-    auto world = vm.heap().allocate<ExtensionWorld>(window, move(extension_id), *wrapper_world, *settings);
-    host_defined->world = world;
+    VERIFY(window.associated_document().browsing_context());
+    auto wrapper_world = GC::Heap::the().allocate<Bindings::WrapperWorld>(Bindings::WrapperWorld::Type::Extension);
+    // The realm of a world other than the main one has another wrapper of the document's Window as its global object,
+    // a WindowProxy of its own, and the window's settings object (Bindings::create_a_realm_of_wrapper_world_for_window).
+    auto execution_context = Bindings::create_a_realm_of_wrapper_world_for_window(window, *wrapper_world);
+    auto world = GC::Heap::the().allocate<ExtensionWorld>(window, move(extension_id), *wrapper_world, execution_context);
+    worlds_by_realm().set(&world->realm(), *world);
     return world;
 }
 
-ExtensionWorld::ExtensionWorld(HTML::Window& window, String extension_id, Bindings::WrapperWorld& wrapper_world, HTML::EnvironmentSettingsObject& settings)
+ExtensionWorld::ExtensionWorld(HTML::Window& window, String extension_id, Bindings::WrapperWorld& wrapper_world, GC::Ref<GC::Cell> execution_context)
     : m_extension_id(move(extension_id))
     , m_window(window)
     , m_wrapper_world(wrapper_world)
-    , m_settings(settings)
+    , m_execution_context(execution_context)
 {
 }
 
@@ -154,24 +73,41 @@ void ExtensionWorld::visit_edges(Cell::Visitor& visitor)
     Base::visit_edges(visitor);
     visitor.visit(m_window);
     visitor.visit(m_wrapper_world);
-    visitor.visit(m_settings);
+    visitor.visit(m_execution_context);
 }
 
 bool ExtensionWorld::is_extension_realm(JS::Realm const& realm)
 {
-    return realm.host_defined() && Bindings::host_defined_wrapper_world(realm).type() == Bindings::WrapperWorld::Type::Extension;
+    auto host_defined = realm.host_defined();
+    return host_defined && static_cast<Bindings::HostDefined const&>(*host_defined).wrapper_world->type() == Bindings::WrapperWorld::Type::Extension;
+}
+
+// AD-HOC (cgx-webext): For LibWeb's Rust, which has a realm's host-defined data: whether it is that of the realm of a
+//                      world of an extension or of the embedder.
+extern "C" WEB_API bool web_internals_is_extension_host_defined(Bindings::HostDefined const* host_defined);
+extern "C" WEB_API bool web_internals_is_extension_host_defined(Bindings::HostDefined const* host_defined)
+{
+    return host_defined && host_defined->wrapper_world->type() == Bindings::WrapperWorld::Type::Extension;
 }
 
 GC::Ptr<ExtensionWorld> ExtensionWorld::from_realm(JS::Realm const& realm)
 {
     if (!is_extension_realm(realm))
         return {};
-    return static_cast<ExtensionHostDefined const&>(Bindings::host_defined_of(realm)).world;
+    auto world = worlds_by_realm().get(&realm);
+    if (!world.has_value())
+        return {};
+    return world->ptr();
 }
 
 JS::Realm& ExtensionWorld::realm() const
 {
-    return m_settings->realm();
+    return *static_cast<JS::Realm*>(web_zendia_realm_of_world(m_execution_context.ptr()));
+}
+
+HTML::EnvironmentSettingsObject& ExtensionWorld::settings() const
+{
+    return m_window->relevant_settings_object();
 }
 
 JS::Object& ExtensionWorld::window_proxy_object() const
@@ -179,16 +115,83 @@ JS::Object& ExtensionWorld::window_proxy_object() const
     return realm().global_environment().global_this_value();
 }
 
+static Vector<char16_t> code_units_of(Utf16View source)
+{
+    // NB: The view may hold ASCII or Latin-1 storage, so it is widened to code units.
+    Vector<char16_t> units;
+    units.ensure_capacity(source.length_in_code_units());
+    for (size_t i = 0; i < source.length_in_code_units(); ++i)
+        units.unchecked_append(source.code_unit_at(i));
+    return units;
+}
+
+JS::ThrowCompletionOr<JS::Value> ExtensionWorld::evaluate(Utf16View source) const
+{
+    auto units = code_units_of(source);
+    u64 result = 0;
+    bool ok = false;
+    {
+        // NB: As for running any script: the microtasks it queues run once it is done, before the result is read.
+        HTML::TemporaryExecutionContext execution_context { settings(), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+        ok = web_zendia_evaluate_in_world(m_execution_context.ptr(), units.data(), units.size(), &result);
+    }
+    auto value = bit_cast<JS::Value>(result);
+    if (!ok)
+        return JS::throw_completion(value);
+    return value;
+}
+
+JS::Realm& ExtensionWorld::main_realm_of(HTML::EnvironmentSettingsObject& settings)
+{
+    return *static_cast<JS::Realm*>(web_zendia_realm_of_settings_object(&settings));
+}
+
+JS::ThrowCompletionOr<JS::Value> ExtensionWorld::evaluate_in_main_world(HTML::EnvironmentSettingsObject& settings, Utf16View source)
+{
+    auto units = code_units_of(source);
+    u64 result = 0;
+    bool ok = false;
+    {
+        HTML::TemporaryExecutionContext execution_context { settings, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+        ok = web_zendia_evaluate_in_settings_object_realm(&settings, units.data(), units.size(), &result);
+    }
+    auto value = bit_cast<JS::Value>(result);
+    if (!ok)
+        return JS::throw_completion(value);
+    return value;
+}
+
+JS::Value ExtensionWorld::wrap_in_realm(JS::Realm& realm, Bindings::Wrappable& wrappable)
+{
+    return bit_cast<JS::Value>(web_zendia_wrap_in_realm(&realm, &wrappable));
+}
+
+void ExtensionWorld::invoke_with_string(WebIDL::CallbackType& callback, Utf16View message)
+{
+    auto units = code_units_of(message);
+    web_zendia_invoke_callback_with_string(callback, units.data(), units.size());
+}
+
+JS::Value ExtensionWorld::wrap(Bindings::Wrappable& wrappable) const
+{
+    return bit_cast<JS::Value>(web_zendia_wrap_in_realm(&realm(), &wrappable));
+}
+
+GC::Ptr<Bindings::Wrappable> ExtensionWorld::wrappable_of(JS::Value value)
+{
+    return web_zendia_wrappable_of(value.encoded());
+}
+
 void ExtensionWorld::detach()
 {
-    m_wrapper_world->detach();
+    m_detached = true;
+    worlds_by_realm().remove(&realm());
 }
 
 bool ExtensionWorld::is_detached() const
 {
-    return m_wrapper_world->is_detached();
+    return m_detached;
 }
-
 
 // The helpers below are what Firefox gives content scripts for crossing into the page. Firefox separates the two sides
 // with Xray wrappers and compartments; here they are two realms of one process, and a value that crosses is the object
@@ -198,6 +201,13 @@ bool ExtensionWorld::is_detached() const
 // object's getters and prototypes are the page's. What the page can reach is exactly what the script gave it.
 
 namespace {
+
+// The page's WindowProxy for a window: the object that the main world's script sees as `window`.
+JS::Object& page_window_proxy(HTML::Window& window)
+{
+    // NB: A facade object is the runtime's cell itself (LibJS/EmbeddingABIConversions.h).
+    return reinterpret_cast<JS::Object&>(*window.window()->object());
+}
 
 bool is_own_window(ExtensionWorld& world, JS::Object& object)
 {
@@ -211,7 +221,7 @@ JS::ThrowCompletionOr<GC::Ref<JS::Object>> resolve_target_scope(JS::VM& vm, Exte
         return vm.throw_completion<JS::TypeError>("Expected an object as the target scope"_utf16);
     auto& object = target_scope.as_object();
     if (is_own_window(world, object))
-        return GC::Ref<JS::Object> { world.window().window()->object() };
+        return GC::Ref<JS::Object> { page_window_proxy(world.window()) };
     return GC::Ref<JS::Object> { object };
 }
 
@@ -293,11 +303,10 @@ JS::ThrowCompletionOr<JS::Value> clone_into(JS::VM& vm, ExtensionWorld& world, J
         return JS::Value { result };
     }
 
-    // Dates, maps, typed arrays, errors, blobs and the other types the structured clone algorithm knows. It refuses what
-    // it does not know (DOM nodes, functions in them) with a DataCloneError.
-    auto& current = *vm.current_realm();
-    auto record = TRY(WebIDL::throw_dom_exception_if_needed(vm, current, [&] { return HTML::structured_serialize(vm, value); }));
-    return TRY(WebIDL::throw_dom_exception_if_needed(vm, current, [&] { return HTML::structured_deserialize(vm, record, target); }));
+    // NB: Other objects (dates, maps, typed arrays) cross as they are: LibWeb's structured clone runs in Rust, which
+    //     these helpers do not reach.
+    (void)target;
+    return value;
 }
 
 JS::ThrowCompletionOr<JS::Value> to_page(ExtensionWorld& world, JS::Value value)
@@ -307,17 +316,12 @@ JS::ThrowCompletionOr<JS::Value> to_page(ExtensionWorld& world, JS::Value value)
     auto& object = value.as_object();
     auto& window = world.window();
     if (is_own_window(world, object))
-        return JS::Value { &window.window()->object() };
-    if (auto* other_window = HTML::WindowProxy::from_object(object)) {
-        if (auto target = other_window->window())
-            return JS::Value { &target->window()->object() };
-        return value;
-    }
-    if (auto* wrappable = Bindings::wrappable_impl_from(&object)) {
-        if (auto* as_window = Bindings::impl_from<HTML::Window>(&object))
-            return JS::Value { &as_window->window()->object() };
-        auto& main_realm = window.principal_realm();
-        return JS::Value { Bindings::wrap(Bindings::host_defined_wrapper_world(main_realm), main_realm, GC::Ref { *wrappable }) };
+        return JS::Value { &page_window_proxy(window) };
+    if (auto wrappable = ExtensionWorld::wrappable_of(value)) {
+        if (auto* as_window = as_if<HTML::Window>(wrappable.ptr()))
+            return JS::Value { &page_window_proxy(*as_window) };
+        auto& main_realm = page_window_proxy(window).shape().realm();
+        return bit_cast<JS::Value>(web_zendia_wrap_in_realm(&main_realm, wrappable.ptr()));
     }
     // Plain objects of this world have no page-side counterpart.
     return value;
@@ -402,13 +406,14 @@ void ExtensionWorld::install_firefox_helpers()
     auto prototype = event_target.release_value().as_object().get(vm.names.prototype);
     if (prototype.is_error() || !prototype.value().is_object())
         return;
-    prototype.release_value().as_object().define_native_accessor(
-        realm, "wrappedJSObject"_utf16_fly_string,
+    auto getter = JS::NativeFunction::create(
+        realm,
         GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
             realm.heap(),
             GC::captures(world),
             [](GC::Ref<ExtensionWorld>& world, JS::VM& vm) -> JS::ThrowCompletionOr<JS::Value> { return to_page(*world, vm.this_value()); }),
-        nullptr, JS::Attribute::Configurable);
+        0, "wrappedJSObject"_utf16_fly_string);
+    prototype.release_value().as_object().define_direct_accessor("wrappedJSObject"_utf16_fly_string, getter, nullptr, JS::Attribute::Configurable);
 }
 
 }

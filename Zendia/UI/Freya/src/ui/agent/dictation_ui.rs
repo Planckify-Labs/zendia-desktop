@@ -613,6 +613,7 @@ impl Component for PermissionPromptOverlay {
         let perm_label = prompt.permission_label();
         let icon_name = match prompt.request.name {
             Web_Permissions_PermissionName::Microphone => "microphone",
+            Web_Permissions_PermissionName::Camera => "camera",
             Web_Permissions_PermissionName::Geolocation => "globe",
             Web_Permissions_PermissionName::Notifications => "bell",
         };

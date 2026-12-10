@@ -11,6 +11,7 @@
 #include <AK/String.h>
 #include <AK/Utf16String.h>
 #include <LibGC/Ptr.h>
+#include <LibJS/Forward.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
@@ -49,7 +50,7 @@ public:
 
     static bool is_extension_origin(URL::Origin const&);
     // Defines `__cgxBridge` for an extension's own page.
-    static void install_for_extension_page(JS::Realm&, HTML::Window&);
+    static void install_for_extension_page(HTML::Window&);
     // Runs the content scripts of every extension that match the document. Called when it may first run script, before
     // its parser starts, which is when `document_start` scripts run.
     static void inject_content_scripts(DOM::Document&);

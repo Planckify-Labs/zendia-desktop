@@ -11,27 +11,28 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use ak::Utf16String;
-use libjs_rust::api::{Gc, Realm, Trace, Value, Vm};
+use libjs_rust::api::{Trace, Vm};
 
-use crate::bindings::event_target::CppEvent;
-use crate::bindings::interface::{Ref, Wrappable, allocate};
+use crate::bindings::event_target::{CppEvent, current_high_resolution_time};
+use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate};
 use crate::bindings::lent_string::LentUtf16FlyString;
+use crate::bindings::world::{self, BrandedCallContext, StoredValue};
 use crate::bindings::{CallContext, WebIdlResult};
 use crate::dom::event::EventInit;
+use crate::html::history::history_state;
 
 /// The dictionary PopStateEventInit of HTML/PopStateEvent.idl.
 pub(crate) struct PopStateEventInit {
     pub(crate) parent: EventInit,
-    pub(crate) state: Value,
+    pub(crate) state: StoredValue,
     pub(crate) has_ua_visual_transition: bool,
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#popstateevent
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct PopStateEvent {
     event: CppEvent,
-    state: Value,
+    state: StoredValue,
     has_ua_visual_transition: bool,
 }
 
@@ -44,12 +45,12 @@ impl Wrappable for PopStateEvent {
 impl PopStateEvent {
     pub(crate) fn create(
         vm: &Vm,
-        realm: Gc<Realm>,
+        time_stamp: f64,
         event_name: &Utf16String,
         event_init: PopStateEventInit,
     ) -> Ref<PopStateEvent> {
-        let event = CppEvent::create_for_owner(
-            realm,
+        let event = CppEvent::create_for_owner_at(
+            time_stamp,
             event_name,
             event_init.parent.bubbles,
             event_init.parent.cancelable,
@@ -69,7 +70,12 @@ impl PopStateEvent {
         r#type: Utf16String,
         event_init_dict: PopStateEventInit,
     ) -> WebIdlResult<Ref<PopStateEvent>> {
-        Ok(Self::create(cx.vm(), cx.realm(), &r#type, event_init_dict))
+        Ok(Self::create(
+            cx.vm(),
+            current_high_resolution_time(cx.realm()),
+            &r#type,
+            event_init_dict,
+        ))
     }
 
     pub(crate) fn event(&self) -> &CppEvent {
@@ -77,8 +83,8 @@ impl PopStateEvent {
     }
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-popstateevent-state
-    pub(crate) fn state(&self, _: &mut CallContext) -> WebIdlResult<Value> {
-        Ok(self.state)
+    pub(crate) fn state<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Value<'w>> {
+        Ok(self.state.load(cx))
     }
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-popstateevent-hasuavisualtransition
@@ -87,14 +93,16 @@ impl PopStateEvent {
     }
 }
 
-/// The Event of a new trusted PopStateEvent in the realm, for the implementation to fire.
+/// The Event of a new trusted PopStateEvent in the realm, with the state attribute initialized to the history object's
+/// state, for the implementation to fire.
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_pop_state_event_create(
-    vm: &Vm,
-    realm: Gc<Realm>,
+    time_stamp: f64,
     r#type: LentUtf16FlyString<'_>,
-    state: Value,
+    history: &InterfaceCell,
 ) -> *mut c_void {
+    let state = history_state(history);
+    let vm = Vm::of_this_thread();
     let event_init = PopStateEventInit {
         parent: EventInit {
             bubbles: false,
@@ -105,6 +113,6 @@ pub extern "C" fn web_rust_pop_state_event_create(
         has_ua_visual_transition: false,
     };
     let r#type: Utf16String = r#type.to_utf16_fly_string().into();
-    let event = PopStateEvent::create(vm, realm, &r#type, event_init);
+    let event = PopStateEvent::create(vm, time_stamp, &r#type, event_init);
     event.event().as_ptr()
 }

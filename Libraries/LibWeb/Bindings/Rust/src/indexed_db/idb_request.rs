@@ -21,6 +21,7 @@ use libjs_rust::api::{EmbedderCell, Gc, GcRefCell, GcWeak, Realm, Trace, Value, 
 use crate::bindings::conversions::{CppInterface, ToJs};
 use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::interface::{Inherits, Ref, Wrappable, Wrapped, allocate};
+use crate::bindings::world::{self, BrandedCallContext, StoredValue};
 use crate::bindings::{CallContext, Exception, WebIdlResult};
 use crate::indexed_db::cpp::DomException;
 use crate::indexed_db::idb_cursor::AnyIDBCursor;
@@ -49,7 +50,6 @@ pub(crate) enum IDBObjectStoreOrIDBIndexOrIDBCursor {
 
 /// The source of a request: an object store handle, an index handle, or a cursor, or none for an open request.
 #[derive(Clone, Copy, PartialEq, Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) enum IDBRequestSource {
     Empty,
     ObjectStore(Ref<IDBObjectStore>),
@@ -59,7 +59,6 @@ pub(crate) enum IDBRequestSource {
 
 // https://w3c.github.io/IndexedDB/#request-api
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct IDBRequest {
     event_target: CppEventTarget,
 
@@ -70,7 +69,7 @@ pub(crate) struct IDBRequest {
     done: Cell<bool>,
 
     // A request has a result and an error
-    result: Cell<Value>,
+    result: Cell<StoredValue>,
     error: GcRefCell<Option<DomException>>,
 
     // A request has a source object.
@@ -82,6 +81,9 @@ pub(crate) struct IDBRequest {
 
     // AD-HOC: Set to true to prevent queued operations and result events from executing.
     aborted: Cell<bool>,
+
+    // NB: The cursor whose iteration this request reports, which takes on what it found when the success event fires.
+    iterated_cursor: Cell<Option<AnyIDBCursor>>,
 }
 
 impl Wrappable for IDBRequest {
@@ -106,12 +108,13 @@ impl IDBRequest {
             event_target: CppEventTarget::new(),
             processed: Cell::new(false),
             done: Cell::new(false),
-            result: Cell::new(Value::UNDEFINED),
+            result: Cell::new(StoredValue::UNDEFINED),
             error: GcRefCell::new(None),
             source: Cell::new(source),
             realm,
             transaction: Cell::new(None),
             aborted: Cell::new(false),
+            iterated_cursor: Cell::new(None),
         }
     }
 
@@ -145,8 +148,16 @@ impl IDBRequest {
         self.done.set(done);
     }
 
+    pub(crate) fn set_iterated_cursor(&self, cursor: Option<AnyIDBCursor>) {
+        self.iterated_cursor.set(cursor);
+    }
+
+    pub(crate) fn take_iterated_cursor(&self) -> Option<AnyIDBCursor> {
+        self.iterated_cursor.take()
+    }
+
     pub(crate) fn set_result(&self, result: Value) {
-        self.result.set(result);
+        self.result.set(result.into());
     }
 
     pub(crate) fn set_error(&self, vm: &Vm, error: Option<DomException>) {
@@ -179,7 +190,7 @@ impl IDBRequest {
     }
 
     // https://w3c.github.io/IndexedDB/#dom-idbrequest-result
-    pub(crate) fn result(&self, _: &mut CallContext) -> WebIdlResult<Value> {
+    pub(crate) fn result<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Value<'w>> {
         // 1. If this's done flag is false, then throw an "InvalidStateError" DOMException.
         if !self.done() {
             return Err(Exception::Dom(
@@ -190,10 +201,13 @@ impl IDBRequest {
 
         // 2. Return this's result, or undefined if the request resulted in an error.
         if self.has_error() {
-            return Ok(Value::UNDEFINED);
+            return Ok(world::Value::UNDEFINED);
         }
 
-        Ok(self.result.get())
+        // NB: The result of an open request is the wrapper of the connection in the realm of the database, which script
+        //     of another world sees through its own wrapper. Any other result is of the realm of the call that made the
+        //     request.
+        Ok(self.result.get().load(cx))
     }
 
     // https://w3c.github.io/IndexedDB/#dom-idbrequest-error
@@ -236,7 +250,6 @@ impl IDBRequest {
 }
 
 #[derive(Clone, Copy, PartialEq, Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) enum AnyIDBRequest {
     IDBRequest(Ref<IDBRequest>),
     IDBOpenDBRequest(Ref<IDBOpenDBRequest>),

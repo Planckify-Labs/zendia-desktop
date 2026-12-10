@@ -1,0 +1,11 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! The algorithms of the editing specification, over the DOM.
+//! https://w3c.github.io/editing/docs/execCommand/
+
+pub mod algorithms;
+pub(crate) mod command_values;

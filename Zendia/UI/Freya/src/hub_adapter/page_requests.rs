@@ -143,9 +143,11 @@ impl HubTabAdapter {
                     .filter_map(|path| {
                         let file = std::fs::File::open(path).ok()?;
                         let name = path.file_name()?.to_string_lossy().into_owned();
+                        let last_modified = hub_protocol::file_last_modified_millis(&file);
                         Some(Web_HTML_SelectedFile {
                             name: Utf16String::from(name.as_str()),
                             contents: Web_HTML_SelectedFileContents::File(WireFile(file.into())),
+                            last_modified,
                         })
                     })
                     .collect();

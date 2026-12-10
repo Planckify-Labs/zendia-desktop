@@ -72,6 +72,8 @@ struct DisplayListRasterCache::ImageFrameImage {
     Gfx::DecodedImageFrame frame;
     RefPtr<Gfx::SkiaBackendContext> skia_backend_context;
     sk_sp<SkImage> image;
+    // This cache entry also owns the gain map frame through the primary frame.
+    sk_sp<SkImage> gain_map_image;
 };
 
 struct DisplayListRasterCache::VideoSinkImage {
@@ -101,6 +103,7 @@ struct DisplayListRasterCache::RepeatedTileRaster {
     Gfx::IntSize tile_size;
     RefPtr<Gfx::SkiaBackendContext> skia_backend_context;
     sk_sp<SkImage> image;
+    MonotonicTime last_used { MonotonicTime::now() };
 };
 
 struct DisplayListRasterCache::VectorImageRasters {
@@ -192,6 +195,14 @@ void DisplayListRasterCache::forget_image_frames(ReadonlySpan<u64> image_frame_i
         m_image_frame_images.remove(id);
 }
 
+void DisplayListRasterCache::forget_images_of_image_frames()
+{
+    // Filters retain the images of the image frames that they were made with.
+    if (!m_image_frame_images.is_empty())
+        m_layer_image_filter_cache = nullptr;
+    m_image_frame_images.clear();
+}
+
 DisplayListRasterCache::LayerImageFilterCache& DisplayListRasterCache::ensure_layer_image_filter_cache()
 {
     if (!m_layer_image_filter_cache)
@@ -256,19 +267,28 @@ static sk_sp<SkImage> create_skia_image(Gfx::DecodedImageFrame const& frame, Ref
     return raster_image;
 }
 
-sk_sp<SkImage> DisplayListRasterCache::image_for_image_frame(Gfx::DecodedImageFrame const& frame, ImageFrameResourceId id, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context)
+sk_sp<SkImage> DisplayListRasterCache::image_for_image_frame(Gfx::DecodedImageFrame const& frame, ImageFrameResourceId id, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context, ImageRendition rendition)
 {
-    if (auto cached = m_image_frame_images.get(id.value()); cached.has_value()) {
-        auto const& image = *cached.value();
-        // A frame replaced under the same id has pixels of its own, so this also catches a replacement that was
-        // not evicted.
-        if (image.frame.has_same_pixels_as(frame) && image.skia_backend_context.ptr() == skia_backend_context.ptr())
-            return image.image;
+    auto& cached = m_image_frame_images.ensure(id.value(), [&] {
+        return make<ImageFrameImage>(frame, skia_backend_context, sk_sp<SkImage> {});
+    });
+    // The pixels of a frame replaced under the same id are different even when it was not evicted.
+    if (!cached->frame.has_same_pixels_as(frame) || cached->frame.gain_map() != frame.gain_map()
+        || cached->skia_backend_context.ptr() != skia_backend_context.ptr()) {
+        cached = make<ImageFrameImage>(frame, skia_backend_context, sk_sp<SkImage> {});
     }
 
-    auto image = create_skia_image(frame, skia_backend_context);
-    m_image_frame_images.set(id.value(), make<ImageFrameImage>(frame, skia_backend_context, image));
-    return image;
+    if (rendition == ImageRendition::GainMap) {
+        auto const* gain_map = frame.gain_map();
+        if (!gain_map)
+            return nullptr;
+        if (!cached->gain_map_image)
+            cached->gain_map_image = create_skia_image(gain_map->image, skia_backend_context);
+        return cached->gain_map_image;
+    }
+    if (!cached->image)
+        cached->image = create_skia_image(frame, skia_backend_context);
+    return cached->image;
 }
 
 void DisplayListRasterCache::forget_video_sink(Media::VideoSinkHandle handle)
@@ -283,7 +303,12 @@ void DisplayListRasterCache::forget_vector_images_other_than(ReadonlySpan<u64> d
     HashTable<u64> drawn;
     for (auto id : drawn_vector_image_ids)
         drawn.set(id);
-    m_vector_image_rasters.remove_all_matching([&](auto id, auto const&) { return !drawn.contains(id); });
+    m_vector_image_rasters.remove_all_matching([&](auto id, auto const& rasters) {
+        if (drawn.contains(id))
+            return false;
+        m_vector_image_raster_cache_bytes -= rasters->total_byte_size();
+        return true;
+    });
 }
 
 sk_sp<SkImage> DisplayListRasterCache::image_for_video_sink(Media::VideoSinkHandle handle, Media::VideoFrame const& frame, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context, Gfx::IntSize& visible_size)
@@ -315,31 +340,47 @@ sk_sp<SkImage> DisplayListRasterCache::image_for_video_sink(Media::VideoSinkHand
     return image;
 }
 
-sk_sp<SkImage> DisplayListRasterCache::repeated_tile_raster(u64 tile_key, Gfx::IntSize tile_size, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context) const
+sk_sp<SkImage> DisplayListRasterCache::repeated_tile_raster(u64 tile_key, Gfx::IntSize tile_size, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context)
 {
     auto cached_raster = m_repeated_tile_rasters.find(tile_key);
     if (cached_raster == m_repeated_tile_rasters.end())
         return nullptr;
 
-    auto const& raster = *cached_raster->value;
+    auto& raster = *cached_raster->value;
     if (raster.tile_size != tile_size)
         return nullptr;
     if (raster.skia_backend_context.ptr() != skia_backend_context.ptr())
         return nullptr;
 
+    raster.last_used = MonotonicTime::now();
     return raster.image;
 }
 
 void DisplayListRasterCache::add_repeated_tile_raster(u64 tile_key, Gfx::IntSize tile_size, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context, sk_sp<SkImage> image)
 {
-    constexpr size_t max_repeated_tile_raster_bytes = 64 * MiB;
+    // When the budget is exceeded, evict the rasters that no recent frame drew. If the tiles in use still leave no
+    // room, skip caching this one instead of evicting tiles in use, so that tiles that one frame draws together do not
+    // evict each other and get rebuilt on every frame. Sweeps happen at most once per idle duration, so a working set
+    // that overflows the budget does not rescan the cache for every tile it skips.
+    constexpr size_t max_repeated_tile_raster_bytes = 32 * MiB;
+    constexpr auto repeated_tile_raster_idle_duration = AK::Duration::from_milliseconds(250);
+    if (auto existing = m_repeated_tile_rasters.take(tile_key); existing.has_value())
+        m_repeated_tile_raster_bytes -= (*existing)->byte_size();
     auto raster = make<RepeatedTileRaster>(tile_size, skia_backend_context, move(image));
     if (m_repeated_tile_raster_bytes + raster->byte_size() > max_repeated_tile_raster_bytes) {
-        m_repeated_tile_rasters.clear();
-        m_repeated_tile_raster_bytes = 0;
+        auto now = MonotonicTime::now();
+        if (now - m_repeated_tile_raster_cache_sweep_time < repeated_tile_raster_idle_duration)
+            return;
+        m_repeated_tile_raster_cache_sweep_time = now;
+        m_repeated_tile_rasters.remove_all_matching([&](auto, auto const& cached_raster) {
+            if (now - cached_raster->last_used < repeated_tile_raster_idle_duration)
+                return false;
+            m_repeated_tile_raster_bytes -= cached_raster->byte_size();
+            return true;
+        });
+        if (m_repeated_tile_raster_bytes + raster->byte_size() > max_repeated_tile_raster_bytes)
+            return;
     }
-    if (auto existing = m_repeated_tile_rasters.get(tile_key); existing.has_value())
-        m_repeated_tile_raster_bytes -= (*existing)->byte_size();
     m_repeated_tile_raster_bytes += raster->byte_size();
     m_repeated_tile_rasters.set(tile_key, move(raster));
 }
@@ -384,6 +425,7 @@ bool DisplayListRasterCache::reserve_vector_image_raster(DisplayListResourceId i
     });
 
     if (rasters.skia_backend_context.ptr() != skia_backend_context.ptr()) {
+        m_vector_image_raster_cache_bytes -= rasters.total_byte_size();
         rasters.rasters.clear();
         rasters.skia_backend_context = skia_backend_context;
     }
@@ -391,24 +433,28 @@ bool DisplayListRasterCache::reserve_vector_image_raster(DisplayListResourceId i
     // When the budget is exceeded, evict rasters that are not part of the active working set (not used
     // recently). If everything is recently used, the live working set genuinely exceeds the budget; then skip
     // caching this raster instead of evicting hot entries, so an oversized page degrades to direct replay for
-    // the overflow instead of thrashing the whole cache. Additions are rare by design, so the total is simply
-    // recomputed here instead of being tracked incrementally.
-    constexpr size_t max_vector_image_raster_cache_bytes = 512 * MiB;
+    // the overflow instead of thrashing the whole cache. Sweeps happen at most once per idle duration, so a
+    // working set that overflows the budget does not rescan the cache for every image it skips.
+    constexpr size_t max_vector_image_raster_cache_bytes = 64 * MiB;
+    constexpr auto vector_image_raster_idle_duration = AK::Duration::from_milliseconds(250);
     auto raster_bytes = static_cast<size_t>(rect_in_raster_pixels.width()) * rect_in_raster_pixels.height() * 4;
-    auto total_bytes = raster_bytes + m_vector_image_raster_cache_reserved_bytes;
-    for (auto const& it : m_vector_image_rasters)
-        total_bytes += it.value->total_byte_size();
-    if (total_bytes > max_vector_image_raster_cache_bytes) {
+    auto fits_in_budget = [&] {
+        return m_vector_image_raster_cache_bytes + m_vector_image_raster_cache_reserved_bytes + raster_bytes <= max_vector_image_raster_cache_bytes;
+    };
+    if (!fits_in_budget()) {
         auto now = MonotonicTime::now();
+        if (now - m_vector_image_raster_cache_sweep_time < vector_image_raster_idle_duration)
+            return false;
+        m_vector_image_raster_cache_sweep_time = now;
         for (auto& it : m_vector_image_rasters) {
             it.value->rasters.remove_all_matching([&](auto const& raster) {
-                if (now - raster.last_used < AK::Duration::from_milliseconds(250))
+                if (now - raster.last_used < vector_image_raster_idle_duration)
                     return false;
-                total_bytes -= raster.byte_size();
+                m_vector_image_raster_cache_bytes -= raster.byte_size();
                 return true;
             });
         }
-        if (total_bytes > max_vector_image_raster_cache_bytes)
+        if (!fits_in_budget())
             return false;
     }
 
@@ -428,12 +474,14 @@ sk_sp<SkImage> DisplayListRasterCache::finish_vector_image_raster(DisplayListRes
         return make<VectorImageRasters>(skia_backend_context);
     });
     if (rasters.skia_backend_context.ptr() != skia_backend_context.ptr()) {
+        m_vector_image_raster_cache_bytes -= rasters.total_byte_size();
         rasters.rasters.clear();
         rasters.skia_backend_context = skia_backend_context;
     }
     if (rasters.rasters.size() == VectorImageRasters::max_rasters)
-        rasters.rasters.take_last();
+        m_vector_image_raster_cache_bytes -= rasters.rasters.take_last().byte_size();
     rasters.rasters.prepend({ raster_scale, rect_in_raster_pixels, image });
+    m_vector_image_raster_cache_bytes += raster_bytes;
     return image;
 }
 
@@ -489,7 +537,7 @@ static sk_sp<SkTextBlob> make_text_blob(Gfx::Font const& font, float scale, Read
 
 sk_sp<SkTextBlob> DisplayListRasterCache::text_blob(Gfx::Font const& font, FontResourceId font_id, float scale, ReadonlySpan<DisplayListGlyph> glyphs, u8 font_smoothing, bool uses_lcd_text)
 {
-    constexpr size_t max_text_blob_cache_bytes = 16 * MiB;
+    constexpr size_t max_text_blob_cache_bytes = 4 * MiB;
     constexpr auto text_blob_idle_duration = AK::Duration::from_milliseconds(250);
 
     ReadonlyBytes glyph_bytes { reinterpret_cast<u8 const*>(glyphs.data()), glyphs.size() * sizeof(DisplayListGlyph) };

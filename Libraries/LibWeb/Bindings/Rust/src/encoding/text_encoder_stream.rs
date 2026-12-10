@@ -9,6 +9,7 @@
 use core::cell::Cell;
 
 use ak::Utf16String;
+use ak::unicode_utils::{is_utf16_high_surrogate, is_utf16_low_surrogate};
 use libjs_rust::api::{EmbedderClass, EmbedderValue, Trace, Value};
 
 use crate::bindings::conversions::{create_uint8_array, to_dom_string};
@@ -21,7 +22,6 @@ use crate::streams::transform_stream::TransformStream;
 use crate::streams::writable_stream::WritableStream;
 
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct TextEncoderStream {
     // https://streams.spec.whatwg.org/#generictransformstream-transform
     transform: Ref<TransformStream>,
@@ -75,7 +75,6 @@ impl TextEncoderStream {
 /// The UTF-8 encoder of a TextEncoderStream, with its leading surrogate, which the algorithms of the stream's
 /// transform run on.
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 struct Encoder {
     // https://encoding.spec.whatwg.org/#textencoderstream-pending-high-surrogate
     leading_surrogate: Cell<Option<u16>>,
@@ -101,7 +100,7 @@ impl Encoder {
 
             // 3. If item is a trailing surrogate, then return a scalar value from surrogates given leadingSurrogate
             //    and item.
-            if is_trailing_surrogate(item) {
+            if is_utf16_low_surrogate(item) {
                 return Some(scalar_value_from_surrogates(leading_surrogate, item));
             }
 
@@ -113,27 +112,19 @@ impl Encoder {
         }
 
         // 2. If item is a leading surrogate, then set encoder's leading surrogate to item and return continue.
-        if is_leading_surrogate(item) {
+        if is_utf16_high_surrogate(item) {
             self.leading_surrogate.set(Some(item));
             return None;
         }
 
         // 3. If item is a trailing surrogate, then return U+FFFD (�).
-        if is_trailing_surrogate(item) {
+        if is_utf16_low_surrogate(item) {
             return Some(char::REPLACEMENT_CHARACTER);
         }
 
         // 4. Return item.
         Some(char::from_u32(u32::from(item)).expect("a code unit that is not a surrogate is a scalar value"))
     }
-}
-
-fn is_leading_surrogate(code_unit: u16) -> bool {
-    (0xD800..=0xDBFF).contains(&code_unit)
-}
-
-fn is_trailing_surrogate(code_unit: u16) -> bool {
-    (0xDC00..=0xDFFF).contains(&code_unit)
 }
 
 // https://encoding.spec.whatwg.org/#scalar-value-from-surrogates

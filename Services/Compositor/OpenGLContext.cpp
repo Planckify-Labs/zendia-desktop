@@ -44,12 +44,6 @@ extern "C" {
 #    include <wrl/client.h>
 #endif
 
-// Enable WebGL if we're on macOS and can use Metal, if Linux can use ANGLE's OpenGL backend for CPU-painting tests,
-// if Windows can use ANGLE's Direct3D 11 backend, or if we can use shareable Vulkan images.
-#if defined(ENABLE_WEBGL_CPU_PAINTING_SURFACE) || defined(USE_VULKAN_DMABUF_IMAGES)
-#    define ENABLE_WEBGL 1
-#endif
-
 namespace Compositor {
 
 using namespace Compositing::WebGL;
@@ -240,13 +234,7 @@ void const* OpenGLContext::address_of_function([[maybe_unused]] char const* name
 OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext> skia_backend_context, WebGLVersion webgl_version, [[maybe_unused]] DrawingBufferOptions drawing_buffer_options)
 {
 #ifdef ENABLE_WEBGL
-#    ifdef ENABLE_WEBGL_CPU_PAINTING_SURFACE
     bool use_cpu_painting_surface = !skia_backend_context;
-#    else
-    if (!skia_backend_context)
-        return {};
-    bool use_cpu_painting_surface = false;
-#    endif
 
 #    if !defined(AK_OS_MACOS) && !defined(USE_VULKAN_DMABUF_IMAGES) && !defined(USE_DIRECTX)
     if (!use_cpu_painting_surface)
@@ -274,6 +262,15 @@ OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext> skia
         display_attributes.append(EGL_PLATFORM_ANGLE_D3D_LUID_LOW_ANGLE);
         display_attributes.append(static_cast<u32>(adapter_luid));
     }
+#    endif
+#    if defined(AK_OS_MACOS)
+    // By default ANGLE's Metal backend writes an empty inline assembly statement into every loop body, so that the
+    // Metal compiler does not delete loops that never end. In a shader compiled without fast math, which is any
+    // shader that calls isnan() or isinf(), that statement can make the loops several times slower. With this
+    // feature ANGLE marks only the loops it cannot prove to end. ANGLE keeps the pointer, hence the static array.
+    static char const* angle_features_to_enable[] = { "ensureLoopForwardProgress", nullptr };
+    display_attributes.append(EGL_FEATURE_OVERRIDES_ENABLED_ANGLE);
+    display_attributes.append(reinterpret_cast<EGLAttrib>(angle_features_to_enable));
 #    endif
     display_attributes.append(EGL_NONE);
 
@@ -409,7 +406,7 @@ static void with_texture_bound(GLenum target, GLuint texture, Callback callback)
 void OpenGLContext::allocate_iosurface_color_buffer(ColorBuffer& color_buffer, Gfx::IntSize size, Gfx::PaintingSurface::Origin origin)
 {
     color_buffer.shared_image_buffer = make<Gfx::SharedImageBuffer>(Gfx::SharedImageBuffer::create(size));
-    color_buffer.painting_surface = Gfx::PaintingSurface::create_from_shared_image_buffer(*color_buffer.shared_image_buffer, *m_skia_backend_context, origin);
+    color_buffer.painting_surface = MUST(Gfx::PaintingSurface::create_from_shared_image_buffer(*color_buffer.shared_image_buffer, *m_skia_backend_context, origin));
     color_buffer.presentable_surface = PresentableSurface::create_over_iosurface(*color_buffer.painting_surface, origin, *color_buffer.shared_image_buffer);
 
     EGLint const surface_attributes[] = {
@@ -571,7 +568,7 @@ bool OpenGLContext::allocate_vkimage_color_buffer(ColorBuffer& color_buffer, Gfx
 }
 #endif
 
-#if defined(ENABLE_WEBGL_CPU_PAINTING_SURFACE)
+#ifdef ENABLE_WEBGL
 void OpenGLContext::allocate_cpu_painting_surface(ColorBuffer& color_buffer)
 {
     color_buffer.painting_surface = Gfx::PaintingSurface::create_with_size(
@@ -693,7 +690,6 @@ void OpenGLContext::allocate_painting_surface_if_needed()
     VERIFY(!m_size.is_empty());
 
     auto& color_buffer = m_impl->color_buffers[m_impl->drawing_color_buffer_index];
-#    if defined(ENABLE_WEBGL_CPU_PAINTING_SURFACE)
     // A driver can offer to share a drawing buffer with Skia and still fail to allocate one (an unsupported format or
     // modifier, or a failed import), so the context falls back to a CPU painting surface.
     if (!m_impl->uses_cpu_painting_surface && !allocate_color_buffer(color_buffer)) {
@@ -702,9 +698,6 @@ void OpenGLContext::allocate_painting_surface_if_needed()
     }
     if (m_impl->uses_cpu_painting_surface)
         allocate_cpu_painting_surface(color_buffer);
-#    else
-    (void)allocate_color_buffer(color_buffer);
-#    endif
     VERIFY(color_buffer.is_allocated());
     VERIFY(eglGetCurrentContext() == m_impl->context);
 
@@ -770,10 +763,8 @@ void OpenGLContext::flush_drawing_buffer()
     glFinish();
 #    endif
 
-#    if defined(ENABLE_WEBGL_CPU_PAINTING_SURFACE)
     if (m_impl->uses_cpu_painting_surface)
         copy_default_framebuffer_to_cpu_painting_surface();
-#    endif
 #endif
 }
 

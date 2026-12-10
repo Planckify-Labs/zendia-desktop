@@ -12,9 +12,11 @@ pub(crate) use crate::css::display::*;
 
 pub(crate) mod abspos_engine;
 pub(crate) mod abspos_inputs;
+mod bidi;
 pub(crate) mod block_formatting_context;
 pub(crate) mod box_alignment;
 pub mod commit;
+mod committed_layout_reads;
 pub(crate) mod counters;
 pub(crate) mod fc_run_cache;
 pub(crate) mod first_paint_text;
@@ -41,6 +43,7 @@ pub(crate) mod line_builder;
 pub(crate) mod line_clamp_edge;
 pub(crate) mod math_formatting_context;
 mod memo_invalidations;
+pub(crate) mod memory_report;
 pub mod node_data;
 pub(crate) mod node_facts;
 mod parallel_layout;
@@ -90,11 +93,11 @@ pub(crate) use crate::layout::layout_node_arena::MainThreadFfiEntry as ArenaMain
 pub(crate) use crate::layout::layout_node_arena::{
     HostStyle, LayoutNodeArena, LiveRow, PublishedBoundRows, RowsVersion, SLOTS_PER_CHUNK, SampleKind, StyleRelayout,
 };
-use crate::layout::node_data::AncestorFact;
 use crate::layout::node_data::NodeData;
 use crate::layout::node_data::NodeFlag;
 use crate::layout::node_data::NodeKind;
 use crate::layout::node_data::NodeSlotId;
+use crate::layout::node_data::{AncestorFact, ElementFact};
 pub(crate) use abspos_inputs::AbsposAxisAlignment;
 pub(crate) use box_alignment::AxisEdge;
 pub(crate) use formatting_context::{

@@ -96,6 +96,8 @@ pub fn wheel_result_from_hub(result: Web_EventResult) -> WheelHandlingResult {
         Web_EventResult::Handled => WheelHandlingResult::Handled,
         Web_EventResult::Cancelled => WheelHandlingResult::Cancelled,
         Web_EventResult::Dropped => WheelHandlingResult::Dropped,
+        // NB: The page took the wheel event but had nothing to scroll, so a sideways swipe may navigate.
+        Web_EventResult::NothingToScroll => WheelHandlingResult::Accepted,
     }
 }
 

@@ -9,6 +9,8 @@
 #include <AK/String.h>
 #include <LibGC/Ptr.h>
 #include <LibJS/Heap/Cell.h>
+#include <LibJS/Runtime/Completion.h>
+#include <LibJS/Runtime/Value.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
 
@@ -39,7 +41,24 @@ public:
     String const& extension_id() const { return m_extension_id; }
     HTML::Window& window() const { return m_window; }
     JS::Realm& realm() const;
-    HTML::EnvironmentSettingsObject& settings() const { return m_settings; }
+    // The window's settings object, which the realm of a world other than the main one has too.
+    HTML::EnvironmentSettingsObject& settings() const;
+    // The RealmExecutionContext cell of the world's realm, which a script that runs in the world names as its world
+    // realm (HTML::ClassicScript::create()).
+    GC::Ref<GC::Cell> world_realm() const { return m_execution_context; }
+    // Runs the source as a classic script in the world, for its completion value.
+    JS::ThrowCompletionOr<JS::Value> evaluate(Utf16View source) const;
+    // The wrapper of the object in the world.
+    JS::Value wrap(Bindings::Wrappable&) const;
+    // The object behind a wrapper, in any world.
+    static GC::Ptr<Bindings::Wrappable> wrappable_of(JS::Value);
+
+    // The same, for the main world of a settings object: its realm, running script in it, and the wrapper there.
+    static JS::Realm& main_realm_of(HTML::EnvironmentSettingsObject&);
+    static JS::ThrowCompletionOr<JS::Value> evaluate_in_main_world(HTML::EnvironmentSettingsObject&, Utf16View source);
+    static JS::Value wrap_in_realm(JS::Realm&, Bindings::Wrappable&);
+    // Invokes a callback with one string argument, reporting what it throws.
+    static void invoke_with_string(WebIDL::CallbackType&, Utf16View);
     Bindings::WrapperWorld& wrapper_world() const { return m_wrapper_world; }
     // The WindowProxy that is this world's `window`.
     JS::Object& window_proxy_object() const;
@@ -56,12 +75,13 @@ public:
     virtual void visit_edges(Cell::Visitor&) override;
 
 private:
-    ExtensionWorld(HTML::Window&, String extension_id, Bindings::WrapperWorld&, HTML::EnvironmentSettingsObject&);
+    ExtensionWorld(HTML::Window&, String extension_id, Bindings::WrapperWorld&, GC::Ref<GC::Cell> execution_context);
 
     String m_extension_id;
     GC::Ref<HTML::Window> m_window;
     GC::Ref<Bindings::WrapperWorld> m_wrapper_world;
-    GC::Ref<HTML::EnvironmentSettingsObject> m_settings;
+    GC::Ref<GC::Cell> m_execution_context;
+    bool m_detached { false };
 };
 
 }

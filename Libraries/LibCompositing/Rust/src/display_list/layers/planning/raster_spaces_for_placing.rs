@@ -11,17 +11,16 @@
 
 use crate::display_list::commands::{ContextRef, EffectNodeIndex, SpatialNodeIndex};
 use crate::display_list::effect_geometry::filter_may_spread_at_some_sample;
-use crate::display_list::layers::anchors_of_layer_plans;
 use crate::display_list::placement::{
     FiltersAndClipsOfList, RasterSpace, RasterSpaceAnchorKind, RasterSpaceGeometry, RasterSpaceIndex, RasterSpaces,
     WhatEverySpaceOfTreeShares, antialiased_reach_in_device_pixels, chain_bounds_of_clip, compositor_scroll_record_of,
     enclosing_int_rect_within_extent_limit, extent_limit_rect, intersect_bounds, is_finite_rect, raster_scroll_offsets,
-    space_is_ancestor_or_self, spatial_nodes_that_move_on_their_own_relative_to_spaces_at,
+    raster_space_anchors, space_is_ancestor_or_self, spatial_nodes_that_move_on_their_own_relative_to_spaces_at,
     spatial_nodes_whose_scroll_offset_placement_leaves_out_of_nodes_moving, translation_if_only_translates,
 };
 use crate::display_list::reach::Reach;
 use crate::host::FfiVisualAnimationTargetKind;
-use crate::visual_context::{VisualContextTree, WorldTransforms};
+use crate::visual_context::{SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead};
 use libgfx_rust::{FloatMatrix4x4, FloatPoint, FloatRect, IntRect};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -72,7 +71,7 @@ fn extent_of_space(
     tree: &VisualContextTree,
     spaces: &[RasterSpace],
     space: RasterSpaceIndex,
-    world_with_anchors_of_space_at_origin: &WorldTransforms,
+    world_with_anchors_of_space_at_origin: &WorldTransformsWorkedOutAsRead<'_>,
     viewport_rect: IntRect,
 ) -> IntRect {
     let world = world_with_anchors_of_space_at_origin;
@@ -123,27 +122,30 @@ fn extent_of_space(
     enclosing_int_rect_within_extent_limit(extent)
 }
 
-/// What plans of layers work out of a tree alone, once for every plan under the tree: the anchors of the raster spaces
-/// it offers, and per spatial node, whether the node moves on its own relative to those spaces, and whether a plan
-/// leaves out the scroll offset of the node.
+/// What plans of layers work out of a tree and the scrollers in use on it alone, once for every plan under those: the
+/// anchors of the raster spaces the tree offers, and per spatial node, whether the node moves on its own relative to
+/// those spaces, and whether a plan leaves out the scroll offset of the node.
 #[derive(Debug)]
 pub(super) struct RasterSpaceAnchorsOfTree {
+    pub(super) scrollers_in_use: Arc<[SpatialNodeIndex]>,
     pub(super) anchors: Vec<SpatialNodeIndex>,
     spatial_node_moves_on_its_own: Arc<[bool]>,
     pub(super) leaves_out_scroll_offset_of_node: Vec<bool>,
 }
 
 impl RasterSpaceAnchorsOfTree {
-    pub(super) fn of(tree: &VisualContextTree) -> Self {
-        let anchors = anchors_of_layer_plans(tree);
+    pub(super) fn of(tree: &VisualContextTree, scrollers_in_use: Arc<[SpatialNodeIndex]>) -> Self {
+        let anchors = raster_space_anchors(tree, &scrollers_in_use);
         let spatial_node_moves_on_its_own =
-            spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, Some(&anchors));
+            spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, &scrollers_in_use, &anchors);
         Self {
             leaves_out_scroll_offset_of_node: spatial_nodes_whose_scroll_offset_placement_leaves_out_of_nodes_moving(
                 tree,
+                &scrollers_in_use,
                 &anchors,
                 spatial_node_moves_on_its_own.clone(),
             ),
+            scrollers_in_use,
             anchors,
             spatial_node_moves_on_its_own: spatial_node_moves_on_its_own.into(),
         }
@@ -219,28 +221,28 @@ impl RasterSpacesForPlacing {
 
 /// The geometry of one raster space, with what placing a list in it reads past what rastering reads: the bounds of
 /// the clip chains fixed in the space, and the extent of the space.
-pub(super) struct RasterSpaceGeometryForPlacing {
-    pub(super) raster: RasterSpaceGeometry,
+pub(super) struct RasterSpaceGeometryForPlacing<'a> {
+    pub(super) raster: RasterSpaceGeometry<'a>,
     clip_chain_bounds_fixed_in_space_by_clip: Vec<Option<FloatRect>>,
     pub(super) extent: IntRect,
 }
 
-impl RasterSpaceGeometryForPlacing {
+impl<'a> RasterSpaceGeometryForPlacing<'a> {
     fn new(
-        tree: &VisualContextTree,
+        tree: &'a VisualContextTree,
         spaces: &RasterSpacesForPlacing,
         space: RasterSpaceIndex,
         scroll_offsets: &[FloatPoint],
         viewport_rect: IntRect,
-        what_every_space_of_tree_shares: &Rc<WhatEverySpaceOfTreeShares>,
-        world_of_viewport_space: Option<&Rc<WorldTransforms>>,
+        what_every_space_of_tree_shares: &Arc<WhatEverySpaceOfTreeShares>,
+        world_of_viewport_space: Option<&Rc<WorldTransformsWorkedOutAsRead<'a>>>,
     ) -> Self {
         let raster = match world_of_viewport_space {
             Some(world) if spaces.spaces()[space.0].raster_root().is_none() => RasterSpaceGeometry::with_world(
                 tree,
                 &spaces.raster_spaces,
                 space,
-                raster_scroll_offsets(spaces.spaces(), space, scroll_offsets),
+                raster_scroll_offsets(spaces.spaces(), space, scroll_offsets).into(),
                 world.clone(),
                 what_every_space_of_tree_shares,
             ),
@@ -256,7 +258,7 @@ impl RasterSpaceGeometryForPlacing {
         let mut clip_chain_bounds_fixed_in_space_by_clip: Vec<Option<FloatRect>> = vec![None; tree.clip_nodes.len()];
         tree.visit_clip_nodes_parents_first(|index| {
             let node = &tree.clip_nodes[index];
-            let own_bounds_if_fixed_in_space = raster.rastered_affine_own_clip_bounds_by_clip[index].filter(|_| {
+            let own_bounds_if_fixed_in_space = raster.rastered_affine_own_clip_bounds(index).filter(|_| {
                 spaces.deepest_space_of(node.spatial) == space && !spaces.spatial_moves_on_its_own(node.spatial)
             });
             clip_chain_bounds_fixed_in_space_by_clip[index] = intersect_bounds(
@@ -276,22 +278,17 @@ impl RasterSpaceGeometryForPlacing {
         }
     }
 
-    /// As `RasterSpaceGeometry::reach_of_content`, or without `drawn_within`, where content of `context` can show
-    /// anywhere it can move: within the clips fixed in the space, which are some of those that rasters of the space
-    /// apply.
-    pub(super) fn reach_of_content(
+    /// Where content of `context` that moves within the space can show: within the clips fixed in the space, which are
+    /// some of those that rasters of the space apply.
+    pub(super) fn reach_of_content_within_clips_fixed_in_space(
         &self,
         list: &FiltersAndClipsOfList<'_>,
-        drawn_within: Option<FloatRect>,
         context: ContextRef,
     ) -> Reach<IntRect> {
-        match drawn_within {
-            Some(drawn_within) => self.raster.reach_of_content(list, drawn_within, context),
-            None => antialiased_reach_in_device_pixels(chain_bounds_of_clip(
-                list.clip_bounding_filter_spread(context),
-                &self.clip_chain_bounds_fixed_in_space_by_clip,
-            )),
-        }
+        antialiased_reach_in_device_pixels(chain_bounds_of_clip(
+            list.clip_bounding_filter_spread(context),
+            &self.clip_chain_bounds_fixed_in_space_by_clip,
+        ))
     }
 
     pub(super) fn part_of_extent_reached_by(&self, reach: Reach<IntRect>) -> IntRect {
@@ -300,12 +297,12 @@ impl RasterSpaceGeometryForPlacing {
 }
 
 /// The spaces at the anchors of `tree` and the geometry of each, in the device pixels of the viewport.
-pub(super) fn spaces_with_geometries(
-    tree: &VisualContextTree,
+pub(super) fn spaces_with_geometries<'a>(
+    tree: &'a VisualContextTree,
     anchors_of_tree: &RasterSpaceAnchorsOfTree,
     scroll_offsets: &[FloatPoint],
     viewport_rect: IntRect,
-) -> (RasterSpacesForPlacing, Vec<RasterSpaceGeometryForPlacing>) {
+) -> (RasterSpacesForPlacing, Vec<RasterSpaceGeometryForPlacing<'a>>) {
     let spaces = RasterSpacesForPlacing::at_anchors(tree, anchors_of_tree, viewport_rect);
     let what_every_space_of_tree_shares = WhatEverySpaceOfTreeShares::of(tree);
     let geometry_of_viewport_space = RasterSpaceGeometryForPlacing::new(

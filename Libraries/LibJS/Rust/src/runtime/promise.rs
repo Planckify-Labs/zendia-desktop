@@ -8,7 +8,7 @@ use core::cell::Cell;
 use core::ops::Deref;
 
 use ak::Utf16String;
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 use crate::embedding::host::host_object::host_object_has_impure_lookup_internal_methods;
 use crate::gc::class::{Class, ExternalMemorySize, GcCell, define_cell};
@@ -251,9 +251,11 @@ pub struct Promise {
     /// Whether something may resolve the promise: resolving functions CreateResolvingFunctions made for it, or the
     /// direct resolve() of a promise nothing else resolves.
     has_resolver: Cell<bool>,
-    result: Cell<Value>,                                    // [[PromiseResult]]
+    result: Cell<Value>, // [[PromiseResult]]
+    #[gc(owned = "only the mutator changes the reactions, and only the promise's destructor frees them")]
     fulfill_reactions: GcRefCell<Vec<Gc<PromiseReaction>>>, // [[PromiseFulfillReactions]]
-    reject_reactions: GcRefCell<Vec<Gc<PromiseReaction>>>,  // [[PromiseRejectReactions]]
+    #[gc(owned = "only the mutator changes the reactions, and only the promise's destructor frees them")]
+    reject_reactions: GcRefCell<Vec<Gc<PromiseReaction>>>, // [[PromiseRejectReactions]]
 }
 
 define_cell!(
@@ -338,6 +340,16 @@ impl Promise {
             vm.host_promise_rejection_tracker()(vm, self.as_gc(), RejectionOperation::Handle);
         }
         self.set_is_handled();
+    }
+
+    /// Adds reactions to a pending promise as PerformPromiseThen does, but leaves [[PromiseIsHandled]] as it was, for a
+    /// host that watches the promise without being a handler that script of the promise's realm added, so that the
+    /// host still reports a rejection of the promise that has no other handler.
+    pub fn perform_then_on_pending_without_handling(&self, vm: &Vm, on_fulfilled: Value, on_rejected: Value) {
+        assert!(self.state() == PromiseState::Pending);
+        let was_handled = self.is_handled.get();
+        self.perform_then(vm, on_fulfilled, on_rejected, None);
+        self.is_handled.set(was_handled);
     }
 
     fn is_settled(&self) -> bool {

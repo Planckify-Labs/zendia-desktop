@@ -196,6 +196,7 @@ fn convert_process_type(t: WebView_ProcessType) -> ProcessType {
         WebView_ProcessType::ImageDecoder => ProcessType::ImageDecoder,
         WebView_ProcessType::MediaServer => ProcessType::MediaServer,
         WebView_ProcessType::AudioServer => ProcessType::AudioServer,
+        WebView_ProcessType::CameraServer => ProcessType::CameraServer,
         WebView_ProcessType::VideoDecoderServer => ProcessType::VideoDecoderServer,
         WebView_ProcessType::WebRTCClient => ProcessType::WebRTCClient,
     }

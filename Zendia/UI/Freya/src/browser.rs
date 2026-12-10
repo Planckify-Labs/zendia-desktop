@@ -463,6 +463,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                     let _ = window.set_cursor_grab(CursorGrabMode::None);
                                 }
                             });
+                            // The engine grants the page its lock once the window holds the pointer.
+                            if locked {
+                                rt.hub_adapter.did_capture_pointer(view_id);
+                            }
                             let tab_id = rt.hub_adapter.tab_id_for_view(view_id);
                             if locked {
                                 let url = stub_core

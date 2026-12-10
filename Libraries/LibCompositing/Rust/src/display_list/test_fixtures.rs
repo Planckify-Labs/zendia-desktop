@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! What the unit tests of the layer planner, of the wire form of its plans and of tile keying build their pages from.
+//! What the unit tests of the layer planner and tile keying build their pages from.
 
 use crate::display_list::builder::DisplayListBuilder;
 use crate::display_list::commands::{
@@ -24,10 +24,11 @@ use crate::visual_animation::{
 use crate::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
 use crate::visual_context::{
     BackdropFilterData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData, ScrollData,
-    SpatialData, TransformData, TransformDataRole, VisualContextTree,
+    SpatialData, StickyData, TransformData, TransformDataRole, VisualContextTree,
 };
 use libgfx_rust::{
-    Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, IntRect, ScalingMode,
+    Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntRect,
+    ScalingMode,
 };
 use std::sync::Arc;
 
@@ -65,7 +66,7 @@ pub fn raster_settings_hash_by_layer(stack: &LayerStack) -> Vec<ContentHash> {
         viewport_to_raster_transform: FloatMatrix4x4::identity(),
         allows_lcd_text: false,
     };
-    vec![raster_settings.content_hash(); stack.layers.len()]
+    vec![raster_settings.content_hash(); stack.layers().len()]
 }
 
 pub fn effects(opacity: f32, blend_mode: CompositingAndBlendingOperator) -> EffectNodeData {
@@ -233,6 +234,45 @@ pub fn scroll_bar(scroll_node: SpatialNodeIndex, track_rect: IntRect) -> PaintSc
     }
 }
 
+pub fn box_sticking_to_top_of_document(document: SpatialNodeIndex, top: f32, height: f32) -> StickyData {
+    let mut sticky_data = StickyData::unconstrained(document, None, NO_SCROLL_STATE_SLOT, NodeSlotId::INVALID);
+    sticky_data.position_relative_to_scroller = FloatPoint { x: 0.0, y: top };
+    sticky_data.border_box_size = FloatSize { width: 800.0, height };
+    sticky_data.scrollport_size = FloatSize {
+        width: 800.0,
+        height: 600.0,
+    };
+    sticky_data.containing_block_region = FloatRect::new(0.0, 0.0, 800.0, 2000.0);
+    sticky_data.inset_top = Some(0.0);
+    sticky_data
+}
+
+pub fn spinner_in(tree: &mut VisualContextTree, parent: ContextRef, bounds: FloatRect) -> ContextRef {
+    let spinner = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Transform(transform(bounds)), parent.spatial),
+        ..parent
+    };
+    tree.set_visual_animations(vec![spinning(spinner.spatial)]);
+    spinner
+}
+
+pub fn element_with_filter(
+    tree: &mut VisualContextTree,
+    parent: ContextRef,
+    filter: Option<Arc<Vec<u8>>>,
+) -> ContextRef {
+    tree.append_effect_node_under(
+        parent,
+        EffectNodeData::Effects(EffectsData {
+            isolation: false,
+            opacity: 1.0,
+            blend_mode: CompositingAndBlendingOperator::Normal,
+            filter,
+            backdrop_filter: None,
+        }),
+    )
+}
+
 pub fn frosted_glass(tree: &mut VisualContextTree, parent: ContextRef, region: IntRect) -> ContextRef {
     tree.append_effect_node_under(
         parent,
@@ -271,6 +311,8 @@ impl ListOfOneChunk {
             tree,
             scroll_offsets,
             viewport_rect: VIEWPORT,
+            scrollers_in_use: &tree.compositor_scroll_table().scrollers_a_wheel_can_scroll(),
+            still_canvases: &[],
         })
     }
 

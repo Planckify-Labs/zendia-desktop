@@ -1335,7 +1335,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                 // NB: Only checks that always exit see constants that hold no cell.
                 let pattern = self.runtime.shifted_is_cell_pattern;
                 if bits & pattern == pattern {
-                    self.embed(CellId(address));
+                    self.embed(CellId::from_address(address));
                 }
                 self.typed_constant(address, Repr::Pointer)
             }
@@ -1692,7 +1692,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                 // NB: An inlined callee was passed as many arguments as its call passed.
                 let count = match &self.function.inline {
                     Some(call) => self.constant(value::int32(call.passed_argument_count.cast_signed())),
-                    None => self.emit(Op::ArgumentCount, &[], Some(Repr::Tagged)),
+                    None => self.emit(Op::ArgumentCount, &[], Some(Repr::Int32)),
                 };
                 self.write(dst, count)?;
             }
@@ -1835,6 +1835,9 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                 if let Some(flow) = self.try_build_math_imul(instruction)? {
                     return Ok(Some(flow));
                 }
+                if let Some(flow) = self.try_build_array_is_array(instruction)? {
+                    return Ok(Some(flow));
+                }
                 if let Some(flow) = self.try_build_has_own_property(instruction)? {
                     return Ok(Some(flow));
                 }
@@ -1864,6 +1867,18 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                 value,
             } => return self.build_create_data_property(object, property, value),
             Instruction::In { dst, lhs, rhs } => return self.try_build_in(dst, lhs, rhs),
+            // NB: The code makes no array then, and the slot of the parameter keeps the argument it holds in frame
+            //     memory (see `ExecutableSnapshot::rest_parameter_is_only_forwarded`). The destination is that slot,
+            //     or a temporary that is copied back to it when the slot is out of reach of the operand.
+            Instruction::CreateRestParams { dst, rest_index }
+                if self.function.executable.rest_parameter_is_only_forwarded =>
+            {
+                let slot = self.function.layout.arguments_base() + rest_index;
+                if dst.raw() != slot {
+                    let argument = self.emit(Op::LoadSlot { slot }, &[], Some(Repr::Tagged));
+                    self.write(dst, argument)?;
+                }
+            }
             Instruction::Typeof { dst, src } if self.runtime.layout.typeof_strings.number != 0 => {
                 let value = self.read(src)?;
                 self.assume_no_htmldda_objects();
@@ -1900,10 +1915,16 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                 }
             }
             Instruction::GetById { dst, base, cache, .. } => {
+                if self.try_build_primitive_method(dst, base, cache)? {
+                    return Ok(Some(Flow::Continue));
+                }
                 if self.try_build_cached_getter(dst, base, cache)? {
                     return Ok(Some(Flow::Continue));
                 }
                 if let Some(flow) = self.try_inline_getter(dst, base, cache)? {
+                    return Ok(Some(flow));
+                }
+                if let Some(flow) = self.try_inline_polymorphic_getter(instruction, dst, base, cache)? {
                     return Ok(Some(flow));
                 }
                 if self.try_build_native_getter(dst, base, cache)? {

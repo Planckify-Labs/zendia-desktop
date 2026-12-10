@@ -197,7 +197,7 @@ void SpellCheckController::schedule_typing_check()
     if (m_typing_check_scheduled)
         return;
     m_typing_check_scheduled = true;
-    HTML::queue_global_task(HTML::Task::Source::UserInteraction, HTML::relevant_global_object(m_document), GC::create_function(m_document->heap(), GC::captures(GC::Weak<DOM::Document> { m_document }), [](auto& document) {
+    HTML::queue_global_task(HTML::Task::Source::UserInteraction, HTML::relevant_settings_object(m_document), GC::create_function(m_document->heap(), GC::captures(GC::Weak<DOM::Document> { m_document }), [](auto& document) {
         if (auto strong_document = document.ptr()) {
             strong_document->spell_check_controller().run_typing_check();
             strong_document->page().notify_spell_check_progress();
@@ -235,7 +235,7 @@ void SpellCheckController::schedule_exempt_word_check()
     if (m_exempt_word_check_scheduled)
         return;
     m_exempt_word_check_scheduled = true;
-    HTML::queue_global_task(HTML::Task::Source::UserInteraction, HTML::relevant_global_object(m_document), GC::create_function(m_document->heap(), GC::captures(GC::Weak<DOM::Document> { m_document }), [](auto& document) {
+    HTML::queue_global_task(HTML::Task::Source::UserInteraction, HTML::relevant_settings_object(m_document), GC::create_function(m_document->heap(), GC::captures(GC::Weak<DOM::Document> { m_document }), [](auto& document) {
         if (auto strong_document = document.ptr()) {
             strong_document->spell_check_controller().run_exempt_word_check();
             strong_document->page().notify_spell_check_progress();
@@ -280,14 +280,17 @@ SpellCheckController::Paragraph SpellCheckController::paragraph_containing(DOM::
     }
 
     // Visit only the nodes between the paragraph's boundary points.
-    auto bounds = paragraph_bounds_containing(text, offset);
-    auto stop = is<DOM::CharacterData>(*bounds.end_node) ? next_after_subtree(bounds.end_node) : node_at_boundary(bounds.end_node, bounds.end_offset);
-    for (auto node = node_at_boundary(bounds.start_node, bounds.start_offset); node && node != stop; node = node->next_in_pre_order()) {
+    DOM::RustFFI::ParagraphBounds bounds {};
+    DOM::RustFFI::rust_editing_paragraph_bounds_containing(&text, offset, &bounds);
+    GC::Ref<DOM::Node> start_node = *bounds.start.node;
+    GC::Ref<DOM::Node> end_node = *bounds.end.node;
+    auto stop = is<DOM::CharacterData>(*end_node) ? next_after_subtree(end_node) : node_at_boundary(end_node, bounds.end.offset);
+    for (auto node = node_at_boundary(start_node, bounds.start.offset); node && node != stop; node = node->next_in_pre_order()) {
         auto* piece_text = as_if<DOM::Text>(*node);
         if (!piece_text || !editable->is_inclusive_ancestor_of(*piece_text))
             continue;
-        size_t node_start = piece_text == bounds.start_node.ptr() ? bounds.start_offset : 0;
-        size_t node_end = piece_text == bounds.end_node.ptr() ? bounds.end_offset : piece_text->length_in_utf16_code_units();
+        size_t node_start = piece_text == start_node.ptr() ? bounds.start.offset : 0;
+        size_t node_end = piece_text == end_node.ptr() ? bounds.end.offset : piece_text->length_in_utf16_code_units();
         if (node_start < node_end)
             paragraph.append({ *piece_text, node_start, node_end, text_is_checkable(*piece_text) });
     }

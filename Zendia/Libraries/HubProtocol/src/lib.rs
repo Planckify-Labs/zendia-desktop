@@ -192,9 +192,12 @@ pub fn find_hub_executable() -> Result<PathBuf, Error> {
     }
     let executable = std::env::current_exe()?;
     let mut candidates = Vec::new();
+    // NB: Ladybird names its helper processes `ladybird-*` since December 2026; `Hub` is the name before that.
     for directory in executable.ancestors().skip(1) {
-        candidates.push(directory.join("libexec/Hub"));
-        candidates.push(directory.join("Build/release/libexec/Hub"));
+        for name in ["ladybird-hub", "Hub"] {
+            candidates.push(directory.join("libexec").join(name));
+            candidates.push(directory.join("Build/release/libexec").join(name));
+        }
     }
     candidates
         .into_iter()
@@ -280,7 +283,9 @@ pub fn spawn_hub_with_env(
         .args(arguments)
         .arg(format!("--ui-info={}", encode_hex(&ui_info_bytes)))
         .arg(format!("--ui-pid={}", std::process::id()))
-        .env("SOCKET_TAKEOVER", format!("ipc:{their_fd}"));
+        // NB: The Hub takes its connection to the UI from the table of handles it inherited
+        //     (LibCore/InheritedHandles.h): `name:kind:value` entries.
+        .env("INHERITED_HANDLES", format!("ipc:socket:{their_fd}"));
     for (key, value) in extra_env {
         command.env(key, value);
     }

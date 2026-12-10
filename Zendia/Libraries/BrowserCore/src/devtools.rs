@@ -388,6 +388,7 @@ pub enum ProcessType {
     ImageDecoder,
     MediaServer,
     AudioServer,
+    CameraServer,
     VideoDecoderServer,
     WebRTCClient,
 }
@@ -404,6 +405,7 @@ impl ProcessType {
             Self::ImageDecoder => "ImageDecoder",
             Self::MediaServer => "MediaServer",
             Self::AudioServer => "AudioServer",
+            Self::CameraServer => "CameraServer",
             Self::VideoDecoderServer => "VideoDecoderServer",
             Self::WebRTCClient => "WebRTCClient",
         }

@@ -588,10 +588,16 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
     ) {
         return StyleInvalidation::full();
     }
+    // NB: Style containment scopes the counters that the descendants increment and set, which the build resolves.
+    let style_containment_changed = || {
+        crate::painting::style_queries::has_style_containment(old)
+            != crate::painting::style_queries::has_style_containment(new)
+    };
     if matches!(
         property,
         property_id::COUNTER_RESET | property_id::COUNTER_SET | property_id::COUNTER_INCREMENT
-    ) {
+    ) || (matches!(property, property_id::CONTAIN | property_id::CONTAINER_TYPE) && style_containment_changed())
+    {
         let mut result = StyleInvalidation::default();
         result.ensure_level(INVALIDATION_REBUILD_LAYOUT_TREE);
         return result;
@@ -604,6 +610,22 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
     };
     if matches!(property, property_id::CONTAINER_NAME | property_id::CONTAINER_TYPE) {
         result.recompute_descendants = true;
+    }
+    if matches!(
+        property,
+        property_id::BACKGROUND_ATTACHMENT
+            | property_id::BACKGROUND_CLIP
+            | property_id::BACKGROUND_IMAGE
+            | property_id::BORDER_TOP_COLOR
+            | property_id::BORDER_RIGHT_COLOR
+            | property_id::BORDER_BOTTOM_COLOR
+            | property_id::BORDER_LEFT_COLOR
+            | property_id::COLOR
+    ) && [old, new]
+        .into_iter()
+        .any(crate::painting::record::paint::background_resolution::has_attached_background)
+    {
+        result.ensure_visual_context(VISUAL_CONTEXT_REBUILD);
     }
     // The clip that `overflow: clip` gives a box's visual context reaches out by the box's overflow-clip-margin.
     if matches!(
@@ -1215,7 +1237,7 @@ fn compare_record_views(
                         != new_longhands.handle(property).map(RetainedStyleValueData::pointer)
             })
     {
-        eprintln!("the engine records that share a group read different values of a longhand it holds");
+        ak::warnln!("the engine records that share a group read different values of a longhand it holds");
         std::process::abort();
     }
     packed
@@ -1429,10 +1451,7 @@ pub(crate) fn element_record_damage_of_views(facts: ElementDamageFacts, record_m
     let is_inline_level_absolutely_positioned = |values: ComputedValuesView<'_>| {
         values.is_absolutely_positioned() && values.display_before_box_type_transformation().is_inline_outside()
     };
-    let font_lists_equal = old_values
-        .font()
-        .font_cascade_list
-        .resolves_like(&new_values.font().font_cascade_list);
+    let font_lists_equal = old_values.font().font_cascade_resolves_like(new_values.font());
     let color_changed = old_values.inherited_text().color != new_values.inherited_text().color;
     let stroke_uses_current_color = stroke_uses_current_color(old_values) || stroke_uses_current_color(new_values);
     let table_fixup_child_changed = is_table_fixup_child(old_values) != is_table_fixup_child(new_values);
@@ -1564,6 +1583,15 @@ fn pseudo_element_record_damage_of_views(
     // Generated content and the marker live inside the box's own layout subtree, so, like a
     // 'content' change, a counter style change rebuilds from the box rather than its parent.
     if counter_styles_changed {
+        damage.merge(StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF));
+    }
+    let old_clip_path = crate::painting::style_queries::handle_value(&old_values.mask().clip_path);
+    let new_clip_path = crate::painting::style_queries::handle_value(&new_values.mask().clip_path);
+    if old_clip_path != new_clip_path
+        && [old_clip_path, new_clip_path]
+            .iter()
+            .any(|clip_path| matches!(clip_path, Some(StyleValueData::Url { .. })))
+    {
         damage.merge(StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF));
     }
     // A display: contents pseudo-element has no principal layout node to receive its updated

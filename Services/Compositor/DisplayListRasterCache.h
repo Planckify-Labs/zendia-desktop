@@ -80,16 +80,22 @@ public:
     void forget_fonts(ReadonlySpan<u64> font_ids);
     // Drops everything made from these image frames, which are no longer drawn.
     void forget_image_frames(ReadonlySpan<u64> image_frame_ids);
+    // Drops the images made from the image frames, which are made again from the frames when they are next drawn.
+    void forget_images_of_image_frames();
     // Drops the image made from the frame of a video sink that is no longer drawn.
     void forget_video_sink(Media::VideoSinkHandle);
     // Drops the rasters of every SVG image but these, which are the ones that the display list of the context draws.
     void forget_vector_images_other_than(ReadonlySpan<u64> drawn_vector_image_ids);
 
-    sk_sp<SkImage> image_for_image_frame(Gfx::DecodedImageFrame const&, Compositing::ImageFrameResourceId, RefPtr<Gfx::SkiaBackendContext> const&);
+    enum class ImageRendition {
+        Primary,
+        GainMap,
+    };
+    sk_sp<SkImage> image_for_image_frame(Gfx::DecodedImageFrame const&, Compositing::ImageFrameResourceId, RefPtr<Gfx::SkiaBackendContext> const&, ImageRendition = ImageRendition::Primary);
     // The image of the frame that the video sink shows. The image can be larger than the frame, whose visible size is
     // the part of it to draw.
     sk_sp<SkImage> image_for_video_sink(Media::VideoSinkHandle, Media::VideoFrame const&, RefPtr<Gfx::SkiaBackendContext> const&, Gfx::IntSize& visible_size);
-    sk_sp<SkImage> repeated_tile_raster(u64 tile_key, Gfx::IntSize, RefPtr<Gfx::SkiaBackendContext> const&) const;
+    sk_sp<SkImage> repeated_tile_raster(u64 tile_key, Gfx::IntSize, RefPtr<Gfx::SkiaBackendContext> const&);
     void add_repeated_tile_raster(u64 tile_key, Gfx::IntSize, RefPtr<Gfx::SkiaBackendContext> const&, sk_sp<SkImage>);
     // The rasters of an SVG image are made at a raster scale, a power of two of the size its records were recorded at.
     // Their rects are in the pixels of the image at that scale.
@@ -131,8 +137,11 @@ private:
     HashMap<u64, NonnullOwnPtr<VideoSinkImage>> m_video_sink_images;
     HashMap<u64, NonnullOwnPtr<RepeatedTileRaster>> m_repeated_tile_rasters;
     size_t m_repeated_tile_raster_bytes { 0 };
+    MonotonicTime m_repeated_tile_raster_cache_sweep_time { MonotonicTime::now() };
     HashMap<u64, NonnullOwnPtr<VectorImageRasters>> m_vector_image_rasters;
+    size_t m_vector_image_raster_cache_bytes { 0 };
     size_t m_vector_image_raster_cache_reserved_bytes { 0 };
+    MonotonicTime m_vector_image_raster_cache_sweep_time { MonotonicTime::now() };
     HashMap<TextBlobCacheKey, NonnullOwnPtr<TextBlob>> m_text_blobs;
     size_t m_text_blob_cache_bytes { 0 };
     MonotonicTime m_text_blob_cache_sweep_time { MonotonicTime::now() };
