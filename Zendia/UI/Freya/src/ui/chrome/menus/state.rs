@@ -214,6 +214,24 @@ impl MenuViewState {
         }
     }
 
+    /// Updates the enabled state of `"ctx.copy_link_to_highlight"` on an open context menu for `tab_id` when
+    /// `ViewDidMakeLinkToHighlight` arrives asynchronously from Hub.
+    pub fn set_link_to_highlight_enabled(&self, tab_id: TabId, enabled: bool) {
+        let mut state = self.context_menu;
+        let matches_tab = state.peek().as_ref().is_some_and(|m| m.tab_id == Some(tab_id));
+        if !matches_tab {
+            return;
+        }
+        let mut guard = state.write();
+        if let Some(menu) = guard.as_mut() {
+            for item in &mut menu.items {
+                if item.id.as_str() == "ctx.copy_link_to_highlight" {
+                    item.enabled = enabled;
+                }
+            }
+        }
+    }
+
     /// Opens a `<select>` dropdown popup, closing any other open menu.
     pub fn open_select_dropdown(&self, dropdown: OpenSelectDropdown) {
         self.close_app_menu();
@@ -256,6 +274,16 @@ impl MenuViewState {
             || *self.about_open.read()
             || self.context_menu.read().is_some()
             || self.select_dropdown.read().is_some()
+    }
+
+    /// Non-subscribing version of [`has_open_overlay`](Self::has_open_overlay) for event handlers.
+    pub fn has_open_overlay_peek(&self) -> bool {
+        *self.app_menu_open.peek()
+            || *self.extensions_menu_open.peek()
+            || *self.create_new_open.peek()
+            || *self.about_open.peek()
+            || self.context_menu.peek().is_some()
+            || self.select_dropdown.peek().is_some()
     }
 }
 

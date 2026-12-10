@@ -8,7 +8,7 @@
 //! Passwords never live here: a site login or a proxy login keeps only a key into the [`SecretStore`] (the system
 //! keychain). The core reads the secret when a download needs it and puts it in that download's spec only.
 
-use crate::settings::zendia_profile_dir;
+use crate::profiles::active_profile_dir;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
@@ -526,14 +526,9 @@ pub fn network_config_for_server(prefs: &DownloadPrefs, secrets: Option<&dyn Sec
     cfg
 }
 
-/// `<profile>/downloads/download-prefs.json`, or under `$ZENDIA_PROFILE_DIR` when that is set.
+/// `<profile>/downloads/download-prefs.json` for the active profile.
 pub fn download_prefs_profile_path() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("ZENDIA_PROFILE_DIR")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir).join("downloads").join("download-prefs.json"));
-    }
-    zendia_profile_dir().map(|dir| dir.join("downloads").join("download-prefs.json"))
+    active_profile_dir().map(|dir| dir.join("downloads").join("download-prefs.json"))
 }
 
 /// Loads the preferences. A missing file gives the defaults; a damaged one is an error so it is not overwritten

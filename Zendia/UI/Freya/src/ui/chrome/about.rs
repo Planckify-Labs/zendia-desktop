@@ -23,7 +23,9 @@ use crate::ui::vim::mascot_data::{VIEWBOX_HEIGHT, VIEWBOX_WIDTH, VIEWBOX_X, VIEW
 use freya::engine::prelude as sk;
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::menus::{AboutInfo, AboutLink, AboutUpdateStatus, about_info};
+use zendia_browser_core::menus::{
+    ABOUT_LICENSES_ACTION_URL, AboutInfo, AboutLink, AboutUpdateStatus, THIRD_PARTY_LICENSES, about_info,
+};
 use zendia_browser_core::model::InputMode;
 
 /// Matches `--zen-about-width: 280px` (`zen-about.css:8`).
@@ -224,11 +226,13 @@ impl Component for AboutDialogOverlay {
     }
 }
 
-/// Reusable About Zendia card showing logo, version, update status, Ladybird attribution, and clickable links.
+/// Reusable About Zendia card showing logo, version, update status, Ladybird attribution, clickable links,
+/// and the inline About → Licenses notice viewer.
 #[derive(Clone, PartialEq)]
 pub struct AboutDialogCard {
     on_close: Option<EventHandler<()>>,
     update_status_override: Option<AboutUpdateStatus>,
+    show_licenses_initial: bool,
     key: DiffKey,
 }
 
@@ -243,6 +247,7 @@ impl AboutDialogCard {
         Self {
             on_close: None,
             update_status_override: None,
+            show_licenses_initial: false,
             key: DiffKey::None,
         }
     }
@@ -254,6 +259,12 @@ impl AboutDialogCard {
 
     pub fn update_status_override(mut self, status: Option<AboutUpdateStatus>) -> Self {
         self.update_status_override = status;
+        self
+    }
+
+    /// Opens the card directly on the Licenses view (used by gallery fixtures).
+    pub fn show_licenses(mut self, show: bool) -> Self {
+        self.show_licenses_initial = show;
         self
     }
 }
@@ -273,6 +284,9 @@ impl Component for AboutDialogCard {
         let mut copied_seq = use_state(|| 0u64);
         let mut checking_seq = use_state(|| 0u64);
         let mut was_checking = use_state(|| false);
+        let mut showing_licenses = use_state(|| self.show_licenses_initial);
+        let back_fb = use_interactive_feedback(true);
+        let back_liquid = use_liquid_press(true);
 
         let version_a11y = use_a11y();
         let version_focus = use_focus(version_a11y);
@@ -292,17 +306,25 @@ impl Component for AboutDialogCard {
         let link_a11y_4 = use_a11y();
         let link_a11y_5 = use_a11y();
 
-        let update_status = self
-            .update_status_override
-            .clone()
-            .unwrap_or_else(|| core.model().read().about_update_status.clone());
+        let (update_status, current_version_override, manual_download_url) = {
+            let model = core.model().read();
+            let status = self
+                .update_status_override
+                .clone()
+                .unwrap_or_else(|| model.about_update_status.clone());
+            let ver = model.updater.current_version.clone();
+            let manual_url = model.updater.manual_download_url.clone();
+            (status, ver, manual_url)
+        };
 
-        // When the stub enters `Checking`, hold for `kCheckingMinDisplayMs` (`1500 ms`) then settle to `UpToDate`.
-        let is_checking_live =
-            self.update_status_override.is_none() && matches!(update_status, AboutUpdateStatus::Checking);
-        if *was_checking.peek() != is_checking_live {
-            was_checking.set(is_checking_live);
-            if is_checking_live {
+        // In gallery / standalone stub mode (no live updater driver), hold `Checking` for `kCheckingMinDisplayMs`
+        // (`1500 ms`) then settle to `UpToDate`. Live runs handle the real check and 1500 ms floor in `crate::updater`.
+        let is_checking_stub = !crate::updater::has_live_updater()
+            && self.update_status_override.is_none()
+            && matches!(update_status, AboutUpdateStatus::Checking);
+        if *was_checking.peek() != is_checking_stub {
+            was_checking.set(is_checking_stub);
+            if is_checking_stub {
                 let seq = checking_seq.peek().wrapping_add(1);
                 checking_seq.set(seq);
                 let settle_core = core.clone();
@@ -322,8 +344,147 @@ impl Component for AboutDialogCard {
         let muted_color = about_muted_color(theme.scheme);
         let (btn_bg, btn_hover, _) = about_button_colors(theme.scheme, false);
 
-        let version_line = info.version_line();
-        let clipboard_version = info.clipboard_version();
+        let version_line = if !current_version_override.is_empty() && current_version_override != info.version {
+            format!("{current_version_override} ({})", info.architecture)
+        } else {
+            info.version_line()
+        };
+        let clipboard_version = if !current_version_override.is_empty() && current_version_override != info.version {
+            format!(
+                "{} {current_version_override} ({}) — {}",
+                info.app_name, info.architecture, info.engine_line
+            )
+        } else {
+            info.clipboard_version()
+        };
+        if *showing_licenses.read() {
+            let (btn_bg, btn_hover, _) = about_button_colors(theme.scheme, false);
+            let card_border = theme.color(ThemeRole::BorderSubtle);
+            let license_rows: Vec<Element> = THIRD_PARTY_LICENSES
+                .iter()
+                .enumerate()
+                .map(|(idx, entry)| {
+                    rect()
+                        .key(("about-license", idx))
+                        .width(Size::fill())
+                        .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .border(
+                            Border::new()
+                                .width(1.0)
+                                .alignment(BorderAlignment::Inner)
+                                .fill(card_border),
+                        )
+                        .spacing(3.0)
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .cross_align(Alignment::center())
+                                .spacing(6.0)
+                                .child(
+                                    label()
+                                        .width(Size::flex(1.0))
+                                        .text(entry.name)
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(text_color),
+                                )
+                                .child(
+                                    rect()
+                                        .padding(Gaps::new(2.0, 6.0, 2.0, 6.0))
+                                        .corner_radius(CornerRadius::new_all(999.0))
+                                        .background(btn_bg)
+                                        .child(
+                                            label()
+                                                .text(entry.license)
+                                                .font_size(10.5)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .color(text_color),
+                                        ),
+                                ),
+                        )
+                        .child(label().text(entry.copyright).font_size(11.0).color(muted_color))
+                        .child(
+                            label()
+                                .text(entry.notice)
+                                .font_size(11.0)
+                                .line_height(1.35)
+                                .color(text_color),
+                        )
+                        .into_element()
+                })
+                .collect();
+
+            return surface_glass(16.0)
+                .child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Dialog)
+                        .a11y_alt("Open-Source Licenses")
+                        .width(Size::px(420.0))
+                        .max_height(Size::px(460.0))
+                        .padding(Gaps::new(14.0, 16.0, 16.0, 16.0))
+                        .spacing(10.0)
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(8.0)
+                                .child(
+                                    back_liquid.attach(
+                                        rect()
+                                            .child(
+                                                back_liquid.lift_in(Corners::Fixed(6.0), Gaps::new(4.0, 8.0, 4.0, 6.0)),
+                                            )
+                                            .a11y_focusable(true)
+                                            .a11y_role(AccessibilityRole::Button)
+                                            .a11y_alt("Back to About Zendia")
+                                            .padding(Gaps::new(4.0, 8.0, 4.0, 6.0))
+                                            .corner_radius(CornerRadius::new_all(6.0))
+                                            .background(back_fb.background(btn_bg, btn_hover, btn_hover))
+                                            .direction(Direction::Horizontal)
+                                            .cross_align(Alignment::center())
+                                            .spacing(4.0)
+                                            .cursor(CursorIcon::Pointer)
+                                            .on_pointer_over(back_fb.on_pointer_over())
+                                            .on_pointer_out(back_fb.on_pointer_out())
+                                            .on_press(move |e: Event<PressEventData>| {
+                                                e.stop_propagation();
+                                                showing_licenses.set(false);
+                                            })
+                                            .child(Icon::new("back").size(IconSize::Small).role(ThemeRole::Text))
+                                            .child(
+                                                label()
+                                                    .text("Back")
+                                                    .font_size(12.0)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .color(text_color),
+                                            ),
+                                        Some(back_fb),
+                                    ),
+                                )
+                                .child(
+                                    label()
+                                        .text("Licenses")
+                                        .font_size(14.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(text_color),
+                                ),
+                        )
+                        .child(
+                            ScrollView::new()
+                                .width(Size::fill())
+                                .height(Size::px(360.0))
+                                .child(rect().width(Size::fill()).spacing(8.0).children(license_rows)),
+                        ),
+                )
+                .into_element();
+        }
+
         let copy_core = core.clone();
         let trigger_copy = move || {
             copy_core.invoke_or_log(Command::PageCopyLink {
@@ -377,6 +538,11 @@ impl Component for AboutDialogCard {
                         url: link.url,
                         a11y_id: link_ids[(id_offset + idx).min(link_ids.len() - 1)],
                         on_close: self.on_close.clone(),
+                        on_open_licenses: (link.url == ABOUT_LICENSES_ACTION_URL).then(|| {
+                            EventHandler::new(move |_| {
+                                showing_licenses.set(true);
+                            })
+                        }),
                         key: DiffKey::from(&format!("{row_key}-link-{idx}")),
                     }
                     .into_element(),
@@ -477,6 +643,7 @@ impl Component for AboutDialogCard {
 
         let update_section = (!matches!(update_status, AboutUpdateStatus::Hidden)).then(|| AboutUpdateSection {
             status: update_status,
+            manual_download_url,
             button_a11y_id: update_btn_a11y,
             on_close: self.on_close.clone(),
         });
@@ -487,110 +654,117 @@ impl Component for AboutDialogCard {
             text_color
         };
 
-        surface_glass(16.0).child(
-            rect()
-                .a11y_role(AccessibilityRole::Dialog)
-                .a11y_alt("About Zendia")
-                .width(Size::px(ABOUT_CARD_WIDTH))
-                .padding(Gaps::new(18.0, 24.0, 14.0, 24.0))
-                .spacing(2.0)
-                .cross_align(Alignment::center())
-                .corner_radius(CornerRadius::new_all(8.0))
-                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                    let _ = handle_modal_tab_key(&e, &focus_ring);
-                })
-                .child(AboutEmblem {
-                    scheme: theme.scheme,
-                    cutout: card_bg,
-                })
-                .child(
-                    label()
-                        .margin(Gaps::new(0.0, 0.0, 4.0, 0.0))
-                        .text(info.app_name)
-                        .font_size(17.0)
-                        .font_weight(FontWeight::BOLD)
-                        .color(text_color),
-                )
-                .child(version_pill)
-                .child(label().text(info.engine_line).font_size(12.5).color(muted_color))
-                .maybe_child(update_section)
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .margin(Gaps::new(10.0, 0.0, 0.0, 0.0))
-                        .cross_align(Alignment::center())
-                        .spacing(14.0)
-                        .child(
-                            community_fb_liquid.attach(
-                                rect()
-                                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                                    .child(
-                                        community_fb_liquid.lift_in(Corners::Fixed(4.0), Gaps::new(2.0, 2.0, 2.0, 2.0)),
-                                    )
-                                    .a11y_id(community_a11y)
-                                    .a11y_focusable(true)
-                                    .a11y_role(AccessibilityRole::Link)
-                                    .a11y_alt(info.community_link_label)
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(2.0, 2.0, 2.0, 2.0))
-                                    .corner_radius(CornerRadius::new_all(4.0))
-                                    .border(focus_ring_border(
-                                        community_focus() == Focus::Keyboard,
-                                        &theme,
-                                        Border::new(),
-                                    ))
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(community_fb.on_pointer_over())
-                                    .on_pointer_out(community_fb.on_pointer_out())
-                                    .on_press(move |e: Event<PressEventData>| {
-                                        e.stop_propagation();
-                                        open_community_press();
-                                    })
-                                    .on_key_down(move |e: Event<KeyboardEventData>| {
-                                        let is_space = matches!(&e.key, Key::Character(c) if c == " ");
-                                        if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+        surface_glass(16.0)
+            .child(
+                rect()
+                    .a11y_role(AccessibilityRole::Dialog)
+                    .a11y_alt("About Zendia")
+                    .width(Size::px(ABOUT_CARD_WIDTH))
+                    .padding(Gaps::new(18.0, 24.0, 14.0, 24.0))
+                    .spacing(2.0)
+                    .cross_align(Alignment::center())
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                    .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                        let _ = handle_modal_tab_key(&e, &focus_ring);
+                    })
+                    .child(AboutEmblem {
+                        scheme: theme.scheme,
+                        cutout: card_bg,
+                    })
+                    .child(
+                        label()
+                            .margin(Gaps::new(0.0, 0.0, 4.0, 0.0))
+                            .text(info.app_name)
+                            .font_size(17.0)
+                            .font_weight(FontWeight::BOLD)
+                            .color(text_color),
+                    )
+                    .child(version_pill)
+                    .child(label().text(info.engine_line).font_size(12.5).color(muted_color))
+                    .maybe_child(update_section)
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .margin(Gaps::new(10.0, 0.0, 0.0, 0.0))
+                            .cross_align(Alignment::center())
+                            .spacing(14.0)
+                            .child(
+                                community_fb_liquid.attach(
+                                    rect()
+                                        // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                                        .child(
+                                            community_fb_liquid
+                                                .lift_in(Corners::Fixed(4.0), Gaps::new(2.0, 2.0, 2.0, 2.0)),
+                                        )
+                                        .a11y_id(community_a11y)
+                                        .a11y_focusable(true)
+                                        .a11y_role(AccessibilityRole::Link)
+                                        .a11y_alt(info.community_link_label)
+                                        .width(Size::fill())
+                                        .padding(Gaps::new(2.0, 2.0, 2.0, 2.0))
+                                        .corner_radius(CornerRadius::new_all(4.0))
+                                        .border(focus_ring_border(
+                                            community_focus() == Focus::Keyboard,
+                                            &theme,
+                                            Border::new(),
+                                        ))
+                                        .cursor(CursorIcon::Pointer)
+                                        .on_pointer_over(community_fb.on_pointer_over())
+                                        .on_pointer_out(community_fb.on_pointer_out())
+                                        .on_press(move |e: Event<PressEventData>| {
                                             e.stop_propagation();
-                                            e.prevent_default();
-                                            open_community_key();
-                                        }
-                                    })
-                                    .child(
-                                        paragraph()
-                                            .width(Size::fill())
-                                            .text_align(TextAlign::Center)
-                                            .line_height(1.4)
-                                            .span(Span::new(info.community_prefix).font_size(12.0).color(muted_color))
-                                            .span(
-                                                Span::new(info.community_link_label)
-                                                    .font_size(12.0)
-                                                    .font_weight(if community_fb.is_hovered() {
-                                                        FontWeight::MEDIUM
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .color(community_link_color)
-                                                    .text_decoration(TextDecoration::Underline),
-                                            )
-                                            .span(Span::new(info.community_suffix).font_size(12.0).color(muted_color)),
-                                    ),
-                                Some(community_fb),
+                                            open_community_press();
+                                        })
+                                        .on_key_down(move |e: Event<KeyboardEventData>| {
+                                            let is_space = matches!(&e.key, Key::Character(c) if c == " ");
+                                            if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+                                                e.stop_propagation();
+                                                e.prevent_default();
+                                                open_community_key();
+                                            }
+                                        })
+                                        .child(
+                                            paragraph()
+                                                .width(Size::fill())
+                                                .text_align(TextAlign::Center)
+                                                .line_height(1.4)
+                                                .span(
+                                                    Span::new(info.community_prefix).font_size(12.0).color(muted_color),
+                                                )
+                                                .span(
+                                                    Span::new(info.community_link_label)
+                                                        .font_size(12.0)
+                                                        .font_weight(if community_fb.is_hovered() {
+                                                            FontWeight::MEDIUM
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
+                                                        .color(community_link_color)
+                                                        .text_decoration(TextDecoration::Underline),
+                                                )
+                                                .span(
+                                                    Span::new(info.community_suffix).font_size(12.0).color(muted_color),
+                                                ),
+                                        ),
+                                    Some(community_fb),
+                                ),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .cross_align(Alignment::center())
+                                    .spacing(4.0)
+                                    .child(render_link_row(primary_top, 0, "primary-top"))
+                                    .maybe_child(
+                                        (!primary_bottom.is_empty())
+                                            .then(|| render_link_row(primary_bottom, 2, "primary-bot")),
+                                    )
+                                    .child(render_link_row(info.legal_links, 3, "legal")),
                             ),
-                        )
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .cross_align(Alignment::center())
-                                .spacing(4.0)
-                                .child(render_link_row(primary_top, 0, "primary-top"))
-                                .maybe_child(
-                                    (!primary_bottom.is_empty())
-                                        .then(|| render_link_row(primary_bottom, 2, "primary-bot")),
-                                )
-                                .child(render_link_row(info.legal_links, 3, "legal")),
-                        ),
-                ),
-        )
+                    ),
+            )
+            .into_element()
     }
 
     fn render_key(&self) -> DiffKey {
@@ -602,6 +776,7 @@ impl Component for AboutDialogCard {
 #[derive(Clone, PartialEq)]
 struct AboutUpdateSection {
     status: AboutUpdateStatus,
+    manual_download_url: String,
     button_a11y_id: AccessibilityId,
     on_close: Option<EventHandler<()>>,
 }
@@ -647,9 +822,9 @@ impl Component for AboutUpdateSection {
             ),
             AboutUpdateStatus::Available { version } => (
                 Some(
-                    Icon::new("sparkles")
+                    Icon::new("update")
                         .size(IconSize::Regular)
-                        .role(ThemeRole::Text)
+                        .role(ThemeRole::Accent)
                         .into_element(),
                 ),
                 Some(format!("Zendia {version} is available")),
@@ -667,9 +842,9 @@ impl Component for AboutUpdateSection {
             ),
             AboutUpdateStatus::ReadyForRestart => (
                 Some(
-                    Icon::new("reload")
+                    Icon::new("restart")
                         .size(IconSize::Regular)
-                        .role(ThemeRole::Text)
+                        .role(ThemeRole::Accent)
                         .into_element(),
                 ),
                 Some("The update is ready to install".to_string()),
@@ -691,11 +866,12 @@ impl Component for AboutUpdateSection {
                 Some(if *retryable {
                     ("Try again", false, UpdateAction::Check)
                 } else {
-                    (
-                        "Download manually",
-                        false,
-                        UpdateAction::OpenUrl(MANUAL_DOWNLOAD_URL.to_string()),
-                    )
+                    let url = if self.manual_download_url.is_empty() {
+                        MANUAL_DOWNLOAD_URL.to_string()
+                    } else {
+                        self.manual_download_url.clone()
+                    };
+                    ("Download manually", false, UpdateAction::OpenUrl(url))
                 }),
             ),
             AboutUpdateStatus::Blocked {
@@ -741,16 +917,10 @@ impl Component for AboutUpdateSection {
                     run_core.invoke_or_log(Command::AppCheckUpdates);
                 }
                 UpdateAction::Download => {
-                    run_core.invoke_or_log(Command::AppSetUpdateStatus {
-                        status: AboutUpdateStatus::Downloading {
-                            transfer: "18.4 of 64.0 MB".to_string(),
-                        },
-                    });
+                    run_core.invoke_or_log(Command::AppDownloadUpdate);
                 }
                 UpdateAction::Restart => {
-                    run_core.invoke_or_log(Command::AppSetUpdateStatus {
-                        status: AboutUpdateStatus::Restarting,
-                    });
+                    run_core.invoke_or_log(Command::AppRestartToUpdate);
                 }
                 UpdateAction::OpenUrl(url) => {
                     run_core.invoke_or_log(Command::TabNew {
@@ -824,6 +994,7 @@ struct AboutFooterLink {
     url: &'static str,
     a11y_id: AccessibilityId,
     on_close: Option<EventHandler<()>>,
+    on_open_licenses: Option<EventHandler<()>>,
     key: DiffKey,
 }
 
@@ -844,7 +1015,12 @@ impl Component for AboutFooterLink {
         let url = self.url.to_string();
         let link_core = core.clone();
         let close_handler = self.on_close.clone();
+        let open_licenses = self.on_open_licenses.clone();
         let activate = move || {
+            if let Some(open) = &open_licenses {
+                open.call(());
+                return;
+            }
             link_core.invoke_or_log(Command::TabNew {
                 url: Some(url.clone()),
                 after: None,

@@ -10,6 +10,7 @@
 //! forwards [`AgentSource`] commands from [`StubBackend`], translates incoming state/conversation events into core
 //! updates, and handles `host_call` browser/page automation requests from `AgentServer`'s MCP toolbox.
 
+use crate::devtools_network::DevToolsNetworkFeed;
 use crate::hub::startup;
 use crate::hub_adapter::HubTabAdapter;
 use base64::Engine as _;
@@ -80,6 +81,7 @@ struct LiveService {
 pub struct AgentAdapter {
     core: Arc<StubBackend>,
     hub_adapter: Arc<HubTabAdapter>,
+    devtools_network: Arc<DevToolsNetworkFeed>,
     tx_ui: async_channel::Sender<AgentUiEvent>,
     rx_ui: async_channel::Receiver<AgentUiEvent>,
     live: Mutex<LiveService>,
@@ -88,9 +90,21 @@ pub struct AgentAdapter {
 impl AgentAdapter {
     pub fn new(core: Arc<StubBackend>, hub_adapter: Arc<HubTabAdapter>) -> Arc<Self> {
         let (tx_ui, rx_ui) = async_channel::unbounded();
+        let hub_for_port = Arc::clone(&hub_adapter);
+        let devtools_network =
+            DevToolsNetworkFeed::new(Arc::new(move || hub_for_port.ensure_background_devtools_for_network()));
+        {
+            let feed_yield = Arc::clone(&devtools_network);
+            let feed_resume = Arc::clone(&devtools_network);
+            hub_adapter.set_devtools_yield_hooks(
+                Arc::new(move || feed_yield.yield_to_external_client()),
+                Arc::new(move || feed_resume.resume_after_external_client()),
+            );
+        }
         Arc::new(Self {
             core,
             hub_adapter,
+            devtools_network,
             tx_ui,
             rx_ui,
             live: Mutex::new(LiveService {
@@ -102,6 +116,12 @@ impl AgentAdapter {
         })
     }
 
+    /// Exposes the engine-level DevTools network feed so the runtime can start watching tabs when the agent panel
+    /// opens or query it in QA.
+    pub fn devtools_network(&self) -> &Arc<DevToolsNetworkFeed> {
+        &self.devtools_network
+    }
+
     pub fn receiver(&self) -> async_channel::Receiver<AgentUiEvent> {
         self.rx_ui.clone()
     }
@@ -111,9 +131,25 @@ impl AgentAdapter {
         self.stop_child(false);
         self.core.feed_agent_service_status(ServiceStatus::Starting);
 
-        let exe_path = find_agent_server_executable()?;
-        let spawned = spawn_service(&exe_path, &[], false)
-            .map_err(|e| format!("failed to spawn `{}`: {e}", exe_path.display()))?;
+        let exe_path = match find_agent_server_executable() {
+            Ok(p) => p,
+            Err(err) => {
+                self.core.feed_agent_service_status(ServiceStatus::Stopped {
+                    reason: Some(format!("AgentServer is not running ({err}).")),
+                });
+                return Err(err);
+            }
+        };
+        let spawned = match spawn_service(&exe_path, &[], false) {
+            Ok(s) => s,
+            Err(e) => {
+                let reason = format!("failed to spawn `{}`: {e}", exe_path.display());
+                self.core.feed_agent_service_status(ServiceStatus::Stopped {
+                    reason: Some(reason.clone()),
+                });
+                return Err(reason);
+            }
+        };
         let mut child = spawned.child;
         let ui_stream = spawned.ui_stream;
 
@@ -198,6 +234,7 @@ impl AgentAdapter {
     }
 
     pub fn shutdown(&self) {
+        self.devtools_network.shutdown();
         self.stop_child(true);
     }
 
@@ -829,7 +866,13 @@ impl AgentAdapter {
                         .and_then(Value::as_u64)
                         .ok_or_else(|| "missing tabId".to_string())?,
                 );
-                self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkStart)
+                let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(view_id) = self.hub_adapter.view_id_for_tab_opt(tab_id) {
+                    self.devtools_network.watch_tab(tab_id, view_id, clear);
+                }
+                // Also arm Automation World fallback so fetch/XHR still capture if external DevTools claims the slot.
+                let _ = self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkStart);
+                Ok(json!({ "ok": true }))
             }
             "agent_network_drain" => {
                 let tab_id = TabId(
@@ -837,7 +880,20 @@ impl AgentAdapter {
                         .and_then(Value::as_u64)
                         .ok_or_else(|| "missing tabId".to_string())?,
                 );
-                self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkDrain)
+                if self.devtools_network.is_watching(tab_id) {
+                    let entries = self.devtools_network.drain_tab(tab_id);
+                    // Drain and discard the page-side fallback buffer so it stays bounded without duplicating entries.
+                    let _ = self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkDrain);
+                    Ok(json!({ "entries": entries }))
+                } else {
+                    let data = self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkDrain)?;
+                    let entries = data
+                        .as_array()
+                        .cloned()
+                        .or_else(|| data.get("entries").and_then(Value::as_array).cloned())
+                        .unwrap_or_default();
+                    Ok(json!({ "entries": entries }))
+                }
             }
             "agent_media_check" => {
                 let tab_id = TabId(
@@ -921,6 +977,13 @@ impl AgentSource for AgentAdapter {
             "op": "agent_select",
             "agentId": agent_id.0,
             "tabId": tab_id,
+        }))
+    }
+
+    fn ensure_connected(&self, agent_id: &AgentId) -> CommandResult {
+        self.send_op(json!({
+            "op": "agent_ensure_connected",
+            "agentId": agent_id.0,
         }))
     }
 
@@ -1061,6 +1124,7 @@ impl AgentSource for AgentAdapter {
     }
 
     fn on_tab_closed(&self, tab_id: TabId) {
+        self.devtools_network.unwatch_tab(tab_id);
         let _ = self.send_op(json!({
             "op": "tab_closed",
             "tabId": tab_id.0,
@@ -1120,6 +1184,64 @@ pub fn encode_screenshot_jpeg(frame: &ImageHandle) -> Result<(String, u32, u32),
         .ok_or_else(|| "failed to encode screenshot as JPEG".to_string())?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(encoded.as_bytes());
     Ok((b64, dw as u32, dh as u32))
+}
+
+/// Crops a painted Skia tab frame to a logical CSS-pixel `rect` (or the whole viewport when `whole_page` is true or
+/// `rect` is `None`) and encodes it as PNG bytes for Agent attachments or Web Chat Ask image/region attachments.
+pub fn crop_frame_to_png(
+    handle: &ImageHandle,
+    rect: Option<zendia_browser_core::region::RegionRect>,
+    whole_page: bool,
+    device_pixel_ratio: f64,
+    zoom_level: f32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let src = &handle.image;
+    let sw = src.width();
+    let sh = src.height();
+    if sw <= 0 || sh <= 0 {
+        return Err("empty page frame".to_string());
+    }
+    let dpr = if device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 {
+        device_pixel_ratio as f32
+    } else {
+        1.0
+    };
+    let zoom = if zoom_level.is_finite() && zoom_level > 0.05 {
+        zoom_level
+    } else {
+        1.0
+    };
+    let scale = dpr * zoom;
+
+    let (sx, sy, cw, ch) = if let Some(r) = rect.filter(|_| !whole_page) {
+        let x0 = (r.x * scale).floor().clamp(0.0, (sw - 1) as f32);
+        let y0 = (r.y * scale).floor().clamp(0.0, (sh - 1) as f32);
+        let x1 = ((r.x + r.width) * scale).ceil().clamp(x0 + 1.0, sw as f32);
+        let y1 = ((r.y + r.height) * scale).ceil().clamp(y0 + 1.0, sh as f32);
+        (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+    } else {
+        (0.0f32, 0.0f32, sw as f32, sh as f32)
+    };
+
+    let dst_w = (cw.round() as i32).clamp(1, 4096);
+    let dst_h = (ch.round() as i32).clamp(1, 4096);
+    let mut surface =
+        raster_n32_premul((dst_w, dst_h)).ok_or_else(|| "failed to allocate region crop raster surface".to_string())?;
+    let src_rect = SkRect::from_xywh(sx, sy, cw, ch);
+    let dst_rect = SkRect::from_wh(dst_w as f32, dst_h as f32);
+    let paint = Paint::default();
+    surface.canvas().draw_image_rect_with_sampling_options(
+        src,
+        Some((&src_rect, skia_safe::canvas::SrcRectConstraint::Strict)),
+        dst_rect,
+        SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
+        &paint,
+    );
+    let encoded = surface
+        .image_snapshot()
+        .encode(None, EncodedImageFormat::PNG, None)
+        .ok_or_else(|| "failed to encode cropped region as PNG".to_string())?;
+    Ok((encoded.as_bytes().to_vec(), dst_w as u32, dst_h as u32))
 }
 
 fn find_agent_server_executable() -> Result<PathBuf, String> {

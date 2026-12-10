@@ -12,11 +12,12 @@
 use crate::ui::chrome::sidebar::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{AnimatedIcon, IconSize, focus_ring_border};
+use crate::ui::kit::{AnimatedIcon, Icon, IconSize, focus_ring_border, use_liquid_press};
+use crate::ui::liquid_glass::{GlassSlider, use_glass_appearance};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::media::{self, MediaControl};
 use zendia_browser_core::model::{MediaSession, TabId};
@@ -25,8 +26,11 @@ const BUTTON: f32 = 26.0;
 const COLLAPSED_SLOT_HEIGHT: f32 = 42.0;
 const STACK_PEEK: f32 = 8.0;
 const INFO_HEIGHT: f32 = 48.0;
-const PROGRESS_HEIGHT: f32 = 24.0;
-const THUMB_SIZE: f32 = 8.0;
+const PROGRESS_HEIGHT: f32 = 40.0;
+/// The seek slider: Zendia's liquid glass slider at its own size (40 px tall), as in the gallery, not a shrunken copy.
+const SEEK_SLIDER_SCALE: f32 = 1.0;
+/// How long after a drag the shown time follows the thumb rather than the page's last report.
+const SEEK_HOLD: Duration = Duration::from_millis(800);
 const PLAYBACK_TICK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, PartialEq)]
@@ -38,13 +42,16 @@ impl Component for SidebarMediaControls {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let sidebar_state = try_use_sidebar_state();
+        let reduce_motion = use_glass_appearance().reduce_motion;
         let mut hovered = use_state(|| false);
         let mut cached_sessions = use_state(Vec::<MediaSession>::new);
-        let mut was_on_media_tab = use_state(|| false);
-        let mut delay_hidden = use_state(|| false);
+        let initial_active = use_hook(|| core.model().peek().active_tab);
+        let mut prev_active_tab = use_state(|| initial_active);
+        let mut prev_active_had_media = use_state(|| false);
+        let mut delayed_tab = use_state(|| None::<TabId>);
         let mut delay_gen = use_state(|| 0u64);
 
-        let (live_sessions, tab_favicons, active_tab_has_media) = {
+        let (all_live_sessions, tab_favicons, active_tab, active_tab_has_media) = {
             let model = core.model().read();
             let sessions: Vec<MediaSession> = media::visible_sessions(&model).into_iter().cloned().collect();
             let favicons: Vec<(TabId, Option<String>)> = sessions
@@ -55,32 +62,46 @@ impl Component for SidebarMediaControls {
                 model
                     .media_sessions
                     .iter()
-                    .any(|s| !s.dismissed && s.tab_id == active_id)
+                    .any(|s| !s.dismissed && s.confirmed && !s.in_pip && !s.in_fullscreen && s.tab_id == active_id)
             });
-            (sessions, favicons, active_has_media)
+            (sessions, favicons, model.active_tab, active_has_media)
         };
 
-        // When the user leaves a tab that is playing media, delay revealing the card by `MEDIA_REAPPEAR_DELAY` (500ms),
-        // matching Zen's `ZenMediaController`. Initial mounts (including gallery states) appear immediately.
-        let prev_on_media = *was_on_media_tab.peek();
-        if prev_on_media != active_tab_has_media {
-            was_on_media_tab.set(active_tab_has_media);
-            if prev_on_media && !active_tab_has_media && !live_sessions.is_empty() {
-                delay_hidden.set(true);
+        // Match Zen's `ZenMediaController`: hide at once when switching TO a card's tab, and delay revealing a tab's
+        // card by `MEDIA_REAPPEAR_DELAY` (500 ms) when switching AWAY from it. Initial mounts (and gallery states)
+        // appear immediately.
+        let prev_tab = *prev_active_tab.peek();
+        let prev_had = *prev_active_had_media.peek();
+        if prev_tab != active_tab {
+            prev_active_tab.set(active_tab);
+            prev_active_had_media.set(active_tab_has_media);
+            if let Some(leaving) = prev_tab
+                && prev_had
+                && all_live_sessions.iter().any(|s| s.tab_id == leaving)
+            {
+                delayed_tab.set(Some(leaving));
                 let next_gen = delay_gen.peek().wrapping_add(1);
                 delay_gen.set(next_gen);
                 spawn(async move {
                     timer(motion::MEDIA_REAPPEAR_DELAY).await;
                     if *delay_gen.peek() == next_gen {
-                        delay_hidden.set(false);
+                        delayed_tab.set(None);
                     }
                 });
             } else if active_tab_has_media {
                 let next_gen = delay_gen.peek().wrapping_add(1);
                 delay_gen.set(next_gen);
-                delay_hidden.set_if_modified(false);
+                delayed_tab.set_if_modified(None);
             }
+        } else if prev_had != active_tab_has_media {
+            prev_active_had_media.set(active_tab_has_media);
         }
+
+        let current_delayed = *delayed_tab.read();
+        let live_sessions: Vec<MediaSession> = all_live_sessions
+            .into_iter()
+            .filter(|s| Some(s.tab_id) != current_delayed)
+            .collect();
 
         if !live_sessions.is_empty() && !self.collapsed {
             if *cached_sessions.peek() != live_sessions {
@@ -90,14 +111,31 @@ impl Component for SidebarMediaControls {
             hovered.set_if_modified(false);
         }
 
-        let target_visible = !self.collapsed && !live_sessions.is_empty() && !*delay_hidden.read();
+        let target_visible = !self.collapsed && !live_sessions.is_empty();
         let appear = use_animation_with_dependencies(&target_visible, move |conf, visible| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
             let (from, to, duration) = if *visible {
-                (0.0, 1.0, motion::MEDIA_EXPAND)
+                (
+                    0.0,
+                    1.0,
+                    if reduce_motion {
+                        Duration::from_millis(1)
+                    } else {
+                        motion::MEDIA_EXPAND
+                    },
+                )
             } else {
-                (1.0, 0.0, motion::MEDIA_EXIT)
+                // Hide at once when switching onto the media's tab or closing it.
+                (
+                    1.0,
+                    0.0,
+                    if reduce_motion || active_tab_has_media {
+                        Duration::from_millis(1)
+                    } else {
+                        motion::MEDIA_EXIT
+                    },
+                )
             };
             AnimNum::new(from, to)
                 .duration(duration)
@@ -111,8 +149,13 @@ impl Component for SidebarMediaControls {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
             let (from, to) = if *open { (0.0, 1.0) } else { (1.0, 0.0) };
+            let duration = if reduce_motion {
+                Duration::from_millis(1)
+            } else {
+                motion::MEDIA_EXPAND
+            };
             AnimNum::new(from, to)
-                .duration(motion::MEDIA_EXPAND)
+                .duration(duration)
                 .ease(Ease::InOut)
                 .function(motion::ease_out_fn())
         });
@@ -159,7 +202,8 @@ impl Component for SidebarMediaControls {
         };
 
         // Reserve only the collapsed slot height in the sidebar layout; the floating overlay expands upward from the
-        // bottom over the tab list without pushing tabs upward.
+        // bottom over the tab list without pushing tabs upward. Glass materializes via `.presence(...)` rather than
+        // wrapping `surface_glass` in `.opacity(...)` (`LiquidGlassEverywhere.md`).
         let cards: Vec<Element> = if open > 0.05 && stack_count > 1 {
             // Fanned out vertically above the front card when hovered.
             sessions
@@ -176,33 +220,41 @@ impl Component for SidebarMediaControls {
                         session: session.clone(),
                         favicon,
                         open: if is_front { open } else { open * 0.9 },
-                        hovered: *hovered.read(),
+                        hovered: expanded,
+                        is_front,
+                        presence: shown,
                         key: DiffKey::from(&format!("media-card-fan-{}", session.id.0)),
                     }
                     .into_element()
                 })
                 .collect()
         } else {
-            // Stacked behind the front card with peek offset, scale and opacity steps.
+            // Stacked behind the front card with peek offset, scale and glass presence steps.
             let mut stacked = Vec::with_capacity(stack_count);
             for (level, session) in sessions.iter().enumerate().rev() {
                 let favicon = tab_favicons
                     .iter()
                     .find(|(tid, _)| *tid == session.tab_id)
                     .and_then(|(_, fav)| fav.clone());
+                let level_f = level as f32;
+                let peek_presence = if level == 0 {
+                    shown
+                } else {
+                    shown * (1.0 - 0.28 * level_f).max(0.42)
+                };
                 let card = MediaSessionCard {
                     session: session.clone(),
                     favicon,
                     open: if level == 0 { open } else { 0.0 },
-                    hovered: *hovered.read(),
+                    hovered: expanded,
+                    is_front: level == 0,
+                    presence: peek_presence,
                     key: DiffKey::from(&format!("media-card-stack-{}", session.id.0)),
                 };
                 if level == 0 {
                     stacked.push(card.into_element());
                 } else {
-                    let level_f = level as f32;
                     let scale = (1.0 - 0.04 * level_f).max(0.84);
-                    let opacity = (1.0 - 0.3 * level_f).max(0.35);
                     stacked.push(
                         rect()
                             .position(
@@ -214,7 +266,6 @@ impl Component for SidebarMediaControls {
                             .width(Size::percent(100.0))
                             .height(Size::px(34.0))
                             .scale(scale)
-                            .opacity(opacity)
                             .child(card)
                             .into_element(),
                     );
@@ -235,7 +286,6 @@ impl Component for SidebarMediaControls {
                     .height(Size::px(overlay_height))
                     .main_align(Alignment::End)
                     .spacing(6.0)
-                    .opacity(shown)
                     .offset_y(10.0 * (1.0 - shown))
                     .on_pointer_over(move |_| hovered.set_if_modified(true))
                     .on_pointer_out(move |_| hovered.set_if_modified(false))
@@ -251,6 +301,8 @@ struct MediaSessionCard {
     favicon: Option<String>,
     open: f32,
     hovered: bool,
+    is_front: bool,
+    presence: f32,
     key: DiffKey,
 }
 
@@ -271,57 +323,66 @@ impl Component for MediaSessionCard {
             session_id: session.id,
             favicon: self.favicon.clone(),
             is_playing: session.is_playing,
+            is_muted: session.is_muted,
             hovered: self.hovered,
+            is_front: self.is_front,
         };
 
-        let controls_row = rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::SpaceBetween)
-            .cross_align(Alignment::center())
-            .child(focus_button)
-            .maybe_child(session.sharing_mic.then(|| {
-                MediaButton::new(
-                    session,
-                    if session.mic_muted {
-                        "microphone-blocked"
-                    } else {
-                        "microphone"
-                    },
-                    if session.mic_muted {
-                        "Unmute microphone"
-                    } else {
-                        "Mute microphone"
-                    },
-                    MediaControl::ToggleMic,
+        let show_controls = self.is_front || open > 0.05;
+        let controls_row: Element = if show_controls {
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .main_align(Alignment::SpaceBetween)
+                .cross_align(Alignment::center())
+                .child(focus_button)
+                .maybe_child(session.sharing_mic.then(|| {
+                    MediaButton::new(
+                        session,
+                        if session.mic_muted {
+                            "microphone-blocked"
+                        } else {
+                            "microphone"
+                        },
+                        if session.mic_muted {
+                            "Unmute microphone"
+                        } else {
+                            "Mute microphone"
+                        },
+                        MediaControl::ToggleMic,
+                    )
+                    .active(session.mic_muted)
+                }))
+                .maybe_child(session.sharing_camera.then(|| {
+                    MediaButton::new(
+                        session,
+                        "camera",
+                        if session.camera_muted {
+                            "Enable camera"
+                        } else {
+                            "Disable camera"
+                        },
+                        MediaControl::ToggleCamera,
+                    )
+                    .active(session.camera_muted)
+                }))
+                .child(
+                    MediaButton::new(session, "previous", "Previous track", MediaControl::Previous)
+                        .disabled(!session.has_previous),
                 )
-                .active(session.mic_muted)
-            }))
-            .maybe_child(session.sharing_camera.then(|| {
-                MediaButton::new(
+                .child(play_button(session))
+                .child(MediaButton::new(session, "next", "Next track", MediaControl::Next).disabled(!session.has_next))
+                .child(MediaButton::new(
                     session,
-                    "camera",
-                    if session.camera_muted {
-                        "Enable camera"
-                    } else {
-                        "Disable camera"
-                    },
-                    MediaControl::ToggleCamera,
-                )
-                .active(session.camera_muted)
-            }))
-            .child(
-                MediaButton::new(session, "previous", "Previous track", MediaControl::Previous)
-                    .disabled(!session.has_previous),
-            )
-            .child(play_button(session))
-            .child(MediaButton::new(session, "next", "Next track", MediaControl::Next).disabled(!session.has_next))
-            .child(MediaButton::new(
-                session,
-                mute_icon(session),
-                if session.is_muted { "Unmute" } else { "Mute" },
-                MediaControl::ToggleMute,
-            ));
+                    mute_icon(session),
+                    if session.is_muted { "Unmute" } else { "Mute" },
+                    MediaControl::ToggleMute,
+                ))
+                .into_element()
+        } else {
+            // Stacked peek cards behind the front card keep only their glass shell so buttons do not bleed through.
+            rect().width(Size::fill()).height(Size::px(BUTTON)).into_element()
+        };
 
         let info = (open > 0.01).then(|| {
             let focus_core = core.clone();
@@ -348,31 +409,37 @@ impl Component for MediaSessionCard {
                                 control: MediaControl::Focus,
                             });
                         })
-                        .child(
-                            label()
-                                .text(session.title.clone())
-                                .font_size(12.5)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis)
-                                .color(theme.color(ThemeRole::Text)),
-                        )
-                        .child(
-                            label()
-                                .text(session.artist.clone())
-                                .font_size(11.0)
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis)
-                                .color(theme.color(ThemeRole::TextMuted)),
-                        ),
+                        .child(MarqueeLabel {
+                            text: session.title.clone(),
+                            font_size: 12.5,
+                            font_weight: FontWeight::SEMI_BOLD,
+                            color: theme.color(ThemeRole::Text),
+                            scrolling: self.hovered,
+                        })
+                        .child(MarqueeLabel {
+                            text: session.artist.clone(),
+                            font_size: 11.0,
+                            font_weight: FontWeight::NORMAL,
+                            color: theme.color(ThemeRole::TextMuted),
+                            scrolling: self.hovered,
+                        }),
                 )
                 .maybe_child(session.supports_pip.then(|| {
                     MediaButton::new(
                         session,
-                        "picture-in-picture",
-                        "Picture in picture",
+                        if session.in_pip {
+                            "picture-in-picture-exit"
+                        } else {
+                            "picture-in-picture"
+                        },
+                        if session.in_pip {
+                            "Exit Picture-in-Picture"
+                        } else {
+                            "Picture-in-Picture"
+                        },
                         MediaControl::PictureInPicture,
                     )
+                    .active(session.in_pip)
                 }))
                 .child(MediaButton::new(
                     session,
@@ -388,17 +455,21 @@ impl Component for MediaSessionCard {
             open,
         });
 
-        surface_glass(12.0).elevated(false).width(Size::fill()).child(
-            rect()
-                .width(Size::fill())
-                .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
-                .corner_radius(CornerRadius::new_all(8.0))
-                .a11y_role(AccessibilityRole::Group)
-                .a11y_alt(format!("Media: {}", session.title))
-                .maybe_child(info)
-                .maybe_child(progress)
-                .child(controls_row),
-        )
+        surface_glass(12.0)
+            .elevated(false)
+            .presence(self.presence)
+            .width(Size::fill())
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .a11y_role(AccessibilityRole::Group)
+                    .a11y_alt(format!("Media: {}", session.title))
+                    .maybe_child(info)
+                    .maybe_child(progress)
+                    .child(controls_row),
+            )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -406,22 +477,159 @@ impl Component for MediaSessionCard {
     }
 }
 
-/// Tab favicon focus button at the start of the media controls row (Zen's `.zen-media-focus-button`).
+/// Single-line title or artist label that scrolls smoothly back and forth over 10 s on hover when wider than its slot
+/// (matching Zen's `zen-media-controls.css`), falling back to static ellipsis when Reduce Motion is enabled.
+#[derive(Clone, PartialEq)]
+struct MarqueeLabel {
+    text: String,
+    font_size: f32,
+    font_weight: FontWeight,
+    color: Color,
+    scrolling: bool,
+}
+
+impl Component for MarqueeLabel {
+    fn render(&self) -> impl IntoElement {
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let mut clip_width = use_state(|| 0.0_f32);
+        let mut content_width = use_state(|| 0.0_f32);
+
+        let overflow = (*content_width.read() - *clip_width.read()).max(0.0);
+        let should_scroll = self.scrolling && overflow > 2.0 && !reduce_motion;
+        let scroll_anim = use_animation_with_dependencies(&should_scroll, |conf, active| {
+            if *active {
+                conf.on_creation(OnCreation::Run);
+                conf.on_change(OnChange::Rerun);
+                // 4 s glide + 1 s pause + 4 s return + 1 s pause = 10 s round-trip.
+                conf.on_finish(OnFinish::reverse_with_delay(Duration::from_millis(1000)));
+            } else {
+                conf.on_creation(OnCreation::Finish);
+                conf.on_change(OnChange::Reset);
+            }
+            AnimNum::new(0.0, 1.0)
+                .duration(Duration::from_millis(4000))
+                .ease(Ease::InOut)
+                .function(Function::Sine)
+        });
+
+        let phase = if should_scroll {
+            scroll_anim.get().value().clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let shift_x = -overflow * phase;
+
+        rect()
+            .width(Size::fill())
+            .height(Size::px(self.font_size + 5.0))
+            .overflow(Overflow::Clip)
+            .on_sized(move |e: Event<SizedEventData>| {
+                let w = e.area.width();
+                if (*clip_width.peek() - w).abs() > 0.5 {
+                    clip_width.set(w);
+                }
+            })
+            .child(if should_scroll {
+                rect()
+                    .width(Size::px(2000.0))
+                    .direction(Direction::Horizontal)
+                    .child(
+                        rect()
+                            .width(Size::auto())
+                            .offset_x(shift_x)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                let w = e.area.width();
+                                if (*content_width.peek() - w).abs() > 0.5 {
+                                    content_width.set(w);
+                                }
+                            })
+                            .child(
+                                label()
+                                    .text(self.text.clone())
+                                    .font_size(self.font_size)
+                                    .font_weight(self.font_weight)
+                                    .max_lines(1)
+                                    .color(self.color),
+                            ),
+                    )
+                    .into_element()
+            } else {
+                // Measure natural text width off-flow while showing clean single-line ellipsis at rest.
+                rect()
+                    .width(Size::fill())
+                    .child(
+                        label()
+                            .text(self.text.clone())
+                            .font_size(self.font_size)
+                            .font_weight(self.font_weight)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis)
+                            .color(self.color),
+                    )
+                    .child(
+                        rect()
+                            .position(Position::new_absolute().top(-40.0).left(0.0))
+                            .width(Size::px(2000.0))
+                            .opacity(0.0)
+                            .direction(Direction::Horizontal)
+                            .child(
+                                rect()
+                                    .width(Size::auto())
+                                    .on_sized(move |e: Event<SizedEventData>| {
+                                        let w = e.area.width();
+                                        if (*content_width.peek() - w).abs() > 0.5 {
+                                            content_width.set(w);
+                                        }
+                                    })
+                                    .child(
+                                        label()
+                                            .text(self.text.clone())
+                                            .font_size(self.font_size)
+                                            .font_weight(self.font_weight)
+                                            .max_lines(1),
+                                    ),
+                            ),
+                    )
+                    .into_element()
+            })
+    }
+}
+
+/// Tab favicon focus button at the start of the media controls row (Zen's `.zen-media-focus-button`), with rising
+/// musical notes while playing (obeying Reduce Motion).
 #[derive(Clone, PartialEq)]
 struct MediaFocusButton {
     session_id: zendia_browser_core::model::MediaSessionId,
     favicon: Option<String>,
     is_playing: bool,
+    is_muted: bool,
     hovered: bool,
+    is_front: bool,
 }
 
 impl Component for MediaFocusButton {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let press = use_liquid_press(true);
         let mut btn_hovered = use_state(|| false);
         let a11y_id = use_hook(AccessibilityId::new_unique);
         let focus = use_focus(a11y_id);
+
+        let show_playing = self.is_playing && !self.is_muted && !self.hovered && self.is_front;
+        let animate_notes = show_playing && !reduce_motion;
+        let notes_anim = use_animation_with_dependencies(&animate_notes, |conf, active| {
+            if *active {
+                conf.on_creation(OnCreation::Run);
+                conf.on_change(OnChange::Rerun);
+                conf.on_finish(OnFinish::restart());
+            } else {
+                conf.on_creation(OnCreation::Finish);
+                conf.on_change(OnChange::Finish);
+            }
+            AnimNum::new(0.0, 1.0).duration(Duration::from_millis(2400))
+        });
 
         let session_id = self.session_id;
         let focus_core = core.clone();
@@ -432,9 +640,29 @@ impl Component for MediaFocusButton {
             Color::TRANSPARENT
         };
         let icon_name = self.favicon.as_deref().unwrap_or("sound").to_string();
-        let show_playing_badge = self.is_playing && !self.hovered;
+        let accent = theme.color(ThemeRole::Accent);
 
-        rect()
+        let note_el = |phase: f32, start_x: f32| {
+            let p = phase.rem_euclid(1.0);
+            let y = 10.0 - 16.0 * p;
+            let sway = if p < 0.5 {
+                let q = p * 2.0;
+                4.0 * q * (1.0 - q)
+            } else {
+                let q = (p - 0.5) * 2.0;
+                -4.0 * q * (1.0 - q)
+            };
+            let x = start_x + sway * 3.0;
+            let alpha = (4.0 * p * (1.0 - p)).clamp(0.0, 1.0) * 0.9;
+            rect()
+                .position(Position::new_absolute().left(x).top(y))
+                .opacity(alpha)
+                .child(Icon::new("now-playing").size(IconSize::Small).color(accent))
+                .into_element()
+        };
+        let notes_t = notes_anim.get().value();
+
+        let button = rect()
             .width(Size::px(BUTTON))
             .height(Size::px(BUTTON))
             .corner_radius(CornerRadius::new_all(5.0))
@@ -469,14 +697,15 @@ impl Component for MediaFocusButton {
                 IconSize::Regular,
                 theme.color(ThemeRole::Text),
             ))
-            .maybe_child(show_playing_badge.then(|| {
+            .maybe_child(animate_notes.then(|| note_el(notes_t, 12.0)))
+            .maybe_child(animate_notes.then(|| note_el(notes_t + 0.5, 4.0)))
+            .maybe_child((show_playing && reduce_motion).then(|| {
                 rect()
-                    .position(Position::new_absolute().right(2.0).bottom(2.0))
-                    .width(Size::px(6.0))
-                    .height(Size::px(6.0))
-                    .corner_radius(CornerRadius::new_all(999.0))
-                    .background(theme.color(ThemeRole::Accent))
-            }))
+                    .position(Position::new_absolute().right(1.0).bottom(1.0))
+                    .child(Icon::new("now-playing").size(IconSize::Small).color(accent))
+            }));
+
+        press.attach(button, None)
     }
 }
 
@@ -529,6 +758,7 @@ impl Component for MediaButton {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let press = use_liquid_press(!self.disabled);
         let mut hovered = use_state(|| false);
         let a11y_id = use_hook(AccessibilityId::new_unique);
         let focus = use_focus(a11y_id);
@@ -556,7 +786,7 @@ impl Component for MediaButton {
             ThemeRole::Text
         };
 
-        rect()
+        let button = rect()
             .width(Size::px(BUTTON))
             .height(Size::px(BUTTON))
             .corner_radius(CornerRadius::new_all(5.0))
@@ -584,7 +814,9 @@ impl Component for MediaButton {
                 }
             })
             // Play and pause, sound and muted, morph into each other (IconGuide.md, section 6).
-            .child(AnimatedIcon::new(self.icon).size(IconSize::Regular).role(icon_role))
+            .child(AnimatedIcon::new(self.icon).size(IconSize::Regular).role(icon_role));
+
+        press.attach(button, None)
     }
 
     fn render_key(&self) -> DiffKey {
@@ -603,10 +835,9 @@ impl Component for MediaProgress {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let mut bar_area = use_state(|| (0.0f32, 0.0f32));
-        let mut bar_hovered = use_state(|| false);
-        let mut dragging = use_state(|| false);
-        let mut drag_preview = use_state(|| None::<f32>);
+        // Where the user last dragged the seek slider, and when: the time shown follows the thumb, and the local clock
+        // holds still, until the page reports the new position.
+        let mut drag_preview = use_state(|| None::<(f32, Instant)>);
         let mut elapsed_offset = use_state(|| 0.0f32);
         let mut tick_key = use_state(|| (0u64, 0u32, false));
         let mut tick_gen = use_state(|| 0u64);
@@ -630,7 +861,7 @@ impl Component for MediaProgress {
                         if *tick_gen.peek() != next_gen {
                             break;
                         }
-                        if *dragging.peek() {
+                        if drag_preview.peek().is_some_and(|(_, at)| at.elapsed() < SEEK_HOLD) {
                             continue;
                         }
                         let next_offset = *elapsed_offset.peek() + 1.0;
@@ -644,34 +875,11 @@ impl Component for MediaProgress {
             }
         }
 
-        let show_thumb = *bar_hovered.read() || *dragging.read();
-        let thumb_anim = use_animation_with_dependencies(&show_thumb, move |conf, shown| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            let (from, to) = if *shown { (0.0, 1.0) } else { (1.0, 0.0) };
-            AnimNum::new(from, to)
-                .duration(motion::MEDIA_THUMB)
-                .ease(Ease::Out)
-                .function(motion::ease_out_fn())
-        });
-        let thumb_scale = thumb_anim.get().value().clamp(0.0, 1.0);
-
-        let displayed_pos = (*drag_preview.read())
+        let dragged = (*drag_preview.read()).and_then(|(pos, at)| (at.elapsed() < SEEK_HOLD).then_some(pos));
+        let displayed_pos = dragged
             .unwrap_or(self.session.position_secs + *elapsed_offset.read())
             .clamp(0.0, duration.max(0.0));
-        let fraction = if duration > 0.0 {
-            (displayed_pos / duration).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let accent = theme.rgba(ThemeRole::Accent).mix(theme.rgba(ThemeRole::Text), 0.3);
         let session_id = self.session.id;
-        let (_, bar_width) = *bar_area.read();
-        let thumb_left = (bar_width * fraction - THUMB_SIZE * 0.5).clamp(0.0, (bar_width - THUMB_SIZE).max(0.0));
-
-        let down_core = core.clone();
-        let move_core = core.clone();
-        let up_core = core;
 
         let time_label = |text: String| {
             label()
@@ -693,91 +901,20 @@ impl Component for MediaProgress {
             .padding(Gaps::new(0.0, 4.0, 0.0, 4.0))
             .child(time_label(media::format_media_time(displayed_pos)))
             .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .height(Size::px(14.0))
-                    .main_align(Alignment::center())
-                    .cursor(CursorIcon::Pointer)
-                    .a11y_role(AccessibilityRole::Slider)
-                    .a11y_alt("Seek")
-                    .on_sized(move |e: Event<SizedEventData>| {
-                        let next = (e.area.min_x(), e.area.width());
-                        if *bar_area.peek() != next {
-                            bar_area.set(next);
-                        }
-                    })
-                    .on_pointer_over(move |_| bar_hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| bar_hovered.set_if_modified(false))
-                    .on_pointer_down(move |e: Event<PointerEventData>| {
-                        if e.button() != Some(MouseButton::Left) {
-                            return;
-                        }
-                        let (x, width) = *bar_area.peek();
-                        if width > 0.0 && duration > 0.0 {
-                            let at = ((e.global_location().x as f32 - x) / width).clamp(0.0, 1.0);
-                            let pos = at * duration;
-                            dragging.set(true);
-                            drag_preview.set(Some(pos));
-                            down_core.invoke_or_log(Command::MediaSessionControl {
+                rect().width(Size::flex(1.0)).a11y_alt("Seek").child(
+                    GlassSlider::new(displayed_pos)
+                        .range(0.0, duration.max(0.01))
+                        .step(0.0)
+                        .scale(SEEK_SLIDER_SCALE)
+                        .disabled(duration <= 0.0)
+                        .on_change(move |pos: f32| {
+                            drag_preview.set(Some((pos, Instant::now())));
+                            core.invoke_or_log(Command::MediaSessionControl {
                                 session_id,
                                 control: MediaControl::Seek(pos),
                             });
-                        }
-                    })
-                    .on_global_pointer_move(move |e: Event<PointerEventData>| {
-                        if !*dragging.peek() {
-                            return;
-                        }
-                        let (x, width) = *bar_area.peek();
-                        if width > 0.0 && duration > 0.0 {
-                            let at = ((e.global_location().x as f32 - x) / width).clamp(0.0, 1.0);
-                            let pos = at * duration;
-                            drag_preview.set(Some(pos));
-                            move_core.invoke_or_log(Command::MediaSessionControl {
-                                session_id,
-                                control: MediaControl::Seek(pos),
-                            });
-                        }
-                    })
-                    .on_global_pointer_up(move |e: Event<PointerEventData>| {
-                        if !*dragging.peek() {
-                            return;
-                        }
-                        dragging.set(false);
-                        let (x, width) = *bar_area.peek();
-                        if width > 0.0 && duration > 0.0 {
-                            let at = ((e.global_location().x as f32 - x) / width).clamp(0.0, 1.0);
-                            up_core.invoke_or_log(Command::MediaSessionControl {
-                                session_id,
-                                control: MediaControl::Seek(at * duration),
-                            });
-                        }
-                        drag_preview.set(None);
-                    })
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(4.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(theme.rgba(ThemeRole::Text).with_alpha(0.2).to_color())
-                            .child(
-                                rect()
-                                    .width(Size::percent(fraction * 100.0))
-                                    .height(Size::fill())
-                                    .corner_radius(CornerRadius::new_all(999.0))
-                                    .background(accent.to_color()),
-                            ),
-                    )
-                    .maybe_child((thumb_scale > 0.01 && bar_width > 0.0).then(|| {
-                        rect()
-                            .position(Position::new_absolute().left(thumb_left).top(3.0))
-                            .width(Size::px(THUMB_SIZE))
-                            .height(Size::px(THUMB_SIZE))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(theme.color(ThemeRole::Accent))
-                            .scale(thumb_scale)
-                            .opacity(thumb_scale)
-                    })),
+                        }),
+                ),
             )
             .child(time_label(media::format_media_time(duration)))
     }

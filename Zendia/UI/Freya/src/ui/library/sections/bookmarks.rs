@@ -113,6 +113,16 @@ impl Component for BookmarksSection {
         let theme = use_theme();
         let library = try_use_library_state();
         let menu_state = try_use_menu_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            move || {
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.register_bookmarks_panel(None);
+                }
+            }
+        });
 
         let fallback_folder = use_state(|| BOOKMARKS_TOOLBAR);
         let mut folder_state = library.map(|lib| lib.bookmarks_folder).unwrap_or(fallback_folder);
@@ -441,12 +451,14 @@ impl Component for BookmarksSection {
             1 => "1 bookmark".to_string(),
             n => format!("{n} bookmarks"),
         };
+        let import_core = core.clone();
         let list_header = rect()
             .width(Size::fill())
             .padding(Gaps::new(2.0, 16.0, 8.0, 16.0))
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
             .content(Content::Flex)
+            .spacing(10.0)
             .child(
                 rect().width(Size::flex(1.0)).child(
                     label()
@@ -464,7 +476,10 @@ impl Component for BookmarksSection {
                     .font_size(12.0)
                     .color(theme.color(ThemeRole::Text))
                     .opacity(0.55),
-            );
+            )
+            .child(KitChip::new("Import…").icon("import").on_press(move |_| {
+                import_core.invoke_or_log(Command::ImportOpen { source_key: None });
+            }));
 
         let dragged_id = drag.read().as_ref().filter(|d| d.active).map(|d| d.id);
         let drop_line = match *drop_target.read() {
@@ -597,6 +612,7 @@ impl Component for BookmarksSection {
         };
 
         let drop_core = core.clone();
+        let promote_core = core.clone();
         let listed_ids: Vec<BookmarkId> = listed.iter().map(|b| b.id).collect();
         let move_listed_ids = listed_ids.clone();
         let folder_ids: Vec<u64> = tree.iter().map(|row| row.id).collect();
@@ -606,6 +622,14 @@ impl Component for BookmarksSection {
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
+            .on_sized({
+                let drag_ctx = drag_ctx.clone();
+                move |e: Event<SizedEventData>| {
+                    if let Some(ref dnd) = drag_ctx {
+                        dnd.register_bookmarks_panel(Some(crate::ui::dnd::RectBounds::from_area(e.area)));
+                    }
+                }
+            })
             .cursor(if dragging {
                 CursorIcon::Grabbing
             } else {
@@ -627,42 +651,69 @@ impl Component for BookmarksSection {
                     held.set_if_modified(false);
                 }
             })
-            .on_global_pointer_move(move |e: Event<PointerEventData>| {
-                let listed_ids = &move_listed_ids;
-                let at = e.global_location();
-                let at = (at.x as f32, at.y as f32);
-                pointer.set(at);
-                let pending = drag.peek().clone();
-                if let Some(mut pending) = pending {
-                    if !pending.active {
-                        let (dx, dy) = (at.0 - pending.start.0, at.1 - pending.start.1);
-                        if dx * dx + dy * dy > DRAG_SLOP * DRAG_SLOP {
-                            pending.active = true;
-                            suppress_press.set(true);
-                            drag.set(Some(pending));
-                        }
-                    } else {
-                        // Where it would land, from the pointer and the rows' fixed pitches: a folder of the tree, a
-                        // gap between bookmarks of the list (only where the order is the user's), or nowhere.
-                        let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
-                            at.0 >= x && at.0 <= x + w && at.1 >= y && at.1 <= y + h
-                        };
-                        let target = if inside(*tree_area.peek()) {
-                            let offset = at.1 - *folder_rows_top.peek();
-                            let index = (offset / FOLDER_PITCH).floor();
-                            (offset >= 0.0
-                                && (index as usize) < folder_ids.len()
-                                && offset - index * FOLDER_PITCH <= FOLDER_HEIGHT)
-                                .then(|| DropTarget::Folder(folder_ids[index as usize]))
-                        } else if can_reorder && inside(*list_area.peek()) && !listed_ids.is_empty() {
-                            let offset = (at.1 - *list_rows_top.peek()).max(0.0);
-                            let slot = (offset / ROW_PITCH + 0.5).floor() as usize;
-                            Some(DropTarget::Before(slot.min(listed_ids.len())))
+            .on_global_pointer_move({
+                let drag_ctx = drag_ctx.clone();
+                let drag_page = page_ctx.clone();
+                move |e: Event<PointerEventData>| {
+                    let listed_ids = &move_listed_ids;
+                    let at = e.global_location();
+                    let at = (at.x as f32, at.y as f32);
+                    pointer.set(at);
+                    let pending = drag.peek().clone();
+                    if let Some(mut pending) = pending {
+                        if !pending.active {
+                            let (dx, dy) = (at.0 - pending.start.0, at.1 - pending.start.1);
+                            if dx * dx + dy * dy > DRAG_SLOP * DRAG_SLOP {
+                                pending.active = true;
+                                suppress_press.set(true);
+                                drag.set(Some(pending));
+                            }
                         } else {
-                            None
-                        };
-                        if *drop_target.peek() != target {
-                            drop_target.set(target);
+                            // Dragging outside the Bookmarks panel promotes the bookmark into Zendia's unified
+                            // cross-boundary drag session (sidebar, address bar, split view, or external OS apps).
+                            if let Some(ref dnd) = drag_ctx
+                                && !dnd.is_inside_bookmarks_panel(at.0, at.1)
+                                && !pending.url.trim().is_empty()
+                            {
+                                drag.set(None);
+                                drop_target.set(None);
+                                let wid = promote_core.window_id();
+                                dnd.start_internal_drag(
+                                    wid,
+                                    zendia_browser_core::dnd::DragPayload::Bookmark {
+                                        bookmark_id: pending.id,
+                                        url: pending.url,
+                                        title: pending.title,
+                                    },
+                                    at.0,
+                                    at.1,
+                                    &promote_core,
+                                    drag_page.as_ref(),
+                                );
+                                return;
+                            }
+                            // Where it would land, from the pointer and the rows' fixed pitches: a folder of the tree, a
+                            // gap between bookmarks of the list (only where the order is the user's), or nowhere.
+                            let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
+                                at.0 >= x && at.0 <= x + w && at.1 >= y && at.1 <= y + h
+                            };
+                            let target = if inside(*tree_area.peek()) {
+                                let offset = at.1 - *folder_rows_top.peek();
+                                let index = (offset / FOLDER_PITCH).floor();
+                                (offset >= 0.0
+                                    && (index as usize) < folder_ids.len()
+                                    && offset - index * FOLDER_PITCH <= FOLDER_HEIGHT)
+                                    .then(|| DropTarget::Folder(folder_ids[index as usize]))
+                            } else if can_reorder && inside(*list_area.peek()) && !listed_ids.is_empty() {
+                                let offset = (at.1 - *list_rows_top.peek()).max(0.0);
+                                let slot = (offset / ROW_PITCH + 0.5).floor() as usize;
+                                Some(DropTarget::Before(slot.min(listed_ids.len())))
+                            } else {
+                                None
+                            };
+                            if *drop_target.peek() != target {
+                                drop_target.set(target);
+                            }
                         }
                     }
                 }
@@ -670,6 +721,12 @@ impl Component for BookmarksSection {
             .on_global_pointer_up(move |_| {
                 let finished = drag.peek().clone();
                 let target = *drop_target.peek();
+                if finished.is_none() && *suppress_press.peek() {
+                    spawn(async move {
+                        timer(std::time::Duration::from_millis(60)).await;
+                        suppress_press.set_if_modified(false);
+                    });
+                }
                 if let Some(finished) = finished {
                     drag.set(None);
                     if finished.active {

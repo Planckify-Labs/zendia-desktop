@@ -1,0 +1,37 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-sync-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sandboxed Firefox Accounts and Sync 1.5 service process for Zendia"
+
+[[bin]]
+name = "zendia-sync-server"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+anyhow = "1"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
+getrandom = "0.2"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "std"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
+zendia-sandbox = { workspace = true }
+zendia-service = { workspace = true }
+zendia-sync-protocol = { workspace = true }

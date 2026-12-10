@@ -418,6 +418,7 @@ pub struct GlassGroup {
     spacing: f32,
     shapes: Vec<GroupShape>,
     animate_layout: bool,
+    surface: bool,
     key: DiffKey,
 }
 
@@ -436,8 +437,16 @@ impl GlassGroup {
             spacing: 16.0,
             shapes: Vec::new(),
             animate_layout: false,
+            surface: false,
             key: DiffKey::None,
         }
+    }
+
+    /// Floating-surface glass, as `surface_glass` draws a menu or panel: Regular, as clear as the window's glass, and
+    /// never flipping light and dark (what's on it keeps the theme's colours). For a panel morphing out of a button.
+    pub fn surface(mut self, surface: bool) -> Self {
+        self.surface = surface;
+        self
     }
 
     /// How close shapes come before they start to blend, px (`GlassEffectContainer(spacing:)`).
@@ -484,14 +493,30 @@ impl Component for GlassGroup {
             .shapes
             .iter()
             .all(|shape| shape.width.min(shape.height) <= SMALL_GLASS);
-        let (probe, adaptation) = use_adaptation(true, small, given.scheme, &appearance);
+        let (probe, adaptation) = use_adaptation(true, small && !self.surface, given.scheme, &appearance);
         let mut tokens = adaptation.tokens(&given);
         if appearance.increase_contrast {
             tokens = tokens.contrasted();
         }
-        let material = GlassMaterial::of(&tokens, GlassVariant::Default, None)
-            .with_appearance(&appearance, &tokens, GlassVariant::Default, false)
+        let variant = if self.surface {
+            GlassVariant::Regular
+        } else {
+            GlassVariant::Default
+        };
+        let mut material = GlassMaterial::of(&tokens, variant, None)
+            .with_appearance(&appearance, &tokens, variant, false)
             .adapted(&adaptation);
+        if self.surface {
+            // `surface_glass`'s clarity and tuning (`kit/liquid.rs`).
+            material.tint.a *= 0.45;
+            material = super::GlassTune {
+                blur: Some(10.0),
+                saturate: Some(1.9),
+                rim_shine: Some(0.5),
+                ..Default::default()
+            }
+            .apply(material);
+        }
 
         // The shapes as they stand: growing out of others, or going back into them.
         let mut morphs = use_state(Morphs::default);

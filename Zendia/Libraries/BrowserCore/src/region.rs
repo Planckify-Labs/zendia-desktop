@@ -9,7 +9,7 @@
 //! Pure coordinate math and capture payloads live here so the Freya overlay, headless runners,
 //! and future agent services share one contract.
 
-use crate::model::TabId;
+use crate::model::{ChatSiteId, TabId};
 
 /// Minimum width and height (in logical viewport pixels) for a dragged region to count as a box.
 pub const REGION_MIN_SIDE: f32 = 8.0;
@@ -74,6 +74,16 @@ impl RegionRect {
     }
 }
 
+/// Consumer that requested a screen region capture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RegionCaptureTarget {
+    /// Attach the cropped PNG image to the AI agent composer.
+    #[default]
+    Agent,
+    /// Open the Web Chat region prompt picker and attach the cropped PNG image to the target site(s).
+    WebChat { site_id: Option<ChatSiteId>, all: bool },
+}
+
 /// Capture result published by `region.capture` for agents and web chat callers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionCapture {
@@ -82,6 +92,8 @@ pub struct RegionCapture {
     pub rect: Option<RegionRect>,
     /// True when the user confirmed the whole viewport (e.g. pressing Enter without dragging a box).
     pub whole_page: bool,
+    /// Consumer awaiting the cropped PNG (`Agent` or `WebChat`).
+    pub target: RegionCaptureTarget,
 }
 
 #[cfg(test)]

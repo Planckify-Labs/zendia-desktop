@@ -960,15 +960,19 @@ void WalkerActor::new_dom_node_mutation(WebView::Mutation mutation)
     if (!m_has_live_dom_tree)
         return;
 
-    auto serialized_target = JsonValue::from_string(mutation.serialized_target);
-    if (serialized_target.is_error() || !serialized_target.value().is_object()) {
-        dbgln_if(DEVTOOLS_DEBUG, "Unable to parse serialized target as JSON object: {}", serialized_target.error());
-        return;
-    }
+    // Zendia: WebContent serializes a node once per batch of mutations, with its last one, and not when a node above it
+    // in the batch is serialized: a mutation without a serialization is recorded as it is.
+    if (!mutation.serialized_target.is_empty()) {
+        auto serialized_target = JsonValue::from_string(mutation.serialized_target);
+        if (serialized_target.is_error() || !serialized_target.value().is_object()) {
+            dbgln_if(DEVTOOLS_DEBUG, "Unable to parse serialized target as JSON object: {}", serialized_target.error());
+            return;
+        }
 
-    if (!replace_node_in_tree(move(serialized_target.release_value().as_object()))) {
-        dbgln_if(DEVTOOLS_DEBUG, "Unable to apply mutation to DOM tree");
-        return;
+        if (!replace_node_in_tree(move(serialized_target.release_value().as_object()))) {
+            dbgln_if(DEVTOOLS_DEBUG, "Unable to apply mutation to DOM tree");
+            return;
+        }
     }
 
     m_dom_node_mutations.append(move(mutation));
@@ -1042,10 +1046,116 @@ bool WalkerActor::replace_node_in_tree(JsonObject replacement)
     if (!node.has_value() || !node.value())
         return false;
 
-    const_cast<JsonObject&>(*node.value()) = move(replacement);
-    populate_dom_tree_cache();
+    // Zendia: only the replaced subtree is indexed again (the whole tree was, for every mutation). WebContent writes the
+    // children that didn't change as stubs: they take the subtrees this tree already holds for them.
+    auto& target = const_cast<JsonObject&>(*node.value());
+    auto parent = m_dom_node_to_parent_map.get(&target).value_or(nullptr);
+
+    HashMap<Web::UniqueNodeID::Type, JsonObject*> held;
+    collect_subtree_by_id(target, held);
+    remove_subtree_from_dom_tree_cache(target);
+    size_t missing = 0;
+    fill_stubs(replacement, held, missing);
+
+    target = move(replacement);
+    populate_dom_tree_cache(target, parent);
+
+    // A stub for a node this tree never had (one made while mutations weren't yet reported to it) was dropped: read the
+    // whole tree again, as re-sending whole subtrees used to repair it.
+    if (missing > 0)
+        request_dom_tree_resync();
 
     return true;
+}
+
+void WalkerActor::request_dom_tree_resync()
+{
+    if (m_dom_tree_resync_requested)
+        return;
+    auto tab = m_tab.strong_ref();
+    if (!tab)
+        return;
+    m_dom_tree_resync_requested = true;
+    devtools().delegate().inspect_tab(tab->description(), weak_callback(*this, [](auto& self, ErrorOr<JsonValue> dom_tree) {
+        self.m_dom_tree_resync_requested = false;
+        if (dom_tree.is_error() || !self.m_has_live_dom_tree || !is_suitable_for_dom_inspection(dom_tree.value()))
+            return;
+        // The node actors are kept (they belong to DOM node ids), so the client's view of the tree stays valid.
+        self.m_dom_tree = move(dom_tree.value().as_object());
+        self.populate_dom_tree_cache();
+    }));
+}
+
+// Indexes the nodes under `node` by their DOM node id.
+void WalkerActor::collect_subtree_by_id(JsonObject& node, HashMap<Web::UniqueNodeID::Type, JsonObject*>& held)
+{
+    auto children = node.get_array("children"sv);
+    if (!children.has_value())
+        return;
+    children->for_each([&](JsonValue& child) {
+        if (!child.is_object())
+            return;
+        auto& object = child.as_object();
+        if (auto id = object.get_integer<Web::UniqueNodeID::Type>("id"sv); id.has_value() && !object.has("pseudo-element"sv))
+            held.set(*id, &object);
+        collect_subtree_by_id(object, held);
+    });
+}
+
+// Puts in place of each stub under `node` the subtree held for its id, and drops a stub with none held (a node this
+// tree never showed, such as whitespace).
+void WalkerActor::fill_stubs(JsonObject& node, HashMap<Web::UniqueNodeID::Type, JsonObject*>& held, size_t& missing)
+{
+    auto children = node.get_array("children"sv);
+    if (!children.has_value())
+        return;
+    auto& values = children->values();
+    for (size_t i = 0; i < values.size();) {
+        if (!values[i].is_object()) {
+            ++i;
+            continue;
+        }
+        auto& object = values[i].as_object();
+        if (!object.get_bool("stub"sv).value_or(false)) {
+            fill_stubs(object, held, missing);
+            ++i;
+            continue;
+        }
+        auto id = object.get_integer<Web::UniqueNodeID::Type>("id"sv);
+        auto subtree = id.has_value() ? held.take(*id) : Optional<JsonObject*> {};
+        if (!subtree.has_value()) {
+            values.remove(i);
+            ++missing;
+            continue;
+        }
+        object = move(**subtree);
+        ++i;
+    }
+}
+
+// Forgets the cache entries of `node` and the nodes under it, before the subtree is replaced. An entry that already
+// points elsewhere (a node moved to a subtree indexed since) is kept.
+void WalkerActor::remove_subtree_from_dom_tree_cache(JsonObject const& node)
+{
+    m_dom_node_to_parent_map.remove(&node);
+
+    if (auto actor = node.get_string("actor"sv); actor.has_value()) {
+        if (auto indexed = m_actor_to_dom_node_map.get(*actor); indexed.has_value() && indexed.value() == &node) {
+            m_actor_to_dom_node_map.remove(*actor);
+            auto identifier = NodeIdentifier::for_node(node);
+            if (!identifier.pseudo_element.has_value()) {
+                if (auto name = m_dom_node_id_to_actor_map.get(identifier.id); name.has_value() && *name == *actor)
+                    m_dom_node_id_to_actor_map.remove(identifier.id);
+            }
+        }
+    }
+
+    if (auto children = node.get_array("children"sv); children.has_value()) {
+        children->for_each([&](JsonValue const& child) {
+            if (child.is_object())
+                remove_subtree_from_dom_tree_cache(child.as_object());
+        });
+    }
 }
 
 void WalkerActor::populate_dom_tree_cache()

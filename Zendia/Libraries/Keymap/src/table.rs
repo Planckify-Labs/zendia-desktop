@@ -65,6 +65,27 @@ pub struct CommandInvocation {
 }
 
 impl CommandInvocation {
+    /// A stable id for the shortcut that runs this invocation: the command name, then its arguments in key order
+    /// (`tab.select?index=1`). The keyboard shortcuts editor keys user overrides by it.
+    pub fn binding_id(&self) -> String {
+        if self.args.is_empty() {
+            return self.command.clone();
+        }
+        let args: Vec<String> = self
+            .args
+            .iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    ArgValue::Bool(b) => b.to_string(),
+                    ArgValue::Int(i) => i.to_string(),
+                    ArgValue::String(s) => s.clone(),
+                };
+                format!("{key}={value}")
+            })
+            .collect();
+        format!("{}?{}", self.command, args.join("&"))
+    }
+
     pub fn new(command: impl Into<String>) -> Self {
         Self {
             command: command.into(),
@@ -356,6 +377,39 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Applies the user's keyboard shortcut overrides (binding id → key notations; an empty list clears the
+    /// shortcut). Every key of an overridden binding is replaced; ids no binding has are ignored, and so are keys that
+    /// do not parse.
+    pub fn with_key_overrides(mut self, overrides: &BTreeMap<String, Vec<String>>) -> Self {
+        for (id, keys) in overrides {
+            let Some(template) = self.bindings.iter().find(|b| b.invocation.binding_id() == *id).cloned() else {
+                continue;
+            };
+            self.bindings.retain(|b| b.invocation.binding_id() != *id);
+            for key in keys {
+                if let Ok(sequence) = KeySequence::parse(key) {
+                    let mut binding = template.clone();
+                    binding.keys = sequence;
+                    self.bindings.push(binding);
+                }
+            }
+        }
+        self
+    }
+
+    /// The ids of the bindings (other than `except_id`) that `keys` already runs.
+    pub fn binding_ids_using(&self, keys: &KeySequence, except_id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .bindings
+            .iter()
+            .filter(|b| b.keys == *keys)
+            .map(|b| b.invocation.binding_id())
+            .filter(|id| id != except_id)
+            .collect();
+        ids.dedup();
+        ids
+    }
+
     /// Parses a keyboard profile from TOML source.
     pub fn from_toml(source: &str) -> Result<Self, TableError> {
         Self::from_toml_with_leader(source, None)
@@ -1086,5 +1140,45 @@ mod tests {
         let fold_group = explorer.group_for(KeySequence::parse("z").unwrap().strokes()).unwrap();
         assert_eq!(fold_group.name, "fold");
         assert!(normal.group_for(KeySequence::parse("z").unwrap().strokes()).is_none());
+    }
+
+    #[test]
+    fn key_overrides_replace_clear_and_find_conflicts() {
+        let standard = Profile::standard();
+        let close = standard
+            .bindings
+            .iter()
+            .find(|b| b.invocation.command == "window.close")
+            .expect("standard.toml binds window.close")
+            .invocation
+            .binding_id();
+        let new_tab_key = KeySequence::parse("<C-t>").unwrap();
+        let mut overrides = BTreeMap::new();
+        overrides.insert(close.clone(), vec!["<C-A-q>".to_string()]);
+        let changed = standard.clone().with_key_overrides(&overrides);
+        let keys: Vec<String> = changed
+            .bindings
+            .iter()
+            .filter(|b| b.invocation.binding_id() == close)
+            .map(|b| b.keys.to_string())
+            .collect();
+        assert_eq!(keys, vec!["<C-A-q>".to_string()]);
+
+        overrides.insert(close.clone(), Vec::new());
+        let cleared = standard.clone().with_key_overrides(&overrides);
+        assert!(!cleared.bindings.iter().any(|b| b.invocation.binding_id() == close));
+
+        let users = standard.binding_ids_using(&new_tab_key, &close);
+        assert!(!users.is_empty(), "Ctrl+T is bound in standard.toml");
+        assert!(standard.binding_ids_using(&new_tab_key, &users[0]).is_empty());
+    }
+
+    #[test]
+    fn binding_ids_name_the_command_and_its_arguments() {
+        let mut invocation = CommandInvocation::new("tab.select");
+        assert_eq!(invocation.binding_id(), "tab.select");
+        invocation.args.insert("index".to_string(), ArgValue::Int(1));
+        invocation.args.insert("a".to_string(), ArgValue::Bool(true));
+        assert_eq!(invocation.binding_id(), "tab.select?a=true&index=1");
     }
 }

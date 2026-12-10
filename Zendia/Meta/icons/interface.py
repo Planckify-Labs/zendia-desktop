@@ -232,6 +232,28 @@ def window(g):
     ]
 
 
+@icon("new-window", "Open a new window")
+def new_window(g):
+    return [*window(g), *badge(g, "plus", 18, 18, 5.2)]
+
+
+@icon("quit", "Quit Zendia", aliases=("power",))
+def quit_(g):
+    # The power symbol: a ring open at the top, with the line through the gap.
+    return [L(g.arc(12, 12.8, 8, 38, 322)), L(g.line((12, 2.8), (12, 11.2)))]
+
+
+@icon("undo", "Undo")
+def undo(g):
+    # A hook turning back on itself, its head pointing left.
+    return [L(g.path("M5 9h9.2a5.3 5.3 0 0 1 0 10.6H8.5") + head(g, (4.6, 9), 270, 4.4))]
+
+
+@icon("redo", "Redo")
+def redo(g):
+    return [L(g.path("M19 9H9.8a5.3 5.3 0 0 0 0 10.6h5.7") + head(g, (19.4, 9), 90, 4.4))]
+
+
 @icon("private-window", "A private window")
 def private_window(g):
     # A mask: two lenses joined over the nose.
@@ -270,6 +292,15 @@ def _strip(g, x0=2.5, x1=21.5, y=19.5):
 @icon("tab", "A tab")
 def tab(g):
     return [P(_tab_shape(g)), L(_strip(g))]
+
+
+@icon("tabs", "Several tabs", duotone=True)
+def tabs(g):
+    return [
+        S(g.rect(6.5, 3, 15, 13.5, 3.2)),
+        F(g.rect(2.5, 7.5, 15, 13.5, 3.2)),
+        L(g.line((5.2, 11.4), (14.8, 11.4)), "cut"),
+    ]
 
 
 @icon("new-tab", "Open a new tab")
@@ -654,6 +685,20 @@ def capture_full_page(g):
     return [*frame(g, 5, 2, 14, 20, 3.2), P(g.rect(8.6, 5.6, 6.8, 12.8, 1.2, snap=False))]
 
 
+@icon("capture-region", "Capture a screen region", duotone=True)
+def capture_region(g):
+    return [
+        L(
+            g.line((3.5, 8.2), (3.5, 3.5), (8.2, 3.5))
+            + g.line((15.8, 3.5), (20.5, 3.5), (20.5, 8.2))
+            + g.line((20.5, 15.8), (20.5, 20.5), (15.8, 20.5))
+            + g.line((8.2, 20.5), (3.5, 20.5), (3.5, 15.8))
+        ),
+        S(g.rect(6.8, 6.8, 10.4, 10.4, 2.0, snap=False)),
+        L(g.line((12, 9.2), (12, 14.8)) + g.line((9.2, 12), (14.8, 12)), "front"),
+    ]
+
+
 @icon("eyedropper", "Pick a colour from the screen")
 def eyedropper(g):
     return [
@@ -759,6 +804,11 @@ def tracking_protection(g):
     return [S(_shield(g)), L(g.line((8.4, 12.1), (10.9, 14.6), (15.6, 9.7)), "cut")]
 
 
+@icon("tracking-protection-off", "Tracking protection is off", motion="StateChange")
+def tracking_protection_off(g):
+    return [P(_shield(g)), slash(g)]
+
+
 @icon("approval", "Waiting for your approval")
 def approval(g):
     return [P(_shield(g)), L(g.line((12, 7.4), (12, 12.6)), "hole"), H(g.dot(12, 16.2, max(1.4, g.w * 0.7)))]
@@ -770,6 +820,26 @@ def key(g):
         P(g.circle(8, 12, 5.6)),
         H(g.circle(6.6, 12, 1.8)),
         L(g.line((12.6, 12), (20.5, 12)) + g.line((17.8, 12), (17.8, 15.4)) + g.line((20.5, 12), (20.5, 14.4))),
+    ]
+
+
+@icon("address-card", "A saved address for filling forms")
+def address_card(g):
+    return [
+        P(g.rect(2.5, 4.5, 19, 15, 3)),
+        H(g.circle(8.4, 10.4, 2.3)),
+        H(g.rect(4.9, 13.8, 7, 3.2, (1.6, 1.6, 0.6, 0.6))),
+        H(g.rect(13.4, 8.8, 5.6, 1.8, 0.9)),
+        H(g.rect(13.4, 12.6, 4.2, 1.8, 0.9)),
+    ]
+
+
+@icon("payment-card", "A saved payment card")
+def payment_card(g):
+    return [
+        P(g.rect(2.5, 5, 19, 14, 3)),
+        H(g.rect(2.5, 8.4, 19, 2.8, 0, snap=False)),
+        H(g.rect(5.4, 14.6, 5.4, 1.9, 0.95)),
     ]
 
 
@@ -844,6 +914,21 @@ def notifications(g):
 @icon("notifications-blocked", "Notifications are blocked")
 def notifications_blocked(g):
     return [*_bell(g), slash(g)]
+
+
+@icon("do-not-disturb", "Do not disturb; hold notifications")
+def do_not_disturb(g):
+    return [P(g.circle(12, 12, 9.2)), L(g.line((7.4, 12), (16.6, 12)), "hole")]
+
+
+@icon("privacy", "Privacy and site permissions")
+def privacy(g):
+    # Raised open hand, filled and rounded, distinct from lock and tracking-protection.
+    hand = g.path(
+        "M9.4 12.2V5.4a1.3 1.3 0 0 1 2.6 0v5.1h.3V4.3a1.3 1.3 0 0 1 2.6 0v6.2h.3V5.7a1.3 1.3 0 0 1 2.6 0v7.7"
+        "c0 4.5-3 8.1-6.9 8.1-3.1 0-5.4-1.8-6.9-4.7l-1.8-3.4a1.4 1.4 0 0 1 2.4-1.4l1.9 2.5V7.1a1.3 1.3 0 0 1 2.6 0v5.1h.3z"
+    )
+    return [P(hand)]
 
 
 def _popup(g):
@@ -967,6 +1052,15 @@ def warning(g):
 def error(g):
     points = [polar(12, 12, 9.8, 22.5 + 45 * i) for i in range(8)]
     return [P(g.poly(points, 2.0)), L(g.line((12, 7.2), (12, 12.8)), "hole"), H(g.dot(12, 16.4, max(1.35, g.w * 0.66)))]
+
+
+@icon("report", "Report a problem with a site", aliases=("report-issue", "flag"))
+def report(g):
+    # A flag on its pole: the cloth waves once along its top and bottom edges.
+    cloth = g.path(
+        "M6.2 4.6c2.3-1.5 4.6-1.5 6.9 0 2.2 1.4 4.3 1.5 6.3.3.5-.3 1.1.1 1.1.6v7.9c0 .4-.2.7-.5.9-2.2 1.3-4.5 1.2-6.8-.2-2.3-1.4-4.6-1.5-7-.1z"
+    )
+    return [P(cloth), L(g.line((5.2, 3.6), (5.2, 21)))]
 
 
 @icon("success", "Succeeded")
@@ -1305,6 +1399,330 @@ def picture_in_picture(g):
     return [*frame(g, 2.5, 4, 19, 16, 3.5), P(g.rect(11.5, 11.5, 7.5, 6, 1.4, snap=False))]
 
 
+@icon("picture-in-picture-exit", "Return the video from Picture-in-Picture")
+def picture_in_picture_exit(g):
+    return [
+        *frame(g, 2.5, 4, 19, 16, 3.5),
+        P(g.rect(12.2, 12.2, 6.8, 5.3, 1.2, snap=False)),
+        L(g.line((13.0, 12.6), (7.6, 8.2)) + g.line((11.6, 8.0), (7.6, 8.2), (8.2, 11.8))),
+    ]
+
+
+@icon("back-to-tab", "Return the Picture-in-Picture video to its tab")
+def back_to_tab(g):
+    return [
+        *frame(g, 2.5, 3.5, 15.5, 13.5, 3.0),
+        F(g.rect(12.0, 12.0, 9.5, 8.5, 2.2, snap=False)),
+        L(g.line((15.5, 15.0), (8.0, 8.5)) + g.line((12.4, 8.5), (8.0, 8.5), (8.0, 12.5)), "front"),
+    ]
+
+
+def _seek_five(g):
+    # The step's seconds, a "5" drawn in lines inside the arrow's circle; it reads the same way in both directions.
+    return L(
+        g.path(
+            "M13.95 9.15H10.43L9.98 12.08C10.5 11.7 11.18 11.55 11.93 11.55C13.2 11.55 14.1 12.45 14.1 13.58"
+            "C14.1 14.78 13.2 15.68 11.93 15.68C11.1 15.68 10.35 15.3 9.9 14.7"
+        ),
+        weight=g.weight * 0.85,
+    )
+
+
+@icon("seek-back", "Seek backward five seconds")
+def seek_back(g):
+    # Reload's circling arrow, turning the other way, around the step's seconds.
+    return [*arc_arrow(g, 12, 12.4, 7.6, -115, -400, size=6.6), _seek_five(g)]
+
+
+@icon("seek-forward", "Seek forward five seconds")
+def seek_forward(g):
+    return [*arc_arrow(g, 12, 12.4, 7.6, 115, 400, size=6.6), _seek_five(g)]
+
+
+@icon("captions", "Subtitles and captions", motion="StateChange")
+def captions(g):
+    return [
+        P(g.rect(2.5, 5.0, 19, 14, 3.5)),
+        L(g.line((6.6, 10.2), (11.6, 10.2)) + g.line((14.2, 10.2), (17.4, 10.2)), "hole"),
+        L(g.line((6.6, 14.2), (9.8, 14.2)) + g.line((12.4, 14.2), (17.4, 14.2)), "hole"),
+    ]
+
+
+@icon("captions-off", "Subtitles and captions off", motion="StateChange")
+def captions_off(g):
+    return [*captions(g), slash(g)]
+
+
+@icon("playback-speed", "Playback speed")
+def playback_speed(g):
+    return [
+        L(g.arc(12, 12, 8.6, 0, 180)),
+        L(g.arc(12, 12, 8.6, -150, -120)),
+        L(g.arc(12, 12, 8.6, -95, -65)),
+        L(g.arc(12, 12, 8.6, -40, -15)),
+        P(play_shape(g, 12.4, 12, 8.4)),
+    ]
+
+
+@icon("now-playing", "Music or media playing", motion="Activity")
+def now_playing(g):
+    return [
+        P(g.circle(7.6, 17.8, 2.8) + g.circle(16.6, 15.8, 2.8)),
+        L(g.line((9.8, 17.2), (9.8, 6.2), (18.8, 4.4), (18.8, 15.2))),
+    ]
+
+
 @icon("captcha", "A CAPTCHA: a check that you're a person")
 def captcha(g):
     return [P(g.rect(3, 3, 18, 18, 4.5)), L(g.line((7.6, 12.2), (10.6, 15.2), (16.6, 8.8)), "hole")]
+
+
+# =====================================================================================================================
+# Developer tools, task manager, and crashes
+
+
+@icon("developer-tools", "Developer tools", duotone=True)
+def developer_tools(g):
+    return [
+        S(g.rect(2.5, 4, 19, 16, 3.5)),
+        L(g.line((6.6, 9.2), (10.2, 12), (6.6, 14.8)), "cut"),
+        L(g.line((12.4, 15), (17.2, 15)), "cut"),
+    ]
+
+
+@icon("inspect", "Pick and inspect an element on the page")
+def inspect(g):
+    corners = (
+        g.line((3.5, 8.2), (3.5, 4.5), (7.2, 4.5))
+        + g.line((15.8, 4.5), (19.5, 4.5), (19.5, 8.2))
+        + g.line((3.5, 14.8), (3.5, 18.5), (7.2, 18.5))
+    )
+    cursor = g.poly([(11.5, 10.5), (21.0, 15.2), (16.4, 16.6), (14.8, 21.2)], [0.9, 0.9, 0.5, 0.9])
+    return [L(corners), F(cursor)]
+
+
+@icon("performance", "Performance monitor")
+def performance(g):
+    return [
+        L(g.line((2.5, 12.5), (6.2, 12.5), (8.8, 5.5), (12.8, 18.5), (15.8, 10.5), (17.8, 12.5), (21.5, 12.5))),
+    ]
+
+
+@icon("compositor-layers", "Compositor layers", duotone=True)
+def compositor_layers(g):
+    return [
+        S(g.rect(2.5, 12.5, 13.5, 8.5, 2.2)),
+        F(g.rect(5.2, 8.2, 13.5, 8.5, 2.2)),
+        F(g.rect(8.0, 3.5, 13.5, 8.5, 2.2)),
+    ]
+
+
+@icon("task-manager", "Task Manager: browser processes and resource usage", duotone=True)
+def task_manager(g):
+    return [
+        S(g.rect(2.5, 3.5, 19, 17, 3.5)),
+        L(
+            g.line((6.2, 8.5), (12.2, 8.5))
+            + g.line((6.2, 12.2), (16.8, 12.2))
+            + g.line((6.2, 15.9), (14.4, 15.9)),
+            "cut",
+        ),
+    ]
+
+
+@icon("system-process", "A browser or engine process")
+def system_process(g):
+    pins = (
+        g.line((9, 2.8), (9, 5.5))
+        + g.line((15, 2.8), (15, 5.5))
+        + g.line((9, 18.5), (9, 21.2))
+        + g.line((15, 18.5), (15, 21.2))
+        + g.line((2.8, 9), (5.5, 9))
+        + g.line((2.8, 15), (5.5, 15))
+        + g.line((18.5, 9), (21.2, 9))
+        + g.line((18.5, 15), (21.2, 15))
+    )
+    return [L(pins), P(g.rect(5.5, 5.5, 13, 13, 2.8)), H(g.rect(9.2, 9.2, 5.6, 5.6, 1.2, snap=False))]
+
+
+@icon("page-crashed", "This tab crashed", duotone=True)
+def page_crashed(g):
+    eyes = (
+        g.line((8.2, 9.4), (10.4, 11.6))
+        + g.line((10.4, 9.4), (8.2, 11.6))
+        + g.line((13.6, 9.4), (15.8, 11.6))
+        + g.line((15.8, 9.4), (13.6, 11.6))
+    )
+    frown = g.path("M8.8 16.8a4.2 4.2 0 0 1 6.4 0")
+    return [S(page_shape(g)), L(eyes + frown, "cut")]
+
+
+# General settings, default browser, spelling, and languages
+
+
+@icon("general", "General browser settings", duotone=True)
+def general(g):
+    # Compass rose: general orientation and browser preferences.
+    needle = g.poly([(12, 6.2), (14.4, 12), (12, 17.8), (9.6, 12)], [0.6, 0.6, 0.6, 0.6])
+    return [S(g.circle(12, 12, 9.5)), C(needle), H(g.circle(12, 12, 1.4))]
+
+
+@icon("default-browser", "Default web browser", duotone=True)
+def default_browser(g):
+    # Browser globe marked with a check badge.
+    check = g.line((14.6, 17.4), (16.4, 19.2), (20.0, 15.2))
+    return [
+        S(g.circle(11.0, 11.0, 8.2)),
+        L(g.line((4.4, 11.0), (17.6, 11.0)), "cut"),
+        F(g.circle(17.2, 17.2, 4.8)),
+        L(check, "hole"),
+    ]
+
+
+@icon("spelling", "Spell checking")
+def spelling(g):
+    # Check mark over a wavy spelling underline (letter-free, per IconGuide section 2).
+    check = g.line((6.2, 9.6), (10.2, 13.6), (17.8, 5.6))
+    wave = g.path("M3.5 18.6Q5.8 16.2 8.0 18.6T12.5 18.6T17.0 18.6T20.5 18.6")
+    return [L(check), L(wave)]
+
+
+@icon("languages", "Languages and dictionaries", duotone=True)
+def languages(g):
+    # Globe with meridian arcs, distinct from `translate` (two speech bubbles).
+    meridian = g.path("M12 2.5C9.2 5.4 9.2 18.6 12 21.5M12 2.5C14.8 5.4 14.8 18.6 12 21.5")
+    equator = g.line((3.0, 12.0), (21.0, 12.0))
+    return [S(g.circle(12, 12, 9.5)), L(meridian + equator, "cut")]
+
+
+# =====================================================================================================================
+# Firefox account, Sync, devices and Send Tab
+
+
+def _sync_arrows(g):
+    layers = [
+        *arc_arrow(g, 12, 12, 7.6, 20, 155, size=5.8),
+        *arc_arrow(g, 12, 12, 7.6, 200, 335, size=5.8),
+    ]
+    for layer in layers:
+        layer.name = "sync_arrows"
+    return layers
+
+
+@icon("sync", "Sync across devices", motion="Activity")
+def sync(g):
+    return _sync_arrows(g)
+
+
+@icon("sync-off", "Sync paused or disconnected", motion="StateChange")
+def sync_off(g):
+    return [*_sync_arrows(g), slash(g)]
+
+
+@icon("send-to-device", "Send a tab or link to another device")
+def send_to_device(g):
+    # Rounded device screen with a crisp arrow entering from the left.
+    return [
+        P(g.rect(8.5, 3.0, 13.0, 18.0, 3.2)),
+        H(g.rect(11.5, 6.2, 7.0, 11.6, 1.4, snap=False)),
+        L(g.line((2.5, 12.0), (14.5, 12.0)) + head(g, (15.0, 12.0), 90, 4.6), "front"),
+    ]
+
+
+@icon("device-desktop", "Desktop computer")
+def device_desktop(g):
+    # Monitor on a centred stand, distinct from `this-device` (laptop).
+    return [
+        P(g.rect(2.5, 3.5, 19.0, 13.0, 2.8)),
+        L(g.line((12.0, 16.5), (12.0, 20.0))),
+        L(g.line((7.5, 20.2), (16.5, 20.2))),
+    ]
+
+
+@icon("device-phone", "Phone")
+def device_phone(g):
+    # Rounded handset with a home bar cut-out at the foot.
+    bar = g.line((10.0, 18.2), (14.0, 18.2))
+    return [
+        P(g.rect(6.2, 2.5, 11.6, 19.0, 3.0)),
+        L(bar, "hole"),
+    ]
+
+
+@icon("device-tablet", "Tablet")
+def device_tablet(g):
+    # Wider portrait slab with a centred dot at the foot.
+    return [
+        P(g.rect(4.2, 2.5, 15.6, 19.0, 3.0)),
+        H(g.dot(12.0, 18.4, max(1.1, g.w * 0.52))),
+    ]
+
+
+@icon("synced-tabs", "Tabs open on other devices", duotone=True)
+def synced_tabs(g):
+    # A back device window paired with a front browser tab.
+    return [
+        S(g.rect(2.5, 3.0, 14.5, 12.5, 2.8)),
+        F(g.rect(7.0, 8.5, 14.5, 12.5, 2.8)),
+        H(g.rect(9.6, 11.5, 9.3, 2.2, 1.0, snap=False)),
+    ]
+
+
+@icon("text-layout", "Text and layout controls for Reader View")
+def text_layout(g):
+    # A bold heading bar above body text lines with a vertical margin rule (letter-free, per IconGuide section 2).
+    return [
+        P(g.rect(3.5, 4.5, 11.5, 3.2, 1.4)),
+        L(g.line((3.5, 11.5), (20.5, 11.5))),
+        L(g.line((3.5, 15.5), (18.5, 15.5))),
+        L(g.line((3.5, 19.5), (14.5, 19.5))),
+    ]
+
+
+@icon("read-aloud", "Read aloud (Narrate) in Reader View", motion="Activity")
+def read_aloud(g):
+    # Rounded headphones: arched headband and two filled earcups.
+    band = g.path("M4.8 13.0V11.2A7.2 7.2 0 0 1 19.2 11.2V13.0")
+    left_cup = g.rect(3.0, 12.5, 4.2, 7.2, 2.0)
+    right_cup = g.rect(16.8, 12.5, 4.2, 7.2, 2.0)
+    return [L(band), P(left_cup), P(right_cup)]
+
+
+@icon("align-left", "Align text left")
+def align_left(g):
+    return [
+        L(g.line((3.5, 5.5), (20.5, 5.5))),
+        L(g.line((3.5, 10.0), (15.5, 10.0))),
+        L(g.line((3.5, 14.5), (19.5, 14.5))),
+        L(g.line((3.5, 19.0), (13.5, 19.0))),
+    ]
+
+
+@icon("align-center", "Align text center")
+def align_center(g):
+    return [
+        L(g.line((3.5, 5.5), (20.5, 5.5))),
+        L(g.line((6.0, 10.0), (18.0, 10.0))),
+        L(g.line((4.5, 14.5), (19.5, 14.5))),
+        L(g.line((7.0, 19.0), (17.0, 19.0))),
+    ]
+
+
+@icon("align-right", "Align text right")
+def align_right(g):
+    return [
+        L(g.line((3.5, 5.5), (20.5, 5.5))),
+        L(g.line((8.5, 10.0), (20.5, 10.0))),
+        L(g.line((4.5, 14.5), (20.5, 14.5))),
+        L(g.line((10.5, 19.0), (20.5, 19.0))),
+    ]
+
+
+@icon("align-justify", "Justify text")
+def align_justify(g):
+    return [
+        L(g.line((3.5, 5.5), (20.5, 5.5))),
+        L(g.line((3.5, 10.0), (20.5, 10.0))),
+        L(g.line((3.5, 14.5), (20.5, 14.5))),
+        L(g.line((3.5, 19.0), (20.5, 19.0))),
+    ]

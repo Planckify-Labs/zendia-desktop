@@ -15,14 +15,14 @@ use crate::address_bar::{SearchEngine, builtin_palette_entries, resolve_navigati
 use crate::agent_source::AgentSource;
 use crate::commands::{Command, CommandDescriptor, CommandError, CommandResult, builtin_command_descriptors};
 use crate::contributions::{
-    ContributionId, ContributionSource, Contributions, MenuEntryKind, SidePanelEntry, SidePanelId, SidePanelLayout,
-    SidePanelSide, ToolbarArea, ToolbarItem, ToolbarItemKind, ToolbarPlacement, ToolbarPlacementRules,
+    ContributionId, ContributionSource, Contributions, SidePanelEntry, SidePanelId, SidePanelLayout, SidePanelSide,
+    ToolbarArea, ToolbarItem, ToolbarItemKind, ToolbarPlacement, ToolbarPlacementRules,
 };
 use crate::download_source::DownloadSource;
 use crate::events::{Event, EventBus, Subscription, ViewRequest};
 use crate::extension_source::ExtensionSource;
 use crate::input_state::StatuslineSettings;
-use crate::menus::{APP_MENU_VIM_MODE_ID, builtin_menu_entries};
+use crate::menus::builtin_menu_entries;
 use crate::model::{
     Agent, AgentId, Bookmark, BookmarkId, BrowserModel, ChatSite, ChatSiteId, Conversation, ConversationId,
     ConversationStatus, ConversationStep, Download, DownloadId, DownloadStatus, Essential, Folder, FolderId,
@@ -38,6 +38,7 @@ use crate::region::RegionCapture;
 use crate::site_info::{
     PermissionState, SiteDataSummary, SiteInfo, SitePermission, SitePermissionKind, origin_for_url,
 };
+use crate::sync_source::SyncSource;
 use crate::tab_source::{TabSource, TabUpdate};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -47,25 +48,49 @@ mod agent;
 mod archives;
 mod chrome_actions;
 mod debrid;
+mod default_browser;
+mod devtools;
+mod dnd;
+mod import;
 mod outside;
 pub use outside::{HANDOVER_SCHEME, handover_address, parse_handover};
+mod autofill;
 mod download_prefs;
 mod focus;
+mod fullscreen;
 mod grabber;
 mod input_state;
 mod library_media;
 mod managing;
+mod media;
+mod notifications;
+pub use media::MediaPlaybackUpdate;
 mod onboarding;
 mod page_actions;
+mod page_dialogs;
 mod page_layouts;
+mod passwords;
+mod permissions;
 mod pickers;
+mod privacy;
+mod profiles;
+mod reader;
+mod search_engines;
 pub mod settings_modules;
+mod shortcuts;
+mod spellcheck;
 mod split_actions;
+mod sync;
 mod tab_actions;
 mod torrents;
+mod translation;
+pub use translation::TranslationHubSink;
+mod updater;
+pub use updater::UpdateRestartHook;
 mod video;
 mod video_button;
 mod vim;
+mod windows;
 mod yank_webchat_actions;
 
 pub use agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID, build_rich_sample_conversation, sample_declared_agent_page};
@@ -103,6 +128,9 @@ struct RemovedBookmarks {
 /// How many removals `bookmark.restore` can still undo.
 const REMOVED_BOOKMARKS_KEPT: usize = 16;
 
+/// The first id of restored tabs, above any Hub view id.
+const RESTORED_TAB_IDS: u64 = 1 << 40;
+
 struct StubState {
     model: BrowserModel,
     next_tab_id: u64,
@@ -127,7 +155,11 @@ struct StubState {
     registered_pickers: BTreeMap<PickerRequestId, PickerRequest>,
     active_picker: Option<PickerRequest>,
     last_region_capture: Option<RegionCapture>,
+    pending_region_target: crate::region::RegionCaptureTarget,
+    live_mode: bool,
     last_session: Option<crate::session::SessionSnapshot>,
+    /// The previous run's session file, for `session.restore` when the start didn't restore it.
+    last_session_file: Option<crate::session_store::SessionFile>,
     session_restored: bool,
     is_private: bool,
     user_customized_compact: bool,
@@ -137,6 +169,14 @@ struct StubState {
     captcha_watch: crate::captcha::CaptchaWatchService,
     /// Where the core's own site permission decisions persist (`site-settings.json`); `None` keeps them in memory.
     site_store_path: Option<std::path::PathBuf>,
+    /// The rules page dialogs follow per tab (blocking, suppression while closing).
+    page_dialog_rules: crate::page_dialog::PageDialogs,
+    /// The password manager's store and what pages' login forms reported.
+    logins_runtime: passwords::LoginsRuntime,
+    /// The browsing history in the profile; `None` keeps the model's history in memory only (gallery, tests).
+    history_store: Option<crate::history_store::HistoryStore>,
+    /// Addresses, cards, form history and the focused form field.
+    autofill_runtime: autofill::AutofillRuntime,
     /// Where bookmarks persist (`bookmarks.json`); `None` keeps them in memory.
     bookmark_store_path: Option<std::path::PathBuf>,
     /// What `bookmark.remove` and `bookmark.folder.remove` took away, newest last, for `bookmark.restore`.
@@ -194,6 +234,51 @@ struct StubState {
     scheduler_checked_at: u64,
     /// The library is open (the view says so); toasts about downloads then stay quiet.
     library_open: bool,
+    /// Queue of active and held web notifications (Web Notifications API).
+    notification_queue: crate::notifications::NotificationQueue,
+    /// Last user interaction (click or key press) per tab for Firefox's notification prompt user-activation rule.
+    tab_last_interaction: BTreeMap<TabId, std::time::Instant>,
+    /// Deferred DevTools launch / inspect requested while DevTools was starting up.
+    pending_devtools_action: Option<devtools::PendingDevToolsAction>,
+    /// Active remote search suggestion request in flight through Hub.
+    in_flight_suggestions: Option<devtools::InFlightSuggestions>,
+    /// Tabs where the user deliberately closed a PiP window, suppressing auto-PiP on tab switch.
+    pip_auto_suppressed_tabs: std::collections::HashSet<TabId>,
+    /// Next unique [`MediaSessionId`] assigned to a live playing tab.
+    next_media_session_id: u64,
+    /// Per-tab generation counter for Zen's 1 s media-card confirmation timer.
+    media_confirm_gen: std::collections::HashMap<TabId, u64>,
+    /// In-flight window-close or app-quit `beforeunload` preflight state machine.
+    pending_close_preflight: Option<windows::PendingClosePreflight>,
+    /// Monotonic request id passed to Hub's `view_request_close_preflight`.
+    next_close_preflight_id: u64,
+    /// Order in which undoable tabs and windows were closed (for `Ctrl+Shift+T` restore-last-closed).
+    closed_kind_stack: Vec<crate::windows::ClosedItemKind>,
+    /// Persistent local Sync GUIDs, change counters, and tombstones (`<profile>/sync-ids.json`).
+    sync_ids: crate::sync::SyncIdIndex,
+    sync_ids_path: Option<std::path::PathBuf>,
+    /// Optional `(config_root, data_root)` override for profile registry commands (used by isolated tests).
+    profile_registry_roots: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Release metadata from the most recent update check, awaiting download.
+    available_release: Option<crate::updater::AvailableRelease>,
+    /// Verified, staged update waiting for restart-and-apply.
+    prepared_update: Option<crate::updater::PreparedInstall>,
+    /// Memory-only Reader View scroll offsets keyed by article URL (never written to disk; skipped for private tabs).
+    reader_scroll_positions: std::collections::HashMap<String, f64>,
+    /// Timestamp when the active Narrate paragraph began speaking on each tab (for Firefox's 2000ms Back threshold).
+    narrate_started_at: std::collections::HashMap<TabId, std::time::Instant>,
+    /// Monotonic counter for TTS utterance correlation.
+    next_utterance_id: u64,
+    /// In-flight shutdown clear request id (used to remove `pending_clear_on_exit.json` once Hub confirms completion).
+    pending_shutdown_clear_request_id: Option<u64>,
+    /// Hosts for which the translation auto-popup has already opened once during this session.
+    translation_offered_hosts: std::collections::HashSet<String>,
+    /// Memory-only "Never translate this site" origins added from private tabs (never written to disk).
+    private_never_translate_sites: std::collections::HashSet<String>,
+    /// Optional profile directory where `translations.json` is persisted.
+    translation_profile_dir: Option<std::path::PathBuf>,
+    /// Pending re-translation after reloading an already-translated tab to switch target language.
+    translation_pending_retranslate: std::collections::HashMap<TabId, (Option<String>, String, String)>,
 }
 
 type ClipboardReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -205,8 +290,22 @@ pub struct StubBackend {
     extension_source: Mutex<Option<Arc<dyn ExtensionSource>>>,
     agent_source: Mutex<Option<Arc<dyn AgentSource>>>,
     download_source: Mutex<Option<Arc<dyn DownloadSource>>>,
+    sync_source: Mutex<Option<Arc<dyn SyncSource>>>,
     secret_store: Mutex<Option<Arc<dyn crate::download_prefs::SecretStore>>>,
     clipboard_reader: Mutex<Option<ClipboardReader>>,
+    notification_backend: Mutex<Option<Arc<dyn crate::notifications::NotificationBackend>>>,
+    devtools_launcher: Mutex<Option<crate::devtools::DevToolsClientLauncher>>,
+    wake_lock: Arc<crate::wake_lock::WakeLockCoordinator>,
+    mpris: Arc<crate::mpris::MprisCoordinator>,
+    default_browser_backend: Mutex<Arc<dyn crate::default_browser::DefaultBrowserBackend>>,
+    default_browser_status_sink: Mutex<Option<default_browser::DefaultBrowserStatusSink>>,
+    spellcheck_backend: Mutex<Arc<dyn crate::spellcheck::SpellCheckBackend>>,
+    translator_backend: Mutex<Arc<dyn crate::translation::TranslatorBackend>>,
+    translation_hub_sink: Mutex<Option<Arc<dyn translation::TranslationHubSink>>>,
+    import_environment: Mutex<Option<crate::import::ImportEnvironment>>,
+    update_backend: Mutex<Arc<dyn crate::updater::UpdateBackend>>,
+    update_restart_hook: Mutex<Option<updater::UpdateRestartHook>>,
+    tts_backend: Mutex<Arc<dyn crate::tts::TtsBackend>>,
     bus: EventBus,
 }
 
@@ -266,7 +365,10 @@ impl StubBackend {
                 registered_pickers: BTreeMap::new(),
                 active_picker: None,
                 last_region_capture: None,
+                pending_region_target: crate::region::RegionCaptureTarget::Agent,
+                live_mode: false,
                 last_session: None,
+                last_session_file: None,
                 session_restored: false,
                 is_private: false,
                 user_customized_compact: false,
@@ -275,6 +377,10 @@ impl StubBackend {
                 vim: vim::VimState::default(),
                 captcha_watch: crate::captcha::CaptchaWatchService::default(),
                 site_store_path: None,
+                page_dialog_rules: Default::default(),
+                logins_runtime: Default::default(),
+                history_store: None,
+                autofill_runtime: Default::default(),
                 bookmark_store_path: None,
                 removed_bookmarks: Vec::new(),
                 autoplay_passthrough: Vec::new(),
@@ -301,13 +407,50 @@ impl StubBackend {
                 grabber_requests: Default::default(),
                 scheduler_checked_at: 0,
                 library_open: false,
+                notification_queue: crate::notifications::NotificationQueue::default(),
+                tab_last_interaction: BTreeMap::new(),
+                pending_devtools_action: None,
+                in_flight_suggestions: None,
+                pip_auto_suppressed_tabs: std::collections::HashSet::new(),
+                next_media_session_id: 1,
+                media_confirm_gen: std::collections::HashMap::new(),
+                pending_close_preflight: None,
+                next_close_preflight_id: 0,
+                closed_kind_stack: Vec::new(),
+                sync_ids: crate::sync::SyncIdIndex::default(),
+                sync_ids_path: None,
+                profile_registry_roots: None,
+                available_release: None,
+                prepared_update: None,
+                reader_scroll_positions: std::collections::HashMap::new(),
+                narrate_started_at: std::collections::HashMap::new(),
+                next_utterance_id: 0,
+                pending_shutdown_clear_request_id: None,
+                translation_offered_hosts: std::collections::HashSet::new(),
+                private_never_translate_sites: std::collections::HashSet::new(),
+                translation_profile_dir: None,
+                translation_pending_retranslate: std::collections::HashMap::new(),
             }),
             tab_source: Mutex::new(None),
             extension_source: Mutex::new(None),
             agent_source: Mutex::new(None),
             download_source: Mutex::new(None),
+            sync_source: Mutex::new(None),
             secret_store: Mutex::new(None),
             clipboard_reader: Mutex::new(None),
+            notification_backend: Mutex::new(None),
+            devtools_launcher: Mutex::new(None),
+            wake_lock: Arc::new(crate::wake_lock::WakeLockCoordinator::default()),
+            mpris: Arc::new(crate::mpris::MprisCoordinator::default()),
+            default_browser_backend: Mutex::new(Arc::new(crate::default_browser::NoopDefaultBrowserBackend::default())),
+            default_browser_status_sink: Mutex::new(None),
+            spellcheck_backend: Mutex::new(Arc::new(crate::spellcheck::NoopSpellCheckBackend::default())),
+            translator_backend: Mutex::new(Arc::new(crate::translation::StubTranslatorBackend::default())),
+            translation_hub_sink: Mutex::new(None),
+            import_environment: Mutex::new(None),
+            update_backend: Mutex::new(Arc::new(crate::updater::NoopUpdateBackend)),
+            update_restart_hook: Mutex::new(None),
+            tts_backend: Mutex::new(Arc::new(crate::tts::NoopTtsBackend)),
             bus: EventBus::new(),
         }
     }
@@ -378,6 +521,133 @@ impl StubBackend {
     }
 
     /// Applies persisted vim/statusline/leader/timeoutlen/dictation settings on startup (`CFG-01`, `CFG-02`, `CFG-05`, `AGK-03`).
+    /// Puts the saved multi-window session in place of the start-up spaces, windows, and tabs. Returns a
+    /// [`RestoredSession`](crate::session_store::RestoredSession) describing every restored window and its active tab
+    /// to load; every other tab waits, unloaded, until chosen.
+    pub fn restore_session_file(
+        &self,
+        file: &crate::session_store::SessionFile,
+    ) -> crate::session_store::RestoredSession {
+        let (summary, restored_histories, extra_windows) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            // NB: Tabs with live views are named by their view ids (1, 2, ...); restored tabs have none yet, so they
+            //     take ids from a range views never reach.
+            let next_tab = state.next_tab_id.max(RESTORED_TAB_IDS);
+            let (next_folder, next_split) = (state.next_folder_id, state.next_split_id);
+            let (summary, next_tab, next_folder, next_split) =
+                crate::session_store::restore(&mut state.model, file, next_tab, next_folder, next_split);
+            state.next_tab_id = next_tab;
+            state.next_folder_id = next_folder;
+            state.next_split_id = next_split;
+            state.session_restored = true;
+            let histories: Vec<(TabId, String)> = state
+                .model
+                .tab_session_history
+                .iter()
+                .map(|(k, v)| (*k, v.clone()))
+                .collect();
+            let extra_windows: Vec<Window> = state.model.windows.iter().skip(1).cloned().collect();
+            (summary, histories, extra_windows)
+        };
+        if let Some(source) = self.current_tab_source() {
+            for (tab_id, hex) in restored_histories {
+                source.set_restored_session_history_hex(tab_id, hex);
+            }
+        }
+        for window in extra_windows {
+            self.bus.publish(Event::WindowOpened { window });
+        }
+        self.bus.publish(Event::ModelReplaced);
+        summary
+    }
+
+    /// Keeps the previous run's session for `session.restore` (the start didn't restore it).
+    pub fn set_last_session_file(&self, file: Option<crate::session_store::SessionFile>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .last_session_file = file;
+    }
+
+    /// The session as it stands, for writing to the profile.
+    pub fn session_file(&self) -> crate::session_store::SessionFile {
+        crate::session_store::snapshot(&self.model(), crate::history::current_unix_secs())
+    }
+
+    /// Opens the browsing history at `path`; it replaces the model's history (the sample's, in the real window).
+    pub fn attach_history(&self, path: Option<std::path::PathBuf>) {
+        let history = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let store = crate::history_store::HistoryStore::open(path);
+            state.model.history = store.entries();
+            state.history_store = Some(store);
+            state.model.history.clone()
+        };
+        self.bus.publish(Event::HistoryChanged { history });
+    }
+
+    /// The engine reports a visit to `url` in `tab_id` (`reload` when the page was reloaded).
+    pub fn feed_visit(&self, tab_id: TabId, url: &str, title: Option<&str>, reload: bool) {
+        if !self.should_record_history() {
+            return;
+        }
+        let history = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let private = state.model.private_tabs.contains(&tab_id);
+            let Some(store) = state.history_store.as_mut() else {
+                return;
+            };
+            if private || !store.visit(url, title, crate::history::current_unix_secs(), reload) {
+                return;
+            }
+            state.model.history = store.entries();
+            state.sync_ids.mark_history_changed(url);
+            Self::save_sync_ids_locked(&state);
+            state.model.history.clone()
+        };
+        self.bus.publish(Event::HistoryChanged { history });
+        self.notify_sync_local_change("history");
+    }
+
+    /// A visited page's title became known.
+    pub fn feed_visit_title(&self, tab_id: TabId, url: &str, title: &str) {
+        if !self.should_record_history() {
+            return;
+        }
+        let history = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let private = state.model.private_tabs.contains(&tab_id);
+            let Some(store) = state.history_store.as_mut() else {
+                return;
+            };
+            if private || !store.retitle(url, title) {
+                return;
+            }
+            state.model.history = store.entries();
+            state.sync_ids.mark_history_changed(url);
+            Self::save_sync_ids_locked(&state);
+            state.model.history.clone()
+        };
+        self.bus.publish(Event::HistoryChanged { history });
+        self.notify_sync_local_change("history");
+    }
+
+    /// Takes the settings saved in the profile (`settings.json`) at startup.
+    pub fn apply_browser_settings(&self, settings: crate::settings::BrowserSettings) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.import_dialog.bookmarks_as_pinned_folders = settings.migration_bookmarks_as_pinned_folders;
+            if !settings.webchat_recent_languages.is_empty() {
+                state.model.webchat_recent_languages = settings.webchat_recent_languages.clone();
+            }
+            state.model.privacy.global_privacy_control = settings.global_privacy_control;
+            state.model.settings = settings.clone();
+        }
+        self.sync_spellcheck_state_from_backend(true);
+        self.sync_translation_state_from_settings();
+        self.bus.publish(Event::BrowserSettingsChanged { settings });
+    }
+
     pub fn apply_vim_config_profile(&self, record: Option<crate::settings::VimConfigRecord>) {
         let Some(record) = record else {
             self.refresh_active_vim_profile();
@@ -389,13 +659,7 @@ impl StubBackend {
             if let Some(enabled) = record.vim_enabled
                 && state.model.vim_mode_enabled != enabled
             {
-                state.model.vim_mode_enabled = enabled;
-                for entry in &mut state.model.contributions.menu_entries {
-                    if entry.id.as_str() == APP_MENU_VIM_MODE_ID {
-                        entry.kind = MenuEntryKind::Toggle { checked: enabled };
-                        entry.command_args = vec![("enabled".to_string(), (!enabled).to_string())];
-                    }
-                }
+                state.model.set_vim_mode_enabled(enabled);
                 enabled_changed = Some(enabled);
             }
             state.model.statusline.enabled = record.statusline_enabled;
@@ -469,6 +733,11 @@ impl StubBackend {
                 .max()
                 .unwrap_or(0)
                 + 1;
+            state.notification_queue = crate::notifications::NotificationQueue {
+                active: model.web_notifications.clone(),
+                held: Vec::new(),
+            };
+            state.tab_last_interaction.clear();
             state.model = model;
         }
         self.bus.publish(Event::ModelReplaced);
@@ -649,7 +918,7 @@ impl StubBackend {
         default_agent_id: Option<AgentId>,
         selections: BTreeMap<AgentId, crate::agent::AgentSelection>,
     ) {
-        {
+        let onboarding_updated = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.agents = agents.clone();
             state.model.models_by_agent = models_by_agent.clone();
@@ -664,7 +933,12 @@ impl StubBackend {
             } else if let Some(first) = models_by_agent.values().find(|l| !l.is_empty()) {
                 state.model.models = first.clone();
             }
-        }
+            if Self::sync_onboarding_agents_locked(&mut state) {
+                Some(state.model.onboarding.clone())
+            } else {
+                None
+            }
+        };
         self.bus.publish(Event::AgentsCatalogChanged {
             agents,
             models_by_agent,
@@ -673,6 +947,38 @@ impl StubBackend {
             default_agent_id,
             selections,
         });
+        if let Some(onboarding) = onboarding_updated {
+            self.bus.publish(Event::OnboardingChanged { state: onboarding });
+        }
+    }
+
+    /// Updates live per-site replying and unseen-reply status for the Web Chat panel strip and toolbar indicator.
+    pub fn feed_webchat_site_status(&self, status: BTreeMap<ChatSiteId, crate::webchat::WebChatSiteStatus>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.webchat_site_status == status {
+                return;
+            }
+            state.model.webchat_site_status = status.clone();
+        }
+        self.bus.publish(Event::WebChatStatusChanged { status });
+    }
+
+    /// Updates the remembered editable-field put-back target for Web Chat replies.
+    pub fn feed_webchat_put_back(&self, target: Option<crate::webchat::WebChatPutBackTarget>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.webchat_put_back == target {
+                return;
+            }
+            state.model.webchat_put_back = target.clone();
+        }
+        self.bus.publish(Event::WebChatPutBackChanged { target });
+    }
+
+    /// Displays a transient Web Chat status toast (e.g. missing selection, site not ready, attach failure).
+    pub fn show_webchat_toast(&self, message: impl Into<String>) {
+        self.show_toast(message.into(), None, None);
     }
 
     /// Updates the default agent and per-agent model/effort/context selections pushed from `AgentServer`.
@@ -959,56 +1265,9 @@ impl StubBackend {
     }
 
     /// Records a tab opened by an attached [`TabSource`] and publishes the corresponding events.
-    pub fn feed_tab_opened(&self, mut tab: Tab, after: Option<TabId>, activate: bool) {
-        let prev_effective = self.effective_keyed_tab();
-        let (opened_event, activated_event, bg_toast_tab) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.model.tabs.iter().any(|existing| existing.id == tab.id) {
-                return;
-            }
-            if tab.space_id.is_none() && tab.kind != TabKind::Essential {
-                tab.space_id = state.model.active_space;
-            }
-            state.vim.pages.entry(tab.id).or_default().last_url = tab.url.clone();
-            let index = after
-                .and_then(|after_id| state.model.tabs.iter().position(|existing| existing.id == after_id))
-                .map(|position| position + 1)
-                .unwrap_or(state.model.tabs.len());
-            state.model.tabs.insert(index, tab.clone());
-            state.last_opened_tab = Some(tab.id);
-            let should_activate = activate || state.model.active_tab.is_none();
-            let activated = if should_activate {
-                state.model.active_tab = Some(tab.id);
-                state.vim.tab_recency.retain(|existing| *existing != tab.id);
-                state.vim.tab_recency.push(tab.id);
-                if let Some(window) = state.model.windows.first_mut() {
-                    window.active_tab = Some(tab.id);
-                }
-                if let Some(space_id) = tab.space_id
-                    && let Some(space) = state.model.spaces.iter_mut().find(|s| s.id == space_id)
-                {
-                    space.last_active_tab = Some(tab.id);
-                }
-                Some(Event::TabActivated { tab_id: Some(tab.id) })
-            } else {
-                None
-            };
-            let bg_toast_tab = (!should_activate
-                && !state.suppress_bg_tab_toast
-                && state.model.layout.compact_hides_sidebar()
-                && state.model.settings.compact_show_background_tab_toast)
-                .then_some(tab.id);
-            (Event::TabOpened { tab, index }, activated, bg_toast_tab)
-        };
-
-        self.bus.publish(opened_event);
-        if let Some(activated_event) = activated_event {
-            self.bus.publish(activated_event);
-            self.on_effective_page_changed(prev_effective);
-        }
-        if let Some(bg_tab_id) = bg_toast_tab {
-            self.show_background_tab_toast(bg_tab_id);
-        }
+    pub fn feed_tab_opened(&self, tab: Tab, after: Option<TabId>, activate: bool) {
+        let wid = self.invoking_or_focused_window();
+        self.feed_tab_opened_in_window(wid, tab, after, activate);
     }
 
     fn show_background_tab_toast(&self, tab_id: TabId) {
@@ -1070,6 +1329,15 @@ impl StubBackend {
             }
             if let Some(can_navigate_forward) = update.can_navigate_forward {
                 tab.can_navigate_forward = can_navigate_forward;
+            }
+            if let Some(can_undo) = update.can_undo {
+                tab.can_undo = can_undo;
+            }
+            if let Some(can_redo) = update.can_redo {
+                tab.can_redo = can_redo;
+            }
+            if let Some(is_node_picker_active) = update.is_node_picker_active {
+                tab.is_node_picker_active = is_node_picker_active;
             }
             if let Some(is_audible) = update.is_audible {
                 tab.is_audible = is_audible;
@@ -1149,6 +1417,7 @@ impl StubBackend {
     /// The tab began loading a document. A load that was already building gives way to the new one (a link followed
     /// before the page finished); a load still waiting for its answer is this one.
     pub fn feed_tab_load_started(&self, tab_id: TabId) {
+        self.on_login_page_change(tab_id);
         self.update_page_load(tab_id, |load, seq, now| match load {
             Some(load) if load.is_running() && load.phase == LoadPhase::Waiting => None,
             _ => Some(PageLoad::new(seq, now)),
@@ -1157,6 +1426,11 @@ impl StubBackend {
 
     /// The tab's page finished loading.
     pub fn feed_tab_load_finished(&self, tab_id: TabId) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .page_dialog_rules
+            .load_finished(tab_id);
         self.update_page_load(tab_id, |load, _, now| {
             let mut load = load?;
             load.end(LoadOutcome::Finished, now).then_some(load)
@@ -1173,15 +1447,37 @@ impl StubBackend {
 
     /// Records the active tab reported by an attached [`TabSource`] and publishes [`Event::TabActivated`].
     pub fn feed_tab_activated(&self, tab_id: Option<TabId>) {
+        let prev_active = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .active_tab;
         let prev_effective = self.effective_keyed_tab();
         let mut glance_transition = None;
-        let unloaded_changed = {
+        let (unloaded_changed, unzoomed_group, resolved_tab, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             // A Glance page is never the active tab: its parent is, with the Glance shown over it (Zen selects the
             // Glance instead of its parent, `getTabOrGlanceChild`, which comes to the same).
             let tab_id = tab_id.map(|id| state.model.tab_or_glance_parent(id));
+            let invoking_wid = Self::resolve_window_locked(&state.model);
+            let target_wid = match tab_id {
+                Some(id) => {
+                    if state
+                        .model
+                        .tab(id)
+                        .is_some_and(|tab| state.model.is_tab_visible_in_window(tab, invoking_wid))
+                    {
+                        invoking_wid
+                    } else {
+                        state.model.window_for_tab(id).unwrap_or(invoking_wid)
+                    }
+                }
+                None => invoking_wid,
+            };
+            let is_focused = state.model.focused_window() == Some(target_wid);
             let shown = tab_id.and_then(|id| state.model.glance_of(id).cloned());
-            if shown != state.model.glance {
+            if is_focused && shown != state.model.glance {
                 glance_transition = Some(if shown.is_some() {
                     crate::split::GlanceTransition::Shown
                 } else {
@@ -1189,9 +1485,11 @@ impl StubBackend {
                 });
                 state.model.glance = shown;
             }
-            state.model.active_tab = tab_id;
-            if let Some(window) = state.model.windows.first_mut() {
+            if let Some(window) = state.model.window_mut(target_wid) {
                 window.active_tab = tab_id;
+            }
+            if is_focused {
+                state.model.active_tab = tab_id;
             }
             let mut unloaded_changed = None;
             let mut unzoomed_group = None;
@@ -1201,10 +1499,11 @@ impl StubBackend {
                 }
                 state.vim.tab_recency.retain(|existing| *existing != id);
                 state.vim.tab_recency.push(id);
-                if let Some(space_id) = state.model.tab(id).and_then(|tab| tab.space_id)
-                    && let Some(space) = state.model.spaces.iter_mut().find(|s| s.id == space_id)
-                {
-                    space.last_active_tab = Some(id);
+                if let Some(space_id) = state.model.tab(id).and_then(|tab| tab.space_id) {
+                    state.model.window_space_last_active.insert((target_wid, space_id), id);
+                    if let Some(space) = state.model.spaces.iter_mut().find(|s| s.id == space_id) {
+                        space.last_active_tab = Some(id);
+                    }
                 }
                 // Picking another pane of a zoomed split ends the zoom (`ZenViewSplitter.mjs:206-214`, `WIN-14`).
                 if let Some(group) = state.model.split_groups.iter_mut().find(|g| g.tab_ids.contains(&id))
@@ -1215,38 +1514,50 @@ impl StubBackend {
                     unzoomed_group = Some(group.clone());
                 }
             }
-            (unloaded_changed, unzoomed_group)
+            let windows_event = state.model.windows_changed_event();
+            (unloaded_changed, unzoomed_group, tab_id, windows_event)
         };
-        if let Some(unloaded_tabs) = unloaded_changed.0 {
+        if let Some(unloaded_tabs) = unloaded_changed {
             self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
         }
-        if let Some(group) = unloaded_changed.1 {
+        if let Some(group) = unzoomed_group {
             self.bus.publish(Event::SplitGroupUpdated { group });
         }
         if let Some(transition) = glance_transition {
             self.publish_glances(transition);
         }
-        let tab_id = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .model
-            .active_tab;
-        self.bus.publish(Event::TabActivated { tab_id });
+        self.bus.publish(windows_event);
+        self.bus.publish(Event::TabActivated { tab_id: resolved_tab });
+        self.on_tab_switched_for_media(prev_active, resolved_tab);
+        self.on_tab_switched_for_fullscreen(prev_active, resolved_tab);
         self.on_effective_page_changed(prev_effective);
-        self.sync_explorer_cursor_on_tab_activated(tab_id);
+        self.sync_explorer_cursor_on_tab_activated(resolved_tab);
     }
 
     /// Records a tab closed by an attached [`TabSource`] and returns the suggested next tab to activate if the closed
     /// tab was active.
     pub fn feed_tab_closed(&self, tab_id: TabId) -> Option<TabId> {
+        self.forget_tab_logins(tab_id);
         // A Glance closes with its parent tab (Zen's `onTabClose`).
         let orphan_glances: Vec<TabId>;
         let glance_changed: bool;
-        let (removed, was_active, next_tab, closed_tabs_snapshot, split_events) = {
+        let (
+            removed,
+            was_active,
+            next_tab,
+            closed_tabs_snapshot,
+            split_events,
+            closed_view_id,
+            window_to_auto_close,
+            windows_event,
+        ) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let index = state.model.tabs.iter().position(|tab| tab.id == tab_id)?;
+            let owner_window = state.model.window_for_tab(tab_id);
+            let is_private_tab = state.model.private_tabs.contains(&tab_id);
             let closed_tab = state.model.tabs.remove(index);
+            Self::clear_devtools_state_for_closed_tab(&mut state, tab_id);
+            let closed_view_id = closed_tab.view_id;
             let closed_space = closed_tab.space_id;
             if state
                 .vim
@@ -1263,7 +1574,7 @@ impl StubBackend {
                 state.vim.pending_split_url_bar = None;
             }
             let mut closed_tabs_snapshot = None;
-            if !closed_tab.url.is_empty() && closed_tab.url != "about:blank" {
+            if !is_private_tab && !closed_tab.url.is_empty() && closed_tab.url != "about:blank" {
                 let next_closed_id = state.model.closed_tabs.iter().map(|e| e.id.0).max().unwrap_or(100_000) + 1;
                 let entry = HistoryEntry {
                     id: HistoryEntryId(next_closed_id),
@@ -1273,15 +1584,30 @@ impl StubBackend {
                     visit_count: 1,
                 };
                 state.model.closed_tabs.insert(0, entry);
-                state.model.closed_tabs.truncate(50);
+                // Firefox keeps 25 (`browser.sessionstore.max_tabs_undo`).
+                state.model.closed_tabs.truncate(25);
+                state.closed_kind_stack.push(crate::windows::ClosedItemKind::Tab);
                 closed_tabs_snapshot = Some(state.model.closed_tabs.clone());
             }
+            state.model.tab_windows.remove(&tab_id);
+            state.model.private_tabs.remove(&tab_id);
+            state.model.tab_session_history.remove(&tab_id);
+            state.model.window_space_last_active.retain(|_, last| *last != tab_id);
             state.model.essentials.retain(|item| item.tab_id != tab_id);
             normalize_essential_orders(&mut state.model.essentials);
             state.model.pinned_tabs.retain(|item| item.tab_id != tab_id);
             normalize_pinned_orders(&mut state.model.pinned_tabs);
             state.model.tab_zoom.remove(&tab_id);
             state.model.tab_captcha_findings.remove(&tab_id);
+            state.model.page_dialogs.remove(&tab_id);
+            state.model.tab_sharing.remove(&tab_id);
+            state.model.tab_microphone_in_use.remove(&tab_id);
+            state
+                .model
+                .permission_prompts
+                .retain(|prompt| prompt.tab_id != Some(tab_id));
+            state.tab_last_interaction.remove(&tab_id);
+            state.page_dialog_rules.forget(tab_id);
             state.captcha_watch.clear_tab(tab_id);
             for folder in &mut state.model.folders {
                 folder.tab_ids.retain(|id| *id != tab_id);
@@ -1350,54 +1676,109 @@ impl StubBackend {
                 state.model.glance = None;
             }
             state.model.media_sessions.retain(|session| session.tab_id != tab_id);
-            let was_active = state.model.active_tab == Some(tab_id);
-            let next_tab = if was_active {
-                state.model.active_tab = None;
-                if let Some(window) = state.model.windows.first_mut() {
-                    window.active_tab = None;
-                }
-                // First stay in the split if `tab_id` was a split pane (`WIN-15`), then same space, then any tab.
+            let focused_wid = state.model.focused_window();
+            let pick_next_for_window = |model: &BrowserModel, wid: WindowId| -> Option<TabId> {
                 first_remaining_in_split
-                    .filter(|id| state.model.tab(*id).is_some())
+                    .filter(|id| model.tab(*id).is_some_and(|t| model.is_tab_visible_in_window(t, wid)))
                     .or_else(|| {
-                        closed_space.and_then(|space_id| {
-                            state
-                                .model
+                        let target_space = model.window(wid).and_then(|w| w.active_space).or(closed_space);
+                        target_space.and_then(|space_id| {
+                            model
                                 .tabs
                                 .iter()
                                 .find(|tab| {
-                                    tab.space_id == Some(space_id)
+                                    model.is_tab_visible_in_window(tab, wid)
+                                        && (tab.space_id == Some(space_id) || tab.kind == TabKind::Essential)
                                         && !orphan_glances.contains(&tab.id)
-                                        && !state.model.is_glance_tab(tab.id)
+                                        && !model.is_glance_tab(tab.id)
                                 })
                                 .map(|tab| tab.id)
                         })
                     })
                     .or_else(|| {
-                        let active_order = state.model.tabs_in_active_space_order();
-                        active_order
+                        model
+                            .tabs
                             .iter()
-                            .copied()
-                            .find(|id| !orphan_glances.contains(id))
-                            .or_else(|| {
-                                state
-                                    .model
-                                    .tabs
-                                    .get(index.min(state.model.tabs.len().saturating_sub(1)))
-                                    .map(|tab| tab.id)
+                            .find(|tab| {
+                                model.is_tab_visible_in_window(tab, wid)
+                                    && !orphan_glances.contains(&tab.id)
+                                    && !model.is_glance_tab(tab.id)
                             })
+                            .map(|tab| tab.id)
                     })
-            } else {
-                None
             };
-            (true, was_active, next_tab, closed_tabs_snapshot, split_events)
+
+            let affected_windows: Vec<WindowId> = state
+                .model
+                .windows
+                .iter()
+                .filter(|w| w.active_tab == Some(tab_id))
+                .map(|w| w.id)
+                .collect();
+            let was_active = state.model.active_tab == Some(tab_id) || !affected_windows.is_empty();
+            let mut next_tab = None;
+            for wid in affected_windows {
+                let replacement = pick_next_for_window(&state.model, wid);
+                if let Some(window) = state.model.window_mut(wid) {
+                    window.active_tab = replacement;
+                }
+                if focused_wid == Some(wid) || owner_window == Some(wid) {
+                    next_tab = replacement;
+                }
+            }
+            if state.model.active_tab == Some(tab_id) {
+                if let Some(fw) = focused_wid {
+                    state.model.active_tab = state.model.window(fw).and_then(|w| w.active_tab);
+                    if next_tab.is_none() {
+                        next_tab = state.model.active_tab;
+                    }
+                } else {
+                    state.model.active_tab = None;
+                }
+            }
+
+            // Close window when its last tab closes if `browser.tabs.closeWindowWithLastTab` is true OR it is a Blank window.
+            let window_to_auto_close = owner_window.filter(|&wid| {
+                let Some(win) = state.model.window(wid) else {
+                    return false;
+                };
+                let should_close_with_last = win.kind.is_blank() || state.model.settings.close_window_with_last_tab;
+                if !should_close_with_last {
+                    return false;
+                }
+                let remaining_tabs = state
+                    .model
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        state.model.is_tab_visible_in_window(t, wid)
+                            && !orphan_glances.contains(&t.id)
+                            && !state.model.is_glance_tab(t.id)
+                    })
+                    .count();
+                remaining_tabs == 0
+            });
+            let windows_event = state.model.windows_changed_event();
+            (
+                true,
+                was_active,
+                next_tab,
+                closed_tabs_snapshot,
+                split_events,
+                closed_view_id,
+                window_to_auto_close,
+                windows_event,
+            )
         };
 
         if removed {
+            self.on_tab_removed_or_unloaded_for_media(tab_id, closed_view_id);
+            self.on_tab_removed_for_fullscreen(tab_id);
             for ev in split_events {
                 self.bus.publish(ev);
             }
             self.bus.publish(Event::TabClosed { tab_id });
+            self.bus.publish(windows_event);
             if glance_changed {
                 self.publish_glances(crate::split::GlanceTransition::Closed);
             }
@@ -1414,8 +1795,13 @@ impl StubBackend {
                 self.bus.publish(Event::TabActivated { tab_id: None });
             }
             self.on_tab_closed_vim(tab_id);
+            self.on_tab_reader_cleared(tab_id);
             if let Some(source) = self.current_agent_source() {
                 source.on_tab_closed(tab_id);
+            }
+            if let Some(close_wid) = window_to_auto_close {
+                let _ = self.complete_window_close(close_wid);
+                return None;
             }
             self.sync_explorer_cursor_after_mutation();
         }
@@ -1546,8 +1932,17 @@ impl StubBackend {
 
     fn resolve_target_tab(&self, tab_id: Option<TabId>, command_name: &str) -> Result<TabId, CommandError> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let wid = Self::resolve_window_locked(&state.model);
+        let win_active = state.model.window(wid).and_then(|w| w.active_tab);
         let id = tab_id
-            .or_else(|| state.model.effective_keyed_tab())
+            .or_else(|| {
+                state
+                    .model
+                    .keyed_page
+                    .or_else(|| win_active.and_then(|t| state.model.glance_of(t).map(|g| g.tab_id)))
+                    .or(win_active)
+                    .or_else(|| state.model.effective_keyed_tab())
+            })
             .ok_or_else(|| CommandError::TargetNotFound {
                 command: command_name.to_string(),
                 target: "active tab".to_string(),
@@ -1562,71 +1957,9 @@ impl StubBackend {
     }
 
     fn handle_stub_tab_new(&self, url: Option<String>, after: Option<TabId>, activate: bool) -> CommandResult {
-        let prev_effective = self.effective_keyed_tab();
-        let (opened_event, activated_event, bg_toast_tab) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let id = TabId(state.next_tab_id);
-            state.next_tab_id += 1;
-            let resolved_url = url.unwrap_or_else(|| "about:newtab".to_string());
-            state.vim.pages.entry(id).or_default().last_url = resolved_url.clone();
-            let tab = Tab {
-                id,
-                view_id: None,
-                space_id: state.model.active_space,
-                folder_id: None,
-                split_group_id: None,
-                kind: TabKind::Normal,
-                title: String::new(),
-                custom_title: None,
-                url: resolved_url,
-                favicon: None,
-                favicon_image: None,
-                is_loading: false,
-                can_navigate_back: false,
-                can_navigate_forward: false,
-                is_audible: false,
-                is_muted: false,
-                closing: false,
-            };
-            let index = after
-                .and_then(|after_id| state.model.tabs.iter().position(|existing| existing.id == after_id))
-                .map(|position| position + 1)
-                .unwrap_or(state.model.tabs.len());
-            state.model.tabs.insert(index, tab.clone());
-            state.last_opened_tab = Some(id);
-            let should_activate = activate || state.model.active_tab.is_none();
-            let activated = if should_activate {
-                state.model.active_tab = Some(id);
-                state.vim.tab_recency.retain(|existing| *existing != id);
-                state.vim.tab_recency.push(id);
-                if let Some(window) = state.model.windows.first_mut() {
-                    window.active_tab = Some(id);
-                }
-                if let Some(space_id) = tab.space_id
-                    && let Some(space) = state.model.spaces.iter_mut().find(|s| s.id == space_id)
-                {
-                    space.last_active_tab = Some(id);
-                }
-                Some(Event::TabActivated { tab_id: Some(id) })
-            } else {
-                None
-            };
-            let bg_toast_tab = (!should_activate
-                && !state.suppress_bg_tab_toast
-                && state.model.layout.compact_hides_sidebar()
-                && state.model.settings.compact_show_background_tab_toast)
-                .then_some(id);
-            (Event::TabOpened { tab, index }, activated, bg_toast_tab)
-        };
-        self.bus.publish(opened_event);
-        if let Some(event) = activated_event {
-            self.bus.publish(event);
-            self.on_effective_page_changed(prev_effective);
-        }
-        if let Some(bg_tab_id) = bg_toast_tab {
-            self.show_background_tab_toast(bg_tab_id);
-        }
-        Ok(())
+        let wid = self.invoking_or_focused_window();
+        let resolved_url = url.unwrap_or_else(|| "about:newtab".to_string());
+        self.handle_stub_tab_new_in_window(wid, Some(resolved_url), after, activate)
     }
 
     fn handle_stub_tab_close(&self, tab_id: TabId) -> CommandResult {
@@ -1645,9 +1978,12 @@ impl StubBackend {
                 message: "input must not be empty".to_string(),
             });
         }
-        let engine = {
+        let (engine, is_private) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.model.search_engine.clone()
+            (
+                state.model.search_engine.clone(),
+                state.model.private_tabs.contains(&tab_id),
+            )
         };
         let Some(url) = resolve_navigation_url(trimmed, &engine) else {
             return Err(CommandError::InvalidArgument {
@@ -1655,6 +1991,7 @@ impl StubBackend {
                 message: "location input is empty".to_string(),
             });
         };
+        let url = self.apply_https_only_upgrade(&url, is_private);
         self.feed_tab_updated(
             tab_id,
             TabUpdate {
@@ -1694,26 +2031,37 @@ impl StubBackend {
         new_tab: bool,
         tab_source: Option<Arc<dyn TabSource>>,
     ) -> CommandResult {
-        let (resolved, active_tab, pending_split, empty_pane) = {
+        let (wid, is_private, resolved, active_tab, pending_split, empty_pane) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(url) = resolve_navigation_url(&input, &state.model.search_engine) else {
+            let keyword_url = crate::search_engines::keyword_search_url(&state.model.settings, &input);
+            let Some(url) = keyword_url.or_else(|| resolve_navigation_url(&input, &state.model.search_engine)) else {
                 return Err(CommandError::InvalidArgument {
                     command: "address_bar.submit".to_string(),
                     message: "address bar input is empty".to_string(),
                 });
             };
+            let wid = Self::resolve_window_locked(&state.model);
+            let is_private = state.model.window(wid).is_some_and(|w| w.is_private);
+            let win_active = state.model.window(wid).and_then(|w| w.active_tab);
             let pending_split = state.vim.pending_split_url_bar.take();
             let empty_pane = if state
                 .vim
                 .empty_split_pane
-                .is_some_and(|e| Some(e.empty_tab) == state.model.active_tab)
+                .is_some_and(|e| Some(e.empty_tab) == win_active)
             {
                 state.vim.empty_split_pane.take()
             } else {
                 None
             };
-            (url, state.model.active_tab, pending_split, empty_pane)
+            (wid, is_private, url, win_active, pending_split, empty_pane)
         };
+        if let Some(section) = crate::address_bar::internal_page_library_section(&resolved) {
+            return self.invoke(Command::LibraryOpen { section: Some(section) });
+        }
+        if crate::address_bar::is_about_profiles(&resolved) {
+            return self.invoke(Command::ProfileManagerOpen);
+        }
+        let resolved = self.apply_https_only_upgrade(&resolved, is_private);
         if let Some((anchor, side)) = pending_split {
             // Opened for `"Open URL…"` from an existing split (`ZendiaWindows.sys.mjs:136-171`).
             {
@@ -1722,9 +2070,9 @@ impl StubBackend {
                 state.suppress_bg_tab_toast = true;
             }
             let open_res = if let Some(ref source) = tab_source {
-                source.new_tab(Some(&resolved), Some(anchor), false)
+                source.new_tab_in_window(wid, Some(&resolved), Some(anchor), false, is_private)
             } else {
-                self.handle_stub_tab_new(Some(resolved), Some(anchor), false)
+                self.handle_stub_tab_new_in_window(wid, Some(resolved), Some(anchor), false)
             };
             let opened = {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -1743,9 +2091,9 @@ impl StubBackend {
         // A space with no tabs has no active tab, so the address bar opens the page in a new tab there, as Zen does.
         if new_tab || active_tab.is_none() {
             if let Some(source) = tab_source {
-                source.new_tab(Some(&resolved), active_tab, true)
+                source.new_tab_in_window(wid, Some(&resolved), active_tab, true, is_private)
             } else {
-                self.handle_stub_tab_new(Some(resolved), active_tab, true)
+                self.handle_stub_tab_new_in_window(wid, Some(resolved), active_tab, true)
             }
         } else {
             let target = self.resolve_target_tab(None, "address_bar.submit")?;
@@ -1904,6 +2252,7 @@ impl StubBackend {
                 hosts.insert(host);
             }
             let hosts: Vec<String> = hosts.iter().cloned().collect();
+            state.model.privacy.content_blocker_disabled_sites = hosts.clone();
             (hosts, state.model.active_tab)
         };
         self.bus
@@ -2215,6 +2564,11 @@ impl StubBackend {
         {
             eprintln!("zendia: failed to save bookmarks.json: {error}");
         }
+        {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            Self::save_sync_ids_locked(&state);
+        }
+        self.notify_sync_local_change("bookmarks");
     }
 
     /// The fork's star: bookmarks the page in the Bookmarks Toolbar if it is not yet ("Add bookmark"), and opens the
@@ -2244,8 +2598,9 @@ impl StubBackend {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
+                    let new_id = BookmarkId(next_id);
                     state.model.bookmarks.push(Bookmark {
-                        id: BookmarkId(next_id),
+                        id: new_id,
                         url: tab.url.clone(),
                         title: tab.display_title(),
                         favicon: tab.favicon.clone(),
@@ -2254,7 +2609,8 @@ impl StubBackend {
                         folder_id: crate::model::BOOKMARKS_TOOLBAR,
                         spaces: Vec::new(),
                     });
-                    (BookmarkId(next_id), true, tab.url.clone())
+                    state.sync_ids.mark_bookmark_changed(new_id);
+                    (new_id, true, tab.url.clone())
                 }
             }
         };
@@ -2309,6 +2665,7 @@ impl StubBackend {
                 let bookmark = state.model.bookmarks.remove(pos);
                 state.model.bookmarks.push(bookmark);
             }
+            state.sync_ids.mark_bookmark_changed(bookmark_id);
             (url, old_url)
         };
         if url == old_url {
@@ -2326,6 +2683,7 @@ impl StubBackend {
                 return Ok(());
             };
             let bookmark = state.model.bookmarks.remove(pos);
+            state.sync_ids.mark_bookmark_deleted(bookmark.id);
             let url = bookmark.url.clone();
             let title = crate::bookmarks::display_title(&bookmark);
             Self::remember_removed(
@@ -2507,6 +2865,8 @@ impl StubBackend {
             for bookmark in state.model.bookmarks.iter_mut().filter(|b| b.folder_id == folder_id) {
                 bookmark.folder = Some(title.clone());
             }
+            state.sync_ids.mark_bookmark_folder_changed(folder_id);
+            Self::save_sync_ids_locked(&state);
         }
         self.publish_bookmarks(&[], true);
         Ok(())
@@ -2572,6 +2932,13 @@ impl StubBackend {
                 .map(|(_, f)| f.title.clone())
                 .unwrap_or_default();
             let count = urls.len();
+            for (_, f) in &removed.folders {
+                state.sync_ids.mark_bookmark_folder_deleted(f.id);
+            }
+            for (_, b) in &removed.bookmarks {
+                state.sync_ids.mark_bookmark_deleted(b.id);
+            }
+            Self::save_sync_ids_locked(&state);
             Self::remember_removed(&mut state, removed);
             (urls, title, count)
         };
@@ -2607,6 +2974,8 @@ impl StubBackend {
                 title,
                 parent: Some(parent),
             });
+            state.sync_ids.mark_bookmark_folder_changed(id);
+            Self::save_sync_ids_locked(&state);
         }
         self.publish_bookmarks(&[], true);
         Ok(())
@@ -2632,47 +3001,73 @@ impl StubBackend {
     }
 
     fn handle_space_switch(&self, space_id: SpaceId) -> CommandResult {
-        let (spaces_snapshot, target_tab, should_forward_to_source) = {
+        let (spaces_snapshot, target_tab, should_forward_to_source, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let wid = Self::resolve_window_locked(&state.model);
             if !state.model.spaces.iter().any(|space| space.id == space_id) {
                 return Err(CommandError::TargetNotFound {
                     command: "space.switch".to_string(),
                     target: format!("space {}", space_id.0),
                 });
             }
+            if !state.model.is_space_visible_in_window(space_id, wid) {
+                return Ok(());
+            }
+            let is_focused = state.model.focused_window() == Some(wid);
 
-            // Record the leaving space's last active tab when it belongs to that space.
-            if let (Some(prev_space_id), Some(prev_tab_id)) = (state.model.active_space, state.model.active_tab)
+            // Record the leaving space's last active tab for this window.
+            let (prev_space_id, prev_tab_id) = state
+                .model
+                .window(wid)
+                .map(|w| (w.active_space, w.active_tab))
+                .unwrap_or((state.model.active_space, state.model.active_tab));
+            if let (Some(prev_space_id), Some(prev_tab_id)) = (prev_space_id, prev_tab_id)
                 && state
                     .model
                     .tab(prev_tab_id)
                     .is_some_and(|tab| tab.space_id == Some(prev_space_id))
-                && let Some(prev_space) = state.model.spaces.iter_mut().find(|s| s.id == prev_space_id)
             {
-                prev_space.last_active_tab = Some(prev_tab_id);
+                state
+                    .model
+                    .window_space_last_active
+                    .insert((wid, prev_space_id), prev_tab_id);
+                if let Some(prev_space) = state.model.spaces.iter_mut().find(|s| s.id == prev_space_id) {
+                    prev_space.last_active_tab = Some(prev_tab_id);
+                }
             }
 
-            state.model.active_space = Some(space_id);
-            if let Some(window) = state.model.windows.first_mut() {
+            if let Some(window) = state.model.window_mut(wid) {
                 window.active_space = Some(space_id);
             }
+            if is_focused {
+                state.model.active_space = Some(space_id);
+            }
 
-            // Restore the destination space's last active tab (if still present in that space), or its first tab.
+            // Restore this window's last active tab in `space_id` (if visible in this window), or its first tab.
+            let is_visible_in_space = |model: &BrowserModel, tid: TabId| -> bool {
+                model
+                    .tab(tid)
+                    .is_some_and(|tab| tab.space_id == Some(space_id) && model.is_tab_visible_in_window(tab, wid))
+            };
             let remembered = state
                 .model
-                .space(space_id)
-                .and_then(|space| space.last_active_tab)
-                .filter(|tab_id| {
+                .window_space_last_active
+                .get(&(wid, space_id))
+                .copied()
+                .filter(|tid| is_visible_in_space(&state.model, *tid))
+                .or_else(|| {
                     state
                         .model
-                        .tab(*tab_id)
-                        .is_some_and(|tab| tab.space_id == Some(space_id))
+                        .space(space_id)
+                        .and_then(|space| space.last_active_tab)
+                        .filter(|tid| is_visible_in_space(&state.model, *tid))
                 });
             let next_tab = remembered.or_else(|| {
                 state
                     .model
                     .pinned_tabs_in_space(space_id)
-                    .first()
+                    .into_iter()
+                    .find(|tab| state.model.is_tab_visible_in_window(tab, wid))
                     .map(|tab| tab.id)
                     .or_else(|| {
                         state
@@ -2680,30 +3075,42 @@ impl StubBackend {
                             .folders_in_space(space_id)
                             .into_iter()
                             .flat_map(|folder| state.model.folder_tabs(folder.id))
-                            .next()
+                            .find(|tab| state.model.is_tab_visible_in_window(tab, wid))
                             .map(|tab| tab.id)
                     })
-                    .or_else(|| state.model.normal_tabs_in_space(space_id).first().map(|tab| tab.id))
+                    .or_else(|| {
+                        state
+                            .model
+                            .normal_tabs_in_space(space_id)
+                            .into_iter()
+                            .find(|tab| state.model.is_tab_visible_in_window(tab, wid))
+                            .map(|tab| tab.id)
+                    })
             });
 
             let has_view = next_tab
                 .and_then(|id| state.model.tab(id))
                 .is_some_and(|tab| tab.view_id.is_some());
-            state.model.active_tab = next_tab;
-            if let Some(window) = state.model.windows.first_mut() {
+            if let Some(window) = state.model.window_mut(wid) {
                 window.active_tab = next_tab;
             }
-            if let Some(id) = next_tab
-                && let Some(space) = state.model.spaces.iter_mut().find(|s| s.id == space_id)
-            {
-                space.last_active_tab = Some(id);
+            if is_focused {
+                state.model.active_tab = next_tab;
             }
-            (state.model.spaces.clone(), next_tab, has_view)
+            if let Some(id) = next_tab {
+                state.model.window_space_last_active.insert((wid, space_id), id);
+                if let Some(space) = state.model.spaces.iter_mut().find(|s| s.id == space_id) {
+                    space.last_active_tab = Some(id);
+                }
+            }
+            let windows_event = state.model.windows_changed_event();
+            (state.model.spaces.clone(), next_tab, has_view, windows_event)
         };
 
         self.bus.publish(Event::SpacesUpdated {
             spaces: spaces_snapshot,
         });
+        self.bus.publish(windows_event);
         self.bus.publish(Event::SpaceSwitched { space_id });
         if should_forward_to_source && let (Some(source), Some(tab_id)) = (self.current_tab_source(), target_tab) {
             source.activate_tab(tab_id)?;
@@ -2721,17 +3128,28 @@ impl StubBackend {
     fn handle_space_step(&self, delta: isize) -> CommandResult {
         let next_space = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let len = state.model.spaces.len();
+            let wid = Self::resolve_window_locked(&state.model);
+            let visible: Vec<SpaceId> = state
+                .model
+                .spaces
+                .iter()
+                .filter(|space| state.model.is_space_visible_in_window(space.id, wid))
+                .map(|space| space.id)
+                .collect();
+            let len = visible.len();
             if len < 2 {
                 return Ok(());
             }
-            let current = state
+            let active = state
                 .model
-                .active_space
-                .and_then(|id| state.model.spaces.iter().position(|space| space.id == id))
+                .window(wid)
+                .and_then(|w| w.active_space)
+                .or(state.model.active_space);
+            let current = active
+                .and_then(|id| visible.iter().position(|sid| *sid == id))
                 .unwrap_or(0);
             let next = (current as isize + delta).rem_euclid(len as isize) as usize;
-            state.model.spaces[next].id
+            visible[next]
         };
         self.handle_space_switch(next_space)
     }
@@ -2739,7 +3157,9 @@ impl StubBackend {
     fn handle_space_clear_tabs(&self, space_id: Option<SpaceId>) -> CommandResult {
         let normal_ids: Vec<TabId> = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let wid = Self::resolve_window_locked(&state.model);
             let target_space = space_id
+                .or_else(|| state.model.window(wid).and_then(|w| w.active_space))
                 .or(state.model.active_space)
                 .ok_or_else(|| CommandError::TargetNotFound {
                     command: "space.clear_tabs".to_string(),
@@ -2755,6 +3175,7 @@ impl StubBackend {
                 .model
                 .normal_tabs_in_space(target_space)
                 .into_iter()
+                .filter(|tab| state.model.is_tab_visible_in_window(tab, wid))
                 .map(|tab| tab.id)
                 .collect()
         };
@@ -2778,10 +3199,15 @@ impl StubBackend {
             Command::SpaceCreate { name, icon } => {
                 let spaces = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let wid = Self::resolve_window_locked(&state.model);
+                    if !state.model.window(wid).is_none_or(|w| w.kind.is_synced()) {
+                        return Ok(());
+                    }
                     space_routing::create_space(&mut state.model, name, icon);
                     state.model.spaces.clone()
                 };
                 self.bus.publish(Event::SpacesUpdated { spaces });
+                self.notify_sync_local_change("spaces");
                 Ok(())
             }
             Command::SpaceRename { space_id, name } => {
@@ -2791,6 +3217,7 @@ impl StubBackend {
                     state.model.spaces.clone()
                 };
                 self.bus.publish(Event::SpacesUpdated { spaces });
+                self.notify_sync_local_change("spaces");
                 Ok(())
             }
             Command::SpaceStartRename { space_id } => {
@@ -2814,6 +3241,7 @@ impl StubBackend {
                     state.model.spaces.clone()
                 };
                 self.bus.publish(Event::SpacesUpdated { spaces });
+                self.notify_sync_local_change("spaces");
                 Ok(())
             }
             Command::SpaceStartIconPicker { space_id } => {
@@ -2853,13 +3281,16 @@ impl StubBackend {
                     state.model.spaces.clone()
                 };
                 self.bus.publish(Event::SpacesUpdated { spaces });
+                self.notify_sync_local_change("spaces");
                 Ok(())
             }
             Command::SpaceDelete { space_id } => {
-                let (prev_active, new_active, spaces, tabs, essentials, pinned_tabs, folders) = {
+                let (prev_active, new_active, spaces, tabs, essentials, pinned_tabs, folders, windows_event) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let prev_active = state.model.active_space;
                     let new_active = space_routing::delete_space(&mut state.model, space_id)?;
+                    state.sync_ids.space_uuids.remove(&space_id.0);
+                    let windows_event = state.model.windows_changed_event();
                     (
                         prev_active,
                         new_active,
@@ -2868,6 +3299,7 @@ impl StubBackend {
                         state.model.essentials.clone(),
                         state.model.pinned_tabs.clone(),
                         state.model.folders.clone(),
+                        windows_event,
                     )
                 };
                 self.bus.publish(Event::SpacesUpdated { spaces });
@@ -2877,9 +3309,11 @@ impl StubBackend {
                     pinned_tabs,
                     folders,
                 });
+                self.bus.publish(windows_event);
                 if prev_active != Some(new_active) {
                     self.bus.publish(Event::SpaceSwitched { space_id: new_active });
                 }
+                self.notify_sync_local_change("spaces");
                 Ok(())
             }
             Command::SpaceUnload { space_id } => {
@@ -2916,6 +3350,11 @@ impl StubBackend {
                         }
                     }
                     self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
+                    for id in &newly_unloaded {
+                        let view_id = self.lock().model.tab(*id).and_then(|t| t.view_id);
+                        self.on_tab_removed_or_unloaded_for_media(*id, view_id);
+                        self.on_tab_removed_for_fullscreen(*id);
+                    }
                 }
                 self.show_toast(format!("Unloaded tabs in {space_name}"), None, None);
                 Ok(())
@@ -2954,6 +3393,11 @@ impl StubBackend {
                         }
                     }
                     self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
+                    for id in &newly_unloaded {
+                        let view_id = self.lock().model.tab(*id).and_then(|t| t.view_id);
+                        self.on_tab_removed_or_unloaded_for_media(*id, view_id);
+                        self.on_tab_removed_for_fullscreen(*id);
+                    }
                 }
                 self.show_toast("Unloaded all other spaces".to_string(), None, None);
                 Ok(())
@@ -3345,9 +3789,20 @@ impl StubBackend {
     }
 
     fn handle_tab_pin(&self, tab_id: TabId) -> CommandResult {
-        let (updated_tab, pinned_tabs, pinned_urls, essentials_changed, updated_folder) = {
+        let (updated_tab, pinned_tabs, pinned_urls, essentials_changed, updated_folder, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let active_space = state.model.active_space.unwrap_or(SpaceId(1));
+            let wid = Self::resolve_window_locked(&state.model);
+            if state.model.private_tabs.contains(&tab_id)
+                || state.model.window(wid).is_some_and(|w| !w.kind.is_synced())
+            {
+                return Ok(());
+            }
+            let active_space = state
+                .model
+                .window(wid)
+                .and_then(|w| w.active_space)
+                .or(state.model.active_space)
+                .unwrap_or(SpaceId(1));
             let Some(tab) = state.model.tabs.iter_mut().find(|t| t.id == tab_id) else {
                 return Err(CommandError::TargetNotFound {
                     command: "tab.pin".to_string(),
@@ -3361,6 +3816,8 @@ impl StubBackend {
             tab.space_id = Some(target_space);
             let pinned_origin_url = tab.url.clone();
             let updated_tab = tab.clone();
+            // ZenWindowSync: pinned tabs belong to all synced normal windows.
+            state.model.tab_windows.remove(&tab_id);
             state.model.pinned_urls.insert(tab_id, pinned_origin_url);
 
             let mut updated_folder = None;
@@ -3400,12 +3857,14 @@ impl StubBackend {
                 normalize_pinned_orders(&mut state.model.pinned_tabs);
             }
 
+            let windows_event = state.model.windows_changed_event();
             (
                 updated_tab,
                 state.model.pinned_tabs.clone(),
                 state.model.pinned_urls.clone(),
                 essentials_changed,
                 updated_folder,
+                windows_event,
             )
         };
 
@@ -3418,36 +3877,52 @@ impl StubBackend {
         if let Some(folder) = updated_folder {
             self.bus.publish(Event::FolderUpdated { folder });
         }
+        self.bus.publish(windows_event);
         Ok(())
     }
 
     fn handle_tab_unpin(&self, tab_id: TabId) -> CommandResult {
-        let (updated_tab, pinned_tabs, pinned_urls) = {
+        let (updated_tab, pinned_tabs, pinned_urls, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let active_space = state.model.active_space.unwrap_or(SpaceId(1));
-            let Some(tab) = state.model.tabs.iter_mut().find(|t| t.id == tab_id) else {
-                return Err(CommandError::TargetNotFound {
-                    command: "tab.unpin".to_string(),
-                    target: format!("tab {}", tab_id.0),
-                });
-            };
-            if tab.kind == TabKind::Pinned {
-                tab.kind = TabKind::Normal;
-                if tab.space_id.is_none() {
-                    tab.space_id = Some(active_space);
+            let wid = Self::resolve_window_locked(&state.model);
+            let active_space = state
+                .model
+                .window(wid)
+                .and_then(|w| w.active_space)
+                .or(state.model.active_space)
+                .unwrap_or(SpaceId(1));
+            let mut became_normal = false;
+            let updated_tab = {
+                let Some(tab) = state.model.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    return Err(CommandError::TargetNotFound {
+                        command: "tab.unpin".to_string(),
+                        target: format!("tab {}", tab_id.0),
+                    });
+                };
+                if tab.kind == TabKind::Pinned {
+                    tab.kind = TabKind::Normal;
+                    if tab.space_id.is_none() {
+                        tab.space_id = Some(active_space);
+                    }
+                    became_normal = true;
                 }
+                tab.clone()
+            };
+            if became_normal {
+                state.model.tab_windows.insert(tab_id, wid);
             }
-            let updated_tab = tab.clone();
             state.model.pinned_tabs.retain(|item| item.tab_id != tab_id);
             state.model.pinned_urls.remove(&tab_id);
             normalize_pinned_orders(&mut state.model.pinned_tabs);
             let pinned_urls = state.model.pinned_urls.clone();
-            (updated_tab, state.model.pinned_tabs.clone(), pinned_urls)
+            let windows_event = state.model.windows_changed_event();
+            (updated_tab, state.model.pinned_tabs.clone(), pinned_urls, windows_event)
         };
 
         self.bus.publish(Event::TabUpdated { tab: updated_tab });
         self.bus.publish(Event::PinnedTabsChanged { pinned_tabs });
         self.bus.publish(Event::TabPinnedUrlsChanged { pinned_urls });
+        self.bus.publish(windows_event);
         Ok(())
     }
 
@@ -3472,8 +3947,14 @@ impl StubBackend {
     }
 
     fn handle_tab_add_to_essentials(&self, tab_id: TabId) -> CommandResult {
-        let (updated_tab, essentials, pinned_changed, updated_folder, promo_hidden) = {
+        let (updated_tab, essentials, pinned_changed, updated_folder, promo_hidden, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let wid = Self::resolve_window_locked(&state.model);
+            if state.model.private_tabs.contains(&tab_id)
+                || state.model.window(wid).is_some_and(|w| !w.kind.is_synced())
+            {
+                return Ok(());
+            }
             let already_essential = state
                 .model
                 .tab(tab_id)
@@ -3494,6 +3975,8 @@ impl StubBackend {
             tab.kind = TabKind::Essential;
             tab.space_id = None;
             let updated_tab = tab.clone();
+            // ZenWindowSync: essentials belong to all synced normal windows.
+            state.model.tab_windows.remove(&tab_id);
 
             let mut updated_folder = None;
             if let Some(folder_id) = old_folder
@@ -3524,12 +4007,14 @@ impl StubBackend {
                 false
             };
 
+            let windows_event = state.model.windows_changed_event();
             (
                 updated_tab,
                 state.model.essentials.clone(),
                 pinned_changed,
                 updated_folder,
                 promo_hidden,
+                windows_event,
             )
         };
 
@@ -3544,31 +4029,47 @@ impl StubBackend {
         if promo_hidden {
             self.bus.publish(Event::EssentialsPromoChanged { visible: false });
         }
+        self.bus.publish(windows_event);
         Ok(())
     }
 
     fn handle_tab_remove_from_essentials(&self, tab_id: TabId) -> CommandResult {
-        let (updated_tab, essentials) = {
+        let (updated_tab, essentials, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let active_space = state.model.active_space.unwrap_or(SpaceId(1));
-            let Some(tab) = state.model.tabs.iter_mut().find(|t| t.id == tab_id) else {
-                return Err(CommandError::TargetNotFound {
-                    command: "tab.remove_from_essentials".to_string(),
-                    target: format!("tab {}", tab_id.0),
-                });
+            let wid = Self::resolve_window_locked(&state.model);
+            let active_space = state
+                .model
+                .window(wid)
+                .and_then(|w| w.active_space)
+                .or(state.model.active_space)
+                .unwrap_or(SpaceId(1));
+            let mut became_normal = false;
+            let updated_tab = {
+                let Some(tab) = state.model.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    return Err(CommandError::TargetNotFound {
+                        command: "tab.remove_from_essentials".to_string(),
+                        target: format!("tab {}", tab_id.0),
+                    });
+                };
+                if tab.kind == TabKind::Essential {
+                    tab.kind = TabKind::Normal;
+                    tab.space_id = Some(active_space);
+                    became_normal = true;
+                }
+                tab.clone()
             };
-            if tab.kind == TabKind::Essential {
-                tab.kind = TabKind::Normal;
-                tab.space_id = Some(active_space);
+            if became_normal {
+                state.model.tab_windows.insert(tab_id, wid);
             }
-            let updated_tab = tab.clone();
             state.model.essentials.retain(|item| item.tab_id != tab_id);
             normalize_essential_orders(&mut state.model.essentials);
-            (updated_tab, state.model.essentials.clone())
+            let windows_event = state.model.windows_changed_event();
+            (updated_tab, state.model.essentials.clone(), windows_event)
         };
 
         self.bus.publish(Event::TabUpdated { tab: updated_tab });
         self.bus.publish(Event::EssentialsChanged { essentials });
+        self.bus.publish(windows_event);
         Ok(())
     }
 
@@ -3693,6 +4194,9 @@ impl StubBackend {
             self.sync_explorer_cursor_on_tab_activated(Some(next_id));
         }
         self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
+        let unloaded_view_id = self.lock().model.tab(tab_id).and_then(|t| t.view_id);
+        self.on_tab_removed_or_unloaded_for_media(tab_id, unloaded_view_id);
+        self.on_tab_removed_for_fullscreen(tab_id);
         Ok(())
     }
 
@@ -3944,18 +4448,21 @@ impl StubBackend {
             };
             tab.display_title()
         };
-        let next_window_id = {
+        let (window, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let id = WindowId(state.model.windows.iter().map(|w| w.id.0).max().unwrap_or(0) + 1);
             let active_space = state.model.active_space;
-            state.model.windows.push(Window {
-                id,
-                title: title.clone(),
-                active_space,
-                active_tab: Some(tab_id),
-            });
-            id
+            let mut window = Window::new_normal(id, active_space, Some(tab_id));
+            window.title = title.clone();
+            state.model.tab_windows.insert(tab_id, id);
+            state.model.windows.push(window.clone());
+            state.model.focused_window = Some(id);
+            let windows_event = state.model.windows_changed_event();
+            (window, windows_event)
         };
+        let next_window_id = window.id;
+        self.bus.publish(Event::WindowOpened { window });
+        self.bus.publish(windows_event);
         self.show_toast(
             format!("Detached \"{title}\" to window {}", next_window_id.0),
             None,
@@ -4657,13 +5164,20 @@ impl StubBackend {
     }
 
     fn handle_webchat_select_site(&self, site_id: ChatSiteId) -> CommandResult {
-        let known = {
+        let (known, status_update) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.model.chat_sites.iter().any(|site| site.id == site_id) {
                 state.model.active_chat_site_id = Some(site_id.clone());
-                true
+                let mut status_changed = false;
+                if let Some(entry) = state.model.webchat_site_status.get_mut(&site_id)
+                    && entry.unseen
+                {
+                    entry.unseen = false;
+                    status_changed = true;
+                }
+                (true, status_changed.then(|| state.model.webchat_site_status.clone()))
             } else {
-                false
+                (false, None)
             }
         };
         if !known {
@@ -4671,6 +5185,10 @@ impl StubBackend {
                 command: "webchat.select_site".to_string(),
                 target: format!("chat site {}", site_id.0),
             });
+        }
+        self.request_view(ViewRequest::WebChatMarkSeen { site_id });
+        if let Some(status) = status_update {
+            self.bus.publish(Event::WebChatStatusChanged { status });
         }
         self.publish_webchat_state();
         Ok(())
@@ -4790,41 +5308,162 @@ impl StubBackend {
     }
 
     fn handle_webchat_ask(&self, site_id: ChatSiteId, prompt: String) -> CommandResult {
-        let site_name = {
+        let active_tab = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(site) = state.model.chat_sites.iter().find(|site| site.id == site_id).cloned() else {
+            if !state.model.chat_sites.iter().any(|site| site.id == site_id) {
                 return Err(CommandError::TargetNotFound {
                     command: "webchat.ask".to_string(),
                     target: format!("chat site {}", site_id.0),
                 });
-            };
+            }
             state.model.active_chat_site_id = Some(site_id.clone());
             state.model.webchat_pending_prompt = Some((site_id.clone(), prompt.clone()));
-            site.name
+            state.model.active_tab
         };
-        eprintln!(
-            "zendia: stub webchat.ask for `{}` ({} chars) — Automation World not connected yet",
-            site_id.0,
-            prompt.len()
-        );
         self.publish_webchat_state();
         self.request_view(ViewRequest::PanelOpen {
             panel_id: SidePanelId::new(crate::webchat::WEBCHAT_PANEL_ID),
             focus: true,
         });
-        let toast = crate::toasts::Toast {
-            id: crate::toasts::ToastId(9020),
-            message: format!("Opened {site_name}: {prompt}"),
-            description: None,
-            timeout_ms: 3000,
-            action: None,
-            bounce_seq: 0,
-        };
+        self.request_view(ViewRequest::WebChatAskRun {
+            request: Box::new(crate::webchat::WebChatAskRequest {
+                target: crate::webchat::WebChatAskTarget::Site(Some(site_id)),
+                tab_id: active_tab,
+                literal_prompt: Some(prompt),
+                send: true,
+                ..Default::default()
+            }),
+        });
+        Ok(())
+    }
+
+    fn handle_webchat_ask_run(&self, mut request: crate::webchat::WebChatAskRequest) -> CommandResult {
+        if let Some(ref lang) = request.lang {
+            let code = crate::webchat::language_code_from_label_or_code(lang);
+            let _ = self.handle_webchat_set_language(code.clone());
+            request.lang = Some(code);
+        }
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            crate::toasts::push_toast(&mut state.model.toasts, toast.clone());
+            if request.tab_id.is_none() {
+                request.tab_id = state.model.active_tab;
+            }
+            if let crate::webchat::WebChatAskTarget::Site(Some(ref site_id)) = request.target {
+                if !state.model.chat_sites.iter().any(|site| site.id == *site_id) {
+                    return Err(CommandError::TargetNotFound {
+                        command: "webchat.ask".to_string(),
+                        target: format!("chat site {}", site_id.0),
+                    });
+                }
+                state.model.active_chat_site_id = Some(site_id.clone());
+            }
         }
-        self.bus.publish(Event::ToastShown { toast });
+        self.publish_webchat_state();
+        self.request_view(ViewRequest::WebChatAskRun {
+            request: Box::new(request),
+        });
+        Ok(())
+    }
+
+    fn handle_webchat_set_language(&self, code: String) -> CommandResult {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return Err(CommandError::InvalidArgument {
+                command: "webchat.set_language".to_string(),
+                message: "language code must not be empty".to_string(),
+            });
+        }
+        let normalized = crate::webchat::language_code_from_label_or_code(trimmed);
+        let (languages, settings) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let next = crate::webchat::with_recent_language(&state.model.webchat_recent_languages, &normalized);
+            state.model.webchat_recent_languages = next.clone();
+            state.model.settings.webchat_recent_languages = next.clone();
+            (next, state.model.settings.clone())
+        };
+        self.bus.publish(Event::WebChatLanguagesChanged { languages });
+        self.bus.publish(Event::BrowserSettingsChanged { settings });
+        Ok(())
+    }
+
+    fn handle_webchat_ask_prepared(&self, token: String, prompt_id: String, send: bool) -> CommandResult {
+        self.request_view(ViewRequest::WebChatAskPrepared { token, prompt_id, send });
+        Ok(())
+    }
+
+    fn handle_webchat_pick_image_chosen(
+        &self,
+        tab_id: Option<TabId>,
+        mark: String,
+        site_id: Option<ChatSiteId>,
+        all: bool,
+    ) -> CommandResult {
+        let resolved_tab = tab_id.or_else(|| {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.active_tab
+        });
+        let target = if all {
+            crate::webchat::WebChatAskTarget::All
+        } else {
+            crate::webchat::WebChatAskTarget::Site(site_id)
+        };
+        self.request_view(ViewRequest::WebChatAskRun {
+            request: Box::new(crate::webchat::WebChatAskRequest {
+                target,
+                tab_id: resolved_tab,
+                kind: Some(crate::webchat::AskKind::Image),
+                image_mark: Some(mark),
+                ..Default::default()
+            }),
+        });
+        Ok(())
+    }
+
+    fn handle_webchat_attach(
+        &self,
+        site_id: Option<ChatSiteId>,
+        paths: Vec<std::path::PathBuf>,
+        image: Option<Box<crate::webchat::WebChatImageAttachment>>,
+    ) -> CommandResult {
+        if let Some(ref sid) = site_id {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !state.model.chat_sites.iter().any(|site| &site.id == sid) {
+                return Err(CommandError::TargetNotFound {
+                    command: "webchat.attach".to_string(),
+                    target: format!("chat site {}", sid.0),
+                });
+            }
+        }
+        self.request_view(ViewRequest::WebChatAttach { site_id, paths, image });
+        Ok(())
+    }
+
+    fn handle_webchat_drop_data(
+        &self,
+        site_id: Option<ChatSiteId>,
+        text: Option<String>,
+        urls: Vec<String>,
+        title: Option<String>,
+        local_x: Option<f32>,
+        local_y: Option<f32>,
+    ) -> CommandResult {
+        if let Some(ref sid) = site_id {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !state.model.chat_sites.iter().any(|site| &site.id == sid) {
+                return Err(CommandError::TargetNotFound {
+                    command: "webchat.drop_data".to_string(),
+                    target: format!("chat site {}", sid.0),
+                });
+            }
+        }
+        self.request_view(ViewRequest::WebChatDropData {
+            site_id,
+            text,
+            urls,
+            title,
+            local_x,
+            local_y,
+        });
         Ok(())
     }
 
@@ -4949,13 +5588,7 @@ impl StubBackend {
     fn handle_vim_set_enabled(&self, enabled: bool) -> CommandResult {
         let (updated_contributions, updated_layout) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.model.vim_mode_enabled = enabled;
-            for entry in &mut state.model.contributions.menu_entries {
-                if entry.id.as_str() == APP_MENU_VIM_MODE_ID {
-                    entry.kind = MenuEntryKind::Toggle { checked: enabled };
-                    entry.command_args = vec![("enabled".to_string(), (!enabled).to_string())];
-                }
-            }
+            state.model.set_vim_mode_enabled(enabled);
             let layout_change = if !state.user_customized_compact {
                 state.model.layout.compact_mode = enabled;
                 if enabled {
@@ -5089,12 +5722,65 @@ impl BrowserCore for StubBackend {
 
         match command {
             Command::TabNew { url, after, activate } => {
+                let wid = self.invoking_or_focused_window();
+                let is_private = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.window(wid).is_some_and(|w| w.is_private)
+                };
+                let url = url.map(|u| self.apply_https_only_upgrade(&u, is_private));
                 if let Some(source) = tab_source {
-                    source.new_tab(url.as_deref(), after, activate)
+                    source.new_tab_in_window(wid, url.as_deref(), after, activate, is_private)
                 } else {
-                    self.handle_stub_tab_new(url, after, activate)
+                    self.handle_stub_tab_new_in_window(wid, url, after, activate)
                 }
             }
+            command @ (Command::TabNewAt { .. } | Command::SpaceOpenUrl { .. } | Command::DndDrop { .. }) => {
+                self.handle_dnd_command(command, tab_source)
+            }
+            command @ (Command::PageDialogAnswer { .. } | Command::PageDialogColor { .. }) => {
+                self.handle_page_dialog_command(command)
+            }
+            command @ (Command::PasswordsOpen
+            | Command::PasswordPromptAnswer { .. }
+            | Command::PasswordPromptShow { .. }
+            | Command::LoginSave { .. }
+            | Command::LoginRemove { .. }
+            | Command::LoginsRemoveAll
+            | Command::LoginNeverSaveRemove { .. }
+            | Command::LoginsImport { .. }
+            | Command::LoginsExport { .. }
+            | Command::LoginDropdownMove { .. }
+            | Command::LoginDropdownPick { .. }
+            | Command::LoginDropdownClose
+            | Command::PasswordsSetPrimary { .. }
+            | Command::PasswordsUnlock { .. }) => self.handle_passwords_command(command),
+            command @ (Command::AutofillPromptAnswer { .. }
+            | Command::AutofillPromptShow { .. }
+            | Command::AutofillAddressSave { .. }
+            | Command::AutofillCardSave { .. }
+            | Command::AutofillRemove { .. }
+            | Command::FormHistoryRemove { .. }
+            | Command::FormHistoryClear) => self.handle_autofill_command(command),
+            command @ (Command::AccountSignIn { .. }
+            | Command::AccountSignOut { .. }
+            | Command::AccountReconnect
+            | Command::AccountManage
+            | Command::AccountOpenMenu
+            | Command::AccountConfirmLink { .. }
+            | Command::SyncNow
+            | Command::SyncDisconnect
+            | Command::SyncTurnOn
+            | Command::SyncPromptSignOut
+            | Command::SyncPromptDisconnect
+            | Command::SyncSetEngines { .. }
+            | Command::SyncSetDeviceName { .. }
+            | Command::SyncManageDevices
+            | Command::SyncRefreshDevices
+            | Command::SyncConfirmRemoteSpaceDelete { .. }
+            | Command::SyncRestartService
+            | Command::TabSendToDevice { .. }
+            | Command::TabCloseOnDevice { .. }
+            | Command::SyncedTabsOpen) => self.handle_sync_command(command),
             Command::TabClose { tab_id, force } => {
                 // The shown Glance is the page in front, so closing the tab closes it, with its animation (Zen's
                 // `manageTabClose`).
@@ -5110,6 +5796,18 @@ impl BrowserCore for StubBackend {
                     && (tab_id.is_none() || tab_id == Some(glance_tab))
                 {
                     return self.handle_page_layout_command(Command::GlanceClose { has_focused: false }, tab_source);
+                }
+                if tab_id.is_none() {
+                    let (wid, has_active_tab) = {
+                        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        let wid = Self::resolve_window_locked(&state.model);
+                        let has = state.model.window(wid).and_then(|w| w.active_tab).is_some();
+                        (wid, has)
+                    };
+                    if !has_active_tab {
+                        // Zen `zen.tabs.close-window-with-empty = true`: pressing Ctrl+W on an empty space closes the window.
+                        return self.request_window_close(Some(wid));
+                    }
                 }
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 if let Some(source) = tab_source {
@@ -5285,6 +5983,19 @@ impl BrowserCore for StubBackend {
             Command::HistoryDelete { entry_id } => {
                 let (history_update, closed_update) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let url = state
+                        .model
+                        .history
+                        .iter()
+                        .find(|e| e.id == entry_id)
+                        .map(|e| e.url.clone());
+                    if let (Some(url), Some(store)) = (url.as_ref(), state.history_store.as_mut()) {
+                        store.remove(url);
+                    }
+                    if let Some(url) = url {
+                        state.sync_ids.mark_history_deleted(&url);
+                        Self::save_sync_ids_locked(&state);
+                    }
                     let before = state.model.history.len();
                     state.model.history.retain(|entry| entry.id != entry_id);
                     if state.model.history.len() != before {
@@ -5304,6 +6015,7 @@ impl BrowserCore for StubBackend {
                 };
                 if let Some(history) = history_update {
                     self.bus.publish(Event::HistoryChanged { history });
+                    self.notify_sync_local_change("history");
                 }
                 if let Some(closed_tabs) = closed_update {
                     self.bus.publish(Event::ClosedTabsChanged { closed_tabs });
@@ -5314,13 +6026,17 @@ impl BrowserCore for StubBackend {
                 let target = host.trim().to_ascii_lowercase();
                 let history = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state
-                        .model
-                        .history
-                        .retain(|entry| crate::history::extract_host(&entry.url).is_none_or(|h| h != target));
+                    if let Some(store) = state.history_store.as_mut() {
+                        store.forget_site(&target);
+                        state.model.history = state.history_store.as_ref().map(|s| s.entries()).unwrap_or_default();
+                    } else {
+                        state
+                            .model
+                            .history
+                            .retain(|entry| crate::history::extract_host(&entry.url).is_none_or(|h| h != target));
+                    }
                     state.model.history.clone()
                 };
-                eprintln!("zendia: stub history.forget_site `{target}` — persistent history store not connected yet");
                 self.bus.publish(Event::HistoryChanged { history });
                 Ok(())
             }
@@ -5329,31 +6045,32 @@ impl BrowserCore for StubBackend {
                 let cutoff = crate::history::cutoff_for_clear_range(range, now);
                 let history = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    match cutoff {
-                        None => state.model.history.clear(),
-                        Some(min_ts) => state.model.history.retain(|entry| entry.visited_at_unix < min_ts),
+                    if let Some(store) = state.history_store.as_mut() {
+                        store.clear(cutoff);
+                        state.model.history = state.history_store.as_ref().map(|s| s.entries()).unwrap_or_default();
+                    } else {
+                        match cutoff {
+                            None => state.model.history.clear(),
+                            Some(min_ts) => state.model.history.retain(|entry| entry.visited_at_unix < min_ts),
+                        }
                     }
                     state.model.history.clone()
                 };
-                eprintln!(
-                    "zendia: stub history.clear range={} — persistent history store not connected yet",
-                    range.as_str()
-                );
                 self.bus.publish(Event::HistoryChanged { history });
                 Ok(())
             }
             Command::HistoryClearDay { day_index } => {
                 let history = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    if let Some(store) = state.history_store.as_mut() {
+                        store.clear_day(day_index);
+                    }
                     state
                         .model
                         .history
                         .retain(|entry| crate::history::day_index(entry.visited_at_unix) != day_index);
                     state.model.history.clone()
                 };
-                eprintln!(
-                    "zendia: stub history.clear_day day={day_index} — persistent history store not connected yet"
-                );
                 self.bus.publish(Event::HistoryChanged { history });
                 Ok(())
             }
@@ -5566,11 +6283,50 @@ impl BrowserCore for StubBackend {
             | Command::ShieldSetEnabled { .. }
             | Command::ImportStart { .. }
             | Command::ImportSetDefaultBrowser { .. }) => self.handle_onboarding_command(command),
+            command @ (Command::ImportOpen { .. }
+            | Command::ImportClose
+            | Command::ImportRefresh
+            | Command::ImportSelectSource { .. }
+            | Command::ImportToggleResource { .. }
+            | Command::ImportFile { .. }) => self.handle_import_command(command),
+            command @ (Command::DefaultBrowserCheck
+            | Command::DefaultBrowserSet
+            | Command::DefaultBrowserDismissPrompt { .. }
+            | Command::DefaultBrowserShowPrompt) => self.handle_default_browser_command(command),
+            command @ (Command::SearchEngineAdd { .. }
+            | Command::SearchEngineRemove { .. }
+            | Command::SearchEngineSetKeyword { .. }
+            | Command::SearchEnginesRestoreDefaults) => self.handle_search_engine_command(command),
+            command @ (Command::ShortcutSet { .. } | Command::ShortcutsRestoreAll) => {
+                self.handle_shortcut_command(command)
+            }
+            command @ (Command::SpellCheckSetEnabled { .. }
+            | Command::SpellCheckToggleLanguage { .. }
+            | Command::SpellCheckLearn { .. }
+            | Command::SpellCheckUnlearn { .. }
+            | Command::SpellCheckRefreshDictionaries) => self.handle_spellcheck_command(command),
+            Command::Translation(action) => self.handle_translation_action(INVOKING_WINDOW.get(), action),
             Command::SitePermissionSet {
                 origin,
                 permission,
                 state,
             } => self.handle_site_permission_set(origin, permission, state),
+            command @ (Command::NotificationClick { .. }
+            | Command::WebNotificationDismiss { .. }
+            | Command::NotificationFocusTab { .. }
+            | Command::NotificationOpenUrl { .. }
+            | Command::NotificationsToggleDoNotDisturb
+            | Command::NotificationsFlushHeld) => self.handle_notifications_command(command),
+            command @ (Command::PermissionPromptShow { .. }
+            | Command::PermissionPromptSetRemember { .. }
+            | Command::PermissionPromptSelectDevice { .. }
+            | Command::PermissionPromptAnswer { .. }
+            | Command::SitePermissionClearAll { .. }
+            | Command::SitePermissionPolicySet { .. }
+            | Command::SharingToggleMic { .. }
+            | Command::SharingToggleCamera { .. }
+            | Command::SharingStop { .. }
+            | Command::SharingFocusTab { .. }) => self.handle_permissions_command(command),
             Command::SiteTrackingProtectionToggle { origin } => self.handle_site_tracking_protection_toggle(origin),
             Command::SiteClearData { origin } => self.handle_site_clear_data(origin),
             Command::SiteClearDataConfirm { base_domain } => {
@@ -5625,15 +6381,7 @@ impl BrowserCore for StubBackend {
                 );
                 Ok(())
             }
-            Command::SiteReaderModeToggle { tab_id } => {
-                let target = self.resolve_target_tab(tab_id, &name)?;
-                if let Some(source) = tab_source {
-                    source.run_automation(target, zendia_automation::AutomationRequest::ToggleReaderMode)
-                } else {
-                    self.show_toast("Reader view is not available on this page".to_string(), None, None);
-                    Ok(())
-                }
-            }
+            Command::SiteReaderModeToggle { tab_id } => self.handle_reader_toggle(tab_id),
             Command::SiteBookmarkEdit { tab_id } => self.handle_site_bookmark_edit(tab_id),
             Command::SiteIdentityOpen => {
                 self.request_view(ViewRequest::IdentityPopupOpen);
@@ -5820,7 +6568,18 @@ impl BrowserCore for StubBackend {
                 }
             }
             Command::NavigationLoadUrl { tab_id, input } => {
+                if let Some(section) = crate::address_bar::internal_page_library_section(&input) {
+                    return self.invoke(Command::LibraryOpen { section: Some(section) });
+                }
+                if crate::address_bar::is_about_profiles(&input) {
+                    return self.invoke(Command::ProfileManagerOpen);
+                }
                 let target = self.resolve_target_tab(tab_id, &name)?;
+                let is_private = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.private_tabs.contains(&target)
+                };
+                let input = self.apply_https_only_upgrade(&input, is_private);
                 if let Some(source) = tab_source {
                     source.load_url(target, &input)
                 } else {
@@ -5954,6 +6713,7 @@ impl BrowserCore for StubBackend {
             | Command::AgentExtract { .. }
             | Command::AgentFetch { .. }
             | Command::AgentVersion
+            | Command::AgentCaptureRegion { .. }
             | Command::DebugSampleAgent
             | Command::DebugToggleAgentService) => self.handle_panel_or_agent_command(command),
             Command::WebChatToggle => self.handle_webchat_toggle(),
@@ -5965,6 +6725,26 @@ impl BrowserCore for StubBackend {
             Command::WebChatOpenInTab { site_id } => self.handle_webchat_open_in_tab(site_id),
             Command::WebChatSetDictating { listening } => self.handle_webchat_set_dictating(listening),
             Command::WebChatAsk { site_id, prompt } => self.handle_webchat_ask(site_id, prompt),
+            Command::WebChatAskRun { request } => self.handle_webchat_ask_run(*request),
+            Command::WebChatSetLanguage { code } => self.handle_webchat_set_language(code),
+            Command::WebChatAskPrepared { token, prompt_id, send } => {
+                self.handle_webchat_ask_prepared(token, prompt_id, send)
+            }
+            Command::WebChatPickImageChosen {
+                tab_id,
+                mark,
+                site_id,
+                all,
+            } => self.handle_webchat_pick_image_chosen(tab_id, mark, site_id, all),
+            Command::WebChatAttach { site_id, paths, image } => self.handle_webchat_attach(site_id, paths, image),
+            Command::WebChatDropData {
+                site_id,
+                text,
+                urls,
+                title,
+                local_x,
+                local_y,
+            } => self.handle_webchat_drop_data(site_id, text, urls, title, local_x, local_y),
             Command::ThemeSet { scheme, overrides } => self.handle_theme_set(scheme, overrides),
             Command::ThemeSetSystemDark { prefers_dark } => {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -6012,25 +6792,36 @@ impl BrowserCore for StubBackend {
             Command::Chrome(action) => self.handle_chrome_actions(action),
             Command::YankWebChat(action) => self.handle_yank_webchat_actions(action),
             Command::Page(action) => self.handle_page_actions(action),
+            Command::DevTools(action) => self.handle_devtools_action(action),
+            Command::Reader(action) => self.handle_reader_action(action),
             Command::ZoomIn { tab_id } => {
+                let target = self.resolve_target_tab(tab_id, &name)?;
+                if self.is_reader_active(target) {
+                    return self.handle_reader_action(crate::reader::ReaderAction::ChangeFontSize { delta: 1 });
+                }
                 if let Some(source) = tab_source {
-                    let target = self.resolve_target_tab(tab_id, &name)?;
                     source.zoom_in(target)
                 } else {
                     self.handle_stub_zoom(|z| z + 0.1)
                 }
             }
             Command::ZoomOut { tab_id } => {
+                let target = self.resolve_target_tab(tab_id, &name)?;
+                if self.is_reader_active(target) {
+                    return self.handle_reader_action(crate::reader::ReaderAction::ChangeFontSize { delta: -1 });
+                }
                 if let Some(source) = tab_source {
-                    let target = self.resolve_target_tab(tab_id, &name)?;
                     source.zoom_out(target)
                 } else {
                     self.handle_stub_zoom(|z| z - 0.1)
                 }
             }
             Command::ZoomReset { tab_id } => {
+                let target = self.resolve_target_tab(tab_id, &name)?;
+                if self.is_reader_active(target) {
+                    return self.handle_reader_action(crate::reader::ReaderAction::ResetFontSize);
+                }
                 if let Some(source) = tab_source {
-                    let target = self.resolve_target_tab(tab_id, &name)?;
                     source.zoom_reset(target)
                 } else {
                     self.handle_stub_zoom(|_| 1.0)
@@ -6044,16 +6835,21 @@ impl BrowserCore for StubBackend {
                 self.request_view(ViewRequest::AboutDialog);
                 Ok(())
             }
-            Command::AppCheckUpdates => {
-                let status = crate::menus::AboutUpdateStatus::Checking;
-                self.state
-                    .lock()
-                    .expect("stub state poisoned")
-                    .model
-                    .about_update_status = status.clone();
-                self.bus.publish(Event::AboutUpdateStatusChanged { status });
-                Ok(())
-            }
+            Command::AppCheckUpdates => self.handle_app_check_updates(),
+            Command::AppDownloadUpdate => self.handle_app_download_update(),
+            Command::AppRestartToUpdate => self.handle_app_restart_to_update(),
+            Command::AppDismissUpdatePrompt => self.handle_app_dismiss_update_prompt(),
+            Command::ProfileManagerOpen => self.handle_profile_manager_open(),
+            Command::ProfileManagerClose => self.handle_profile_manager_close(),
+            Command::ProfileCreate { name, directory } => self.handle_profile_create(name, directory),
+            Command::ProfileRename { profile_id, name } => self.handle_profile_rename(profile_id, name),
+            Command::ProfileDelete {
+                profile_id,
+                delete_files,
+            } => self.handle_profile_delete(profile_id, delete_files),
+            Command::ProfileSetDefault { profile_id } => self.handle_profile_set_default(profile_id),
+            Command::ProfileSetStartWithLast { enabled } => self.handle_profile_set_start_with_last(enabled),
+            Command::ProfileLaunch { profile_id } => self.handle_profile_launch(profile_id),
             Command::AppSetUpdateStatus { status } => {
                 self.state
                     .lock()
@@ -6063,18 +6859,40 @@ impl BrowserCore for StubBackend {
                 self.bus.publish(Event::AboutUpdateStatusChanged { status });
                 Ok(())
             }
-            Command::AppQuit => {
-                self.bus.publish(Event::QuitRequested);
-                Ok(())
+            Command::AppQuit => self.request_app_quit(crate::windows::QuitSource::MenuOrOs, None),
+            Command::AppQuitShortcut => self.request_app_quit(crate::windows::QuitSource::Shortcut, None),
+            Command::WindowFocus { window_id } => self.handle_window_focus(window_id),
+            Command::WindowReopenClosed { index } => self.handle_window_reopen_closed(index, tab_source.as_ref()),
+            Command::WindowReopenAllClosed => self.handle_window_reopen_all_closed(tab_source.as_ref()),
+            Command::CloseWarningAnswer { action, ask_again } => self.handle_close_warning_answer(action, ask_again),
+            Command::PageOpenLinkInNewWindow { url } => {
+                self.handle_page_open_link_in_window(url, false, tab_source.as_ref())
             }
-            Command::PageInspectElement { tab_id } => {
-                let target = self.resolve_target_tab(tab_id, &name)?;
-                if let Some(source) = tab_source {
-                    source.inspect_element(target)
-                } else {
-                    Ok(())
-                }
+            Command::PageOpenLinkInPrivateWindow { url } => {
+                self.handle_page_open_link_in_window(url, true, tab_source.as_ref())
             }
+            Command::PageInspectElement { tab_id } => self.handle_inspect_element(tab_id, true),
+            Command::PageUndo { tab_id } => self.handle_page_undo(tab_id),
+            Command::PageRedo { tab_id } => self.handle_page_redo(tab_id),
+            Command::PageCopyLinkToHighlight { tab_id } => self.handle_copy_link_to_highlight(tab_id),
+            Command::PageSearchSelectedText { tab_id, query } => self.handle_search_selected_text(tab_id, query),
+            Command::PageReportIssue { tab_id } => self.handle_report_issue(tab_id),
+            Command::PageReportIssueSubmit {
+                tab_id,
+                website,
+                description,
+            } => self.handle_report_issue_submit(tab_id, website, description),
+            Command::PageReportIssueClose => self.handle_report_issue_close(),
+            Command::SearchSuggestionsFetch { query, filter } => self.handle_search_suggestions_fetch(query, filter),
+            Command::SearchSuggestionsClear => self.handle_search_suggestions_clear(),
+            Command::SearchEngineAddCustom {
+                name,
+                search_url,
+                suggestions_url,
+                make_default,
+            } => self.handle_add_custom_search_engine(name, search_url, suggestions_url, make_default),
+            Command::HelpShortcuts => self.handle_help_shortcuts(),
+            Command::HelpReleaseNotes => self.handle_help_release_notes(),
             Command::PageCut { tab_id } => {
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 if let Some(source) = tab_source {
@@ -6140,6 +6958,7 @@ impl BrowserCore for StubBackend {
                 if let Some(source) = tab_source {
                     source.ignore_misspelling(target, &word)
                 } else {
+                    self.spell_check_ignore(target.0 as i64, &word);
                     Ok(())
                 }
             }
@@ -6148,6 +6967,7 @@ impl BrowserCore for StubBackend {
                 if let Some(source) = tab_source {
                     source.learn_misspelling(target, &word)
                 } else {
+                    self.spell_check_learn(&word);
                     Ok(())
                 }
             }
@@ -6188,6 +7008,13 @@ impl BrowserCore for StubBackend {
             | Command::LayoutSetTabSwitchMotion { .. }
             | Command::DebugSampleDownload
             | Command::DebugSampleMedia) => self.handle_page_layout_command(command, tab_source),
+            command @ (Command::PipToggle { .. }
+            | Command::PipBackToTab
+            | Command::PipClose { .. }
+            | Command::PipControl { .. }) => self.handle_pip_command(command, tab_source.as_ref()),
+            command @ (Command::FullscreenExit | Command::FullscreenExitDom | Command::PointerLockExit) => {
+                self.handle_fullscreen_command(command)
+            }
             command @ (Command::ExplorerOpen
             | Command::ExplorerClose
             | Command::ExplorerMove { .. }
@@ -6246,6 +7073,27 @@ impl BrowserCore for StubBackend {
             | Command::ServiceSetState { .. }
             | Command::ServiceCycleState { .. }
             | Command::ServiceRestart { .. }) => self.handle_settings_or_module_command(command),
+            command @ (Command::ClearDataDialogOpen { .. }
+            | Command::ClearDataDialogClose
+            | Command::ClearDataSetTimeSpan { .. }
+            | Command::ClearDataToggleItem { .. }
+            | Command::ClearDataConfirm
+            | Command::PrivacyRefreshEngineSettings
+            | Command::PrivacySetGlobalPrivacyControl { .. }
+            | Command::PrivacySetContentBlockerEnabled { .. }
+            | Command::PrivacySetContentBlockerForSite { .. }
+            | Command::PrivacyContentBlockerClearExceptions
+            | Command::PrivacySetDoh { .. }
+            | Command::PrivacyDohExceptionAdd { .. }
+            | Command::PrivacyDohExceptionRemove { .. }
+            | Command::PrivacyCookieExceptionSet { .. }
+            | Command::PrivacyCookieExceptionRemove { .. }
+            | Command::PrivacyCookieExceptionsClear
+            | Command::PrivacySetHttpsOnly { .. }
+            | Command::PrivacyHttpsOnlyExceptionAdd { .. }
+            | Command::PrivacyHttpsOnlyExceptionRemove { .. }
+            | Command::PrivacyCertificatesOpen
+            | Command::PrivacyCertificatesClose) => self.handle_privacy_command(command),
             Command::Custom { name, args } => {
                 eprintln!("zendia: stub backend does not handle command `{name}` (args: {args:?})");
                 Err(CommandError::UnknownCommand(name))
@@ -6372,6 +7220,29 @@ fn sample_contributions() -> Contributions {
                     collapsed_toolbar: Some(ToolbarArea::SidebarBottom),
                 },
                 order: -50,
+                badge: None,
+                visible: true,
+                enabled: true,
+                source: ContributionSource::BuiltIn,
+            },
+            ToolbarItem {
+                id: ContributionId::new("builtin.account"),
+                title: "Account".to_string(),
+                tooltip: Some("Account and Sync".to_string()),
+                icon: "account".to_string(),
+                command: "account.open_menu".to_string(),
+                command_args: Vec::new(),
+                kind: ToolbarItemKind::Button,
+                placement: ToolbarPlacement::SidebarBottom,
+                // Not in the sidebar's foot: at its default width that leaves the space switcher too little room. With
+                // the single toolbar the account is in the app menu and Settings → Sync; the other layouts have a top bar.
+                placement_rules: ToolbarPlacementRules {
+                    single_toolbar: None,
+                    single_toolbar_compact: Some(ToolbarArea::TopBarEnd),
+                    multiple_toolbars: Some(ToolbarArea::TopBarEnd),
+                    collapsed_toolbar: Some(ToolbarArea::TopBarEnd),
+                },
+                order: 0, // just before the app menu, as in Firefox
                 badge: None,
                 visible: true,
                 enabled: true,
@@ -6671,6 +7542,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6690,6 +7564,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6709,6 +7586,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6728,6 +7608,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: true,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6747,6 +7630,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: true,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6766,6 +7652,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: true,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6785,6 +7674,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6804,6 +7696,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6823,6 +7718,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: true,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: true,
                 is_muted: false,
                 closing: false,
@@ -6842,6 +7740,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6861,6 +7762,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: true,
                 can_navigate_forward: true,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6880,6 +7784,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6899,6 +7806,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: true,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -6918,6 +7828,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -7377,11 +8290,11 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             service: ServiceId::Hub,
             status: ServiceStatus::Running,
         },
+        // Keymaps, counts, macros and the command line run inside the browser itself (the `Keymap` crate), so the
+        // keyboard service is up whenever the browser is; a separate InputServer process doesn't exist yet.
         ServiceState {
             service: ServiceId::InputServer,
-            status: ServiceStatus::Stopped {
-                reason: Some("stub mode".to_string()),
-            },
+            status: ServiceStatus::Running,
         },
         // Running, so the agent surfaces show their sample conversations. `debug.toggle_agent_service` stops it.
         ServiceState {
@@ -7400,14 +8313,15 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
                 reason: Some("stub mode".to_string()),
             },
         },
+        ServiceState {
+            service: ServiceId::SyncServer,
+            status: ServiceStatus::Stopped {
+                reason: Some("stub mode".to_string()),
+            },
+        },
     ];
 
-    let windows = vec![Window {
-        id: WindowId(1),
-        title: "Zendia".to_string(),
-        active_space: Some(default_space),
-        active_tab,
-    }];
+    let windows = vec![Window::new_normal(WindowId(1), Some(default_space), active_tab)];
 
     let mut pinned_urls = BTreeMap::new();
     for item in &pinned_tabs {
@@ -7449,6 +8363,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         held_notifications: Vec::new(),
         pending_power: None,
         window_fullscreen: false,
+        fullscreen: crate::fullscreen::FullscreenState::default(),
+        shortcut_overrides: crate::shortcuts::ShortcutOverrides::new(),
         clipboard_offer: None,
         library_media_enabled: false,
         library_media: Vec::new(),
@@ -7460,6 +8376,10 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         site_info,
         site_extensions,
         media_sessions,
+        pip: None,
+        tab_videos: BTreeMap::new(),
+        pip_hover_toggle: None,
+        wake_lock_active: false,
         sidebar_notifications: Vec::new(),
         show_essentials_promo: false,
         glance: None,
@@ -7489,6 +8409,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         active_chat_site_id,
         webchat_pending_prompt: None,
         webchat_dictating: false,
+        webchat_site_status: BTreeMap::new(),
+        webchat_put_back: None,
+        webchat_recent_languages: vec!["en".to_string()],
         services,
         input_mode: InputMode::Normal,
         pending_keys: Vec::new(),
@@ -7513,9 +8436,18 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         mode_transition_pending: false,
         shield_enabled: true,
         onboarding: crate::onboarding::OnboardingState::default_seen(),
+        import_dialog: crate::import::ImportDialogState::default(),
+        default_browser: crate::default_browser::DefaultBrowserState::default(),
+        spellcheck: crate::spellcheck::SpellCheckState::default(),
+        translation: crate::translation::TranslationState::default(),
+        tab_translations: BTreeMap::new(),
+        ime: crate::ime::ImeCompositionState::default(),
+        screen_reader_active: false,
         zoom_level: 1.0,
         tab_zoom: BTreeMap::new(),
         about_update_status: crate::menus::AboutUpdateStatus::UpToDate,
+        updater: crate::updater::UpdaterState::default(),
+        profile_manager: crate::profiles::ProfileManagerState::default(),
         pinned_urls,
         unloaded_tabs: std::collections::BTreeSet::new(),
         collapsed_pinned_spaces: std::collections::BTreeSet::new(),
@@ -7534,8 +8466,50 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         bookmark_folders: crate::model::root_bookmark_folders(),
         content_blocker_disabled_hosts: std::collections::BTreeSet::new(),
         tab_reader: BTreeMap::new(),
+        reader_sessions: BTreeMap::new(),
+        reader_voices: Vec::new(),
         tab_microphone_in_use: std::collections::BTreeSet::new(),
         page_loads: BTreeMap::new(),
+        page_dialogs: BTreeMap::new(),
+        logins: Vec::new(),
+        logins_never_save: Default::default(),
+        logins_have_primary_password: false,
+        logins_locked: false,
+        logins_breached: BTreeMap::new(),
+        password_prompts: BTreeMap::new(),
+        login_dropdown: None,
+        private_tabs: Default::default(),
+        autofill_addresses: Vec::new(),
+        autofill_cards: Vec::new(),
+        autofill_prompts: BTreeMap::new(),
+        web_notifications: Vec::new(),
+        held_web_notifications_count: 0,
+        permission_prompts: Vec::new(),
+        permission_defaults: crate::permissions::PermissionDefaults::default(),
+        tab_sharing: BTreeMap::new(),
+        devtools: crate::devtools::DevToolsState::default(),
+        process_snapshots: Vec::new(),
+        tab_performance_stats: BTreeMap::new(),
+        compositor_layers: BTreeMap::new(),
+        tab_crash_overlays: BTreeMap::new(),
+        pending_crash_reports: Vec::new(),
+        crash_report_directory: None,
+        webcompat_draft: None,
+        tab_link_to_highlight: BTreeMap::new(),
+        tab_content_blocking: BTreeMap::new(),
+        search_suggestions: crate::address_bar::SearchSuggestionsState::default(),
+        custom_search_engines: Vec::new(),
+        last_page_dump: None,
+        focused_window: Some(WindowId(1)),
+        current_window: None,
+        tab_windows: BTreeMap::new(),
+        space_owners: BTreeMap::new(),
+        window_space_last_active: BTreeMap::new(),
+        closed_windows: Vec::new(),
+        close_warning: None,
+        tab_session_history: BTreeMap::new(),
+        privacy: crate::privacy::PrivacyRuntimeState::default(),
+        sync: crate::sync::SyncState::default(),
     }
 }
 
@@ -7621,6 +8595,9 @@ mod tests {
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
                 is_audible: false,
                 is_muted: false,
                 closing: false,
@@ -9693,5 +10670,92 @@ mod tests {
         })
         .unwrap();
         assert_eq!(core.model().spaces[0].id, work_id);
+    }
+
+    #[test]
+    fn internal_pages_open_the_library_instead_of_an_empty_page() {
+        use crate::library::LibrarySection;
+        for (input, section) in [
+            ("about:history", LibrarySection::History),
+            ("about:downloads", LibrarySection::Downloads),
+            ("about:bookmarks", LibrarySection::Bookmarks),
+        ] {
+            let core = StubBackend::new();
+            let url_before = core.model().active_tab().map(|tab| tab.url.clone());
+            let sub = core.subscribe();
+            core.invoke(Command::AddressBarSubmit {
+                input: input.to_string(),
+                new_tab: false,
+            })
+            .unwrap();
+            let mut opened = None;
+            while let Ok(event) = sub.try_recv() {
+                if let Event::ViewRequested {
+                    request: ViewRequest::LibraryOpen { section },
+                    ..
+                } = event
+                {
+                    opened = section;
+                }
+            }
+            assert_eq!(opened, Some(section), "{input}");
+            assert_eq!(
+                core.model().active_tab().map(|tab| tab.url.clone()),
+                url_before,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_settings_pick_the_engine_and_reset_suggestions() {
+        let core = StubBackend::new();
+        core.invoke(crate::settings::command_for_setting_change("search.default_engine", "DuckDuckGo").unwrap())
+            .unwrap();
+        assert_eq!(core.model().search_engine.name, "DuckDuckGo");
+        assert!(crate::settings::command_for_setting_change("search.default_engine", "No Such Engine").is_none());
+        assert_eq!(
+            crate::settings::setting_choice_value(&core.model(), "search.default_engine").as_deref(),
+            Some("DuckDuckGo")
+        );
+
+        core.invoke(Command::SettingsSet {
+            key: "search.suggestions_enabled".to_string(),
+            value: "false".to_string(),
+        })
+        .unwrap();
+        assert!(!core.model().settings.search_suggestions_enabled);
+        core.invoke(Command::SettingsResetGroup {
+            group: crate::settings::SettingsGroupId::Search,
+        })
+        .unwrap();
+        assert!(core.model().settings.search_suggestions_enabled);
+        assert!(!core.model().settings.search_suggestions_in_private);
+    }
+
+    #[test]
+    fn address_bar_keywords_search_their_engine() {
+        let core = StubBackend::new();
+        core.invoke(Command::AddressBarSubmit {
+            input: "@duckduckgo rust lang".to_string(),
+            new_tab: false,
+        })
+        .unwrap();
+        let url = core.model().active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
+        assert!(url.starts_with("https://duckduckgo.com/?q=rust"), "{url}");
+
+        core.invoke(Command::SearchEngineAdd {
+            name: "Docs".to_string(),
+            search_url: "https://docs.test/?q=%s".to_string(),
+            keyword: "d".to_string(),
+        })
+        .unwrap();
+        core.invoke(Command::AddressBarSubmit {
+            input: "d tokio".to_string(),
+            new_tab: false,
+        })
+        .unwrap();
+        let url = core.model().active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
+        assert_eq!(url, "https://docs.test/?q=tokio");
     }
 }

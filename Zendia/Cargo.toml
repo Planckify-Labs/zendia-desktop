@@ -20,12 +20,14 @@ members = [
     "Libraries/Sandbox",
     "Libraries/Service",
     "Libraries/SiteSecurity",
+    "Libraries/SyncProtocol",
     "Services/AgentServer",
     "Services/DownloadCli",
     "Services/DownloadServer",
     "Services/ExtensionServer",
     "Services/InputServer",
     "Services/PluginHost",
+    "Services/SyncServer",
     "Services/TorrentServer",
     "UI/Freya",
     "UI/Headless",
@@ -55,6 +57,7 @@ zendia-module-api = { path = "Libraries/ModuleApi" }
 zendia-sandbox = { path = "Libraries/Sandbox" }
 zendia-service = { path = "Libraries/Service" }
 zendia-site-security = { path = "Libraries/SiteSecurity" }
+zendia-sync-protocol = { path = "Libraries/SyncProtocol" }
 
 # cgx-webext core, linked directly as Rust inside ExtensionServer.
 webext = { path = "../../cgx-webext/crates/webext" }

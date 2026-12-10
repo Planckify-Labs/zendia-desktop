@@ -56,19 +56,32 @@ pub struct EssentialsGrid {
 impl Component for EssentialsGrid {
     fn render(&self) -> impl IntoElement {
         let sidebar_state = try_use_sidebar_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let theme = use_theme();
         let is_dragging = sidebar_state.is_some_and(|s| s.drag_state.read().is_some());
-        let drop_targeted = sidebar_state.is_some_and(|s| {
-            matches!(
-                s.drag_state.read().as_ref().and_then(|d| d.target),
-                Some(TabMoveTarget::Essential { .. })
-            )
-        });
+        let dnd_hovered = drag_ctx.as_ref().is_some_and(|d| d.is_essentials_hovered());
+        let drop_targeted = dnd_hovered
+            || sidebar_state.is_some_and(|s| {
+                matches!(
+                    s.drag_state.read().as_ref().and_then(|d| d.target),
+                    Some(TabMoveTarget::Essential { .. })
+                )
+            });
+        let ess_count = self.tabs.len();
 
         if self.tabs.is_empty() {
-            if !self.collapsed && (self.show_promo || is_dragging) {
+            if !self.collapsed && (self.show_promo || is_dragging || dnd_hovered) {
                 return rect()
                     .width(Size::fill())
                     .padding(Gaps::new(4.0, 2.0, 6.0, 2.0))
+                    .on_sized({
+                        let drag_ctx = drag_ctx.clone();
+                        move |e: Event<SizedEventData>| {
+                            if let Some(ref dnd) = drag_ctx {
+                                dnd.register_essentials(crate::ui::dnd::RectBounds::from_area(e.area), 0);
+                            }
+                        }
+                    })
                     .on_pointer_over(move |_| {
                         if let Some(state) = sidebar_state {
                             state.set_drag_target(TabMoveTarget::Essential { index: 0 });
@@ -82,12 +95,31 @@ impl Component for EssentialsGrid {
             return rect().into_element();
         }
 
+        let dnd_border = if dnd_hovered {
+            Border::new()
+                .width(1.5)
+                .alignment(BorderAlignment::Inner)
+                .fill(theme.color(ThemeRole::Accent))
+        } else {
+            Border::new().width(0.0).fill(Color::TRANSPARENT)
+        };
+
         if self.collapsed {
             return rect()
                 .width(Size::fill())
                 .padding(Gaps::new(4.0, 0.0, 4.0, 0.0))
                 .spacing(4.0)
+                .corner_radius(CornerRadius::new_all(8.0))
+                .border(dnd_border)
                 .cross_align(Alignment::center())
+                .on_sized({
+                    let drag_ctx = drag_ctx.clone();
+                    move |e: Event<SizedEventData>| {
+                        if let Some(ref dnd) = drag_ctx {
+                            dnd.register_essentials(crate::ui::dnd::RectBounds::from_area(e.area), ess_count);
+                        }
+                    }
+                })
                 .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
                     EssentialTile {
                         tab: tab.clone(),
@@ -127,6 +159,16 @@ impl Component for EssentialsGrid {
             .width(Size::fill())
             .padding(Gaps::new(4.0, 2.0, 4.0, 2.0))
             .spacing(4.0)
+            .corner_radius(CornerRadius::new_all(8.0))
+            .border(dnd_border)
+            .on_sized({
+                let drag_ctx = drag_ctx.clone();
+                move |e: Event<SizedEventData>| {
+                    if let Some(ref dnd) = drag_ctx {
+                        dnd.register_essentials(crate::ui::dnd::RectBounds::from_area(e.area), ess_count);
+                    }
+                }
+            })
             .children(rows)
             .into_element()
     }

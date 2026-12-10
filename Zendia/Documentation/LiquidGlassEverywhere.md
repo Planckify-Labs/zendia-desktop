@@ -171,6 +171,30 @@ not glass (glass never sits on glass, and content is never glass).
    highlight fill.
 5. Check it in the gallery in both themes, over the busiest backdrop, and pressed.
 
+## The RemainingPort pass (2026-12-09)
+
+- **`Pressable`** (`ui/kit/pressable.rs`): a clickable built from plain rects gets the kit's feedback around it: the
+  hover wash (over the control, so it shows on opaque fills too), the pressed tint and the glass press lift.
+- **`use_glass_linger_list`** (`ui/kit/liquid.rs`): `use_glass_linger` for a stack (toasts, sharing cards): a leaving
+  item keeps its place, flagged `false`, while its glass (`.shown(flag)`) dematerializes.
+- **No hand-made hover flags** on buttons: a `use_state` set in pointer over/out jumps instead of fading and has no
+  press glass; use `use_interactive_feedback` (and hand it to `attach`).
+- **`MorphPopup`** (`ui/kit/morph_popup.rs`): a panel opened from a button morphs out of it and back, as the
+  gallery's menu (`GlassGroup` with `out_of`, surface glass): a shape on the button grows into the panel's shape, then
+  the panel lands with its content (its own glass not popping in); closing reverses it. Every address bar popup
+  uses it: the site panel, translation panel, bookmark panel, password and autofill prompts, permission prompt and
+  sharing popover. Its content measures itself (`on_height`) so the shape lands on the panel's real size. `GlassGroup::surface(true)` draws `surface_glass`'s material.
+- **An overlay's root that is `interactive(No)` makes everything in it inert** (Freya): the sync popover's Sign in
+  and the fullscreen notice's Exit button were dead. Make the root interactive while something in it is open.
+- **Split view resizing** frosts every pane with its site's icon in the middle, on the morph springs (blur 26 and a
+  42% wash of the surface colour; the user chose this over a lighter frost and over a clear domed-lens veil). It is a
+  plain backdrop frost and tint, not glass: glass draws its rim and lens maps on the CPU for each size, and a pane being
+  resized has a new size every frame (a veil made of them made the drag lag); glass whose size changes every frame for
+  long is the same trap.
+- **Glass sliders take Zendia's green** (the Normal mode's, deepened on light glass), not glisse's blue.
+- **A row with a `Size::flex` child needs `.content(Content::Flex)`**, or Freya places its other children wrong (the
+  Sync settings avatar was drawn over the button row below).
+
 ## QA (2026-12-06)
 
 - Gallery: all 276 states screenshotted in dark and light under Xvfb before and after; no panics (the five Library

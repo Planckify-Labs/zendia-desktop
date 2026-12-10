@@ -8,12 +8,13 @@
 
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::layout::{
-    COMPACT_TOP_BAR_HEIGHT, ChromePalette, ELEMENT_SEPARATION, TOP_TOOLBAR_HEIGHT, ToolbarSlots, URL_BAR_HEIGHT_SINGLE,
-    URL_BAR_HEIGHT_TOP, show_window_controls_in_top_bar,
+    COMPACT_TOP_BAR_HEIGHT, ChromePalette, TOP_TOOLBAR_HEIGHT, ToolbarSlots, URL_BAR_HEIGHT_SINGLE, URL_BAR_HEIGHT_TOP,
+    show_window_controls_in_top_bar,
 };
 use crate::ui::chrome::menus::{AnchorRect, open_extension_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::Pressable;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, mix_color, use_interactive_feedback};
@@ -26,7 +27,6 @@ use crate::ui::vim::explorer::is_explorer_active;
 use crate::ui::vim::hints::hint_badge_for_corner;
 use crate::ui::vim::toolbar_focus::{apply_toolbar_cursor_bg, apply_toolbar_cursor_border, is_toolbar_cursor};
 use crate::ui::webchat::logos::parse_hex_color;
-use crate::ui::webchat::views::try_use_webchat_views;
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::Duration;
@@ -233,13 +233,19 @@ pub fn partition_sidebar_top_row(
 
 impl Component for ToolbarItemView {
     fn render(&self) -> impl IntoElement {
+        // The account item is the avatar button. Where it shows is the contribution's placement, like any item.
+        if self.item.id.as_str() == "builtin.account" {
+            return crate::ui::sync::AccountToolbarButton::new()
+                .dense(self.dense)
+                .tight(self.tight)
+                .into_element();
+        }
         let core = use_core();
         let theme = use_theme();
         let palette = ChromePalette::for_scheme(theme.scheme);
         let menu_state = try_use_menu_state();
         let download_arc = try_use_download_arc();
         let dock_state = try_use_dock_state();
-        let webchat_views = try_use_webchat_views();
         let key_table = use_hook(KeyTable::standard);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
@@ -352,20 +358,32 @@ impl Component for ToolbarItemView {
             // TB-03: Site-colored Web chat status dot & dynamic tooltip while closed.
             let (wc_dot, wc_tip) = if is_webchat_button {
                 let site = model.active_chat_site();
-                let site_color = site
+                let replying_site = model
+                    .chat_sites
+                    .iter()
+                    .find(|s| model.webchat_site_status.get(&s.id).is_some_and(|st| st.replying));
+                let unseen_site = model
+                    .chat_sites
+                    .iter()
+                    .find(|s| model.webchat_site_status.get(&s.id).is_some_and(|st| st.unseen));
+                let badge_site = replying_site.or(unseen_site).or(site);
+                let site_color = badge_site
                     .map(|s| parse_hex_color(&s.accent_hex, theme.color(ThemeRole::Accent)))
                     .unwrap_or_else(|| theme.color(ThemeRole::Accent));
-                let wc_loading = site.is_some_and(|s| {
-                    webchat_views.is_some_and(|reg| reg.view_for_site(&s.id).is_some() && reg.is_loading(&s.id))
-                });
+                let wc_replying = replying_site.is_some();
+                let wc_unseen = unseen_site.is_some();
                 let wc_pending = model.webchat_pending_prompt.is_some();
-                let dot = if webchat_open || (!wc_loading && !wc_pending) {
+                let dot = if webchat_open || (!wc_replying && !wc_unseen && !wc_pending) {
                     None
                 } else {
-                    Some((site_color, wc_loading || wc_pending))
+                    Some((site_color, wc_replying || (wc_pending && !wc_unseen)))
                 };
                 let tip = if webchat_open {
                     "Close web chat".to_string()
+                } else if let Some(s) = replying_site {
+                    format!("{} is replying…", s.name)
+                } else if let Some(s) = unseen_site {
+                    format!("{} replied", s.name)
                 } else if let Some(s) = site {
                     format!("Chat with {} on the web", s.name)
                 } else {
@@ -869,19 +887,42 @@ impl Component for LocationBar {
         let theme = use_theme();
         let palette = ChromePalette::for_scheme(theme.scheme);
         let addr_state = try_use_address_bar_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();
         let mut hovered = use_state(|| false);
         let mut copy_hovered = use_state(|| false);
         let mut site_btn_hovered = use_state(|| false);
+        let perm_btn_hovered_fb = use_interactive_feedback(true);
+        let perm_btn_hovered_lp = use_liquid_press(true);
+        let sharing_btn_hovered_fb = use_interactive_feedback(true);
+        let sharing_btn_hovered_lp = use_liquid_press(true);
+        let pip_btn_hovered_fb = use_interactive_feedback(true);
+        let pip_btn_hovered_lp = use_liquid_press(true);
+        let reader_btn_hovered_fb = use_interactive_feedback(true);
+        let reader_btn_hovered_lp = use_liquid_press(true);
+        let translate_btn_hovered_fb = use_interactive_feedback(true);
+        let translate_btn_hovered_lp = use_liquid_press(true);
+        let mut link_drag_origin = use_state(|| None::<(f32, f32)>);
+        let mut link_did_drag = use_state(|| false);
         let focus = use_focus(self.location_a11y_id);
         let is_focused = focus() != Focus::Not;
 
         let menu_state = try_use_menu_state();
-        let (active_url, site_info, toolbar_cursor_on_urlbar, urlbar_hint_badge) = {
+        let (
+            active_url,
+            active_title,
+            site_info,
+            toolbar_cursor_on_urlbar,
+            urlbar_hint_badge,
+            active_permission_prompt,
+            active_sharing,
+        ) = {
             let model = core.model().read();
-            let url = model
-                .active_tab()
+            let active_tab_ref = model.active_tab();
+            let url = active_tab_ref
                 .map(|tab| tab.url.clone())
                 .unwrap_or_else(|| self.location.read().clone());
+            let title = active_tab_ref.map(|tab| tab.title.clone()).unwrap_or_default();
             let info = model.active_site_info();
             let hint = hint_badge_for_corner(
                 &model,
@@ -890,11 +931,29 @@ impl Component for LocationBar {
                 )),
                 &theme,
             );
-            (url, info, is_toolbar_cursor(&model, "builtin.url_bar"), hint)
+            let active_tab = model.active_tab;
+            let perm_prompt = model
+                .permission_prompts
+                .iter()
+                .find(|p| p.is_dictation || p.tab_id == active_tab)
+                .cloned();
+            let sharing = active_tab
+                .and_then(|tab_id| model.tab_sharing.get(&tab_id).cloned())
+                .filter(|s| s.is_any_in_use());
+            (
+                url,
+                title,
+                info,
+                is_toolbar_cursor(&model, "builtin.url_bar"),
+                hint,
+                perm_prompt,
+                sharing,
+            )
         };
 
         let floating_open = addr_state.is_some_and(|s| *s.open.read());
         let site_panel_open = addr_state.is_some_and(|s| *s.site_panel_open.read());
+        let sharing_popover_open = addr_state.is_some_and(|s| *s.sharing_popover_open.read());
         let identity_open = addr_state.is_some_and(|s| s.identity_popup.read().is_some());
         let is_web_page = site_info.security.is_web_page();
 
@@ -926,8 +985,11 @@ impl Component for LocationBar {
         // Fully rounded in every layout, so the round hover pills of its buttons sit concentric inside it.
         let radius = 999.0;
 
-        // The field is glass with its own rim; a border shows only for keyboard focus and the vim toolbar cursor.
-        let focus_border = if toolbar_cursor_on_urlbar {
+        let is_dnd_drop_target = drag_ctx.as_ref().is_some_and(|d| d.is_address_bar_hovered());
+        // The field is glass with its own rim; a border shows for drag hover, keyboard focus, or vim toolbar cursor.
+        let focus_border = if is_dnd_drop_target {
+            Some((2.0, theme.color(ThemeRole::Accent)))
+        } else if toolbar_cursor_on_urlbar {
             Some((2.0, theme.color(ThemeRole::ModeToolbar)))
         } else if focus() == Focus::Keyboard {
             Some((1.5, theme.color(ThemeRole::FocusRing)))
@@ -935,7 +997,9 @@ impl Component for LocationBar {
             None
         };
         // Focused or hovered, the glass lightens a little under the URL.
-        let field_wash = if is_focused {
+        let field_wash = if is_dnd_drop_target {
+            theme.rgba(ThemeRole::Accent).with_alpha(0.14).to_color()
+        } else if is_focused {
             palette.urlbar_focus_bg.with_a(palette.urlbar_focus_bg.a() / 3)
         } else if hovered() {
             palette.surface_pill_hover.with_a(palette.surface_pill_hover.a() / 2)
@@ -1038,7 +1102,435 @@ impl Component for LocationBar {
                 })
         });
 
+        // The key of a page's password prompt (or the card of its address or card prompt): it opens the prompt
+        // again after it was folded away, and the Picture-in-Picture toggle shown while a video plays on this tab.
+        let (password_prompt_open, autofill_prompt, show_pip_btn, pip_active, active_tab_id, tr_enabled, tab_tr) = {
+            let model = core.model().read();
+            let tab = model.active_tab;
+            let active_in_pip = model
+                .pip
+                .as_ref()
+                .is_some_and(|p| !p.hidden && Some(p.owner_tab_id) == tab);
+            let has_video = tab
+                .and_then(|t| model.tab_videos.get(&t))
+                .is_some_and(|v| v.shows_urlbar_pip_button(model.settings.pip_respect_disable_pip));
+            let tab_tr = tab.and_then(|t| model.tab_translations.get(&t).cloned());
+            (
+                tab.and_then(|tab| model.password_prompts.get(&tab))
+                    .map(|prompt| prompt.open),
+                tab.and_then(|tab| model.autofill_prompts.get(&tab))
+                    .map(|prompt| (prompt.open, prompt.card.is_some())),
+                active_in_pip || has_video,
+                active_in_pip,
+                tab,
+                model.translation.enabled,
+                tab_tr,
+            )
+        };
+        let tr_panel_open = addr_state.is_some_and(|s| s.translation_panel.read().is_some());
+        let tr_active = tab_tr.as_ref().is_some_and(|t| t.is_translated());
+        let tr_busy = tab_tr.as_ref().is_some_and(|t| t.is_busy());
+        let show_translate_btn = is_web_page
+            && tr_enabled
+            && (tr_active || tr_busy || tr_panel_open || tab_tr.as_ref().is_some_and(|t| t.offered));
+        let tr_badge = tab_tr
+            .as_ref()
+            .filter(|t| t.is_translated())
+            .and_then(|t| t.active_target_language.as_deref())
+            .map(zendia_browser_core::translation::language_badge_code);
+        let translate_core = core.clone();
+        let translate_button = (!floating_open && show_translate_btn).then(|| {
+            let tip = if let Some(badge) = &tr_badge {
+                format!("Translated to {badge} — click to manage translation")
+            } else if tr_busy {
+                "Translating page…".to_string()
+            } else {
+                "Translate this page".to_string()
+            };
+            let is_pill = tr_badge.is_some() || tr_busy;
+            let btn_bg = if tr_active || tr_busy || tr_panel_open {
+                theme.rgba(ThemeRole::Accent).with_alpha(0.16).to_color()
+            } else if translate_btn_hovered_fb.is_hovered() {
+                palette.surface_pill_hover
+            } else {
+                Color::TRANSPARENT
+            };
+            KitTooltip::new(tip.clone()).child(
+                translate_btn_hovered_lp.attach(
+                    rect()
+                        .child(translate_btn_hovered_lp.lift(Corners::Fixed(999.0)))
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(tip)
+                        .width(if is_pill { Size::auto() } else { Size::px(22.0) })
+                        .height(Size::px(22.0))
+                        .padding(if is_pill {
+                            Gaps::new(0.0, 6.0, 0.0, 5.0)
+                        } else {
+                            Gaps::new_all(0.0)
+                        })
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .background(btn_bg)
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .main_align(Alignment::center())
+                        .spacing(3.0)
+                        .cursor(CursorIcon::Pointer)
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            if let Some(state) = addr_state {
+                                let mut anchor = state.translation_anchor;
+                                anchor.set_if_modified(AnchorRect::from_area(e.area));
+                            }
+                        })
+                        .on_pointer_over(translate_btn_hovered_fb.on_pointer_over())
+                        .on_pointer_out(translate_btn_hovered_fb.on_pointer_out())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            if let Some(state) = addr_state
+                                && state.translation_panel.peek().is_some()
+                            {
+                                state.close_translation_panel();
+                                return;
+                            }
+                            translate_core.invoke_or_log(Command::Translation(
+                                zendia_browser_core::translation::TranslationAction::PanelOpen {
+                                    tab_id: active_tab_id,
+                                },
+                            ));
+                        })
+                        .child(Icon::new("translate").size(IconSize::Regular).role(
+                            if tr_active || tr_busy || tr_panel_open {
+                                ThemeRole::Accent
+                            } else {
+                                ThemeRole::TextMuted
+                            },
+                        ))
+                        .maybe_child(
+                            tr_busy.then(|| crate::ui::kit::Spinner::new(11.0, theme.color(ThemeRole::Accent))),
+                        )
+                        .maybe_child(tr_badge.map(|badge| {
+                            label()
+                                .text(badge)
+                                .font_size(10.5)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(theme.color(ThemeRole::Accent))
+                        })),
+                    Some(translate_btn_hovered_fb),
+                ),
+            )
+        });
+        let reader_active = site_info.reader_mode_active;
+        let show_reader_btn = (is_web_page || reader_active) && (site_info.reader_mode_available || reader_active);
+        let reader_core = core.clone();
+        let reader_button = (!floating_open && show_reader_btn).then(|| {
+            let tip = if reader_active {
+                "Close Reader View (F9)"
+            } else {
+                "Enter Reader View (F9)"
+            };
+            KitTooltip::new(tip).child(
+                reader_btn_hovered_lp.attach(
+                    rect()
+                        .child(reader_btn_hovered_lp.lift(Corners::Fixed(999.0)))
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(tip)
+                        .width(Size::px(22.0))
+                        .height(Size::px(22.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .background(if reader_active || reader_btn_hovered_fb.is_hovered() {
+                            palette.surface_pill_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(reader_btn_hovered_fb.on_pointer_over())
+                        .on_pointer_out(reader_btn_hovered_fb.on_pointer_out())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            reader_core.invoke_or_log(Command::SiteReaderModeToggle { tab_id: None });
+                        })
+                        .child(Icon::new("reader-mode").size(IconSize::Regular).role(if reader_active {
+                            ThemeRole::Accent
+                        } else {
+                            ThemeRole::TextMuted
+                        })),
+                    Some(reader_btn_hovered_fb),
+                ),
+            )
+        });
+        let pip_core = core.clone();
+        let pip_button = (!floating_open && show_pip_btn).then(|| {
+            let tip = if pip_active {
+                "Close Picture-in-Picture (Ctrl+Shift+])"
+            } else {
+                "Open Picture-in-Picture (Ctrl+Shift+])"
+            };
+            let icon = if pip_active {
+                "picture-in-picture-exit"
+            } else {
+                "picture-in-picture"
+            };
+            KitTooltip::new(tip).child(
+                pip_btn_hovered_lp.attach(
+                    rect()
+                        .child(pip_btn_hovered_lp.lift(Corners::Fixed(999.0)))
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(tip)
+                        .width(Size::px(22.0))
+                        .height(Size::px(22.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .background(if pip_active || pip_btn_hovered_fb.is_hovered() {
+                            palette.surface_pill_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(pip_btn_hovered_fb.on_pointer_over())
+                        .on_pointer_out(pip_btn_hovered_fb.on_pointer_out())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            pip_core.invoke_or_log(Command::PipToggle {
+                                tab_id: None,
+                                video_ref: None,
+                            });
+                        })
+                        .child(Icon::new(icon).size(IconSize::Regular).role(if pip_active {
+                            ThemeRole::Accent
+                        } else {
+                            ThemeRole::TextMuted
+                        })),
+                    Some(pip_btn_hovered_fb),
+                ),
+            )
+        });
+        let prompt_icon = if password_prompt_open.is_some() {
+            "passwords"
+        } else if autofill_prompt.is_some_and(|(_, card)| card) {
+            "payment-card"
+        } else {
+            "address-card"
+        };
+        let is_password_prompt = password_prompt_open.is_some();
+        let password_prompt_open = password_prompt_open.or(autofill_prompt.map(|(open, _)| open));
+        let key_core = core.clone();
+        let password_key = (!floating_open).then_some(password_prompt_open).flatten().map(|open| {
+            Pressable::new(999.0).hover(palette.surface_pill_hover).child(
+                rect()
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Open the password prompt")
+                    .width(Size::px(22.0))
+                    .height(Size::px(22.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(if open {
+                        palette.surface_pill_hover
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(state) = addr_state {
+                            let mut anchor = state.password_anchor;
+                            anchor.set_if_modified(AnchorRect::from_area(e.area));
+                        }
+                    })
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        key_core.invoke_or_log(if is_password_prompt {
+                            Command::PasswordPromptShow {
+                                tab_id: None,
+                                open: !open,
+                            }
+                        } else {
+                            Command::AutofillPromptShow {
+                                tab_id: None,
+                                open: !open,
+                            }
+                        });
+                    })
+                    .child(Icon::new(prompt_icon).size(IconSize::Regular).role(if open {
+                        ThemeRole::Accent
+                    } else {
+                        ThemeRole::TextMuted
+                    })),
+            )
+        });
+
+        let perm_core = core.clone();
+        let permission_anchor_icon = (!floating_open)
+            .then_some(active_permission_prompt)
+            .flatten()
+            .map(|prompt| {
+                let view_id = prompt.view_id;
+                let answer_id = prompt.answer_id;
+                let is_open = prompt.open;
+                let is_waiting_quiet = !is_open;
+                let icon_name = prompt.kind.icon();
+                let tip = prompt.kind.waiting_tooltip();
+                let bg = if is_open || perm_btn_hovered_fb.is_hovered() {
+                    theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color()
+                } else if is_waiting_quiet {
+                    theme.rgba(ThemeRole::Accent).with_alpha(0.11).to_color()
+                } else {
+                    Color::TRANSPARENT
+                };
+                let waiting_dot = is_waiting_quiet.then(|| {
+                    rect()
+                        .position(Position::new_absolute().top(2.0).right(2.0))
+                        .width(Size::px(5.0))
+                        .height(Size::px(5.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .background(theme.color(ThemeRole::Accent))
+                });
+                KitTooltip::new(tip).child(
+                    perm_btn_hovered_lp.attach(
+                        rect()
+                            .child(perm_btn_hovered_lp.lift(Corners::Fixed(999.0)))
+                            .a11y_focusable(true)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(tip)
+                            .width(Size::px(22.0))
+                            .height(Size::px(22.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(bg)
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                if let Some(state) = addr_state {
+                                    let mut anchor = state.permission_anchor;
+                                    anchor.set_if_modified(AnchorRect::from_area(e.area));
+                                }
+                            })
+                            .on_pointer_over(perm_btn_hovered_fb.on_pointer_over())
+                            .on_pointer_out(perm_btn_hovered_fb.on_pointer_out())
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                perm_core.invoke_or_log(Command::PermissionPromptShow {
+                                    view_id,
+                                    answer_id,
+                                    open: !is_open,
+                                });
+                            })
+                            .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Accent))
+                            .maybe_child(waiting_dot),
+                        Some(perm_btn_hovered_fb),
+                    ),
+                )
+            });
+
+        // Steady "in use" privacy indicator (IconGuide.md §6: never pulsing).
+        let sharing_in_use_icon = (!floating_open)
+            .then_some(active_sharing)
+            .flatten()
+            .and_then(|sharing| {
+                let icon_name = sharing.primary_icon()?;
+                let tip = sharing.tooltip();
+                let is_live = sharing.is_live_capture();
+                let role = if is_live {
+                    ThemeRole::Danger
+                } else if sharing.location && !sharing.is_sharing_devices() {
+                    ThemeRole::Accent
+                } else {
+                    ThemeRole::TextMuted
+                };
+                let bg = theme
+                    .rgba(role)
+                    .with_alpha(if sharing_popover_open || sharing_btn_hovered_fb.is_hovered() {
+                        0.24
+                    } else {
+                        0.15
+                    })
+                    .to_color();
+                Some(
+                    KitTooltip::new(tip.clone()).child(
+                        sharing_btn_hovered_lp.attach(
+                            rect()
+                                .child(sharing_btn_hovered_lp.lift(Corners::Fixed(999.0)))
+                                .a11y_focusable(true)
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt(tip)
+                                .width(Size::px(22.0))
+                                .height(Size::px(22.0))
+                                .corner_radius(CornerRadius::new_all(999.0))
+                                .background(bg)
+                                .center()
+                                .cursor(CursorIcon::Pointer)
+                                .on_sized(move |e: Event<SizedEventData>| {
+                                    if let Some(state) = addr_state {
+                                        let mut anchor = state.sharing_anchor;
+                                        anchor.set_if_modified(AnchorRect::from_area(e.area));
+                                    }
+                                })
+                                .on_pointer_over(sharing_btn_hovered_fb.on_pointer_over())
+                                .on_pointer_out(sharing_btn_hovered_fb.on_pointer_out())
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    if let Some(state) = addr_state {
+                                        let mut open = state.sharing_popover_open;
+                                        let next = !*open.peek();
+                                        if next {
+                                            state.close_site_panel();
+                                        }
+                                        open.set(next);
+                                    }
+                                })
+                                .child(Icon::new(icon_name).size(IconSize::Regular).role(role)),
+                            Some(sharing_btn_hovered_fb),
+                        ),
+                    ),
+                )
+            });
+
+        let shield_core = core.clone();
+        let shield_button = (!floating_open && !on_empty_tab)
+            .then_some(site_info.content_blocking.as_ref())
+            .flatten()
+            .filter(|cb| !cb.status.is_enabled() || !cb.blocked_resources.is_empty())
+            .map(|cb| {
+                let active = cb.status.is_enabled();
+                let count = cb.blocked_resources.len();
+                let alt = if !active {
+                    "Tracking protection disabled for this site".to_string()
+                } else {
+                    format!("Tracking protection active ({count} blocked)")
+                };
+                Pressable::new(999.0).hover(palette.surface_pill_hover).child(
+                    rect()
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(alt)
+                        .width(Size::px(22.0))
+                        .height(Size::px(22.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            shield_core.invoke_or_log(Command::SitePanelToggle);
+                        })
+                        .child(
+                            Icon::new(if active {
+                                "tracking-protection"
+                            } else {
+                                "tracking-protection-off"
+                            })
+                            .size(IconSize::Regular)
+                            .role(if active {
+                                ThemeRole::Accent
+                            } else {
+                                ThemeRole::Warning
+                            }),
+                        ),
+                )
+            });
+
         let id_core = core.clone();
+        let has_perm_icon = permission_anchor_icon.is_some();
         let identity_icon = (!floating_open).then(|| {
             let role = if site_info.security.is_warning() {
                 ThemeRole::Danger
@@ -1054,6 +1546,12 @@ impl Component for LocationBar {
                 .corner_radius(CornerRadius::new_all(999.0))
                 .center()
                 .cursor(CursorIcon::Pointer)
+                .on_sized(move |e: Event<SizedEventData>| {
+                    if !has_perm_icon && let Some(state) = addr_state {
+                        let mut anchor = state.permission_anchor;
+                        anchor.set_if_modified(AnchorRect::from_area(e.area));
+                    }
+                })
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     id_core.invoke_or_log(Command::SitePanelToggle);
@@ -1103,9 +1601,60 @@ impl Component for LocationBar {
                         el.border(Border::new().width(width).alignment(BorderAlignment::Inner).fill(fill))
                     })
                     .cursor(CursorIcon::Text)
-                    .on_sized(move |e: Event<SizedEventData>| {
-                        if let Some(state) = menu_state {
-                            state.set_toolbar_item_anchor("builtin.url_bar", AnchorRect::from_area(e.area));
+                    .on_sized({
+                        let drag_ctx = drag_ctx.clone();
+                        move |e: Event<SizedEventData>| {
+                            if let Some(state) = menu_state {
+                                state.set_toolbar_item_anchor("builtin.url_bar", AnchorRect::from_area(e.area));
+                            }
+                            if let Some(ref dnd) = drag_ctx {
+                                dnd.register_address_bar(crate::ui::dnd::RectBounds::from_area(e.area));
+                            }
+                        }
+                    })
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        if e.button() == Some(MouseButton::Left) && is_web_page && !floating_open {
+                            link_did_drag.set(false);
+                            link_drag_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+                        }
+                    })
+                    .on_global_pointer_move({
+                        let drag_ctx = drag_ctx.clone();
+                        let drag_core = core.clone();
+                        let drag_page = page_ctx.clone();
+                        let drag_url = active_url.clone();
+                        let drag_title = active_title.clone();
+                        move |e: Event<PointerEventData>| {
+                            let Some((ox, oy)) = *link_drag_origin.peek() else {
+                                return;
+                            };
+                            let px = e.global_location().x as f32;
+                            let py = e.global_location().y as f32;
+                            let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
+                            if dist >= crate::ui::dnd::ITEM_DRAG_THRESHOLD_PX {
+                                link_drag_origin.set(None);
+                                link_did_drag.set(true);
+                                if let Some(ref dnd) = drag_ctx {
+                                    let wid = drag_core.window_id();
+                                    let title = (!drag_title.trim().is_empty()).then_some(drag_title.clone());
+                                    dnd.start_internal_drag(
+                                        wid,
+                                        zendia_browser_core::dnd::DragPayload::Link {
+                                            url: drag_url.clone(),
+                                            title,
+                                        },
+                                        px,
+                                        py,
+                                        &drag_core,
+                                        drag_page.as_ref(),
+                                    );
+                                }
+                            }
+                        }
+                    })
+                    .on_global_pointer_up(move |_: Event<PointerEventData>| {
+                        if link_drag_origin.peek().is_some() {
+                            link_drag_origin.set(None);
                         }
                     })
                     .on_pointer_over(move |_| hovered.set_if_modified(true))
@@ -1114,8 +1663,32 @@ impl Component for LocationBar {
                         // The copy button unmounts with the bar's hover and never sees its own pointer-out.
                         copy_hovered.set_if_modified(false);
                         site_btn_hovered.set_if_modified(false);
+                        {
+                            let mut h = perm_btn_hovered_fb.hovered;
+                            h.set_if_modified(false);
+                        }
+                        {
+                            let mut h = sharing_btn_hovered_fb.hovered;
+                            h.set_if_modified(false);
+                        }
+                        {
+                            let mut h = pip_btn_hovered_fb.hovered;
+                            h.set_if_modified(false);
+                        }
+                        {
+                            let mut h = reader_btn_hovered_fb.hovered;
+                            h.set_if_modified(false);
+                        }
+                        {
+                            let mut h = translate_btn_hovered_fb.hovered;
+                            h.set_if_modified(false);
+                        }
                     })
                     .on_press(move |_| {
+                        if *link_did_drag.peek() {
+                            link_did_drag.set(false);
+                            return;
+                        }
                         open_bar_click();
                     })
                     .on_key_down(move |e: Event<KeyboardEventData>| {
@@ -1127,6 +1700,8 @@ impl Component for LocationBar {
                     })
                     .maybe_child(left_copy_button)
                     .maybe_child(identity_icon)
+                    .maybe_child(permission_anchor_icon)
+                    .maybe_child(sharing_in_use_icon)
                     .child(
                         crate::ui::chrome::fade_text::FadeText::new(
                             display_label,
@@ -1137,6 +1712,11 @@ impl Component for LocationBar {
                         .fade_px(22.0),
                     )
                     .maybe_child(right_copy_button)
+                    .maybe_child(translate_button)
+                    .maybe_child(reader_button)
+                    .maybe_child(pip_button)
+                    .maybe_child(password_key)
+                    .maybe_child(shield_button)
                     .maybe_child(site_button)
                     .maybe_child(urlbar_hint_badge),
             );
@@ -1339,7 +1919,10 @@ impl Component for TopToolbar {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let mut bar_width = use_state(|| 1200.0f32);
-        let layout = core.model().read().layout.clone();
+        let (layout, is_private_window) = {
+            let model = core.model().read();
+            (model.layout.clone(), model.is_private_window())
+        };
         let show_controls = show_window_controls_in_top_bar(&layout);
         let location = self.location;
         let location_a11y_id = self.location_a11y_id;
@@ -1414,6 +1997,9 @@ impl Component for TopToolbar {
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(4.0)
+                    .maybe_child(
+                        is_private_window.then(|| crate::ui::chrome::PrivateWindowBadge::new().compact(narrow_top_bar)),
+                    )
                     .children(end_items)
                     .maybe_child(show_controls.then(|| {
                         rect().padding(Gaps::new(0.0, 0.0, 0.0, 4.0)).child(WindowControls {
@@ -1445,12 +2031,14 @@ pub struct CompactTopBar {
     pub interactive_window_controls: bool,
     /// Reveal animation progress in `0.0..=1.0`.
     pub revealed: f32,
+    /// Collapsed resting height (`ELEMENT_SEPARATION` in compact mode, `0.0` in browser fullscreen).
+    pub resting_height: f32,
 }
 
 impl Component for CompactTopBar {
     fn render(&self) -> impl IntoElement {
         let t = self.revealed.clamp(0.0, 1.0);
-        let height = ELEMENT_SEPARATION + (COMPACT_TOP_BAR_HEIGHT - ELEMENT_SEPARATION) * t;
+        let height = self.resting_height + (COMPACT_TOP_BAR_HEIGHT - self.resting_height) * t;
         let location = self.location;
         let location_a11y_id = self.location_a11y_id;
         let interactive_content = if t > 0.1 { Interactive::Yes } else { Interactive::No };

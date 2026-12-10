@@ -20,14 +20,15 @@ use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, u
 use freya::animation::*;
 use freya::prelude::*;
 use zendia_browser_core::address_bar::{
-    AddressBarFilter, AddressBarResult, AddressBarResultKind, ResolvedPaletteItem, query_address_bar_filtered,
-    query_palette,
+    AddressBarFilter, AddressBarResult, AddressBarResultKind, MAX_RICH_RESULTS, ResolvedPaletteItem,
+    query_address_bar_filtered, query_palette,
 };
 use zendia_browser_core::commands::Command;
 use zendia_keymap::KeyTable;
 
-const MAX_ADDRESS_BAR_RESULTS: usize = 6;
+const MAX_ADDRESS_BAR_RESULTS: usize = MAX_RICH_RESULTS;
 const MAX_EMPTY_SUGGESTIONS: usize = 5;
+const SUGGESTIONS_DEBOUNCE_MS: u64 = 100;
 
 fn address_bar_result_to_picker_item(
     result: &AddressBarResult,
@@ -92,7 +93,8 @@ fn execute_address_bar_result(core: &CoreView, result: &AddressBarResult, new_ta
         }
         AddressBarResultKind::NavigateUrl { url, .. }
         | AddressBarResultKind::History { url, .. }
-        | AddressBarResultKind::Bookmark { url, .. } => {
+        | AddressBarResultKind::Bookmark { url, .. }
+        | AddressBarResultKind::SyncedTab { url, .. } => {
             core.invoke_or_log(Command::AddressBarSubmit {
                 input: url.clone(),
                 new_tab,
@@ -170,6 +172,7 @@ impl Component for FloatingAddressBarOverlay {
             let cancel_core = core.clone();
             move || {
                 state.close();
+                cancel_core.invoke_or_log(Command::SearchSuggestionsClear);
                 cancel_core.invoke_or_log(Command::Vim(
                     zendia_browser_core::vim_keys::VimCommand::AddressBarCancelled,
                 ));
@@ -180,13 +183,16 @@ impl Component for FloatingAddressBarOverlay {
         };
         let on_submit_close = {
             let page_ctx = page_ctx.clone();
+            let clear_core = core.clone();
             move || {
                 state.close_after_submit();
+                clear_core.invoke_or_log(Command::SearchSuggestionsClear);
                 if let Some(ctx) = &page_ctx {
                     ctx.request_focus_active_surface();
                 }
             }
         };
+        let actions_core = core.clone();
         let on_close_backdrop = on_close.clone();
         let on_close_card = on_close.clone();
         let on_close_esc = on_close;
@@ -207,9 +213,13 @@ impl Component for FloatingAddressBarOverlay {
                     .width(bar_width)
                     .input_a11y_id(state.input_a11y_id)
                     .auto_focus(is_open)
+                    .fetch_suggestions(is_open)
                     .select_all_on_open(select_all_on_open)
                     .select_all_seq(open_seq)
-                    .on_enter_actions(move |_| state.enter_actions_mode())
+                    .on_enter_actions(move |_| {
+                        actions_core.invoke_or_log(Command::SearchSuggestionsClear);
+                        state.enter_actions_mode();
+                    })
                     .on_exit_actions(move |_| state.exit_actions_mode())
                     .on_submit_close(move |_| on_submit_close())
                     .on_close(move |_| on_close_card())
@@ -229,6 +239,7 @@ pub struct FloatingAddressBarCard {
     width: f32,
     input_a11y_id: Option<AccessibilityId>,
     auto_focus: bool,
+    fetch_suggestions: bool,
     select_all_on_open: bool,
     select_all_seq: u64,
     on_enter_actions: Option<EventHandler<()>>,
@@ -254,6 +265,7 @@ impl FloatingAddressBarCard {
             width: 750.0,
             input_a11y_id: None,
             auto_focus: false,
+            fetch_suggestions: false,
             select_all_on_open: false,
             select_all_seq: 0,
             on_enter_actions: None,
@@ -281,6 +293,11 @@ impl FloatingAddressBarCard {
 
     pub fn auto_focus(mut self, auto_focus: bool) -> Self {
         self.auto_focus = auto_focus;
+        self
+    }
+
+    pub fn fetch_suggestions(mut self, enabled: bool) -> Self {
+        self.fetch_suggestions = enabled;
         self
     }
 
@@ -351,6 +368,27 @@ impl Component for FloatingAddressBarCard {
         let query_text = self.query.read().clone();
         let current_filter = self.filter.map(|f| *f.read()).unwrap_or(AddressBarFilter::All);
         let mut last_query = use_state(|| query_text.clone());
+        let mut last_suggest_key = use_state(|| (query_text.clone(), current_filter));
+        let suggest_seq = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
+
+        if self.fetch_suggestions && !is_actions && !is_download_url {
+            let key = (query_text.clone(), current_filter);
+            if *last_suggest_key.peek() != key {
+                last_suggest_key.set(key.clone());
+                let mine = suggest_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let seq_ref = std::sync::Arc::clone(&suggest_seq);
+                let fetch_core = core.clone();
+                spawn(async move {
+                    timer(std::time::Duration::from_millis(SUGGESTIONS_DEBOUNCE_MS)).await;
+                    if seq_ref.load(std::sync::atomic::Ordering::Relaxed) == mine {
+                        fetch_core.invoke_or_log(Command::SearchSuggestionsFetch {
+                            query: key.0,
+                            filter: key.1,
+                        });
+                    }
+                });
+            }
+        }
 
         let (address_results, palette_results, filter_chip_label) = {
             let model = core.model().read();
@@ -797,7 +835,7 @@ impl Component for FloatingAddressBarCard {
                     PickerList::new(picker_items)
                         .highlighted(current_highlighted)
                         .highlight_query(query_text.clone())
-                        .max_height(244.0)
+                        .max_height(340.0)
                         .empty_message("No matching actions")
                         .on_select(move |idx: usize| {
                             run_on_select(idx);

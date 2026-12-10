@@ -30,6 +30,7 @@ base64 = "0.22"
 cpal = "0.15"
 freya = { version = "0.5.4", features = ["engine"] }
 freya-core = "0.5.4"
+freya-winit = "0.5.4"
 # Runtime effects, image filters and child shaders for the liquid glass (same crate freya-engine builds).
 freya-skia-safe = { version = "0.104.0", default-features = false }
 hub-protocol = { workspace = true }
@@ -48,3 +49,4 @@ zendia-download-protocol = { workspace = true }
 zendia-keymap = { workspace = true }
 zendia-module-api = { workspace = true }
 zendia-service = { workspace = true }
+zendia-sync-protocol = { workspace = true }

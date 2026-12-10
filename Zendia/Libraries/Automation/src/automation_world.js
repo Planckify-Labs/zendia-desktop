@@ -2915,7 +2915,22 @@
 
   // Every visible paragraph and word on screen (`VIS-04`, `FRM-01`).
   async function wordTargets() {
-    const page = new PageText();
+    const page = cachedPageText(null);
+    // A line whose element is off screen is passed over before its text is measured: a page's text runs to
+    // thousands of lines and only a screenful shows.
+    const elementRects = new Map();
+    const elementShows = node => {
+      const element = node && (node.nodeType === 1 ? node : composedParent(node));
+      if (!element || typeof element.getBoundingClientRect !== "function") return true;
+      let rect = elementRects.get(element);
+      if (!rect) {
+        rect = element.getBoundingClientRect();
+        elementRects.set(element, rect);
+      }
+      // An element that draws no box of its own (`display: contents`) says nothing: its text is measured.
+      if (rect.width === 0 && rect.height === 0) return true;
+      return rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth;
+    };
     const from = caretPoint() || center();
     const rangeOf = (start, end) => {
       const first = page.pointAt(start, "start");
@@ -2935,6 +2950,8 @@
       const start = lineStart;
       lineStart += line.length + 1;
       if (!line.trim()) continue;
+      const firstPoint = page.pointAt(start, "start");
+      if (firstPoint && !elementShows(firstPoint.node)) continue;
       const lineRange = rangeOf(start, start + line.length);
       const lineRect = lineRange ? lineRange.getBoundingClientRect() : null;
       if (!lineRect || !onScreen(lineRect)) continue;
@@ -2993,6 +3010,33 @@
   // ---------------------------------------------------------------------------------------------------------------
 
   const MAX_TEXT_LENGTH = 2000000;
+
+  // Visual mode reads the page's text on every key, and its word labels on every move: the text is read again only
+  // when the page's text has changed, when visual mode starts, or after a while (for what a mutation observer doesn't
+  // see: style that hides text, text inside shadow roots). Reading a large page's text walks every element of it,
+  // half a second on a page of 25,000 elements.
+  const PAGE_TEXT_TTL_MS = 20000;
+  let pageTextGeneration = 0;
+  let pageTextObserver = null;
+  let pageTextCached = null;
+
+  function cachedPageText(rootNode) {
+    if (!pageTextObserver && typeof MutationObserver === "function") {
+      pageTextObserver = new MutationObserver(() => {
+        pageTextGeneration++;
+      });
+      pageTextObserver.observe(document, { subtree: true, childList: true, characterData: true });
+    }
+    const key = rootNode || document;
+    const now = performance.now();
+    const hit = pageTextCached;
+    if (hit && hit.key === key && hit.generation === pageTextGeneration && now - hit.at < PAGE_TEXT_TTL_MS) {
+      return hit.page;
+    }
+    const page = new PageText(rootNode);
+    pageTextCached = { key, page, generation: pageTextGeneration, at: now };
+    return page;
+  }
 
   class PageText {
     constructor(rootNode) {
@@ -3430,6 +3474,76 @@
     return vertical ? target.clientHeight : target.clientWidth;
   }
 
+  // Vim scrolls glide on their own, as Vimium's do: a step moves where the box is headed and the box eases there
+  // frame by frame, at the page's frame rate (the display's). A held key keeps moving the destination, so the page
+  // scrolls on without stopping and starting at every repeat, as an engine's short smooth scroll would.
+  const glides = new Map();
+  // The share of the way left after t ms is exp(-t / this): a step is all but done in about 150 ms.
+  const GLIDE_TIME_CONSTANT_MS = 42;
+
+  function scrollRange(target, vertical) {
+    const viewport = target === document.scrollingElement;
+    if (vertical) return Math.max(0, target.scrollHeight - (viewport ? innerHeight : target.clientHeight));
+    return Math.max(0, target.scrollWidth - (viewport ? innerWidth : target.clientWidth));
+  }
+
+  function glideBy(target, vertical, amount) {
+    let g = glides.get(target);
+    if (!g) {
+      g = { x: target.scrollLeft, y: target.scrollTop, toX: target.scrollLeft, toY: target.scrollTop, last: 0, raf: 0 };
+      glides.set(target, g);
+    }
+    const clamp = (value, max) => Math.min(max, Math.max(0, value));
+    if (vertical) g.toY = clamp(g.toY + amount, scrollRange(target, true));
+    else g.toX = clamp(g.toX + amount, scrollRange(target, false));
+    startGlide(target, g);
+  }
+
+  function glideTo(target, top) {
+    let g = glides.get(target);
+    if (!g) {
+      g = { x: target.scrollLeft, y: target.scrollTop, toX: target.scrollLeft, toY: target.scrollTop, last: 0, raf: 0 };
+      glides.set(target, g);
+    }
+    g.toY = Math.min(scrollRange(target, true), Math.max(0, top));
+    startGlide(target, g);
+  }
+
+  function startGlide(target, g) {
+    if (g.raf) return;
+    // The first step goes now, a frame's worth, so the page answers the key at its next frame.
+    g.last = performance.now() - 1000 / 60;
+    const frame = now => {
+      g.raf = 0;
+      // A frame that came late moves as far as the time it stood for, and no further than a few frames' worth.
+      const dt = Math.max(1, Math.min(64, now - g.last));
+      g.last = now;
+      const share = 1 - Math.exp(-dt / GLIDE_TIME_CONSTANT_MS);
+      g.x += (g.toX - g.x) * share;
+      g.y += (g.toY - g.y) * share;
+      const done = Math.abs(g.toX - g.x) < 0.5 && Math.abs(g.toY - g.y) < 0.5;
+      if (done) {
+        g.x = g.toX;
+        g.y = g.toY;
+      }
+      target.scrollTo({ left: g.x, top: g.y, behavior: "instant" });
+      if (done) {
+        glides.delete(target);
+        return;
+      }
+      g.raf = requestAnimationFrame(frame);
+    };
+    frame(performance.now());
+  }
+
+  // An instant scroll ends the box's glide where it is.
+  function stopGlide(target) {
+    const g = glides.get(target);
+    if (!g) return;
+    if (g.raf) cancelAnimationFrame(g.raf);
+    glides.delete(target);
+  }
+
   async function scroll(request) {
     const activeEl = deepActiveElement();
     if (activeEl && (activeEl.localName === "iframe" || activeEl.localName === "frame")) {
@@ -3442,7 +3556,13 @@
     const motion = request.motion;
     if (motion === "top" || motion === "bottom") {
       const target = scrollTarget(true);
-      if (target) target.scrollTo({ top: motion === "bottom" ? target.scrollHeight : 0, behavior });
+      if (!target) return { kind: "ok" };
+      if (behavior === "smooth") {
+        glideTo(target, motion === "bottom" ? scrollRange(target, true) : 0);
+      } else {
+        stopGlide(target);
+        target.scrollTo({ top: motion === "bottom" ? target.scrollHeight : 0, behavior });
+      }
       return { kind: "ok" };
     }
     const vertical = motion !== "left" && motion !== "right";
@@ -3460,7 +3580,12 @@
       page_up: -page(0.9),
     };
     const amount = amounts[motion] || 0;
-    target.scrollBy(vertical ? { top: amount, behavior } : { left: amount, behavior });
+    if (behavior === "smooth") {
+      glideBy(target, vertical, amount);
+    } else {
+      stopGlide(target);
+      target.scrollBy(vertical ? { top: amount, behavior } : { left: amount, behavior });
+    }
     return { kind: "ok" };
   }
 
@@ -3485,8 +3610,8 @@
   function pageForSelection(selection) {
     const anchor = (selection && (selection.anchorNode || selection.focusNode)) || null;
     const root = anchor && typeof anchor.getRootNode === "function" ? anchor.getRootNode() : null;
-    const page = new PageText(root);
-    return page.nodes.length ? page : new PageText();
+    const page = cachedPageText(root);
+    return page.nodes.length ? page : cachedPageText(null);
   }
 
   function extendSelectionTo(selection, node, offset) {
@@ -5338,6 +5463,8 @@
           response = await editDeleteCharForward();
           break;
         case "visual_enter":
+          // Visual mode starts from the page as it is now; the keys after it reuse what's read here.
+          pageTextCached = null;
           response = await visualEnter();
           break;
         case "visual_exit":
@@ -5368,13 +5495,33 @@
           response = await captchaAction(request.action);
           break;
         case "toggle_reader_mode":
-          response = toggleReaderMode();
+          response = await extractReaderArticle(false);
           break;
         case "readerable_check":
           response = readerableCheck();
           break;
+        case "extract_reader_article":
+          response = await extractReaderArticle(!!request.for_simplify);
+          break;
+        case "reader_restore_scroll":
+          response = readerRestoreScroll(request.x, request.y);
+          break;
         case "element_box_at":
           response = elementBoxAt(request.x, request.y);
+          break;
+        case "focused_box":
+          response = focusedBox();
+          break;
+        case "login_watch":
+          loginStart();
+          autofillStart();
+          response = loginScan();
+          break;
+        case "login_fill":
+          response = loginFill(request);
+          break;
+        case "fields_fill":
+          response = autofillFill(request);
           break;
         case "page_info":
           response = { kind: "agent_result", data: pageInfo() };
@@ -5408,6 +5555,18 @@
           installAgentUiBridge(request.conversation_id || 0, request.page_id || "");
           response = { kind: "ok" };
           break;
+        case "install_web_channel":
+          installWebChannel(String(request.allowed_origin || ""), String(request.channel_id || ""));
+          response = { kind: "ok" };
+          break;
+        case "web_channel_to_content":
+          sendWebChannelToContent(
+            String(request.allowed_origin || ""),
+            String(request.channel_id || ""),
+            String(request.message_json || "{}")
+          );
+          response = { kind: "ok" };
+          break;
         case "dictation_probe":
           response = { kind: "dictation_result", data: dictationProbe(request.site) };
           break;
@@ -5429,8 +5588,106 @@
         case "dictation_revoke":
           response = { kind: "dictation_result", data: dictationRevoke() };
           break;
+        case "web_chat_selection":
+          response = { kind: "web_chat_result", data: webChatSelection(!!request.remember) };
+          break;
+        case "web_chat_page":
+          response = { kind: "web_chat_result", data: webChatPage() };
+          break;
+        case "web_chat_image":
+          response = {
+            kind: "web_chat_result",
+            data: webChatImage(request.click_x, request.click_y, request.mark, request.src),
+          };
+          break;
+        case "web_chat_mark_images":
+          response = { kind: "web_chat_result", data: webChatMarkImages() };
+          break;
+        case "web_chat_unmark_images":
+          response = { kind: "web_chat_result", data: webChatUnmarkImages() };
+          break;
+        case "web_chat_replace":
+          response = { kind: "web_chat_result", data: webChatReplace(String(request.text || "")) };
+          break;
+        case "web_chat_has_target":
+          response = { kind: "web_chat_result", data: webChatHasTarget() };
+          break;
+        case "web_chat_probe":
+          response = { kind: "web_chat_result", data: webChatProbe(String(request.site || "")) };
+          break;
+        case "web_chat_clear":
+          response = { kind: "web_chat_result", data: webChatClear(String(request.site || "")) };
+          break;
+        case "web_chat_attach":
+          response = {
+            kind: "web_chat_result",
+            data: webChatAttach(String(request.site || ""), String(request.way || "paste"), request.files || []),
+          };
+          break;
+        case "web_chat_attachments_count":
+          response = {
+            kind: "web_chat_result",
+            data: webChatAttachmentsCount(String(request.site || ""), request.names || []),
+          };
+          break;
+        case "web_chat_insert_text":
+          response = {
+            kind: "web_chat_result",
+            data: webChatInsertText(String(request.site || ""), String(request.text || "")),
+          };
+          break;
+        case "web_chat_send_button":
+          response = { kind: "web_chat_result", data: webChatSendButton(String(request.site || "")) };
+          break;
+        case "web_chat_focus_composer":
+          response = { kind: "web_chat_result", data: webChatFocusComposer(String(request.site || "")) };
+          break;
+        case "web_chat_drop_data":
+          response = {
+            kind: "web_chat_result",
+            data: webChatDropData(
+              String(request.site || ""),
+              request.text != null ? String(request.text) : null,
+              Array.isArray(request.urls) ? request.urls.map(String) : [],
+              request.title != null ? String(request.title) : null,
+              typeof request.x === "number" ? request.x : null,
+              typeof request.y === "number" ? request.y : null
+            ),
+          };
+          break;
         case "collect_links":
           response = collectLinks(String(request.scope || "page"));
+          break;
+        case "media_snapshot":
+          response = collectMediaSnapshot();
+          break;
+        case "media_element_control":
+          response = runMediaElementControl(
+            String(request.action || ""),
+            request.value,
+            request.text,
+            request.video_ref
+          );
+          break;
+        case "pip_config":
+          pipConfig.videoToggleEnabled = !!request.video_toggle_enabled;
+          pipConfig.respectDisablePip = request.respect_disable_pip !== false;
+          if (typeof request.min_video_secs === "number" && request.min_video_secs >= 0) {
+            pipConfig.minVideoSecs = request.min_video_secs;
+          }
+          if (!pipConfig.videoToggleEnabled) pipHoverLeave();
+          response = { kind: "ok" };
+          break;
+        case "serialize_page":
+          response = serializePage(String(request.files_dir || "files"));
+          break;
+        case "can_horizontal_scroll":
+          response = checkHorizontalScroll(
+            Number(request.probe_id || 0),
+            Number(request.x || 0),
+            Number(request.y || 0),
+            Number(request.delta_x || 0)
+          );
           break;
         default:
           response = { kind: "message", text: "Unknown automation request: " + request.op };
@@ -5440,6 +5697,154 @@
       return JSON.stringify({ kind: "message", text: String(error) });
     }
   };
+
+  // "Save Page As…" ("Web Page, complete"): a copy of the document whose images, stylesheets, scripts, icons and
+  // media point into `filesDir`, the list of what to fetch there, and the page's text for "Text Files".
+  function serializePage(filesDir) {
+    const doc = document;
+    const clone = doc.documentElement.cloneNode(true);
+    const resources = [];
+    const seen = new Map();
+    let count = 0;
+    const localFor = raw => {
+      if (!raw) return null;
+      let absolute;
+      try {
+        absolute = new URL(raw, doc.baseURI).href;
+      } catch (error) {
+        return null;
+      }
+      if (!/^https?:/i.test(absolute)) return null;
+      if (seen.has(absolute)) return seen.get(absolute);
+      count += 1;
+      let name = absolute.split(/[?#]/)[0].split("/").pop() || "file";
+      name = name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80) || "file";
+      const path = filesDir + "/" + count + "-" + name;
+      seen.set(absolute, path);
+      resources.push({ url: absolute, path });
+      return path;
+    };
+    // Zendia's own helpers (hint overlays, reader overlay, PiP styles) are not part of the page.
+    clone.querySelectorAll('[id^="__zendia"], [id^="zendia-"]').forEach(el => el.remove());
+    clone.querySelectorAll("base").forEach(el => el.remove());
+    const attributes = [
+      ["img", "src"],
+      ["script", "src"],
+      ["link", "href"],
+      ["source", "src"],
+      ["video", "src"],
+      ["video", "poster"],
+      ["audio", "src"],
+      ["input", "src"],
+    ];
+    for (const [tag, attribute] of attributes) {
+      clone.querySelectorAll(tag + "[" + attribute + "]").forEach(el => {
+        if (tag === "link" && !/stylesheet|icon/i.test(el.getAttribute("rel") || "")) return;
+        const local = localFor(el.getAttribute(attribute));
+        if (local) el.setAttribute(attribute, encodeURI(local));
+      });
+    }
+    // A saved page shows the picture it had; other candidates would point back at the site.
+    clone.querySelectorAll("img[srcset], source[srcset]").forEach(el => el.removeAttribute("srcset"));
+    const type = doc.doctype;
+    const doctype = type
+      ? "<!DOCTYPE " + type.name + (type.publicId ? ' PUBLIC "' + type.publicId + '"' : "") +
+        (type.systemId ? ' "' + type.systemId + '"' : "") + ">\n"
+      : "";
+    return {
+      kind: "page_serialized",
+      html: doctype + clone.outerHTML,
+      title: doc.title || "",
+      url: doc.URL,
+      text: doc.body ? doc.body.innerText : "",
+      resources,
+    };
+  }
+
+  function checkHorizontalScroll(probeId, x, y, deltaX) {
+    if (!Number.isFinite(deltaX) || deltaX === 0) {
+      return { kind: "horizontal_scrollability", probe_id: probeId, can_scroll: false };
+    }
+    try {
+      // Visual viewport panning when pinch-zoomed keeps horizontal touchpad swipes on the page.
+      var vv = window.visualViewport;
+      if (vv && vv.scale > 1.01) {
+        if (deltaX > 0 && vv.offsetLeft > 0.5) {
+          return { kind: "horizontal_scrollability", probe_id: probeId, can_scroll: true };
+        }
+        if (deltaX < 0 && vv.offsetLeft + vv.width < window.innerWidth - 0.5) {
+          return { kind: "horizontal_scrollability", probe_id: probeId, can_scroll: true };
+        }
+      }
+
+      var checkDoc = function (doc, px, py) {
+        var root = doc.documentElement;
+        var body = doc.body;
+        if (root) {
+          var rootStyle = (doc.defaultView || window).getComputedStyle(root);
+          if (rootStyle && rootStyle.overscrollBehaviorX === "none") return true;
+        }
+        if (body) {
+          var bodyStyle = (doc.defaultView || window).getComputedStyle(body);
+          if (bodyStyle && bodyStyle.overscrollBehaviorX === "none") return true;
+        }
+
+        // Pierce open shadow roots to find the deepest hit element at (px, py).
+        var el = doc.elementFromPoint(px, py);
+        var depth = 0;
+        while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function" && depth < 12) {
+          var inner = el.shadowRoot.elementFromPoint(px, py);
+          if (!inner || inner === el) break;
+          el = inner;
+          depth++;
+        }
+
+        var win = doc.defaultView || window;
+        var scrollingEl = doc.scrollingElement || root;
+        var cur = el || scrollingEl;
+        while (cur) {
+          if (cur.tagName === "IFRAME" || cur.tagName === "FRAME") {
+            try {
+              var frameDoc = cur.contentDocument;
+              if (frameDoc) {
+                var r = cur.getBoundingClientRect();
+                if (checkDoc(frameDoc, px - r.left, py - r.top)) return true;
+              } else {
+                return true;
+              }
+            } catch (_crossOrigin) {
+              return true;
+            }
+          }
+          var style = win.getComputedStyle(cur);
+          if (style) {
+            if (style.overscrollBehaviorX === "none") return true;
+            var isRoot = cur === scrollingEl || cur === root || cur === body;
+            var ox = style.overflowX;
+            var scrollableStyle = isRoot
+              ? ox !== "hidden" && ox !== "clip"
+              : ox === "auto" || ox === "scroll" || ox === "overlay";
+            if (scrollableStyle && cur.scrollWidth > cur.clientWidth + 1) {
+              if (deltaX > 0 && cur.scrollLeft > 0.5) return true;
+              if (deltaX < 0 && cur.scrollLeft + cur.clientWidth < cur.scrollWidth - 0.5) return true;
+            }
+          }
+          if (cur.parentElement) {
+            cur = cur.parentElement;
+          } else {
+            var rootNode = cur.getRootNode && cur.getRootNode();
+            cur = rootNode && rootNode.host ? rootNode.host : null;
+          }
+        }
+        return false;
+      };
+
+      var canScroll = checkDoc(document, x, y);
+      return { kind: "horizontal_scrollability", probe_id: probeId, can_scroll: !!canScroll };
+    } catch (_err) {
+      return { kind: "horizontal_scrollability", probe_id: probeId, can_scroll: true };
+    }
+  }
 
   // ---------------------------------------------------------------------------------------------------------------
   // AI Agent Page Runtime (ported from ZendiaAgentContent.sys.mjs + network capture + UI bridge)
@@ -7557,6 +7962,56 @@
     };
   }
 
+  // Firefox Accounts WebChannel bridge: strictly scoped to the configured FxA origin.
+  let webChannelConfig = null;
+  let webChannelInstalled = false;
+
+  function installWebChannel(allowedOrigin, channelId) {
+    if (!allowedOrigin || !channelId) return;
+    if (String(window.location.origin) !== String(allowedOrigin)) return;
+    webChannelConfig = {
+      allowedOrigin: String(allowedOrigin),
+      channelId: String(channelId),
+    };
+    if (webChannelInstalled) return;
+    webChannelInstalled = true;
+    window.addEventListener(
+      "WebChannelMessageToChrome",
+      ev => {
+        try {
+          if (!webChannelConfig) return;
+          if (String(window.location.origin) !== webChannelConfig.allowedOrigin) return;
+          // Firefox WebChannelChild requires stringified JSON detail from content.
+          if (typeof ev.detail !== "string") return;
+          const envelope = JSON.parse(ev.detail);
+          if (!envelope || typeof envelope !== "object") return;
+          if (String(envelope.id || "") !== webChannelConfig.channelId) return;
+          const msg = envelope.message;
+          if (!msg || typeof msg !== "object" || typeof msg.command !== "string") return;
+          postEvent({
+            kind: "web_channel_to_chrome",
+            origin: String(window.location.origin),
+            channel_id: String(envelope.id),
+            command: String(msg.command),
+            message_id: msg.messageId != null ? String(msg.messageId) : null,
+            data_json: JSON.stringify(msg.data != null ? msg.data : {}),
+          });
+        } catch (_) {}
+      },
+      true
+    );
+  }
+
+  function sendWebChannelToContent(allowedOrigin, channelId, messageJson) {
+    if (!allowedOrigin || !channelId) return;
+    if (String(window.location.origin) !== String(allowedOrigin)) return;
+    try {
+      const message = JSON.parse(messageJson);
+      const detail = { id: String(channelId), message };
+      window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail }));
+    } catch (_) {}
+  }
+
   function installAgentUiBridge(conversationId, pageId) {
     window.__zendiaUiBridgeMeta = {
       conversationId: Number(conversationId) || 0,
@@ -7616,46 +8071,66 @@
     } catch (_) {}
   }
 
-  // Whether the page looks like an article worth showing in reader view, the rule the old fork's reader button
-  // followed: visible paragraph-like blocks of at least 140 characters, outside comment, sidebar or footer-like
-  // regions, each adding sqrt(length - 140) to a score; more than 20 means yes.
-  function readerableCheck() {
-    const active = !!document.getElementById("__zendia-reader-overlay");
-    const proto = String((window.location && window.location.protocol) || "");
-    if (!document.body || (proto !== "http:" && proto !== "https:" && proto !== "file:")) {
-      return { kind: "readerable", readerable: false, active };
+  // Exact Firefox Readerable.shouldCheckUri rules (toolkit/components/reader/Readerable.sys.mjs).
+  const READER_BLOCKED_HOSTS = [
+    "amazon.com",
+    "github.com",
+    "mail.google.com",
+    "pinterest.com",
+    "reddit.com",
+    "twitter.com",
+    "youtube.com",
+    "app.slack.com",
+  ];
+
+  function readerShouldCheckUrl(urlStr, isBaseUri) {
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch (_) {
+      return false;
     }
-    if (proto === "http:" || proto === "https:") {
-      // Sites that give false positives, and every site's front page, are never offered reader view.
-      const host = String(window.location.hostname || "");
-      const path = String(window.location.pathname || "/");
-      const blocked = ["amazon.com", "github.com", "mail.google.com", "pinterest.com", "reddit.com", "twitter.com",
-        "youtube.com", "app.slack.com"];
-      if (blocked.some((b) => host.endsWith(b))) {
-        const githubPage = host === "github.com" && !path.includes("/projects") && !path.includes("/issues");
-        if (!githubPage) return { kind: "readerable", readerable: false, active };
-      } else if (path === "/") {
-        return { kind: "readerable", readerable: false, active };
+    const proto = parsed.protocol;
+    if (proto !== "http:" && proto !== "https:" && proto !== "file:") {
+      return false;
+    }
+    if (!isBaseUri && (proto === "http:" || proto === "https:")) {
+      const host = parsed.hostname || "";
+      const path = parsed.pathname || "/";
+      if (READER_BLOCKED_HOSTS.some((b) => host === b || host.endsWith("." + b))) {
+        if (host === "github.com" && !path.includes("/projects") && !path.includes("/issues")) {
+          return true;
+        }
+        return false;
+      }
+      if (path === "/") {
+        return false;
       }
     }
-    const unlikely = /-ad-|ai2html|banner|breadcrumbs|combx|comment|community|cover-wrap|disqus|extra|footer|gdpr|header|legends|menu|related|remark|replies|rss|shoutbox|sidebar|skyscraper|social|sponsor|supplemental|ad-break|agegate|pagination|pager|popup|yom-remote/i;
-    const likely = /and|article|body|column|content|main|shadow/i;
-    const blocks = new Set(document.querySelectorAll("p, pre, article"));
-    for (const br of document.querySelectorAll("div > br")) {
-      if (br.parentNode) blocks.add(br.parentNode);
+    return true;
+  }
+
+  // Decides readability using vendored unmodified Mozilla Readability-readerable.js (`isProbablyReaderable`).
+  function readerableCheck() {
+    if (!document.body || document.contentType === "application/pdf") {
+      return { kind: "readerable", readerable: false, active: false };
     }
-    let score = 0;
-    for (const node of blocks) {
-      if (!(node.clientHeight > 0 && node.clientWidth > 0)) continue;
-      const marks = (node.className && typeof node.className === "string" ? node.className : "") + " " + (node.id || "");
-      if (unlikely.test(marks) && !likely.test(marks)) continue;
-      if (node.matches("li p")) continue;
-      const length = (node.textContent || "").trim().length;
-      if (length < 140) continue;
-      score += Math.sqrt(length - 140);
-      if (score > 20) return { kind: "readerable", readerable: true, active };
+    const href = String((window.location && window.location.href) || "");
+    if (!readerShouldCheckUrl(href, false) || !readerShouldCheckUrl(document.baseURI || href, true)) {
+      return { kind: "readerable", readerable: false, active: false };
     }
-    return { kind: "readerable", readerable: false, active };
+    if (typeof globalThis.__zendiaIsProbablyReaderable === "function") {
+      try {
+        const readable = !!globalThis.__zendiaIsProbablyReaderable(
+          document,
+          (node) => node.clientHeight > 0 && node.clientWidth > 0,
+        );
+        return { kind: "readerable", readerable: readable, active: false };
+      } catch (_) {
+        return { kind: "readerable", readerable: false, active: false };
+      }
+    }
+    return { kind: "readerable", readerable: false, active: false };
   }
 
   // The document's facts for Page Info, collected as Firefox's PageInfoChild does: the General tab's fields and every
@@ -7784,6 +8259,521 @@
 
   // The element the screenshot tool highlights under the pointer: the one there, or its first ancestor big enough
   // to be worth a shot (at least 40 x 40 CSS pixels), clipped to the viewport.
+  // ---------------------------------------------------------------------------------------------------------------
+  // Logins: the page's login forms for the password manager, what they send, and filling them. It follows the old
+  // Zendia's (Firefox's) heuristics: a group is a <form>, or the document for fields outside any form
+  // (`signon.formlessCapture.enabled`); its username is the `autocomplete=username` field or the last text-like field
+  // before the first password; two or three password fields are a change-password form; a form with only a username
+  // field is the first step of a login (`signon.usernameOnlyForm.enabled`).
+
+  let loginWatching = false;
+  let loginNextRef = 1;
+  const loginRefs = new Map();
+  let loginLastReport = "";
+  let loginLastReportAt = 0;
+  let loginRescanTimer = null;
+  const LOGIN_TEXT_TYPES = new Set(["text", "email", "tel", "url", "number", "search", ""]);
+
+  function loginRef(element) {
+    if (!element.__zendiaLoginRef) {
+      element.__zendiaLoginRef = loginNextRef++;
+      loginRefs.set(element.__zendiaLoginRef, new WeakRef(element));
+    }
+    return element.__zendiaLoginRef;
+  }
+
+  function loginElement(ref) {
+    const weak = loginRefs.get(ref);
+    const element = weak && weak.deref();
+    return element && element.isConnected ? element : null;
+  }
+
+  function loginIsTextField(input) {
+    return input.localName === "input" && LOGIN_TEXT_TYPES.has((input.getAttribute("type") || "").toLowerCase());
+  }
+
+  function loginAutocomplete(input) {
+    return (input.getAttribute("autocomplete") || "").toLowerCase();
+  }
+
+  function loginUsable(input) {
+    return !input.disabled && (isRendered(input) || input.value);
+  }
+
+  // Every field group of the document and its same-origin frames.
+  function loginGroups() {
+    const groups = new Map();
+    const docs = [document];
+    for (const frame of document.querySelectorAll("iframe, frame")) {
+      try {
+        if (frame.contentDocument) docs.push(frame.contentDocument);
+      } catch (_) {}
+    }
+    for (const doc of docs) {
+      for (const input of doc.querySelectorAll("input")) {
+        const key = input.form || doc;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(input);
+      }
+    }
+    return groups;
+  }
+
+  function loginDescribe(group, owner) {
+    const inputs = group.filter(loginUsable);
+    const passwords = inputs.filter((i) => (i.getAttribute("type") || "").toLowerCase() === "password").slice(0, 3);
+    let username = inputs.find((i) => loginIsTextField(i) && /\busername\b/.test(loginAutocomplete(i))) || null;
+    if (!username && passwords.length) {
+      const all = Array.from(group);
+      const firstPassword = all.indexOf(passwords[0]);
+      for (let i = firstPassword - 1; i >= 0; i--) {
+        if (loginIsTextField(all[i]) && loginUsable(all[i])) {
+          username = all[i];
+          break;
+        }
+      }
+    }
+    if (!passwords.length) {
+      // A username-only first step: one text field said to be a username, in a form.
+      const texts = inputs.filter(loginIsTextField);
+      const named = texts.find(
+        (i) =>
+          /\busername\b/.test(loginAutocomplete(i)) ||
+          /user|login|email|account|identifier/i.test((i.name || "") + " " + (i.id || ""))
+      );
+      if (owner && owner.localName === "form" && texts.length === 1 && named) {
+        return { username: named, passwords: [], usernameOnly: true };
+      }
+      return null;
+    }
+    return { username, passwords, usernameOnly: false };
+  }
+
+  function loginRoles(described) {
+    const passwords = described.passwords;
+    const isNew = (i) => /new-password/.test(loginAutocomplete(i));
+    const isCurrent = (i) => /current-password/.test(loginAutocomplete(i));
+    let current = null;
+    let fresh = null;
+    const markedNew = passwords.find(isNew);
+    if (markedNew) {
+      // The page says which is the new one; a confirmation field after it is new too, a field before it the old.
+      fresh = markedNew;
+      current = passwords.find(isCurrent) || passwords.find((p) => p !== markedNew && !isNew(p) && passwords.indexOf(p) < passwords.indexOf(markedNew)) || null;
+    } else if (passwords.length === 1) {
+      current = passwords[0];
+    } else if (passwords.length >= 2) {
+      const marked = passwords.find(isCurrent);
+      if (marked) {
+        current = marked;
+        fresh = passwords.find((p) => p !== marked) || null;
+      } else if (passwords.length === 3) {
+        current = passwords[0];
+        fresh = passwords[1];
+      } else if (passwords[0].value && passwords[0].value === passwords[1].value) {
+        fresh = passwords[0];
+      } else {
+        current = passwords[0];
+        fresh = passwords[1];
+      }
+    }
+    return { current, fresh };
+  }
+
+  function loginActionOrigin(owner) {
+    if (!owner || owner.localName !== "form") return null;
+    try {
+      const action = owner.getAttribute("action");
+      if (!action || /^\s*javascript:/i.test(action)) return null;
+      return new URL(action, owner.ownerDocument.baseURI).origin;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function loginScan() {
+    const forms = [];
+    for (const [owner, group] of loginGroups()) {
+      const described = loginDescribe(group, owner);
+      if (!described || described.usernameOnly) continue;
+      const roles = loginRoles(described);
+      const password = roles.current || roles.fresh;
+      forms.push({
+        username_ref: described.username ? loginRef(described.username) : 0,
+        password_ref: password ? loginRef(password) : 0,
+        new_password_ref: roles.fresh ? loginRef(roles.fresh) : 0,
+        username_field: described.username ? described.username.name || described.username.id || "" : "",
+        password_field: password ? password.name || password.id || "" : "",
+        username_value: described.username ? described.username.value : "",
+        password_value: password ? password.value : "",
+        action_origin: loginActionOrigin(owner),
+        password_rules: roles.fresh ? roles.fresh.getAttribute("passwordrules") || "" : "",
+        max_length: roles.fresh && roles.fresh.maxLength > 0 ? roles.fresh.maxLength : 0,
+      });
+    }
+    return { kind: "login_forms", origin: location.origin, forms };
+  }
+
+  function loginCapture(owner, group) {
+    const described = loginDescribe(group, owner);
+    if (!described) return;
+    if (described.usernameOnly) {
+      const value = described.username.value.trim();
+      if (value) postEvent({ kind: "login_username_submitted", origin: location.origin, username: value });
+      return;
+    }
+    const roles = loginRoles(described);
+    const password = roles.fresh || roles.current;
+    if (!password || !password.value) return;
+    const report = {
+      kind: "login_submitted",
+      origin: location.origin,
+      action_origin: loginActionOrigin(owner),
+      username: described.username ? described.username.value.trim() : "",
+      password: password.value,
+      old_password: roles.fresh && roles.current && roles.current.value ? roles.current.value : null,
+      username_field: described.username ? described.username.name || described.username.id || "" : "",
+      password_field: password.name || password.id || "",
+    };
+    // NB: A form both submitted and navigated away from reports once.
+    const key = JSON.stringify([report.username, report.password, report.old_password]);
+    const now = Date.now();
+    if (key === loginLastReport && now - loginLastReportAt < 5000) return;
+    loginLastReport = key;
+    loginLastReportAt = now;
+    postEvent(report);
+  }
+
+  function loginGroupOf(element) {
+    if (!element) return null;
+    const owner = element.form || element.ownerDocument;
+    const group = Array.from(owner.querySelectorAll ? owner.querySelectorAll("input") : []);
+    if (owner.localName === "form") {
+      for (const input of element.ownerDocument.querySelectorAll("input[form]")) {
+        if (input.form === owner && !group.includes(input)) group.push(input);
+      }
+    } else {
+      // NB: Fields outside forms only.
+      return { owner, group: group.filter((input) => !input.form) };
+    }
+    return { owner, group };
+  }
+
+  function loginFieldRole(element) {
+    if (!element || element.localName !== "input") return null;
+    const found = loginGroupOf(element);
+    if (!found) return null;
+    const described = loginDescribe(found.group, found.owner);
+    if (!described || described.usernameOnly) return null;
+    const roles = loginRoles(described);
+    if (element === described.username) return "username";
+    if (element === roles.fresh) return "new_password";
+    if (described.passwords.includes(element)) return "password";
+    return null;
+  }
+
+  function loginBox(element) {
+    let x = 0;
+    let y = 0;
+    let win = element.ownerDocument.defaultView;
+    while (win && win !== window && win.frameElement) {
+      const frame = win.frameElement.getBoundingClientRect();
+      x += frame.left;
+      y += frame.top;
+      win = win.parent;
+    }
+    const r = element.getBoundingClientRect();
+    return { x: x + r.left, y: y + r.top, width: r.width, height: r.height };
+  }
+
+  function loginOnFocus(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    const role = loginFieldRole(element);
+    if (!role) return;
+    const found = loginGroupOf(element);
+    const described = loginDescribe(found.group, found.owner);
+    const roles = loginRoles(described);
+    postEvent({
+      kind: "login_field_focus",
+      origin: location.origin,
+      role,
+      field_ref: loginRef(element),
+      username_ref: described.username ? loginRef(described.username) : 0,
+      password_ref: roles.current || roles.fresh ? loginRef(roles.current || roles.fresh) : 0,
+      box: loginBox(element),
+      value: element.value || "",
+      password_rules: roles.fresh ? roles.fresh.getAttribute("passwordrules") || "" : "",
+      max_length: roles.fresh && roles.fresh.maxLength > 0 ? roles.fresh.maxLength : 0,
+    });
+  }
+
+  function loginOnBlur(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    if (loginFieldRole(element)) postEvent({ kind: "login_field_blur" });
+  }
+
+  function loginRescanSoon() {
+    if (loginRescanTimer !== null) return;
+    loginRescanTimer = setTimeout(() => {
+      loginRescanTimer = null;
+      const scan = loginScan();
+      if (scan.forms.length) postEvent(scan);
+    }, 300);
+  }
+
+  function loginWatch(doc) {
+    doc.addEventListener("focusin", loginOnFocus, true);
+    doc.addEventListener("focusout", loginOnBlur, true);
+    doc.addEventListener(
+      "submit",
+      (event) => {
+        const form = event.target;
+        if (form && form.localName === "form") {
+          const found = loginGroupOf(form.querySelector("input") || form);
+          if (found) loginCapture(form, found.group);
+        }
+      },
+      true
+    );
+    // Logins sent by script (no submit event): a click on the group's button, Enter in a field, or leaving the
+    // page with a password typed (`signon.formlessCapture.enabled`).
+    doc.addEventListener(
+      "click",
+      (event) => {
+        const button = event.target && event.target.closest ? event.target.closest("button, input[type=submit], [role=button]") : null;
+        if (!button) return;
+        const scope = button.form || button.closest("form") || doc;
+        const input = scope.querySelector && scope.querySelector("input[type=password]");
+        if (!input || !input.value) return;
+        const found = loginGroupOf(input);
+        if (found) setTimeout(() => loginCapture(found.owner, found.group), 0);
+      },
+      true
+    );
+    doc.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter") return;
+        const target = event.target;
+        if (!target || target.localName !== "input" || !loginFieldRole(target)) return;
+        const found = loginGroupOf(target);
+        if (found && found.owner.localName !== "form") setTimeout(() => loginCapture(found.owner, found.group), 0);
+      },
+      true
+    );
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Form autofill and form history: what fields a form has, what it sent, and filling several fields at once. The
+  // browser core classifies the fields from what is reported here (`autofill.rs`).
+
+  let autofillWatching = false;
+  let autofillInputTimer = null;
+  const AUTOFILL_TYPES = new Set(["text", "email", "tel", "url", "search", "number", "month", ""]);
+
+  function autofillIsField(element) {
+    if (!element) return false;
+    if (element.localName === "select") return true;
+    if (element.localName === "textarea") return true;
+    return element.localName === "input" && AUTOFILL_TYPES.has((element.getAttribute("type") || "").toLowerCase());
+  }
+
+  function autofillHints(element) {
+    const parts = [element.name || "", element.id || "", element.getAttribute("placeholder") || "", element.getAttribute("aria-label") || ""];
+    try {
+      if (element.labels) for (const label of element.labels) parts.push(label.textContent || "");
+    } catch (_) {}
+    return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 300);
+  }
+
+  function autofillInfo(element) {
+    return {
+      field_ref: loginRef(element),
+      field_name: element.name || element.id || "",
+      autocomplete: (element.getAttribute("autocomplete") || "").toLowerCase(),
+      hints: autofillHints(element),
+      input_type: element.localName === "input" ? (element.getAttribute("type") || "text").toLowerCase() : element.localName,
+      value: element.localName === "select" ? (element.selectedOptions[0] ? element.selectedOptions[0].textContent.trim() : "") : element.value || "",
+      autocomplete_off: (element.getAttribute("autocomplete") || "").toLowerCase() === "off" ||
+        ((element.form && (element.form.getAttribute("autocomplete") || "").toLowerCase() === "off") || false),
+    };
+  }
+
+  function autofillSiblings(element) {
+    const scope = element.form || element.ownerDocument;
+    const out = [];
+    for (const each of scope.querySelectorAll("input, select, textarea")) {
+      if ((scope.localName === "form" || !each.form) && autofillIsField(each) && !each.disabled && (isRendered(each) || each.value)) {
+        out.push(autofillInfo(each));
+      }
+      if (out.length >= 60) break;
+    }
+    return out;
+  }
+
+  function autofillOnFocus(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    if (!autofillIsField(element) || loginFieldRole(element)) return;
+    postEvent(Object.assign({ kind: "field_focus", origin: location.origin, box: loginBox(element), siblings: autofillSiblings(element) }, autofillInfo(element)));
+  }
+
+  function autofillOnInput(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    if (!event.isTrusted || !autofillIsField(element) || loginFieldRole(element)) return;
+    if (autofillInputTimer !== null) clearTimeout(autofillInputTimer);
+    autofillInputTimer = setTimeout(() => {
+      autofillInputTimer = null;
+      postEvent({ kind: "field_input", field_ref: loginRef(element), value: element.value || "" });
+    }, 80);
+  }
+
+  function autofillOnBlur(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    if (autofillIsField(element) && !loginFieldRole(element)) postEvent({ kind: "field_blur" });
+  }
+
+  function autofillReportForm(scope) {
+    const fields = [];
+    for (const each of scope.querySelectorAll("input, select, textarea")) {
+      if ((scope.localName === "form" || !each.form) && autofillIsField(each) && !loginFieldRole(each)) {
+        const info = autofillInfo(each);
+        if (info.value) fields.push(info);
+      }
+    }
+    if (fields.length) postEvent({ kind: "form_submitted", origin: location.origin, fields });
+  }
+
+  function autofillWatch(doc) {
+    doc.addEventListener("focusin", autofillOnFocus, true);
+    doc.addEventListener("focusout", autofillOnBlur, true);
+    doc.addEventListener("input", autofillOnInput, true);
+    doc.addEventListener(
+      "submit",
+      (event) => {
+        if (event.target && event.target.localName === "form") autofillReportForm(event.target);
+      },
+      true
+    );
+  }
+
+  function autofillStart() {
+    if (autofillWatching) return;
+    autofillWatching = true;
+    autofillWatch(document);
+    for (const frame of document.querySelectorAll("iframe, frame")) {
+      try {
+        if (frame.contentDocument) autofillWatch(frame.contentDocument);
+      } catch (_) {}
+    }
+  }
+
+  function autofillSet(element, value) {
+    if (element.localName === "select") {
+      const wanted = String(value).trim().toLowerCase();
+      const option = Array.from(element.options).find(
+        (o) => o.value.trim().toLowerCase() === wanted || o.textContent.trim().toLowerCase() === wanted ||
+          (wanted.length > 1 && o.textContent.trim().toLowerCase().startsWith(wanted))
+      );
+      if (!option) return;
+      element.value = option.value;
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    agentSetNativeValue(element, value);
+  }
+
+  function autofillFill(request) {
+    for (const each of request.values || []) {
+      const element = loginElement(each.field_ref);
+      if (element && typeof each.value === "string" && each.value !== "") autofillSet(element, each.value);
+    }
+    return { kind: "ok" };
+  }
+
+  function loginStart() {
+    if (loginWatching) return;
+    loginWatching = true;
+    loginWatch(document);
+    for (const frame of document.querySelectorAll("iframe, frame")) {
+      try {
+        if (frame.contentDocument) loginWatch(frame.contentDocument);
+      } catch (_) {}
+    }
+    window.addEventListener(
+      "pagehide",
+      () => {
+        for (const [owner, group] of loginGroups()) {
+          const passwordTyped = group.some((i) => (i.getAttribute("type") || "").toLowerCase() === "password" && i.value);
+          if (passwordTyped) loginCapture(owner, group);
+        }
+      },
+      true
+    );
+    // Single-page sites show their login forms late.
+    try {
+      new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType === 1 && (node.localName === "input" || (node.querySelector && node.querySelector("input")))) {
+              loginRescanSoon();
+              return;
+            }
+          }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    } catch (_) {}
+  }
+
+  function loginFill(request) {
+    const fill = (element, value) => {
+      if (!element || value === null || value === undefined) return;
+      agentSetNativeValue(element, value);
+    };
+    const username = request.username_ref ? loginElement(request.username_ref) : null;
+    const password = request.password_ref ? loginElement(request.password_ref) : null;
+    if (username && typeof request.username === "string" && (request.overwrite || !username.value)) {
+      fill(username, request.username);
+    }
+    if (password && typeof request.password === "string") fill(password, request.password);
+    // A generated password goes in its confirmation field too.
+    if (password && request.confirm && typeof request.password === "string") {
+      const found = loginGroupOf(password);
+      const confirm = found
+        ? found.group.find((i) => i !== password && (i.getAttribute("type") || "").toLowerCase() === "password" && !i.value)
+        : null;
+      if (confirm) fill(confirm, request.password);
+    }
+    return { kind: "ok" };
+  }
+
+  function focusedBox() {
+    let doc = document;
+    let offsetX = 0;
+    let offsetY = 0;
+    let el = doc.activeElement;
+    // Into same-origin frames, adding each frame's place in its parent.
+    while (el && (el.tagName === "IFRAME" || el.tagName === "FRAME")) {
+      let inner = null;
+      try {
+        inner = el.contentDocument;
+      } catch (_) {
+        inner = null;
+      }
+      if (!inner || !inner.activeElement) break;
+      const frame = el.getBoundingClientRect();
+      offsetX += frame.left + (el.clientLeft || 0);
+      offsetY += frame.top + (el.clientTop || 0);
+      doc = inner;
+      el = inner.activeElement;
+    }
+    if (!el || el === doc.body || el === doc.documentElement) {
+      return { kind: "element_box", x: 0, y: 0, width: 0, height: 0 };
+    }
+    const r = el.getBoundingClientRect();
+    return { kind: "element_box", x: offsetX + r.left, y: offsetY + r.top, width: r.width, height: r.height };
+  }
+
   function elementBoxAt(x, y) {
     let el = document.elementFromPoint(x, y);
     while (el && el !== document.body && el !== document.documentElement) {
@@ -7802,75 +8792,573 @@
     return { kind: "element_box", x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
   }
 
-  function toggleReaderMode() {
-    const existing = document.getElementById("__zendia-reader-overlay");
-    if (existing) {
-      const prev = existing.getAttribute("data-prev-overflow") || "";
-      existing.remove();
-      if (document.documentElement) {
-        document.documentElement.style.overflow = prev;
-      }
-      return { kind: "reader_mode", active: false };
+  // ---------------------------------------------------------------------------------------------------------------
+  // Reader View extraction via vendored unmodified Mozilla Readability.js (Apache-2.0)
+  // ---------------------------------------------------------------------------------------------------------------
+
+  const READER_CLASSES_TO_PRESERVE = [
+    "caption",
+    "emoji",
+    "hidden",
+    "invisible",
+    "sr-only",
+    "visually-hidden",
+    "visuallyhidden",
+    "wp-caption",
+    "wp-caption-text",
+    "wp-smiley",
+  ];
+
+  const READER_RTL_LANGS = new Set(["ar", "he", "iw", "fa", "ur", "yi", "ps", "sd", "ug", "dv"]);
+  const READER_MAX_IMAGES = 16;
+  const READER_MAX_IMAGE_BYTES = 1_500_000;
+  const READER_MAX_TOTAL_IMAGE_BYTES = 6_000_000;
+
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
     }
-    const proto = String((window.location && window.location.protocol) || "");
-    if (proto === "about:" || proto === "data:" && !document.body) {
-      return { kind: "reader_mode", active: false, message: "Reader view is not available on this page" };
+    return btoa(binary);
+  }
+
+  function readerInferDirection(articleDir, lang, textSample) {
+    if (articleDir === "rtl" || articleDir === "ltr") return articleDir;
+    const docDir = (document.dir || (document.documentElement && document.documentElement.dir) || "").toLowerCase();
+    if (docDir === "rtl" || docDir === "ltr") return docDir;
+    try {
+      const comp = document.body ? getComputedStyle(document.body).direction : "";
+      if (comp === "rtl") return "rtl";
+    } catch (_) {}
+    if (lang) {
+      const primary = String(lang).toLowerCase().split(/[-_]/)[0];
+      if (READER_RTL_LANGS.has(primary)) return "rtl";
     }
-    let root = document.querySelector("article, [role='main'], main");
-    if (!root && document.body) {
-      let best = null;
-      let bestLen = 0;
-      const candidates = document.body.querySelectorAll("section, div");
-      for (let i = 0; i < candidates.length; i++) {
-        const el = candidates[i];
-        const pCount = el.querySelectorAll("p").length;
-        if (pCount < 2) continue;
-        const len = (el.innerText || el.textContent || "").trim().length;
-        if (len > bestLen) {
-          bestLen = len;
-          best = el;
+    if (textSample) {
+      const rtlChars = (textSample.match(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/g) || []).length;
+      const latinChars = (textSample.match(/[A-Za-z]/g) || []).length;
+      if (rtlChars > 20 && rtlChars > latinChars) return "rtl";
+    }
+    return "ltr";
+  }
+
+  function readerResolveUrl(raw) {
+    if (!raw) return "";
+    try {
+      return new URL(raw, document.baseURI).href;
+    } catch (_) {
+      return String(raw);
+    }
+  }
+
+  function readerConvertPlainTextClone(cloneDoc) {
+    const preTag = cloneDoc.querySelector("pre");
+    if (!preTag) return;
+    const frag = cloneDoc.createDocumentFragment();
+    const content = preTag.textContent || "";
+    const paragraphs = content.split(/\r?\n\r?\n/);
+    for (const para of paragraphs) {
+      const pElem = cloneDoc.createElement("p");
+      const lines = para.split(/\n/);
+      for (let i = 0; i < lines.length; i++) {
+        pElem.append(lines[i]);
+        if (i + 1 < lines.length) {
+          pElem.append(cloneDoc.createElement("br"));
         }
       }
-      root = best;
+      frag.append(pElem);
     }
-    const textLen = root ? (root.innerText || root.textContent || "").trim().length : 0;
-    if (!root || textLen < 140) {
-      return { kind: "reader_mode", active: false, message: "Reader view is not available on this page" };
+    preTag.replaceWith(frag);
+  }
+
+  function readerCollectRuns(node, style, out) {
+    if (!node) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      let text = String(node.nodeValue || "");
+      if (!style.code) {
+        text = text.replace(/\s+/g, " ");
+      }
+      if (!text) return;
+      const prev = out.length > 0 ? out[out.length - 1] : null;
+      if (
+        prev &&
+        prev.bold === style.bold &&
+        prev.italic === style.italic &&
+        prev.code === style.code &&
+        prev.strike === style.strike &&
+        prev.link === style.link
+      ) {
+        prev.text += text;
+      } else {
+        out.push({
+          text,
+          bold: style.bold,
+          italic: style.italic,
+          code: style.code,
+          strike: style.strike,
+          link: style.link,
+        });
+      }
+      return;
     }
-    const overlay = document.createElement("div");
-    overlay.id = "__zendia-reader-overlay";
-    const prevOverflow = (document.documentElement && document.documentElement.style.overflow) || "";
-    overlay.setAttribute("data-prev-overflow", prevOverflow);
-    overlay.style.cssText = [
-      "position:fixed",
-      "inset:0",
-      "z-index:2147483640",
-      "overflow-y:auto",
-      "background:#1a1b26",
-      "color:#c0caf5",
-      "padding:48px 24px 96px",
-      "font:18px/1.7 Georgia, 'Times New Roman', serif",
-      "box-sizing:border-box",
-    ].join(";");
-    const container = document.createElement("article");
-    container.style.cssText = "max-width:680px;margin:0 auto;";
-    const heading = document.createElement("h1");
-    heading.textContent = document.title || "Reader View";
-    heading.style.cssText = "font:700 30px/1.3 system-ui, sans-serif;margin:0 0 24px;color:#c0caf5;";
-    container.appendChild(heading);
-    const clone = root.cloneNode(true);
-    const junk = clone.querySelectorAll("script, style, nav, aside, footer, iframe, form, button, svg");
-    for (let i = 0; i < junk.length; i++) {
-      junk[i].remove();
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template") return;
+    if (tag === "br") {
+      out.push({ text: "\n", bold: false, italic: false, code: false, strike: false, link: style.link });
+      return;
     }
-    container.appendChild(clone);
-    overlay.appendChild(container);
-    (document.body || document.documentElement).appendChild(overlay);
-    if (document.documentElement) {
-      document.documentElement.style.overflow = "hidden";
+    const next = {
+      bold: style.bold || tag === "strong" || tag === "b",
+      italic: style.italic || tag === "em" || tag === "i" || tag === "cite",
+      code: style.code || tag === "code" || tag === "kbd" || tag === "samp",
+      strike: style.strike || tag === "del" || tag === "s" || tag === "strike",
+      link: style.link,
+    };
+    if (tag === "a") {
+      const href = node.getAttribute("href");
+      if (href) {
+        const abs = readerResolveUrl(href);
+        if (/^(https?|mailto|file):/i.test(abs)) {
+          next.link = abs;
+        }
+      }
     }
-    overlay.focus();
-    return { kind: "reader_mode", active: true };
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      readerCollectRuns(child, next, out);
+    }
+  }
+
+  function readerTrimRuns(runs) {
+    if (!runs || !runs.length) return [];
+    const cleaned = [];
+    for (const r of runs) {
+      if (r.text) cleaned.push(r);
+    }
+    while (cleaned.length && !cleaned[0].text.trim() && cleaned[0].text !== "\n") {
+      cleaned.shift();
+    }
+    while (cleaned.length && !cleaned[cleaned.length - 1].text.trim() && cleaned[cleaned.length - 1].text !== "\n") {
+      cleaned.pop();
+    }
+    if (cleaned.length) {
+      cleaned[0] = Object.assign({}, cleaned[0], { text: cleaned[0].text.replace(/^\s+/, "") });
+      const last = cleaned.length - 1;
+      cleaned[last] = Object.assign({}, cleaned[last], { text: cleaned[last].text.replace(/\s+$/, "") });
+    }
+    return cleaned.filter((r) => r.text.length > 0);
+  }
+
+  function readerSanitizeHtmlRoot(root) {
+    const forbidden = root.querySelectorAll("script, style, iframe, form, object, embed, link, meta, base, noscript");
+    for (const el of forbidden) el.remove();
+    for (const el of root.querySelectorAll("*")) {
+      for (const attr of Array.from(el.attributes || [])) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith("on") || name === "srcdoc") {
+          el.removeAttribute(attr.name);
+        } else if (name === "href" || name === "src") {
+          const val = String(attr.value || "").trim();
+          if (/^\s*javascript:/i.test(val)) {
+            el.removeAttribute(attr.name);
+          } else if (val && !val.startsWith("data:") && !val.startsWith("#")) {
+            el.setAttribute(attr.name, readerResolveUrl(val));
+          }
+        }
+      }
+    }
+  }
+
+  async function readerInlineImageBytes(src, liveImg, budget) {
+    if (!src || budget.count >= READER_MAX_IMAGES || budget.total >= READER_MAX_TOTAL_IMAGE_BYTES) {
+      return { data_base64: null, mime: null, width: liveImg ? liveImg.naturalWidth || 0 : 0, height: liveImg ? liveImg.naturalHeight || 0 : 0 };
+    }
+    let width = liveImg ? liveImg.naturalWidth || 0 : 0;
+    let height = liveImg ? liveImg.naturalHeight || 0 : 0;
+
+    if (src.startsWith("data:")) {
+      const comma = src.indexOf(",");
+      if (comma > 5) {
+        const header = src.slice(5, comma);
+        const body = src.slice(comma + 1);
+        const isBase64 = /;base64/i.test(header);
+        const mime = (header.split(";")[0] || "image/png").trim().toLowerCase();
+        if (mime.startsWith("image/")) {
+          let b64 = null;
+          if (isBase64) {
+            b64 = body.replace(/\s+/g, "");
+          } else {
+            try {
+              const decoded = decodeURIComponent(body);
+              const enc = new TextEncoder().encode(decoded);
+              b64 = bytesToBase64(enc);
+            } catch (_) {}
+          }
+          if (b64 && b64.length * 0.75 <= READER_MAX_IMAGE_BYTES && budget.total + b64.length * 0.75 <= READER_MAX_TOTAL_IMAGE_BYTES) {
+            budget.count++;
+            budget.total += Math.ceil(b64.length * 0.75);
+            return { data_base64: b64, mime, width, height };
+          }
+        }
+      }
+      return { data_base64: null, mime: null, width, height };
+    }
+
+    // Prefer fetching bytes directly within the page's origin/cookies so PNG/JPEG/WebP/SVG bytes stay exact.
+    try {
+      const resp = await fetch(src, { credentials: "same-origin" });
+      if (resp && resp.ok) {
+        let mime = (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (!mime && /\.svg(\?|#|$)/i.test(src)) mime = "image/svg+xml";
+        if (!mime && /\.png(\?|#|$)/i.test(src)) mime = "image/png";
+        if (!mime && /\.jpe?g(\?|#|$)/i.test(src)) mime = "image/jpeg";
+        if (!mime && /\.webp(\?|#|$)/i.test(src)) mime = "image/webp";
+        if (!mime && /\.gif(\?|#|$)/i.test(src)) mime = "image/gif";
+        if (mime.startsWith("image/")) {
+          const buf = await resp.arrayBuffer();
+          if (buf.byteLength > 0 && buf.byteLength <= READER_MAX_IMAGE_BYTES && budget.total + buf.byteLength <= READER_MAX_TOTAL_IMAGE_BYTES) {
+            const b64 = bytesToBase64(new Uint8Array(buf));
+            budget.count++;
+            budget.total += buf.byteLength;
+            return { data_base64: b64, mime, width, height };
+          }
+        }
+      }
+    } catch (_) {}
+
+    // Fallback: export already-loaded live <img> via offscreen canvas.
+    if (liveImg && liveImg.complete && liveImg.naturalWidth > 0 && liveImg.naturalHeight > 0) {
+      try {
+        const maxW = 1400;
+        const scale = liveImg.naturalWidth > maxW ? maxW / liveImg.naturalWidth : 1;
+        const cw = Math.max(1, Math.round(liveImg.naturalWidth * scale));
+        const ch = Math.max(1, Math.round(liveImg.naturalHeight * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(liveImg, 0, 0, cw, ch);
+          const dataUrl = canvas.toDataURL("image/png");
+          const comma = dataUrl.indexOf(",");
+          if (comma > 0) {
+            const b64 = dataUrl.slice(comma + 1);
+            const approx = Math.ceil(b64.length * 0.75);
+            if (approx <= READER_MAX_IMAGE_BYTES && budget.total + approx <= READER_MAX_TOTAL_IMAGE_BYTES) {
+              budget.count++;
+              budget.total += approx;
+              return { data_base64: b64, mime: "image/png", width: liveImg.naturalWidth, height: liveImg.naturalHeight };
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    return { data_base64: null, mime: null, width, height };
+  }
+
+  async function extractReaderArticle(forSimplify) {
+    const scrollX = Number(window.scrollX || document.documentElement.scrollLeft || 0);
+    const scrollY = Number(window.scrollY || document.documentElement.scrollTop || 0);
+    const href = String((window.location && window.location.href) || "");
+    const proto = String((window.location && window.location.protocol) || "");
+    if (!document.body || (proto !== "http:" && proto !== "https:" && proto !== "file:")) {
+      return {
+        kind: "reader_article_extracted",
+        ok: false,
+        for_simplify: !!forSimplify,
+        error: "Reader view is not available on this page",
+        url: href,
+        scroll_x: scrollX,
+        scroll_y: scrollY,
+      };
+    }
+    if (typeof globalThis.__zendiaReadability !== "function") {
+      return {
+        kind: "reader_article_extracted",
+        ok: false,
+        for_simplify: !!forSimplify,
+        error: "Failed to load article from page",
+        url: href,
+        scroll_x: scrollX,
+        scroll_y: scrollY,
+      };
+    }
+
+    // Index live loaded images before cloning so we know natural dimensions and can inline loaded pixels.
+    const liveImages = new Map();
+    for (const img of document.querySelectorAll("img")) {
+      const cur = readerResolveUrl(img.currentSrc || img.getAttribute("src") || "");
+      const raw = readerResolveUrl(img.getAttribute("src") || "");
+      if (cur && !liveImages.has(cur)) liveImages.set(cur, img);
+      if (raw && !liveImages.has(raw)) liveImages.set(raw, img);
+    }
+
+    const isPlainText = document.contentType === "text/plain";
+    let article = null;
+    try {
+      const docClone = document.cloneNode(true);
+      if (isPlainText) {
+        readerConvertPlainTextClone(docClone);
+      }
+      const reader = new globalThis.__zendiaReadability(docClone, {
+        classesToPreserve: READER_CLASSES_TO_PRESERVE,
+      });
+      article = reader.parse();
+    } catch (_) {
+      article = null;
+    }
+
+    if (!article || !article.content) {
+      return {
+        kind: "reader_article_extracted",
+        ok: false,
+        for_simplify: !!forSimplify,
+        error: "Failed to load article from page",
+        url: href,
+        scroll_x: scrollX,
+        scroll_y: scrollY,
+      };
+    }
+
+    const parsedDoc = new DOMParser().parseFromString(article.content, "text/html");
+    readerSanitizeHtmlRoot(parsedDoc.body);
+    const sanitizedHtml = parsedDoc.body.innerHTML;
+
+    const title = String(article.title || document.title || "").trim();
+    const byline = article.byline ? String(article.byline).trim() || null : null;
+    const siteName = article.siteName ? String(article.siteName).trim() || null : null;
+    const excerpt = article.excerpt ? String(article.excerpt).trim() || null : null;
+    const lang = article.lang || (document.documentElement && document.documentElement.lang) || null;
+    const dir = readerInferDirection(article.dir, lang, article.textContent || title);
+
+    const blocks = [];
+    const imageJobs = [];
+    const baseStyle = { bold: false, italic: false, code: false, strike: false, link: null };
+
+    const pushImage = (imgEl, captionText) => {
+      const src = readerResolveUrl(imgEl.getAttribute("src") || "");
+      if (!src) return;
+      const alt = String(imgEl.getAttribute("alt") || "").trim();
+      const attrW = parseInt(imgEl.getAttribute("width") || "0", 10) || 0;
+      const attrH = parseInt(imgEl.getAttribute("height") || "0", 10) || 0;
+      const liveImg = liveImages.get(src) || null;
+      const block = {
+        kind: "image",
+        src,
+        alt,
+        caption: captionText ? String(captionText).trim() || null : null,
+        width: (liveImg && liveImg.naturalWidth) || attrW,
+        height: (liveImg && liveImg.naturalHeight) || attrH,
+        data_base64: null,
+        mime: null,
+      };
+      blocks.push(block);
+      imageJobs.push({ block, liveImg });
+    };
+
+    const walkBlocks = (container) => {
+      for (let node = container.firstChild; node; node = node.nextSibling) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const t = String(node.nodeValue || "").replace(/\s+/g, " ").trim();
+          if (t) {
+            blocks.push({
+              kind: "paragraph",
+              runs: [{ text: t, bold: false, italic: false, code: false, strike: false, link: null }],
+            });
+          }
+          continue;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const tag = node.tagName.toLowerCase();
+
+        if (/^h[1-6]$/.test(tag)) {
+          const level = parseInt(tag[1], 10);
+          const runs = readerTrimRuns((() => { const r = []; readerCollectRuns(node, baseStyle, r); return r; })());
+          const plain = runs.map((r) => r.text).join("").trim();
+          if (plain) {
+            if (blocks.length === 0 && level === 1 && plain.toLowerCase() === title.toLowerCase()) {
+              continue;
+            }
+            blocks.push({ kind: "heading", level, runs });
+          }
+          continue;
+        }
+
+        if (tag === "figure") {
+          const img = node.querySelector("img");
+          const cap = node.querySelector("figcaption");
+          if (img) {
+            pushImage(img, cap ? cap.textContent : null);
+          } else {
+            walkBlocks(node);
+          }
+          continue;
+        }
+
+        if (tag === "img") {
+          pushImage(node, null);
+          continue;
+        }
+
+        if (tag === "p") {
+          const imgs = node.querySelectorAll("img");
+          const textOnly = (node.textContent || "").trim();
+          if (imgs.length > 0 && !textOnly) {
+            for (const img of imgs) pushImage(img, null);
+            continue;
+          }
+          const runs = readerTrimRuns((() => { const r = []; readerCollectRuns(node, baseStyle, r); return r; })());
+          if (runs.length) {
+            blocks.push({ kind: "paragraph", runs });
+          }
+          if (imgs.length > 0 && textOnly) {
+            for (const img of imgs) pushImage(img, null);
+          }
+          continue;
+        }
+
+        if (tag === "blockquote") {
+          const qParagraphs = [];
+          const innerPs = node.querySelectorAll("p");
+          if (innerPs.length) {
+            for (const p of innerPs) {
+              const r = [];
+              readerCollectRuns(p, baseStyle, r);
+              const trimmed = readerTrimRuns(r);
+              if (trimmed.length) qParagraphs.push(trimmed);
+            }
+          } else {
+            const r = [];
+            readerCollectRuns(node, baseStyle, r);
+            const trimmed = readerTrimRuns(r);
+            if (trimmed.length) qParagraphs.push(trimmed);
+          }
+          if (qParagraphs.length) {
+            blocks.push({ kind: "blockquote", paragraphs: qParagraphs });
+          }
+          continue;
+        }
+
+        if (tag === "ul" || tag === "ol") {
+          const ordered = tag === "ol";
+          const start = ordered ? Math.max(1, parseInt(node.getAttribute("start") || "1", 10) || 1) : 1;
+          const items = [];
+          for (const li of node.children) {
+            if (li.tagName && li.tagName.toLowerCase() === "li") {
+              const r = [];
+              readerCollectRuns(li, baseStyle, r);
+              const trimmed = readerTrimRuns(r);
+              if (trimmed.length) items.push(trimmed);
+            }
+          }
+          if (items.length) {
+            blocks.push({ kind: "list", ordered, start, items });
+          }
+          continue;
+        }
+
+        if (tag === "pre") {
+          const codeEl = node.querySelector("code");
+          const codeText = String((codeEl || node).textContent || "").replace(/\r\n/g, "\n");
+          let language = null;
+          if (codeEl && codeEl.className) {
+            const m = String(codeEl.className).match(/language-([a-z0-9_+-]+)/i);
+            if (m) language = m[1];
+          }
+          if (codeText.trim()) {
+            blocks.push({ kind: "code_block", code: codeText.replace(/^\n+|\n+$/g, ""), language });
+          }
+          continue;
+        }
+
+        if (tag === "hr") {
+          blocks.push({ kind: "horizontal_rule" });
+          continue;
+        }
+
+        if (tag === "table") {
+          const headers = [];
+          const rows = [];
+          const trList = node.querySelectorAll("tr");
+          for (let i = 0; i < trList.length; i++) {
+            const tr = trList[i];
+            const ths = tr.querySelectorAll("th");
+            const tds = tr.querySelectorAll("td");
+            if (i === 0 && ths.length > 0 && tds.length === 0) {
+              for (const th of ths) headers.push((th.textContent || "").replace(/\s+/g, " ").trim());
+            } else {
+              const cells = tr.querySelectorAll("th, td");
+              const row = [];
+              for (const cell of cells) row.push((cell.textContent || "").replace(/\s+/g, " ").trim());
+              if (row.some((c) => c.length > 0)) rows.push(row);
+            }
+          }
+          if (headers.length || rows.length) {
+            blocks.push({ kind: "table", headers, rows });
+          }
+          continue;
+        }
+
+        // Container elements (`div`, `section`, `article`, `main`, `dl`, etc.)
+        const hasBlockChild = !!node.querySelector("p, div, section, article, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre, figure, table, hr");
+        if (hasBlockChild) {
+          walkBlocks(node);
+        } else {
+          const imgs = node.querySelectorAll("img");
+          const r = [];
+          readerCollectRuns(node, baseStyle, r);
+          const trimmed = readerTrimRuns(r);
+          if (trimmed.length) {
+            blocks.push({ kind: "paragraph", runs: trimmed });
+          }
+          for (const img of imgs) pushImage(img, null);
+        }
+      }
+    };
+
+    walkBlocks(parsedDoc.body);
+
+    const budget = { count: 0, total: 0 };
+    for (const job of imageJobs) {
+      const inlined = await readerInlineImageBytes(job.block.src, job.liveImg, budget);
+      job.block.data_base64 = inlined.data_base64;
+      job.block.mime = inlined.mime;
+      if (inlined.width > 0) job.block.width = inlined.width;
+      if (inlined.height > 0) job.block.height = inlined.height;
+    }
+
+    return {
+      kind: "reader_article_extracted",
+      ok: true,
+      for_simplify: !!forSimplify,
+      error: null,
+      url: href,
+      title,
+      byline,
+      site_name: siteName,
+      excerpt,
+      dir,
+      lang,
+      length: Number(article.length || (article.textContent || "").length || 0),
+      content_html: sanitizedHtml,
+      blocks,
+      scroll_x: scrollX,
+      scroll_y: scrollY,
+      text_plain_doc: isPlainText,
+    };
+  }
+
+  function readerRestoreScroll(x, y) {
+    const sx = Number(x) || 0;
+    const sy = Number(y) || 0;
+    try {
+      window.scrollTo({ left: sx, top: sy, behavior: "auto" });
+    } catch (_) {
+      window.scrollTo(sx, sy);
+    }
+    return { kind: "ok" };
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -8844,6 +10332,513 @@
     return corner;
   }
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // Per-tab Media Controls & Picture-in-Picture (Automation World)
+  // ---------------------------------------------------------------------------------------------------------------
+
+  const pipConfig = {
+    videoToggleEnabled: true,
+    respectDisablePip: true,
+    minVideoSecs: 45,
+  };
+  let nextVideoRefId = 1;
+  const videoRefMap = new WeakMap();
+  const videoByRef = new Map();
+  let lastPipHoverVideo = null;
+  let lastPipHoverKey = "";
+  let pipHoverLeaveTimer = 0;
+  let mediaPushTimer = 0;
+
+  function ensureVideoRef(video) {
+    let ref = videoRefMap.get(video);
+    if (!ref) {
+      ref = nextVideoRefId++;
+      videoRefMap.set(video, ref);
+      videoByRef.set(ref, new WeakRef(video));
+    }
+    return ref;
+  }
+
+  function lookupVideoRef(ref) {
+    if (!ref) return null;
+    const wr = videoByRef.get(ref);
+    const el = wr ? wr.deref() : null;
+    if (!el || !el.isConnected) {
+      videoByRef.delete(ref);
+      return null;
+    }
+    return el;
+  }
+
+  function allMediaElements() {
+    const out = [];
+    const seen = new Set();
+    const visit = root => {
+      if (!root) return;
+      let list = [];
+      try {
+        list = root.querySelectorAll("video, audio");
+      } catch (_) {}
+      for (const el of list) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          out.push(el);
+        }
+      }
+      let all = [];
+      try {
+        all = root.querySelectorAll("*");
+      } catch (_) {}
+      for (const node of all) {
+        if (node.shadowRoot) visit(node.shadowRoot);
+      }
+    };
+    visit(document);
+    try {
+      for (const frame of document.querySelectorAll("iframe")) {
+        try {
+          if (frame.contentDocument) visit(frame.contentDocument);
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  function isElementVisibleInViewport(el, requireFull) {
+    try {
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 1;
+      if (requireFull) {
+        return r.left >= -2 && r.top >= -2 && r.right <= vw + 2 && r.bottom <= vh + 2;
+      }
+      return r.right > 0 && r.bottom > 0 && r.left < vw && r.top < vh;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isVideoPipHoverEligible(video) {
+    if (!pipConfig.videoToggleEnabled) return false;
+    if (!video || video.localName !== "video") return false;
+    if (document.fullscreenElement || document.pictureInPictureElement === video) return false;
+    if (pipConfig.respectDisablePip && video.disablePictureInPicture) return false;
+    if (video.readyState < 1 || !video.videoWidth || !video.videoHeight) return false;
+    const dur = video.duration;
+    if (Number.isNaN(dur) || dur < pipConfig.minVideoSecs) return false;
+    const r = video.getBoundingClientRect();
+    if (r.width < 140 || r.height < 140) return false;
+    return isElementVisibleInViewport(video, true);
+  }
+
+  function isVideoPipEligible(video) {
+    if (!video || video.localName !== "video") return false;
+    if (video.readyState < 1 || !video.videoWidth || !video.videoHeight) return false;
+    const r = video.getBoundingClientRect();
+    if (r.width < 40 || r.height < 40) return false;
+    return true;
+  }
+
+  function isMediaActivelyPlaying(el) {
+    return !el.paused && !el.ended && el.readyState >= 2;
+  }
+
+  function pickPrimaryMedia(elements) {
+    if (!elements.length) return null;
+    if (document.pictureInPictureElement) return document.pictureInPictureElement;
+    const playingAudible = elements.find(el => isMediaActivelyPlaying(el) && !el.muted && el.volume > 0);
+    if (playingAudible) return playingAudible;
+    const playingAny = elements.find(el => isMediaActivelyPlaying(el));
+    if (playingAny) return playingAny;
+    const loaded = elements.filter(el => el.readyState >= 1 || el.currentSrc || el.src);
+    if (!loaded.length) return elements[0];
+    loaded.sort((a, b) => {
+      const da = Number.isFinite(a.duration) ? a.duration : 0;
+      const db = Number.isFinite(b.duration) ? b.duration : 0;
+      return db - da;
+    });
+    return loaded[0];
+  }
+
+  function pickVideoForPip(videoRef) {
+    const explicit = lookupVideoRef(videoRef);
+    if (explicit && explicit.localName === "video") {
+      if (!(pipConfig.respectDisablePip && explicit.disablePictureInPicture)) return explicit;
+    }
+    if (document.pictureInPictureElement) return document.pictureInPictureElement;
+    const videos = allMediaElements().filter(
+      el =>
+        el.localName === "video" &&
+        el.readyState >= 1 &&
+        el.videoWidth > 0 &&
+        el.videoHeight > 0 &&
+        !(pipConfig.respectDisablePip && el.disablePictureInPicture)
+    );
+    if (!videos.length) return null;
+    if (document.activeElement && videos.includes(document.activeElement)) return document.activeElement;
+    const playing = videos.find(v => !v.paused && !v.ended);
+    if (playing) return playing;
+    videos.sort((a, b) => {
+      const da = Number.isFinite(a.duration) ? a.duration : 1e9;
+      const db = Number.isFinite(b.duration) ? b.duration : 1e9;
+      return db - da;
+    });
+    return videos[0];
+  }
+
+  function collectMediaSnapshot() {
+    const elements = allMediaElements();
+    const primary = pickPrimaryMedia(elements);
+    let title = null;
+    let artist = null;
+    let album = null;
+    let artworkSrc = null;
+    let playbackState = "none";
+    try {
+      const ms = navigator.mediaSession;
+      if (ms) {
+        if (ms.playbackState) playbackState = String(ms.playbackState);
+        if (ms.metadata) {
+          if (ms.metadata.title) title = String(ms.metadata.title);
+          if (ms.metadata.artist) artist = String(ms.metadata.artist);
+          if (ms.metadata.album) album = String(ms.metadata.album);
+          if (Array.isArray(ms.metadata.artwork) && ms.metadata.artwork.length > 0 && ms.metadata.artwork[0].src) {
+            try {
+              artworkSrc = new URL(String(ms.metadata.artwork[0].src), document.baseURI).href;
+            } catch (_) {
+              artworkSrc = String(ms.metadata.artwork[0].src);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    let eligiblePipCount = 0;
+    let disabledPipCount = 0;
+    let hasPlayingVideo = false;
+    let hasUnmutedPlayingVideo = false;
+    let hasVisiblePlayingVideo = false;
+    let videoWidth = 0;
+    let videoHeight = 0;
+
+    for (const el of elements) {
+      if (el.localName !== "video") continue;
+      const playing = isMediaActivelyPlaying(el);
+      if (playing) {
+        hasPlayingVideo = true;
+        if (!el.muted && el.volume > 0) hasUnmutedPlayingVideo = true;
+        if (document.fullscreenElement === el || isElementVisibleInViewport(el, false)) {
+          hasVisiblePlayingVideo = true;
+        }
+      }
+      if (isVideoPipEligible(el)) {
+        if (el.disablePictureInPicture) {
+          disabledPipCount++;
+        } else {
+          eligiblePipCount++;
+        }
+        if (!videoWidth && el.videoWidth && el.videoHeight) {
+          videoWidth = el.videoWidth;
+          videoHeight = el.videoHeight;
+        }
+      }
+    }
+
+    const pipEl = document.pictureInPictureElement || null;
+    const pipVideoPresent = !!(
+      pipEl &&
+      pipEl.isConnected &&
+      pipEl.readyState > 0 &&
+      (pipEl.currentSrc || pipEl.src || pipEl.srcObject)
+    );
+
+    const isPlaying = primary ? isMediaActivelyPlaying(primary) : playbackState === "playing";
+    const durRaw = primary ? primary.duration : NaN;
+    const isLive = primary
+      ? durRaw === Infinity || (Number.isFinite(durRaw) && durRaw >= 900000)
+      : false;
+    const durationSecs = primary && Number.isFinite(durRaw) && durRaw > 0 && durRaw < 900000 ? durRaw : null;
+    const positionSecs = primary && Number.isFinite(primary.currentTime) ? primary.currentTime : 0;
+
+    let hasSubtitles = false;
+    let subtitlesEnabled = false;
+    const subTarget = pipEl || (primary && primary.localName === "video" ? primary : null);
+    if (subTarget && subTarget.textTracks) {
+      for (let i = 0; i < subTarget.textTracks.length; i++) {
+        const track = subTarget.textTracks[i];
+        if (track.kind === "subtitles" || track.kind === "captions") {
+          hasSubtitles = true;
+          if (track.mode === "showing") subtitlesEnabled = true;
+        }
+      }
+    }
+    // The cues showing now on the Picture-in-Picture video, for its window to draw (the window shows the video's
+    // frames, which don't carry the page's cue rendering).
+    let subtitleText = "";
+    if (pipEl && pipEl.textTracks) {
+      const lines = [];
+      for (let i = 0; i < pipEl.textTracks.length; i++) {
+        const track = pipEl.textTracks[i];
+        if ((track.kind !== "subtitles" && track.kind !== "captions") || track.mode !== "showing") continue;
+        watchPipTrack(track);
+        const cues = track.activeCues;
+        for (let j = 0; cues && j < cues.length; j++) {
+          const text = String(cues[j].text || "")
+            .replace(/<[^>]*>/g, "")
+            .trim();
+          if (text) lines.push(text);
+        }
+      }
+      subtitleText = lines.join("\n");
+    }
+
+    if (playbackState === "none" && primary) {
+      playbackState = isPlaying ? "playing" : "paused";
+    }
+
+    return {
+      kind: "media_snapshot",
+      title,
+      artist,
+      album,
+      artwork_src: artworkSrc,
+      playback_state: playbackState,
+      has_media: elements.some(el => el.readyState >= 1 || el.currentSrc || el.src || el.srcObject),
+      is_playing: isPlaying,
+      is_muted: primary ? !!primary.muted : false,
+      volume: primary && Number.isFinite(primary.volume) ? primary.volume : 1.0,
+      position_secs: positionSecs,
+      duration_secs: durationSecs,
+      is_live: isLive,
+      playback_rate: primary && Number.isFinite(primary.playbackRate) && primary.playbackRate > 0 ? primary.playbackRate : 1.0,
+      eligible_pip_count: eligiblePipCount,
+      disabled_pip_count: disabledPipCount,
+      has_playing_video: hasPlayingVideo,
+      has_unmuted_playing_video: hasUnmutedPlayingVideo,
+      has_visible_playing_video: hasVisiblePlayingVideo,
+      is_in_pip: !!pipEl,
+      in_fullscreen: !!document.fullscreenElement,
+      video_width: videoWidth,
+      video_height: videoHeight,
+      has_subtitles: hasSubtitles,
+      subtitles_enabled: subtitlesEnabled,
+      subtitle_text: subtitleText,
+      pip_video_present: pipVideoPresent,
+    };
+  }
+
+  function applySubtitleSizeCss(size) {
+    const px = size === "small" ? "14px" : size === "large" ? "24px" : "18px";
+    let style = document.getElementById("zendia-pip-subtitle-style");
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "zendia-pip-subtitle-style";
+      (document.head || document.documentElement).appendChild(style);
+    }
+    style.textContent = `video::cue { font-size: ${px}; }`;
+  }
+
+  function runMediaElementControl(action, value, text, videoRef) {
+    const elements = allMediaElements();
+    const target = lookupVideoRef(videoRef) || pickPrimaryMedia(elements);
+
+    if (action === "exit_pip") {
+      if (document.pictureInPictureElement && typeof document.exitPictureInPicture === "function") {
+        try {
+          document.exitPictureInPicture().catch(() => {});
+        } catch (_) {}
+      }
+      return { kind: "ok" };
+    }
+
+    if (action === "enter_pip") {
+      // Sent in the activation world (`zendia-automation#activation`): the engine gives the document user activation
+      // first, as a click on Zendia's own Picture-in-Picture control would.
+      const video = pickVideoForPip(videoRef);
+      if (!video || typeof video.requestPictureInPicture !== "function") {
+        return { kind: "message", text: "No eligible video for Picture-in-Picture" };
+      }
+      try {
+        const p = video.requestPictureInPicture();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
+      return { kind: "ok" };
+    }
+
+    if (!target) {
+      return { kind: "message", text: "No media element found" };
+    }
+
+    switch (action) {
+      case "play":
+        try {
+          const p = target.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        } catch (_) {}
+        break;
+      case "pause":
+        for (const el of elements) {
+          if (!el.paused) {
+            try {
+              el.pause();
+            } catch (_) {}
+          }
+        }
+        break;
+      case "toggle_play":
+        if (!target.paused && !target.ended) {
+          try {
+            target.pause();
+          } catch (_) {}
+        } else {
+          try {
+            const p = target.play();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          } catch (_) {}
+        }
+        break;
+      case "seek_to":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          const end = Number.isFinite(target.duration) ? target.duration : value;
+          try {
+            target.currentTime = Math.max(0, Math.min(value, end));
+          } catch (_) {}
+        }
+        break;
+      case "seek_offset":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          const end = Number.isFinite(target.duration) ? target.duration : Infinity;
+          try {
+            target.currentTime = Math.max(0, Math.min((target.currentTime || 0) + value, end));
+          } catch (_) {}
+        }
+        break;
+      case "toggle_mute":
+        try {
+          target.muted = !target.muted;
+        } catch (_) {}
+        break;
+      case "set_volume":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          const v = Math.max(0, Math.min(1, value));
+          try {
+            target.volume = v;
+            target.muted = v <= 0.001;
+          } catch (_) {}
+        }
+        break;
+      case "set_playback_rate":
+        if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+          try {
+            target.playbackRate = Math.max(0.25, Math.min(4.0, value));
+          } catch (_) {}
+        }
+        break;
+      case "toggle_subtitles":
+        if (target.textTracks) {
+          let anyShowing = false;
+          for (let i = 0; i < target.textTracks.length; i++) {
+            const t = target.textTracks[i];
+            if ((t.kind === "subtitles" || t.kind === "captions") && t.mode === "showing") {
+              anyShowing = true;
+            }
+          }
+          let enabledOne = false;
+          for (let i = 0; i < target.textTracks.length; i++) {
+            const t = target.textTracks[i];
+            if (t.kind !== "subtitles" && t.kind !== "captions") continue;
+            if (anyShowing) {
+              t.mode = "disabled";
+            } else if (!enabledOne) {
+              t.mode = "showing";
+              enabledOne = true;
+            }
+          }
+        }
+        break;
+      case "set_subtitle_size":
+        applySubtitleSizeCss(String(text || "medium"));
+        break;
+      case "previous":
+        try {
+          target.currentTime = 0;
+        } catch (_) {}
+        break;
+      case "next":
+        if (Number.isFinite(target.duration) && target.duration > 0) {
+          try {
+            target.currentTime = Math.max(0, target.duration - 0.1);
+          } catch (_) {}
+        }
+        break;
+      default:
+        return { kind: "message", text: "Unknown media action: " + action };
+    }
+    scheduleMediaSnapshotPush();
+    return collectMediaSnapshot();
+  }
+
+  // Text tracks of the Picture-in-Picture video whose cue changes push a snapshot, so its window's captions keep time.
+  const watchedPipTracks = new WeakSet();
+  function watchPipTrack(track) {
+    if (watchedPipTracks.has(track)) return;
+    watchedPipTracks.add(track);
+    try {
+      track.addEventListener("cuechange", () => {
+        if (document.pictureInPictureElement) scheduleMediaSnapshotPush();
+      });
+    } catch (_) {}
+  }
+
+  function scheduleMediaSnapshotPush() {
+    if (mediaPushTimer) return;
+    mediaPushTimer = setTimeout(() => {
+      mediaPushTimer = 0;
+      try {
+        postEvent(collectMediaSnapshot());
+      } catch (_) {}
+    }, 60);
+  }
+
+  function pipHoverReport(found) {
+    const el = found && found.el;
+    if (!isVideoPipHoverEligible(el)) {
+      pipHoverLeave();
+      return;
+    }
+    const r = found.rect;
+    const width = window.innerWidth || document.documentElement.clientWidth || 1;
+    const height = window.innerHeight || document.documentElement.clientHeight || 1;
+    const box = [r.left / width, r.top / height, r.width / width, r.height / height].map(
+      v => Math.round(v * 10000) / 10000
+    );
+    const ref = ensureVideoRef(el);
+    const key = box.join(",") + "|" + ref;
+    if (lastPipHoverVideo === el && key === lastPipHoverKey) return;
+    lastPipHoverVideo = el;
+    lastPipHoverKey = key;
+    postEvent({
+      kind: "pip_hover",
+      x: box[0],
+      y: box[1],
+      width: box[2],
+      height: box[3],
+      duration_secs: Number.isFinite(el.duration) ? el.duration : 999999,
+      video_ref: ref,
+      page_dark: pageIsDark(),
+    });
+  }
+
+  function pipHoverLeave() {
+    if (!lastPipHoverVideo) return;
+    lastPipHoverVideo = null;
+    lastPipHoverKey = "";
+    postEvent({ kind: "pip_hover_end" });
+  }
+
   function mediaReport(found) {
     const el = found.el;
     const r = found.rect;
@@ -8851,6 +10846,7 @@
     const height = window.innerHeight || document.documentElement.clientHeight || 1;
     const box = [r.left / width, r.top / height, r.width / width, r.height / height].map(v => Math.round(v * 10000) / 10000);
     const key = box.join(",") + "|" + mediaSource(el);
+    pipHoverReport(found);
     if (mediaHovered && el === mediaHovered.el && key === mediaLastRect) return;
     mediaHovered = found;
     mediaLastRect = key;
@@ -8871,10 +10867,67 @@
   }
 
   function mediaLeave() {
+    pipHoverLeave();
     if (!mediaHovered) return;
     mediaHovered = null;
     mediaLastRect = "";
     postEvent({ kind: "media_hover_end" });
+  }
+
+  // Watch media playback & PiP lifecycle events so the browser chrome updates immediately.
+  if (docInfo().top !== false) {
+    for (const evName of ["play", "pause", "ended", "loadedmetadata", "durationchange", "volumechange", "ratechange"]) {
+      document.addEventListener(
+        evName,
+        ev => {
+          const t = ev && ev.target;
+          if (t && (t.localName === "video" || t.localName === "audio")) {
+            scheduleMediaSnapshotPush();
+          }
+        },
+        { capture: true, passive: true }
+      );
+    }
+    document.addEventListener(
+      "enterpictureinpicture",
+      () => {
+        pipHoverLeave();
+        scheduleMediaSnapshotPush();
+      },
+      { capture: true, passive: true }
+    );
+    document.addEventListener(
+      "leavepictureinpicture",
+      () => {
+        scheduleMediaSnapshotPush();
+      },
+      { capture: true, passive: true }
+    );
+    document.addEventListener(
+      "emptied",
+      ev => {
+        const t = ev && ev.target;
+        if (t && t.localName === "video") {
+          if (document.pictureInPictureElement === t) {
+            postEvent({ kind: "pip_video_gone" });
+          }
+          scheduleMediaSnapshotPush();
+        }
+      },
+      { capture: true, passive: true }
+    );
+    // Watch DOM removals for an active PiP video (triggers the 1 s auto-close timer in the core).
+    try {
+      const pipRemovalObserver = new MutationObserver(() => {
+        const pipEl = document.pictureInPictureElement;
+        if (pipEl && !pipEl.isConnected) {
+          postEvent({ kind: "pip_video_gone" });
+        }
+      });
+      if (document.documentElement) {
+        pipRemovalObserver.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    } catch (_) {}
   }
 
   function mediaCheck() {
@@ -8895,6 +10948,1413 @@
         mediaLeave();
       }, 700);
     }
+  }
+
+  // ===============================================================================================================
+  // Web Chat Ask — Tab gatherers & Chat-site adapters (ported from `ZendiaWebChatChild.sys.mjs`)
+  // ===============================================================================================================
+
+  const WC_SITES = {
+    chatgpt: {
+      box: [
+        "#prompt-textarea[contenteditable='true']",
+        "form[data-chatgpt-composer] .ProseMirror[contenteditable='true']",
+        ".ProseMirror[contenteditable='true']",
+        "textarea#prompt-textarea",
+      ],
+      send: [
+        "button[data-testid='send-button']",
+        "#composer-submit-button",
+        "button[data-composer-submit]",
+        "button[aria-label='Send prompt']",
+      ],
+      stop: [
+        "button[data-testid='stop-button']",
+        "button[aria-label='Stop streaming']",
+        "button[data-composer-submit][aria-label='Stop generating']",
+      ],
+      streaming: [
+        "[data-message-role='assistant'][data-assistant-content-started]:not([data-message-complete])",
+      ],
+      reply: [
+        "[data-message-author-role='assistant'] .markdown",
+        "[data-message-author-role='assistant']",
+        "[data-message-role='assistant']",
+      ],
+    },
+    claude: {
+      box: [
+        "[data-testid='chat-input'] [contenteditable='true']",
+        "[data-testid='chat-input'][contenteditable='true']",
+        "div.ProseMirror[contenteditable='true']",
+        "fieldset [contenteditable='true']",
+      ],
+      send: [
+        "button[aria-label='Send message']",
+        "button[aria-label='Send Message']",
+        "button[data-testid='send-button']",
+      ],
+      stop: [
+        "button[aria-label='Stop response']",
+        "button[aria-label='Stop Response']",
+        "button[data-testid='stop-button']",
+      ],
+      streaming: ["[data-is-streaming='true']"],
+      reply: [
+        "[data-is-streaming] .font-claude-response",
+        ".font-claude-response",
+        "[data-testid='assistant-message']",
+      ],
+    },
+    gemini: {
+      box: [
+        "rich-textarea .ql-editor[contenteditable='true']",
+        ".ql-editor[contenteditable='true']",
+        "rich-textarea [contenteditable='true']",
+      ],
+      send: [
+        "button.send-button:not(.stop)",
+        "button[aria-label='Send message']",
+        "button[data-test-id='send-button']",
+      ],
+      stop: [
+        "button.send-button.stop",
+        "button[aria-label='Stop response']",
+        "button[aria-label='Stop generating']",
+      ],
+      reply: [
+        "model-response message-content",
+        "model-response .markdown",
+        ".model-response-text",
+      ],
+    },
+    kimi: {
+      box: [
+        ".chat-input-editor[contenteditable='true']",
+        ".chat-input [contenteditable='true']",
+        "[contenteditable='true'][role='textbox']",
+        "textarea",
+      ],
+      send: [
+        ".send-button-container:not(.disabled) .send-button",
+        ".send-button",
+        "[data-testid='msh-chatinput-send-button']",
+      ],
+      stop: [".send-button-container.stop", "[class*='stop-button']"],
+      reply: [
+        ".segment-assistant .markdown",
+        ".chat-content-item-assistant .markdown",
+        ".segment-assistant",
+      ],
+    },
+    grok: {
+      box: [
+        "div.tiptap[contenteditable='true']",
+        ".ProseMirror[contenteditable='true']",
+        "textarea[aria-label]",
+        "textarea",
+      ],
+      send: [
+        "button[data-testid='chat-submit']",
+        "button[data-composer-action='send']",
+        "button[type='submit'][aria-label='Submit']",
+        "button[aria-label='Submit']",
+        "button[type='submit']",
+      ],
+      stop: [
+        "button[aria-label='Stop model response']",
+        "button[data-composer-action='stop']",
+      ],
+      reply: [
+        "[id^='response-'] .response-content-markdown",
+        ".message-bubble .response-content-markdown",
+        ".response-content-markdown",
+      ],
+    },
+    deepseek: {
+      box: ["textarea#chat-input", "textarea"],
+      reply: [".ds-markdown"],
+    },
+    perplexity: {
+      box: [
+        "#ask-input[contenteditable='true']",
+        "div[contenteditable='true'][role='textbox']",
+        "textarea",
+      ],
+      send: [
+        "button[data-testid='submit-button']",
+        "button[aria-label='Submit']",
+      ],
+      stop: [
+        "button[data-testid='stop-generating-response-button']",
+        "button[aria-label='Stop']",
+      ],
+      reply: ["[id^='markdown-content'] .prose", ".prose"],
+    },
+    copilot: {
+      box: [
+        "textarea#userInput",
+        "textarea[data-testid='composer-input']",
+        "textarea",
+      ],
+      send: [
+        "button[data-testid='submit-button']",
+        "button[aria-label='Submit message']",
+      ],
+      stop: [
+        "button[data-testid='stop-button']",
+        "button[aria-label='Interrupt message']",
+      ],
+      reply: ["[data-content='ai-message']"],
+    },
+  };
+
+  const WC_GENERIC = {
+    box: [
+      "[contenteditable='true'][role='textbox']",
+      ".ProseMirror[contenteditable='true']",
+      "[contenteditable='true']",
+      "textarea",
+    ],
+    reply: [
+      "[data-message-author-role='assistant']",
+      "[data-message-role='assistant']",
+      "[data-testid*='assistant']",
+      "[class*='assistant'] [class*='markdown']",
+      "[class*='markdown']",
+      ".prose",
+    ],
+  };
+
+  const WC_SEND_WORDS = /\b(send|submit|ask)\b|发送/i;
+  const WC_STOP_WORDS = /\b(stop|cancel|interrupt|abort)\b|停止/i;
+  const WC_NOT_SEND_WORDS =
+    /\b(attach|upload|voice|mic|dictat|speech|audio|search|web|reason|think|model|file|image|photo|camera|plus|add|menu|more|record|new|clear|close|remove|delete|cancel|stop)\b/i;
+
+  const WC_MARK_KEYS = "asdfghjklqwertyuiopzxcvbnm1234";
+  const WC_MIN_IMAGE = 48;
+  const WC_MAX_MARKS = 30;
+  const WC_MAX_SIDE = 4096;
+  const WC_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+
+  let webchatTarget = null;
+  let webchatImageMarks = new Map();
+
+  function wcVisible(el) {
+    if (!el || !el.isConnected) return false;
+    try {
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 1 && r.height > 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function wcIsDisabled(el) {
+    if (!el) return true;
+    if (el.disabled) return true;
+    if (el.getAttribute && el.getAttribute("aria-disabled") === "true") return true;
+    if (el.classList && (el.classList.contains("disabled") || el.classList.contains("is-disabled"))) return true;
+    return false;
+  }
+
+  function wcSiteSpec(site) {
+    return WC_SITES[site] || WC_GENERIC;
+  }
+
+  function wcFindFirst(selectors, root) {
+    const scope = root || document;
+    for (const sel of selectors || []) {
+      try {
+        const list = scope.querySelectorAll(sel);
+        for (const el of list) {
+          if (wcVisible(el)) return el;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function wcFindComposer(site) {
+    const spec = wcSiteSpec(site);
+    let box = wcFindFirst(spec.box);
+    if (!box && spec !== WC_GENERIC) {
+      box = wcFindFirst(WC_GENERIC.box);
+    }
+    if (!box) {
+      // Fallback: pick largest visible textarea or contenteditable.
+      let best = null;
+      let bestArea = 0;
+      for (const el of document.querySelectorAll("textarea, [contenteditable='true']")) {
+        if (!wcVisible(el) || el.readOnly || el.disabled) continue;
+        const r = el.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (area > bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      }
+      box = best;
+    }
+    return box;
+  }
+
+  function wcComposerText(box) {
+    if (!box) return "";
+    if (box.localName === "textarea" || box.localName === "input") {
+      return String(box.value || "").trim();
+    }
+    return String(box.innerText || box.textContent || "").replace(/\u200b/g, "").trim();
+  }
+
+  function wcButtonLabel(el) {
+    if (!el) return "";
+    const parts = [
+      el.getAttribute && el.getAttribute("aria-label"),
+      el.getAttribute && el.getAttribute("title"),
+      el.getAttribute && el.getAttribute("data-testid"),
+      el.getAttribute && el.getAttribute("data-test-id"),
+      el.textContent,
+    ];
+    return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  }
+
+  function wcComposerRoot(box) {
+    if (!box) return document.body || document.documentElement;
+    return (
+      box.closest("form") ||
+      box.closest("[data-testid*='composer'], [class*='composer'], [class*='chat-input'], [class*='input-box'], footer, main") ||
+      box.parentElement ||
+      document.body
+    );
+  }
+
+  function wcFindSendButton(site, box) {
+    const spec = wcSiteSpec(site);
+    if (spec.send) {
+      for (const sel of spec.send) {
+        try {
+          for (const el of document.querySelectorAll(sel)) {
+            if (!wcVisible(el)) continue;
+            const lbl = wcButtonLabel(el);
+            if (WC_STOP_WORDS.test(lbl)) continue;
+            return el;
+          }
+        } catch (_) {}
+      }
+    }
+    // Heuristic scan around composer form/container.
+    const root = wcComposerRoot(box);
+    if (!root) return null;
+    const buttons = Array.from(root.querySelectorAll("button, [role='button']")).filter(wcVisible);
+    for (const btn of buttons) {
+      const lbl = wcButtonLabel(btn);
+      if (WC_STOP_WORDS.test(lbl) || WC_NOT_SEND_WORDS.test(lbl)) continue;
+      if (WC_SEND_WORDS.test(lbl) || btn.type === "submit") {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function wcIsGenerating(site) {
+    const spec = wcSiteSpec(site);
+    if (spec.streaming) {
+      for (const sel of spec.streaming) {
+        try {
+          if (document.querySelector(sel)) return true;
+        } catch (_) {}
+      }
+    }
+    if (spec.stop) {
+      for (const sel of spec.stop) {
+        try {
+          for (const el of document.querySelectorAll(sel)) {
+            if (wcVisible(el) && !wcIsDisabled(el)) return true;
+          }
+        } catch (_) {}
+      }
+    }
+    // Generic check for a visible Stop button near the composer.
+    const box = wcFindComposer(site);
+    const root = wcComposerRoot(box);
+    if (root) {
+      for (const btn of root.querySelectorAll("button, [role='button']")) {
+        if (!wcVisible(btn) || wcIsDisabled(btn)) continue;
+        const lbl = wcButtonLabel(btn);
+        if (WC_STOP_WORDS.test(lbl) && !/\b(dictat|voice|mic|record)\b/i.test(lbl)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function wcReplyElements(site) {
+    const spec = wcSiteSpec(site);
+    const selectors = (spec.reply || []).concat(spec === WC_GENERIC ? [] : WC_GENERIC.reply);
+    for (const sel of selectors) {
+      try {
+        const list = Array.from(document.querySelectorAll(sel)).filter(wcVisible);
+        if (list.length) return list;
+      } catch (_) {}
+    }
+    return [];
+  }
+
+  function wcCleanReplyText(el) {
+    if (!el) return "";
+    try {
+      const clone = el.cloneNode(true);
+      const strip = clone.querySelectorAll(
+        "button, [role='button'], svg, style, script, noscript, nav, [aria-hidden='true'], .sr-only, [data-testid*='action'], [class*='toolbar'], [class*='copy-btn'], [class*='action-bar']"
+      );
+      for (const node of strip) node.remove();
+      const blocks = [];
+      const walk = node => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          blocks.push(node.nodeValue || "");
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        const tag = node.localName;
+        if (tag === "br") {
+          blocks.push("\n");
+          return;
+        }
+        const isBlock =
+          tag === "p" ||
+          tag === "div" ||
+          tag === "li" ||
+          tag === "pre" ||
+          tag === "blockquote" ||
+          tag === "tr" ||
+          /^h[1-6]$/.test(tag);
+        if (isBlock && blocks.length && !blocks[blocks.length - 1].endsWith("\n")) {
+          blocks.push("\n");
+        }
+        for (const child of node.childNodes) walk(child);
+        if (isBlock && blocks.length && !blocks[blocks.length - 1].endsWith("\n")) {
+          blocks.push("\n");
+        }
+      };
+      walk(clone);
+      let text = blocks
+        .join("")
+        .replace(/\r\n?/g, "\n")
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      // Remove standalone trailing action lines if any escaped class stripping.
+      text = text
+        .replace(/\n+(?:Copy|Copy code|Edit|Retry|Regenerate|Share|Good response|Bad response|Learn more|Sources)\s*$/i, "")
+        .trim();
+      return text;
+    } catch (_) {
+      return String(el.innerText || el.textContent || "").trim();
+    }
+  }
+
+  function wcCountAttachments(site, names) {
+    const box = wcFindComposer(site);
+    const root = wcComposerRoot(box) || document.body;
+    // Attachment trays often sit in a sibling container directly above `<form>` (e.g., Claude, Gemini, Copilot).
+    const scopes = [];
+    if (root) {
+      scopes.push(root);
+      if (root.parentElement && root.parentElement !== document.documentElement) {
+        scopes.push(root.parentElement);
+      }
+    } else if (document.body) {
+      scopes.push(document.body);
+    }
+    const inMessageHistory = (el) =>
+      !!el.closest(
+        "#messages, [data-message-author-role], [data-message-role], .font-claude-response, model-response, .segment-assistant, .ds-markdown, [data-content='ai-message'], .response-content-markdown"
+      );
+    let count = 0;
+    let uploading = false;
+    try {
+      const candidates = new Set();
+      const selectors = [
+        "img[src^='blob:']",
+        "img[src^='data:']",
+        "[style*='blob:']",
+        "[data-testid*='attachment']",
+        "[data-testid*='file-preview']",
+        "[data-testid*='image-preview']",
+        "[class*='attachment']",
+        "[class*='file-chip']",
+        "[class*='file-preview']",
+        "[class*='upload-item']",
+        "[data-attachment-name]",
+        "[aria-label*='remove' i][aria-label*='file' i]",
+        "[aria-label*='remove' i][aria-label*='image' i]",
+      ];
+      let nameMatches = 0;
+      const seenNameEls = new Set();
+      for (const scope of scopes) {
+        for (const sel of selectors) {
+          try {
+            for (const el of scope.querySelectorAll(sel)) {
+              if (!wcVisible(el) || inMessageHistory(el)) continue;
+              if (el.localName === "img") {
+                const r = el.getBoundingClientRect();
+                if (r.width < 20 || r.height < 20) continue;
+              }
+              candidates.add(el);
+            }
+          } catch (_) {}
+        }
+        if (Array.isArray(names) && names.length) {
+          for (const el of scope.querySelectorAll("*")) {
+            if (el.children.length > 0 || !wcVisible(el) || inMessageHistory(el) || seenNameEls.has(el)) continue;
+            const txt = String(el.textContent || "");
+            for (const name of names) {
+              if (name && txt.includes(name)) {
+                seenNameEls.add(el);
+                nameMatches += 1;
+                break;
+              }
+            }
+          }
+        }
+        const spinners = scope.querySelectorAll(
+          "[aria-busy='true'], [role='progressbar'], [data-uploading='true'], [data-state='uploading'], [class*='uploading'], [class*='spinner']"
+        );
+        for (const sp of spinners) {
+          if (wcVisible(sp) && !inMessageHistory(sp)) {
+            uploading = true;
+            break;
+          }
+        }
+      }
+      count = candidates.size + nameMatches;
+    } catch (_) {}
+    return { count, uploading };
+  }
+
+  function wcLooksLikeLogin() {
+    try {
+      const href = String(location.href || "").toLowerCase();
+      if (/\/(login|signin|sign-in|auth|oauth|accounts)\b/.test(href)) return true;
+      const pw = document.querySelector("input[type='password']");
+      if (pw && wcVisible(pw)) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function webChatProbe(site) {
+    const box = wcFindComposer(site);
+    const replies = wcReplyElements(site);
+    const lastReply = replies.length ? wcCleanReplyText(replies[replies.length - 1]) : "";
+    const att = wcCountAttachments(site, []);
+    return {
+      url: String(location.href || ""),
+      ready: !!box,
+      draft: wcComposerText(box),
+      files: att.count,
+      uploading: att.uploading,
+      generating: wcIsGenerating(site),
+      replies: replies.length,
+      reply: lastReply,
+      login: !box && wcLooksLikeLogin(),
+    };
+  }
+
+  function wcRunInMainWorld(fnSource, payload) {
+    const marker = "__zendia_wc_" + Math.random().toString(36).slice(2);
+    const holder = document.createElement("div");
+    holder.id = marker;
+    holder.style.display = "none";
+    holder.setAttribute("data-payload", JSON.stringify(payload));
+    (document.documentElement || document.body).appendChild(holder);
+    let ran = false;
+    try {
+      const s = document.createElement("script");
+      s.textContent =
+        "(function(){var h=document.getElementById(" +
+        JSON.stringify(marker) +
+        ");if(!h)return;try{var p=JSON.parse(h.getAttribute('data-payload')||'{}');var res=(" +
+        fnSource +
+        ")(p);h.setAttribute('data-result',JSON.stringify(res||{ok:true}));}catch(e){h.setAttribute('data-result',JSON.stringify({ok:false,error:String(e)}));}})();";
+      (document.head || document.documentElement).appendChild(s);
+      s.remove();
+      const raw = holder.getAttribute("data-result");
+      if (raw) {
+        ran = true;
+        holder.remove();
+        return { ran: true, result: JSON.parse(raw) };
+      }
+    } catch (_) {}
+    holder.remove();
+    return { ran, result: null };
+  }
+
+  function wcSetTextareaValue(el, value) {
+    try {
+      const proto = el.localName === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, "value");
+      if (desc && desc.set) desc.set.call(el, value);
+      else el.value = value;
+    } catch (_) {
+      el.value = value;
+    }
+    try {
+      el.selectionStart = value.length;
+      el.selectionEnd = value.length;
+    } catch (_) {}
+    try {
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: value }));
+    } catch (_) {
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function webChatClear(site) {
+    const box = wcFindComposer(site);
+    if (!box) return { ok: false, reason: "no_box" };
+    try {
+      box.focus();
+      if (box.localName === "textarea" || box.localName === "input") {
+        wcSetTextareaValue(box, "");
+      } else {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(box);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        try {
+          document.execCommand("delete", false);
+        } catch (_) {}
+        if (wcComposerText(box)) {
+          box.textContent = "";
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  function webChatInsertText(site, text) {
+    const box = wcFindComposer(site);
+    if (!box) return { ok: false, reason: "no_box" };
+    try {
+      box.focus();
+      if (box.localName === "textarea" || box.localName === "input") {
+        // Also run native setter in main world so React/framework value trackers update cleanly.
+        const selectors = (wcSiteSpec(site).box || []).concat(WC_GENERIC.box);
+        const mw = wcRunInMainWorld(
+          function (p) {
+            var el = document.activeElement;
+            if (!el || (el.localName !== "textarea" && el.localName !== "input")) {
+              for (var i = 0; i < p.selectors.length; i++) {
+                var c = document.querySelector(p.selectors[i]);
+                if (c && (c.localName === "textarea" || c.localName === "input")) {
+                  el = c;
+                  break;
+                }
+              }
+            }
+            if (!el) return { ok: false };
+            el.focus();
+            var proto = el.localName === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            var desc = Object.getOwnPropertyDescriptor(proto, "value");
+            if (desc && desc.set) desc.set.call(el, p.text);
+            else el.value = p.text;
+            try {
+              el.selectionStart = p.text.length;
+              el.selectionEnd = p.text.length;
+            } catch (_) {}
+            try {
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: p.text }));
+            } catch (_) {
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return { ok: true, length: (el.value || "").length };
+          }.toString(),
+          { selectors, text }
+        );
+        if (!mw.ran || !mw.result || !mw.result.ok) {
+          wcSetTextareaValue(box, text);
+        }
+        return { ok: true, length: wcComposerText(box).length };
+      }
+
+      // Contenteditable / ProseMirror / TipTap / Quill: try main-world paste event, then execCommand, then DOM fallback.
+      const before = wcComposerText(box);
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (text.length > 3000) {
+        wcRunInMainWorld(
+          function (p) {
+            var el = document.activeElement;
+            if (!el) return { ok: false };
+            try {
+              var dt = new DataTransfer();
+              dt.setData("text/plain", p.text);
+              var ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+              el.dispatchEvent(ev);
+              return { ok: true };
+            } catch (e) {
+              return { ok: false, error: String(e) };
+            }
+          }.toString(),
+          { text }
+        );
+      }
+      if (wcComposerText(box) === before) {
+        try {
+          document.execCommand("insertText", false, text);
+        } catch (_) {}
+      }
+      if (wcComposerText(box) === before) {
+        // Direct paragraph/text-node insertion fallback + input event.
+        box.textContent = text;
+        try {
+          box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
+        } catch (_) {
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      return { ok: true, length: wcComposerText(box).length };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  function webChatAttach(site, way, files) {
+    const box = wcFindComposer(site);
+    if (!box || !Array.isArray(files) || !files.length) {
+      return { ok: false, attempted: false };
+    }
+    box.focus();
+    const selectors = (wcSiteSpec(site).box || []).concat(WC_GENERIC.box);
+    const allImages = files.every(f => String((f && f.mime) || "").toLowerCase().startsWith("image/"));
+    const mw = wcRunInMainWorld(
+      function (p) {
+        function makeDT(fileList) {
+          var dt = new DataTransfer();
+          for (var i = 0; i < fileList.length; i++) {
+            var f = fileList[i];
+            var bin = atob(f.data_base64 || "");
+            var bytes = new Uint8Array(bin.length);
+            for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+            var file = new File([bytes], f.name || "file", {
+              type: f.mime || "application/octet-stream",
+              lastModified: Date.now(),
+            });
+            dt.items.add(file);
+          }
+          return dt;
+        }
+        function pickFileInput(root, wantImage, multi) {
+          var scoped = root ? Array.from(root.querySelectorAll("input[type='file']")) : [];
+          var all = Array.from(document.querySelectorAll("input[type='file']"));
+          var pools = scoped.length ? [scoped, all] : [all];
+          for (var pi = 0; pi < pools.length; pi++) {
+            var list = pools[pi];
+            if (!list.length) continue;
+            var scored = list
+              .map(function (inp, idx) {
+                var acc = String(inp.getAttribute("accept") || "").trim().toLowerCase();
+                var score = 0;
+                if (wantImage) {
+                  if (!acc || acc.indexOf("*/*") !== -1 || acc.indexOf("image") !== -1) score += 10;
+                } else {
+                  if (!acc || acc.indexOf("*/*") !== -1) score += 12;
+                  else if (acc.indexOf("image") === -1) score += 8;
+                  else score += 1;
+                }
+                if (multi && inp.multiple) score += 4;
+                return { inp: inp, score: score, idx: idx };
+              })
+              .sort(function (a, b) {
+                return b.score - a.score || a.idx - b.idx;
+              });
+            if (scored.length) return scored[0].inp;
+          }
+          return null;
+        }
+        var box = document.activeElement;
+        if (!box || box === document.body) {
+          for (var s = 0; s < p.selectors.length; s++) {
+            var cand = document.querySelector(p.selectors[s]);
+            if (cand) {
+              box = cand;
+              break;
+            }
+          }
+        }
+        if (!box) return { ok: false, attempted: false };
+        var dt = makeDT(p.files);
+        if (p.way === "paste") {
+          box.focus();
+          var ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+          box.dispatchEvent(ev);
+          return { ok: true, attempted: true, default_prevented: !!ev.defaultPrevented };
+        }
+        if (p.way === "input") {
+          var scope =
+            box.closest("form") ||
+            box.closest("[data-testid*='composer'], [class*='composer'], [class*='chat-input'], footer, main") ||
+            box.parentElement;
+          var chosen = pickFileInput(scope, p.allImages, p.files.length > 1);
+          if (!chosen) return { ok: false, attempted: false };
+          try {
+            chosen.files = dt.files;
+          } catch (_) {
+            Object.defineProperty(chosen, "files", { configurable: true, value: dt.files });
+          }
+          chosen.dispatchEvent(new Event("input", { bubbles: true }));
+          chosen.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: true, attempted: true };
+        }
+        if (p.way === "drop") {
+          var target = box.closest("form") || box;
+          for (var k = 0; k < 3; k++) {
+            var type = k === 0 ? "dragenter" : k === 1 ? "dragover" : "drop";
+            var dev = new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: dt });
+            target.dispatchEvent(dev);
+          }
+          return { ok: true, attempted: true };
+        }
+        return { ok: false, attempted: false };
+      }.toString(),
+      { selectors, way, files, allImages }
+    );
+    if (mw.ran && mw.result) return mw.result;
+    // CSP fallback in isolated world.
+    try {
+      const dt = new DataTransfer();
+      for (const f of files) {
+        const bin = atob(f.data_base64 || "");
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        dt.items.add(new File([bytes], f.name || "file", { type: f.mime || "application/octet-stream" }));
+      }
+      if (way === "paste") {
+        const ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+        box.dispatchEvent(ev);
+        return { ok: true, attempted: true, default_prevented: !!ev.defaultPrevented };
+      }
+      if (way === "input") {
+        const scope = wcComposerRoot(box);
+        const scoped = scope ? Array.from(scope.querySelectorAll("input[type='file']")) : [];
+        const all = Array.from(document.querySelectorAll("input[type='file']"));
+        const pool = scoped.length ? scoped : all;
+        const chosen = allImages
+          ? pool.find(i => !i.accept || /image|\*/i.test(i.accept)) || pool[0]
+          : pool.find(i => !i.accept || /\*\/\*/.test(i.accept)) || pool.find(i => !/image/i.test(i.accept)) || pool[0];
+        if (!chosen) return { ok: false, attempted: false };
+        chosen.files = dt.files;
+        chosen.dispatchEvent(new Event("input", { bubbles: true }));
+        chosen.dispatchEvent(new Event("change", { bubbles: true }));
+        return { ok: true, attempted: true };
+      }
+      if (way === "drop") {
+        const target = box.closest("form") || box;
+        for (const t of ["dragenter", "dragover", "drop"]) {
+          target.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, composed: true, dataTransfer: dt }));
+        }
+        return { ok: true, attempted: true };
+      }
+    } catch (e) {
+      return { ok: false, attempted: false, error: String(e) };
+    }
+    return { ok: false, attempted: false };
+  }
+
+  function webChatAttachmentsCount(site, names) {
+    return wcCountAttachments(site, names);
+  }
+
+  function webChatSendButton(site) {
+    const box = wcFindComposer(site);
+    const btn = wcFindSendButton(site, box);
+    const boxRect = box ? box.getBoundingClientRect() : null;
+    const composerX = boxRect ? Math.round(boxRect.left + boxRect.width / 2) : null;
+    const composerY = boxRect ? Math.round(boxRect.top + boxRect.height / 2) : null;
+    if (!btn) {
+      return {
+        found: false,
+        enabled: false,
+        x: null,
+        y: null,
+        composer_x: composerX,
+        composer_y: composerY,
+        has_stop: wcIsGenerating(site),
+      };
+    }
+    const r = btn.getBoundingClientRect();
+    return {
+      found: true,
+      enabled: !wcIsDisabled(btn),
+      x: Math.round(r.left + r.width / 2),
+      y: Math.round(r.top + r.height / 2),
+      composer_x: composerX,
+      composer_y: composerY,
+      has_stop: wcIsGenerating(site),
+    };
+  }
+
+  function webChatFocusComposer(site) {
+    const box = wcFindComposer(site);
+    if (!box) return { ok: false };
+    try {
+      box.focus();
+      const r = box.getBoundingClientRect();
+      return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  function wcFindEditable(el) {
+    if (!el || el.nodeType !== 1) return null;
+    if (el.localName === "textarea" && !el.readOnly && !el.disabled) return el;
+    if (
+      el.localName === "input" &&
+      !el.readOnly &&
+      !el.disabled &&
+      /^(text|search|url|email|tel|)$/i.test(el.type || "")
+    ) {
+      return el;
+    }
+    const ce = el.closest && el.closest("[contenteditable='true']");
+    if (ce && ce.isContentEditable) return ce;
+    return null;
+  }
+
+  function wcAppendEditableText(el, addition) {
+    if (!el || !addition) return false;
+    try {
+      el.focus();
+      if (el.localName === "textarea" || el.localName === "input") {
+        const cur = String(el.value || "");
+        const start = typeof el.selectionStart === "number" ? el.selectionStart : cur.length;
+        const end = typeof el.selectionEnd === "number" ? el.selectionEnd : cur.length;
+        const next = cur.slice(0, start) + addition + cur.slice(end);
+        wcSetTextareaValue(el, next);
+        try {
+          el.selectionStart = start + addition.length;
+          el.selectionEnd = start + addition.length;
+        } catch (_) {}
+        return true;
+      }
+      const before = wcComposerText(el);
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      try {
+        document.execCommand("insertText", false, addition);
+      } catch (_) {}
+      if (wcComposerText(el) === before) {
+        el.appendChild(document.createTextNode(addition));
+        try {
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromDrop", data: addition }));
+        } catch (_) {
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function webChatDropData(site, text, urls, title, x, y) {
+    const plainText = text != null && text.length ? text : urls.join("\n");
+    if (!plainText) return { ok: false, prevented: false, inserted: false };
+    const hasCoords = typeof x === "number" && typeof y === "number";
+    const hit = hasCoords ? document.elementFromPoint(x, y) : null;
+    const composer = wcFindComposer(site);
+    const target = hit || composer || document.body || document.documentElement;
+    if (!target) return { ok: false, prevented: false, inserted: false };
+
+    const escHtml = s =>
+      String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const html = urls.length
+      ? '<a href="' + escHtml(urls[0]) + '">' + escHtml(title || urls[0]) + "</a>"
+      : null;
+    const uriList = urls.length ? urls.join("\r\n") : null;
+    const selectors = (wcSiteSpec(site).box || []).concat(WC_GENERIC.box);
+
+    const mw = wcRunInMainWorld(
+      function (p) {
+        var el = p.hasCoords ? document.elementFromPoint(p.x, p.y) : null;
+        if (!el) {
+          for (var i = 0; i < p.selectors.length; i++) {
+            var c = document.querySelector(p.selectors[i]);
+            if (c) {
+              el = c;
+              break;
+            }
+          }
+        }
+        el = el || document.body || document.documentElement;
+        if (!el) return { ok: false, prevented: false };
+        var dt = new DataTransfer();
+        if (p.uriList) dt.setData("text/uri-list", p.uriList);
+        if (p.html) dt.setData("text/html", p.html);
+        dt.setData("text/plain", p.plainText);
+        var cx = p.hasCoords ? p.x : 0;
+        var cy = p.hasCoords ? p.y : 0;
+        el.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, dataTransfer: dt }));
+        el.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, dataTransfer: dt }));
+        var dropEv = new DragEvent("drop", { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, dataTransfer: dt });
+        el.dispatchEvent(dropEv);
+        return { ok: true, prevented: !!dropEv.defaultPrevented };
+      }.toString(),
+      {
+        hasCoords,
+        x: hasCoords ? x : 0,
+        y: hasCoords ? y : 0,
+        plainText,
+        uriList,
+        html,
+        selectors,
+      }
+    );
+
+    let prevented = mw.ran && mw.result ? !!mw.result.prevented : false;
+    if (!mw.ran) {
+      try {
+        const dt = new DataTransfer();
+        if (uriList) dt.setData("text/uri-list", uriList);
+        if (html) dt.setData("text/html", html);
+        dt.setData("text/plain", plainText);
+        const cx = hasCoords ? x : 0;
+        const cy = hasCoords ? y : 0;
+        target.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, dataTransfer: dt }));
+        target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, dataTransfer: dt }));
+        const dropEv = new DragEvent("drop", { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, dataTransfer: dt });
+        target.dispatchEvent(dropEv);
+        prevented = !!dropEv.defaultPrevented;
+      } catch (_) {}
+    }
+
+    let inserted = false;
+    if (!prevented) {
+      const editable = wcFindEditable(target) || (!hasCoords ? wcFindEditable(composer) : null);
+      if (editable) {
+        inserted = wcAppendEditableText(editable, plainText);
+      }
+    }
+    return { ok: true, prevented, inserted };
+  }
+
+  // --- Tab-side gatherers ---
+
+  function wcSurroundingContext(node) {
+    let cur = node && node.nodeType === 1 ? node : node && node.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const tag = cur.localName;
+      if (tag === "p" || tag === "li" || tag === "blockquote" || tag === "td" || tag === "article" || tag === "section" || tag === "div") {
+        const txt = String(cur.innerText || cur.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt.length >= 24) return txt.slice(0, 1500);
+      }
+      cur = cur.parentElement;
+    }
+    return "";
+  }
+
+  function webChatSelection(remember) {
+    const title = String(document.title || "").trim();
+    const url = String(location.href || "");
+    const active = document.activeElement;
+    if (
+      active &&
+      (active.localName === "textarea" ||
+        (active.localName === "input" && /^(text|search|email|url|tel|password|)$/i.test(active.type || "")))
+    ) {
+      const start = Number(active.selectionStart ?? 0);
+      const end = Number(active.selectionEnd ?? 0);
+      const val = String(active.value || "");
+      const selected = end > start ? val.slice(start, end) : "";
+      if (selected.trim()) {
+        if (remember && !active.readOnly && !active.disabled) {
+          webchatTarget = { kind: "field", el: active, start, end };
+        }
+        return {
+          text: selected,
+          context: val.slice(Math.max(0, start - 300), Math.min(val.length, end + 300)),
+          editable: !active.readOnly && !active.disabled,
+          title,
+          url,
+        };
+      }
+    }
+
+    const sel = window.getSelection();
+    const text = sel ? String(sel.toString() || "") : "";
+    if (!text.trim() || !sel || sel.rangeCount === 0) {
+      return { text: "", context: "", editable: false, title, url };
+    }
+    const range = sel.getRangeAt(0);
+    const anchorEl =
+      range.commonAncestorContainer.nodeType === 1
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer.parentElement;
+    const ceHost = anchorEl && anchorEl.closest ? anchorEl.closest("[contenteditable='true'], [contenteditable='']") : null;
+    const editable = !!(ceHost && ceHost.isContentEditable);
+    if (remember && editable) {
+      webchatTarget = { kind: "range", host: ceHost, range: range.cloneRange() };
+    }
+    return {
+      text,
+      context: wcSurroundingContext(anchorEl),
+      editable,
+      title,
+      url,
+    };
+  }
+
+  function webChatHasTarget() {
+    if (!webchatTarget) return { ok: false };
+    if (webchatTarget.kind === "field") {
+      return { ok: !!(webchatTarget.el && webchatTarget.el.isConnected && !webchatTarget.el.readOnly && !webchatTarget.el.disabled) };
+    }
+    return { ok: !!(webchatTarget.host && webchatTarget.host.isConnected && webchatTarget.range) };
+  }
+
+  function webChatReplace(text) {
+    const check = webChatHasTarget();
+    if (!check.ok || !webchatTarget) {
+      return { ok: false, reason: "no_target" };
+    }
+    try {
+      if (webchatTarget.kind === "field") {
+        const el = webchatTarget.el;
+        const val = String(el.value || "");
+        const start = Math.max(0, Math.min(webchatTarget.start, val.length));
+        const end = Math.max(start, Math.min(webchatTarget.end, val.length));
+        el.focus();
+        const nextVal = val.slice(0, start) + text + val.slice(end);
+        const proto = el.localName === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, "value");
+        if (desc && desc.set) desc.set.call(el, nextVal);
+        else el.value = nextVal;
+        const newEnd = start + text.length;
+        try {
+          el.selectionStart = start;
+          el.selectionEnd = newEnd;
+        } catch (_) {}
+        webchatTarget.start = start;
+        webchatTarget.end = newEnd;
+        try {
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: text }));
+        } catch (_) {
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return { ok: true };
+      }
+      const host = webchatTarget.host;
+      host.focus();
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(webchatTarget.range);
+      }
+      let replaced = false;
+      try {
+        replaced = document.execCommand("insertText", false, text);
+      } catch (_) {}
+      if (!replaced) {
+        const r = webchatTarget.range;
+        r.deleteContents();
+        const node = document.createTextNode(text);
+        r.insertNode(node);
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(node);
+        webchatTarget.range = nextRange;
+        host.dispatchEvent(new Event("input", { bubbles: true }));
+      } else if (sel && sel.rangeCount > 0) {
+        webchatTarget.range = sel.getRangeAt(0).cloneRange();
+      }
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  function wcExtractYouTube() {
+    const parts = [];
+    const title =
+      (document.querySelector("h1.ytd-watch-metadata, h1.title, meta[name='title']") &&
+        (document.querySelector("h1.ytd-watch-metadata, h1.title")?.innerText ||
+          document.querySelector("meta[name='title']")?.content)) ||
+      document.title;
+    const descEl = document.querySelector(
+      "#description-inline-expander, ytd-text-inline-expander, #description, meta[name='description']"
+    );
+    const desc = descEl ? (descEl.innerText || descEl.content || "").trim() : "";
+    if (desc) parts.push("Description:\n" + desc);
+    const segments = Array.from(document.querySelectorAll("ytd-transcript-segment-renderer"));
+    if (segments.length) {
+      const lines = segments
+        .map(seg => String(seg.innerText || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      if (lines.length) parts.push("Transcript:\n" + lines.join("\n"));
+    }
+    return { title: String(title || "").trim(), text: parts.join("\n\n") };
+  }
+
+  function wcCleanArticleText(root) {
+    if (!root) return "";
+    const clone = root.cloneNode(true);
+    for (const bad of clone.querySelectorAll(
+      "script, style, noscript, svg, template, iframe, nav, footer, aside, [aria-hidden='true'], [role='navigation'], [role='banner'], [role='contentinfo']"
+    )) {
+      bad.remove();
+    }
+    const out = [];
+    const walk = node => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const s = (node.nodeValue || "").replace(/\s+/g, " ");
+        if (s.trim()) out.push(s);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.localName;
+      if (/^h[1-6]$/.test(tag)) {
+        const level = Number(tag[1]);
+        const heading = String(node.textContent || "").replace(/\s+/g, " ").trim();
+        if (heading) out.push("\n\n" + "#".repeat(level) + " " + heading + "\n\n");
+        return;
+      }
+      if (tag === "br") {
+        out.push("\n");
+        return;
+      }
+      const block = tag === "p" || tag === "li" || tag === "blockquote" || tag === "pre" || tag === "tr" || tag === "div";
+      if (block) out.push("\n");
+      for (const ch of node.childNodes) walk(ch);
+      if (block) out.push("\n");
+    };
+    walk(clone);
+    return out
+      .join("")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function webChatPage() {
+    const url = String(location.href || "");
+    let title = String(document.title || "").trim();
+    if (/youtube\.com\/watch/i.test(url)) {
+      const yt = wcExtractYouTube();
+      if (yt.title) title = yt.title;
+      if (yt.text.length >= 40) {
+        return { title, url, text: yt.text };
+      }
+    }
+    let text = "";
+    const article =
+      document.querySelector("article") ||
+      document.querySelector("main") ||
+      document.querySelector("[role='main']");
+    if (article) {
+      text = wcCleanArticleText(article);
+    }
+    if (text.length < 120 && document.body) {
+      text = wcCleanArticleText(document.body);
+    }
+    if (!text && document.body) {
+      text = String(document.body.innerText || document.body.textContent || "").trim();
+    }
+    return { title, url, text };
+  }
+
+  function wcDrawElementToBase64(el) {
+    try {
+      const tag = el.localName;
+      let w = 0;
+      let h = 0;
+      if (tag === "img") {
+        w = el.naturalWidth || Math.round(el.getBoundingClientRect().width);
+        h = el.naturalHeight || Math.round(el.getBoundingClientRect().height);
+      } else if (tag === "video") {
+        w = el.videoWidth || Math.round(el.getBoundingClientRect().width);
+        h = el.videoHeight || Math.round(el.getBoundingClientRect().height);
+      } else if (tag === "canvas") {
+        w = el.width || Math.round(el.getBoundingClientRect().width);
+        h = el.height || Math.round(el.getBoundingClientRect().height);
+      } else {
+        return null;
+      }
+      if (w <= 0 || h <= 0) return null;
+      const scale = Math.min(1, WC_MAX_SIDE / Math.max(w, h));
+      const dw = Math.max(1, Math.round(w * scale));
+      const dh = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = dw;
+      canvas.height = dh;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(el, 0, 0, dw, dh);
+      let dataUrl = canvas.toDataURL("image/png");
+      let mime = "image/png";
+      let ext = "png";
+      if (dataUrl.length * 0.75 > WC_MAX_IMAGE_BYTES) {
+        dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+        mime = "image/jpeg";
+        ext = "jpg";
+      }
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) return null;
+      return { data_base64: dataUrl.slice(comma + 1), mime, ext };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function wcCollectScreenMedia() {
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const found = [];
+    for (const el of document.querySelectorAll("img, video, canvas, svg")) {
+      if (!wcVisible(el)) continue;
+      if (el.closest("[data-zendia-webchat-marks]")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < WC_MIN_IMAGE || r.height < WC_MIN_IMAGE) continue;
+      if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
+      if (el.localName === "img" && el.complete && el.naturalWidth === 0) continue;
+      found.push({ el, rect: r });
+      if (found.length >= WC_MAX_MARKS) break;
+    }
+    return found;
+  }
+
+  function webChatUnmarkImages() {
+    const existing = document.querySelector("[data-zendia-webchat-marks]");
+    if (existing) existing.remove();
+    return { ok: true };
+  }
+
+  function webChatMarkImages() {
+    webChatUnmarkImages();
+    webchatImageMarks.clear();
+    const media = wcCollectScreenMedia();
+    if (!media.length) return { count: 0, items: [] };
+    const host = document.createElement("div");
+    host.setAttribute("data-zendia-webchat-marks", "1");
+    host.style.cssText =
+      "position:fixed;inset:0;pointer-events:none;z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;";
+    const items = [];
+    for (let i = 0; i < media.length && i < WC_MARK_KEYS.length; i++) {
+      const key = WC_MARK_KEYS[i];
+      const { el, rect } = media[i];
+      webchatImageMarks.set(key, el);
+      const badge = document.createElement("div");
+      badge.textContent = key.toUpperCase();
+      badge.style.cssText =
+        "position:fixed;left:" +
+        Math.max(4, Math.round(rect.left + 6)) +
+        "px;top:" +
+        Math.max(4, Math.round(rect.top + 6)) +
+        "px;padding:3px 7px;border-radius:8px;background:rgba(16,18,24,0.88);color:#fff;border:1px solid rgba(255,255,255,0.28);font-size:12px;font-weight:700;letter-spacing:0.04em;box-shadow:0 4px 12px rgba(0,0,0,0.35);";
+      host.appendChild(badge);
+      const src = el.currentSrc || el.src || "";
+      const alt = (el.getAttribute && (el.getAttribute("alt") || el.getAttribute("aria-label"))) || "";
+      items.push({
+        mark: key,
+        label: alt || (el.localName === "video" ? "Video frame" : el.localName.toUpperCase() + " (" + Math.round(rect.width) + "×" + Math.round(rect.height) + ")"),
+        src,
+        video: el.localName === "video",
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      });
+    }
+    (document.documentElement || document.body).appendChild(host);
+    return { count: items.length, items };
+  }
+
+  function webChatImage(clickX, clickY, mark, srcHint) {
+    let el = null;
+    if (mark && webchatImageMarks.has(mark)) {
+      el = webchatImageMarks.get(mark);
+    }
+    webChatUnmarkImages();
+    if (!el && typeof clickX === "number" && typeof clickY === "number") {
+      try {
+        const stack = document.elementsFromPoint(clickX, clickY) || [];
+        for (const cand of stack) {
+          if (cand.localName === "img" || cand.localName === "video" || cand.localName === "canvas" || cand.localName === "svg") {
+            el = cand;
+            break;
+          }
+          const inner = cand.querySelector && cand.querySelector("img, video, canvas");
+          if (inner && wcVisible(inner)) {
+            const r = inner.getBoundingClientRect();
+            if (clickX >= r.left && clickX <= r.right && clickY >= r.top && clickY <= r.bottom) {
+              el = inner;
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    if (!el && srcHint) {
+      for (const cand of document.querySelectorAll("img, video")) {
+        if (cand.currentSrc === srcHint || cand.src === srcHint) {
+          el = cand;
+          break;
+        }
+      }
+    }
+    const title = String(document.title || "").trim();
+    const url = String(location.href || "");
+    if (!el) {
+      return { found: false, src: srcHint || "", title, url };
+    }
+    const r = el.getBoundingClientRect();
+    const drawn = wcDrawElementToBase64(el);
+    const src = el.currentSrc || el.src || srcHint || "";
+    const alt = (el.getAttribute && (el.getAttribute("alt") || el.getAttribute("aria-label"))) || "";
+    const isVideo = el.localName === "video";
+    const name = isVideo ? "video-frame." + ((drawn && drawn.ext) || "png") : "image." + ((drawn && drawn.ext) || "png");
+    return {
+      found: true,
+      src,
+      alt,
+      video: isVideo,
+      name,
+      mime: drawn ? drawn.mime : "image/png",
+      data_base64: drawn ? drawn.data_base64 : null,
+      rect: { x: r.left, y: r.top, width: r.width, height: r.height },
+      view: {
+        width: window.innerWidth || document.documentElement.clientWidth || 1,
+        height: window.innerHeight || document.documentElement.clientHeight || 1,
+      },
+      title,
+      url,
+    };
   }
 
   // The top page only (an isolated world's window wrappers do not compare equal, so ask the browser).

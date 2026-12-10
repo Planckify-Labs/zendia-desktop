@@ -99,6 +99,8 @@ impl Component for SettingsSidebar {
                     rect()
                         .width(Size::fill())
                         .spacing(2.0)
+                        .children(SettingsGroupId::BROWSER_GROUPS.iter().copied().map(nav_item))
+                        .child(divider())
                         .children(SettingsGroupId::ZEN_GROUPS.iter().copied().map(nav_item))
                         .child(divider())
                         .children(SettingsGroupId::ZENDIA_GROUPS.iter().copied().map(nav_item))

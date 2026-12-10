@@ -175,23 +175,33 @@ impl StubBackend {
                 Ok(())
             }
             TabAction::WindowToggleFullscreen => {
-                self.request_view(ViewRequest::WindowToggleFullscreen);
+                self.toggle_browser_fullscreen();
                 Ok(())
             }
             TabAction::WindowToggleMaximize => {
                 self.request_view(ViewRequest::WindowToggleMaximize);
                 Ok(())
             }
-            TabAction::WindowClose => {
-                self.request_view(ViewRequest::WindowClose);
+            TabAction::WindowClose => self.request_window_close(None),
+            TabAction::WindowNew => self
+                .open_window(crate::windows::WindowKind::Normal, None, tab_source.as_ref())
+                .map(|_| ()),
+            TabAction::WindowNewBlank => self
+                .open_window(crate::windows::WindowKind::Blank, None, tab_source.as_ref())
+                .map(|_| ()),
+            TabAction::WindowNewPrivate => self
+                .open_window(crate::windows::WindowKind::Private, None, tab_source.as_ref())
+                .map(|_| ()),
+            TabAction::PageSave => {
+                let tab_id = self.model().active_tab.ok_or_else(|| CommandError::InvalidArgument {
+                    command: "page.save".to_string(),
+                    message: "no page to save".to_string(),
+                })?;
+                self.request_view(ViewRequest::SavePage { tab_id });
                 Ok(())
             }
-            TabAction::WindowNew | TabAction::WindowNewBlank => self.invoke(Command::TabNew {
-                url: None,
-                after: None,
-                activate: true,
-            }),
-            TabAction::WindowNewPrivate | TabAction::PagePrint | TabAction::PageSave => Ok(()),
+            // Ladybird cannot print yet (no paged layout, no print message in the Hub): RemainingPort "Print".
+            TabAction::PagePrint => Ok(()),
         }
     }
 
@@ -332,10 +342,16 @@ impl StubBackend {
     fn handle_space_edge(&self, last: bool) -> CommandResult {
         let target = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let wid = Self::resolve_window_locked(&state.model);
+            let mut visible = state
+                .model
+                .spaces
+                .iter()
+                .filter(|s| state.model.is_space_visible_in_window(s.id, wid));
             if last {
-                state.model.spaces.last().map(|s| s.id)
+                visible.next_back().map(|s| s.id)
             } else {
-                state.model.spaces.first().map(|s| s.id)
+                visible.next().map(|s| s.id)
             }
         };
         if let Some(space_id) = target {
@@ -510,30 +526,53 @@ impl StubBackend {
         &self,
         tab_source: Option<&std::sync::Arc<dyn crate::tab_source::TabSource>>,
     ) -> CommandResult {
-        let popped = {
+        // Firefox/Zen `RestoreLastClosedTabOrWindowOrSession`: reopen whichever of tab or window closed most recently.
+        let reopen_window_first = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            match state.closed_kind_stack.last().copied() {
+                Some(crate::windows::ClosedItemKind::Window) if !state.model.closed_windows.is_empty() => {
+                    state.closed_kind_stack.pop();
+                    true
+                }
+                _ if state.model.closed_tabs.is_empty() && !state.model.closed_windows.is_empty() => {
+                    state
+                        .closed_kind_stack
+                        .retain(|k| *k != crate::windows::ClosedItemKind::Window);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if reopen_window_first {
+            return self.handle_window_reopen_closed(Some(0), tab_source);
+        }
+
+        let wid = self.invoking_or_focused_window();
+        let (popped, is_private) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.model.closed_tabs.is_empty() {
                 return Ok(());
             }
             let entry = state.model.closed_tabs.remove(0);
+            if state.closed_kind_stack.last() == Some(&crate::windows::ClosedItemKind::Tab) {
+                state.closed_kind_stack.pop();
+            }
             let snapshot = state.model.closed_tabs.clone();
-            (entry, snapshot)
+            let is_private = state.model.window(wid).is_some_and(|w| w.is_private);
+            ((entry, snapshot), is_private)
         };
         let (entry, closed_tabs) = popped;
         self.bus.publish(Event::ClosedTabsChanged { closed_tabs });
+        let url = self.apply_https_only_upgrade(&entry.url, is_private);
         if let Some(source) = tab_source {
-            source.new_tab(Some(&entry.url), None, true)
+            source.new_tab_in_window(wid, Some(&url), None, true, is_private)
         } else {
-            self.invoke(Command::TabNew {
-                url: Some(entry.url),
-                after: None,
-                activate: true,
-            })
+            self.handle_stub_tab_new_in_window(wid, Some(url), None, true)
         }
     }
 
     fn handle_url_up(&self, tab_source: Option<&std::sync::Arc<dyn crate::tab_source::TabSource>>) -> CommandResult {
-        let (tab_id, url) = {
+        let (tab_id, url, is_private) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(tab_id) = state.model.effective_keyed_tab() else {
                 return Ok(());
@@ -541,11 +580,12 @@ impl StubBackend {
             let Some(tab) = state.model.tab(tab_id) else {
                 return Ok(());
             };
-            (tab.id, tab.url.clone())
+            (tab.id, tab.url.clone(), state.model.private_tabs.contains(&tab.id))
         };
         let Some(next_url) = parent_url(&url) else {
             return Ok(());
         };
+        let next_url = self.apply_https_only_upgrade(&next_url, is_private);
         if let Some(source) = tab_source {
             source.load_url(tab_id, &next_url)
         } else {
@@ -566,13 +606,16 @@ impl StubBackend {
         new_tab: bool,
         tab_source: Option<&std::sync::Arc<dyn crate::tab_source::TabSource>>,
     ) -> CommandResult {
-        let (resolved, active_tab) = {
+        let (resolved, active_tab, is_private) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(url) = resolve_clipboard_paste_url(raw, &state.model.search_engine) else {
                 return Ok(());
             };
-            (url, state.model.effective_keyed_tab())
+            let tab_id = state.model.effective_keyed_tab();
+            let is_private = tab_id.is_some_and(|id| state.model.private_tabs.contains(&id));
+            (url, tab_id, is_private)
         };
+        let resolved = self.apply_https_only_upgrade(&resolved, is_private);
         if new_tab || active_tab.is_none() {
             if let Some(source) = tab_source {
                 source.new_tab(Some(&resolved), active_tab, true)
@@ -678,6 +721,26 @@ impl StubBackend {
             Empty,
         }
 
+        // The previous run's full session (spaces, pins, folders, splits) takes the place of the fresh start.
+        let file = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.session_restored {
+                None
+            } else {
+                state.last_session_file.take()
+            }
+        };
+        if let Some(file) = file.filter(|f| f.windows.first().is_some_and(|w| !w.tabs.is_empty())) {
+            let restored = self.restore_session_file(&file);
+            if let Some(source) = tab_source {
+                for (_, active_tab) in restored.windows {
+                    if let Some(tab_id) = active_tab {
+                        let _ = source.activate_tab(tab_id);
+                    }
+                }
+            }
+            return Ok(());
+        }
         let source_kind = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.session_restored {

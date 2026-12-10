@@ -17,6 +17,7 @@ use crate::model::{
     AgentId, ChatSiteId, ChecksumAlgorithm, CompactHide, ConversationId, DownloadId, FolderId, HistoryEntryId,
     LibraryMediaId, MediaSessionId, ModelEffort, ModelId, NotificationId, ServiceId, ServiceStatus, SidebarSide,
     SpaceId, SplitDirection, SplitGroupId, StepId, TabId, TabMoveTarget, ThemeOverrides, ThemeScheme, ToolbarLayout,
+    WindowId,
 };
 use crate::modules::{ExtensionId, PluginId};
 use crate::picker::PickerRequestId;
@@ -127,6 +128,199 @@ pub enum Command {
         url: Option<String>,
         after: Option<TabId>,
         activate: bool,
+    },
+    /// Opens a new tab placed directly at `target` (normal, pinned, folder, or essential).
+    TabNewAt {
+        url: Option<String>,
+        target: TabMoveTarget,
+        activate: bool,
+    },
+    /// Opens `url` as a new tab inside `space_id`, optionally switching to that space.
+    SpaceOpenUrl {
+        space_id: SpaceId,
+        url: String,
+        activate: bool,
+    },
+    /// Executes a drag-and-drop operation through the unified core drag model (`dnd.drop`).
+    DndDrop {
+        target: crate::dnd::DropTarget,
+        payload: crate::dnd::DragPayload,
+        in_background: bool,
+    },
+    /// Answers the dialog a tab is waiting on (`alert`, "Leave page?", a picker): `accepted` is OK, Leave page, Open
+    /// Link or Done; `text` is a prompt's text or a picked date; `color` a picked `#rrggbb`; `checked` the dialog's
+    /// checkbox.
+    PageDialogAnswer {
+        tab_id: Option<TabId>,
+        accepted: bool,
+        text: Option<String>,
+        color: Option<String>,
+        checked: bool,
+    },
+    /// The colour of an open colour picker changed; the page sees it at once (`input` events).
+    PageDialogColor {
+        tab_id: Option<TabId>,
+        color: String,
+    },
+    /// Opens the saved logins (Library → Passwords).
+    PasswordsOpen,
+    /// Answers a tab's save address or card prompt.
+    AutofillPromptAnswer {
+        tab_id: Option<TabId>,
+        action: crate::autofill::AutofillPromptAction,
+    },
+    /// Opens (or folds) a tab's save address or card prompt.
+    AutofillPromptShow {
+        tab_id: Option<TabId>,
+        open: bool,
+    },
+    /// Adds an address, or changes the one with `guid` (Library → Passwords → Addresses).
+    AutofillAddressSave {
+        address: Box<crate::autofill::Address>,
+    },
+    /// Adds a card, or changes the one with `guid`.
+    AutofillCardSave {
+        guid: Option<String>,
+        name: String,
+        number: String,
+        exp_month: u32,
+        exp_year: i32,
+    },
+    /// Removes a saved address or card.
+    AutofillRemove {
+        guid: String,
+    },
+    /// Forgets one value typed in a field (Shift+Delete on its row).
+    FormHistoryRemove {
+        field: String,
+        value: String,
+    },
+    /// Forgets all form history.
+    FormHistoryClear,
+    /// Answers a tab's password prompt; `username` and `password` are what the prompt's fields hold.
+    PasswordPromptAnswer {
+        tab_id: Option<TabId>,
+        action: crate::passwords::PasswordPromptAction,
+        username: Option<String>,
+        password: Option<String>,
+    },
+    /// Opens a tab's folded password prompt again (the address bar's key), or folds it (`open` false).
+    PasswordPromptShow {
+        tab_id: Option<TabId>,
+        open: bool,
+    },
+    /// Adds a login, or changes the one with `guid` (the manager's editor).
+    LoginSave {
+        guid: Option<String>,
+        origin: String,
+        username: String,
+        password: String,
+    },
+    LoginRemove {
+        guid: String,
+    },
+    LoginsRemoveAll,
+    /// Takes a site off the Never save list.
+    LoginNeverSaveRemove {
+        origin: String,
+    },
+    /// Imports logins from a CSV file (Firefox, Chrome, Edge, Safari, Bitwarden, 1Password exports).
+    LoginsImport {
+        path: String,
+    },
+    /// Exports every login to a CSV file, as Firefox does.
+    LoginsExport {
+        path: String,
+    },
+    /// Moves the selection in the list under a login field.
+    LoginDropdownMove {
+        delta: i32,
+    },
+    /// Uses a row of the list under a login field (`index`, or the selected one).
+    LoginDropdownPick {
+        index: Option<usize>,
+    },
+    LoginDropdownClose,
+    /// Sets, changes or removes the primary password (`current` is needed when one is set).
+    PasswordsSetPrimary {
+        current: Option<String>,
+        new: Option<String>,
+    },
+    /// Gives the primary password so logins fill and save again.
+    PasswordsUnlock {
+        password: String,
+    },
+    /// User clicked an active web notification (activates the tab and its space or notifies the engine).
+    NotificationClick {
+        id: u64,
+    },
+    /// Dismisses a web notification (fallback toast or active desktop notification).
+    WebNotificationDismiss {
+        id: u64,
+        by_user: bool,
+    },
+    /// Brings `tab_id` and its space to the front after a notification click (`app_focus_view_from_notification`).
+    NotificationFocusTab {
+        tab_id: TabId,
+    },
+    /// Opens a URL in a new tab after clicking a notification whose original page was closed.
+    NotificationOpenUrl {
+        url: String,
+        after: Option<TabId>,
+    },
+    /// Toggles Do Not Disturb for website notifications (flushes held notifications when turned off).
+    NotificationsToggleDoNotDisturb,
+    /// Immediately delivers any website notifications currently held while fullscreen or Do Not Disturb.
+    NotificationsFlushHeld,
+    /// Opens a quiet/folded site permission prompt from the address bar icon, or folds it back (`open` false).
+    PermissionPromptShow {
+        view_id: u64,
+        answer_id: u64,
+        open: bool,
+    },
+    /// Toggles the "Remember this decision" checkbox on a pending permission prompt.
+    PermissionPromptSetRemember {
+        view_id: u64,
+        answer_id: u64,
+        remember: bool,
+    },
+    /// Selects a camera, microphone, or screen source in a pending permission prompt.
+    PermissionPromptSelectDevice {
+        view_id: u64,
+        answer_id: u64,
+        kind: String,
+        device_id: String,
+    },
+    /// Answers a pending site permission prompt (Allow, Block, or Dismiss).
+    PermissionPromptAnswer {
+        view_id: u64,
+        answer_id: u64,
+        action: crate::permissions::PermissionDecisionAction,
+    },
+    /// Removes all per-site overrides for `permission` (Settings → Permissions "Remove all websites").
+    SitePermissionClearAll {
+        permission: SitePermissionKind,
+    },
+    /// Sets whether new permission requests for `permission` are automatically blocked (`block` vs `ask`).
+    SitePermissionPolicySet {
+        permission: SitePermissionKind,
+        block_new: bool,
+    },
+    /// Toggles microphone mute on a tab's active sharing card.
+    SharingToggleMic {
+        tab_id: Option<TabId>,
+    },
+    /// Toggles camera off/on on a tab's active sharing card.
+    SharingToggleCamera {
+        tab_id: Option<TabId>,
+    },
+    /// Stops active device sharing (camera, microphone, screen, location) on `tab_id`.
+    SharingStop {
+        tab_id: Option<TabId>,
+    },
+    /// Switches to the sharing tab and its space.
+    SharingFocusTab {
+        tab_id: TabId,
     },
     TabClose {
         tab_id: Option<TabId>,
@@ -487,6 +681,10 @@ pub enum Command {
     AgentDismiss {
         conversation_id: ConversationId,
     },
+    /// Starts the screen region picker to capture and attach a cropped screenshot to the Agent composer.
+    AgentCaptureRegion {
+        tab_id: Option<TabId>,
+    },
     /// Populates a rich sample agent conversation on the active tab for UI inspection.
     DebugSampleAgent,
     /// Toggles AgentServer between Running and Stopped so the service-down state can be inspected.
@@ -517,6 +715,38 @@ pub enum Command {
     WebChatAsk {
         site_id: ChatSiteId,
         prompt: String,
+    },
+    WebChatAskRun {
+        request: Box<crate::webchat::WebChatAskRequest>,
+    },
+    WebChatSetLanguage {
+        code: String,
+    },
+    WebChatAskPrepared {
+        token: String,
+        prompt_id: String,
+        send: bool,
+    },
+    WebChatPickImageChosen {
+        tab_id: Option<TabId>,
+        mark: String,
+        site_id: Option<ChatSiteId>,
+        all: bool,
+    },
+    /// Attach dropped local file(s) or an image payload to a Web Chat site's message box.
+    WebChatAttach {
+        site_id: Option<ChatSiteId>,
+        paths: Vec<std::path::PathBuf>,
+        image: Option<Box<crate::webchat::WebChatImageAttachment>>,
+    },
+    /// Deliver dropped plain text or link(s) to a Web Chat site's page (falling through to the page / composer).
+    WebChatDropData {
+        site_id: Option<ChatSiteId>,
+        text: Option<String>,
+        urls: Vec<String>,
+        title: Option<String>,
+        local_x: Option<f32>,
+        local_y: Option<f32>,
     },
     ThemeSet {
         scheme: Option<ThemeScheme>,
@@ -563,13 +793,156 @@ pub enum Command {
     MenuAppToggle,
     AppAbout,
     AppCheckUpdates,
+    AppDownloadUpdate,
+    AppRestartToUpdate,
+    AppDismissUpdatePrompt,
     AppSetUpdateStatus {
         status: crate::menus::AboutUpdateStatus,
     },
+    ProfileManagerOpen,
+    ProfileManagerClose,
+    ProfileCreate {
+        name: String,
+        directory: Option<String>,
+    },
+    ProfileRename {
+        profile_id: String,
+        name: String,
+    },
+    ProfileDelete {
+        profile_id: String,
+        delete_files: bool,
+    },
+    ProfileSetDefault {
+        profile_id: String,
+    },
+    ProfileSetStartWithLast {
+        enabled: bool,
+    },
+    ProfileLaunch {
+        profile_id: String,
+    },
+    ClearDataDialogOpen {
+        mode: crate::privacy::ClearDataDialogMode,
+        from_settings: bool,
+    },
+    ClearDataDialogClose,
+    ClearDataSetTimeSpan {
+        time_span: crate::privacy::ClearTimeSpan,
+    },
+    ClearDataToggleItem {
+        item: crate::privacy::ClearDataItem,
+        checked: bool,
+    },
+    ClearDataConfirm,
+    PrivacyRefreshEngineSettings,
+    PrivacySetGlobalPrivacyControl {
+        enabled: bool,
+    },
+    PrivacySetContentBlockerEnabled {
+        enabled: bool,
+    },
+    PrivacySetContentBlockerForSite {
+        site: String,
+        enabled: bool,
+    },
+    PrivacyContentBlockerClearExceptions,
+    PrivacySetDoh {
+        mode: Option<crate::privacy::DohMode>,
+        provider: Option<crate::privacy::DohProvider>,
+        custom_uri: Option<String>,
+        custom_type: Option<crate::privacy::EngineDnsType>,
+        dnssec: Option<bool>,
+    },
+    PrivacyDohExceptionAdd {
+        host: String,
+    },
+    PrivacyDohExceptionRemove {
+        host: String,
+    },
+    PrivacyCookieExceptionSet {
+        host: String,
+        policy: crate::privacy::CookieExceptionPolicy,
+    },
+    PrivacyCookieExceptionRemove {
+        host: String,
+    },
+    PrivacyCookieExceptionsClear,
+    PrivacySetHttpsOnly {
+        mode: crate::privacy::HttpsOnlyMode,
+    },
+    PrivacyHttpsOnlyExceptionAdd {
+        host: String,
+    },
+    PrivacyHttpsOnlyExceptionRemove {
+        host: String,
+    },
+    PrivacyCertificatesOpen,
+    PrivacyCertificatesClose,
     AppQuit,
+    /// Quit invoked from the keyboard shortcut (`Ctrl+Q` / `Cmd+Q`), subject to `browser.warnOnQuitShortcut`.
+    AppQuitShortcut,
+    /// Records that `window_id` gained OS focus.
+    WindowFocus {
+        window_id: WindowId,
+    },
+    /// Reopens a recently closed normal window (`index` defaults to the most recent, `0`).
+    WindowReopenClosed {
+        index: Option<usize>,
+    },
+    /// Reopens all recently closed normal windows.
+    WindowReopenAllClosed,
+    /// Answers an open close-tabs / quit confirmation dialog.
+    CloseWarningAnswer {
+        action: crate::windows::CloseWarningAction,
+        ask_again: bool,
+    },
+    /// Opens a link URL in a new browser window (blank/unsynced by default, matching Zen).
+    PageOpenLinkInNewWindow {
+        url: String,
+    },
+    /// Opens a link URL in a new Private browsing window.
+    PageOpenLinkInPrivateWindow {
+        url: String,
+    },
     PageInspectElement {
         tab_id: Option<TabId>,
     },
+    PageUndo {
+        tab_id: Option<TabId>,
+    },
+    PageRedo {
+        tab_id: Option<TabId>,
+    },
+    PageCopyLinkToHighlight {
+        tab_id: Option<TabId>,
+    },
+    PageSearchSelectedText {
+        tab_id: Option<TabId>,
+        query: String,
+    },
+    PageReportIssue {
+        tab_id: Option<TabId>,
+    },
+    PageReportIssueSubmit {
+        tab_id: Option<TabId>,
+        website: String,
+        description: String,
+    },
+    PageReportIssueClose,
+    SearchSuggestionsFetch {
+        query: String,
+        filter: crate::address_bar::AddressBarFilter,
+    },
+    SearchSuggestionsClear,
+    SearchEngineAddCustom {
+        name: String,
+        search_url: String,
+        suggestions_url: Option<String>,
+        make_default: bool,
+    },
+    HelpShortcuts,
+    HelpReleaseNotes,
     PageCut {
         tab_id: Option<TabId>,
     },
@@ -621,10 +994,11 @@ pub enum Command {
     },
     /// Opens a new tab and splits it with the active tab.
     SplitNewEmpty,
-    /// Opens `url` in a new tab split with `tab_id` (the active tab by default).
+    /// Opens `url` in a new tab split with `tab_id` (the active tab by default) on `zone`'s edge (`Right` by default).
     SplitOpenUrl {
         tab_id: Option<TabId>,
         url: String,
+        zone: Option<DropZone>,
     },
     /// Drops `tab_id` on one side of the pane showing `target_tab_id`.
     SplitDrop {
@@ -676,6 +1050,27 @@ pub enum Command {
     MediaSessionControl {
         session_id: MediaSessionId,
         control: MediaControl,
+    },
+    /// Toggle Picture-in-Picture for the active tab (or `tab_id` when given), optionally targeting `video_ref`.
+    PipToggle {
+        tab_id: Option<TabId>,
+        video_ref: Option<u64>,
+    },
+    /// Return the active Picture-in-Picture video to its tab (switching space and focusing the window).
+    PipBackToTab,
+    /// Exit active DOM/page fullscreen, pointer lock, or browser fullscreen (`F11`).
+    FullscreenExit,
+    /// Exit active DOM/page fullscreen, returning to F11 browser fullscreen if it was previously active.
+    FullscreenExitDom,
+    /// Exit active pointer lock (`Esc`).
+    PointerLockExit,
+    /// Close the active Picture-in-Picture window (`keep_playing: false` pauses the video).
+    PipClose {
+        keep_playing: bool,
+    },
+    /// Control playback, seek, volume, speed, captions or fullscreen inside the Picture-in-Picture window.
+    PipControl {
+        action: crate::pip::PipControlAction,
     },
     LayoutSetCompactHide {
         hide: CompactHide,
@@ -1489,7 +1884,32 @@ pub enum Command {
     OnboardingToggleEssential {
         url: String,
     },
-    /// Enables or disables Zendia's built-in uBlock Origin ad shield (stub until the network hook lands).
+    /// Adds a search engine (Settings → Search → Search Shortcuts): a name, a URL with `%s` for the terms, a keyword.
+    SearchEngineAdd {
+        name: String,
+        search_url: String,
+        keyword: String,
+    },
+    /// Removes a search engine (a built-in one comes back with `search.engines_restore_defaults`).
+    SearchEngineRemove {
+        name: String,
+    },
+    /// Sets an engine's keyword (empty: none). A keyword another engine uses is refused.
+    SearchEngineSetKeyword {
+        name: String,
+        keyword: String,
+    },
+    /// Brings back removed built-in engines and their `@name` keywords.
+    SearchEnginesRestoreDefaults,
+    /// Changes one keyboard shortcut of the standard keymap (Settings → Keyboard Shortcuts): `keys` replaces its keys,
+    /// an empty list clears it, `None` restores the default.
+    ShortcutSet {
+        id: String,
+        keys: Option<Vec<String>>,
+    },
+    /// Restores every keyboard shortcut to its default.
+    ShortcutsRestoreAll,
+    /// Turns the Shield (uBlock Origin) on or off: off removes it, on installs it from addons.mozilla.org.
     ShieldSetEnabled {
         enabled: bool,
     },
@@ -1747,6 +2167,135 @@ pub enum Command {
     YankWebChat(crate::yank_webchat_actions::YankWebChatAction),
     /// Page-DOM vim actions routed through the Automation World (visual, hints, inputs, CAPTCHA).
     Page(crate::page_actions::PageAction),
+    /// Developer tools, Task Manager, compositor layers, and crash report actions.
+    DevTools(crate::devtools::DevToolsAction),
+    /// Reader View typography, colour schemes, Read Aloud (Narrate), and Simplify Page actions.
+    Reader(crate::reader::ReaderAction),
+    /// Open the browser data import dialog (optionally preselecting a browser key).
+    ImportOpen {
+        source_key: Option<String>,
+    },
+    /// Close the browser data import dialog.
+    ImportClose,
+    /// Rescan installed browser profiles available for import.
+    ImportRefresh,
+    /// Select a source browser and optional profile in the import dialog.
+    ImportSelectSource {
+        source_key: String,
+        profile_id: Option<String>,
+    },
+    /// Toggle a resource category (bookmarks, history, passwords, spaces) in the import dialog.
+    ImportToggleResource {
+        resource: crate::import::ImportResourceKind,
+        enabled: bool,
+    },
+    /// Import bookmarks from an HTML/JSON file or passwords from a CSV file.
+    ImportFile {
+        kind: crate::import::ImportFileKind,
+        path: String,
+    },
+    /// Query whether Zendia is currently the operating system's default web browser.
+    DefaultBrowserCheck,
+    /// Register Zendia as the operating system's default web browser.
+    DefaultBrowserSet,
+    /// Close the startup default browser prompt, optionally disabling future startup checks.
+    DefaultBrowserDismissPrompt {
+        dont_ask_again: bool,
+    },
+    /// Open the "Make Zendia your default browser?" glass prompt.
+    DefaultBrowserShowPrompt,
+    /// Enable or disable checking spelling as you type (`layout.spellcheckDefault`).
+    SpellCheckSetEnabled {
+        enabled: bool,
+    },
+    /// Toggle or set a spell-checking dictionary language (BCP-47 tag such as `en-US`).
+    SpellCheckToggleLanguage {
+        language: String,
+        enabled: Option<bool>,
+    },
+    /// Add a word to the profile's personal spell-checking dictionary (`persdict.dat`).
+    SpellCheckLearn {
+        word: String,
+    },
+    /// Remove a word from the profile's personal spell-checking dictionary (`persdict.dat`).
+    SpellCheckUnlearn {
+        word: String,
+    },
+    /// Rescan system and profile directories for Hunspell dictionaries.
+    SpellCheckRefreshDictionaries,
+    /// Full-page translation action (panel open/close, translate, show original, automatic lists, offline packs).
+    Translation(crate::translation::TranslationAction),
+    /// Sign in with a Firefox (Mozilla) account via Phase 1 OAuth WebChannel.
+    AccountSignIn {
+        entrypoint: Option<String>,
+    },
+    /// Sign out of the connected Firefox account and optionally delete local synced data.
+    AccountSignOut {
+        delete_local_data: bool,
+    },
+    /// Re-authenticate an expired Firefox account session.
+    AccountReconnect,
+    /// Open Mozilla account management settings in a tab.
+    AccountManage,
+    /// Toggle the Account & Sync toolbar popover.
+    AccountOpenMenu,
+    /// Confirm or cancel linking/merging a different Firefox account (`fxaccounts:can_link_account`).
+    AccountConfirmLink {
+        request_id: u64,
+        allow: bool,
+    },
+    /// Run a full Sync cycle immediately.
+    SyncNow,
+    /// Stop syncing this device while keeping the Mozilla account signed in.
+    SyncDisconnect,
+    /// Turn on Sync for the signed-in account (or start sign-in).
+    SyncTurnOn,
+    /// Open the sign-out confirmation dialog.
+    SyncPromptSignOut,
+    /// Open the disconnect confirmation dialog.
+    SyncPromptDisconnect,
+    /// Update enabled Sync engines (omitted fields keep their current value).
+    SyncSetEngines {
+        bookmarks: Option<bool>,
+        history: Option<bool>,
+        passwords: Option<bool>,
+        addons: Option<bool>,
+        prefs: Option<bool>,
+        tabs: Option<bool>,
+        spaces: Option<bool>,
+        spaces_normal_tabs: Option<bool>,
+        addresses: Option<bool>,
+        creditcards: Option<bool>,
+    },
+    /// Rename this computer on the Firefox account.
+    SyncSetDeviceName {
+        name: String,
+    },
+    /// Open connected devices management on the Mozilla account.
+    SyncManageDevices,
+    /// Refresh connected devices from FxA.
+    SyncRefreshDevices,
+    /// Confirm or decline deleting a space that was deleted remotely on another device.
+    SyncConfirmRemoteSpaceDelete {
+        space_uuid: String,
+        delete: bool,
+    },
+    /// Restart the sandboxed `zendia-sync-server` process.
+    SyncRestartService,
+    /// Send a tab or link to another device (`device_id: None` sends to all devices).
+    TabSendToDevice {
+        tab_id: Option<TabId>,
+        url: Option<String>,
+        title: Option<String>,
+        device_id: Option<String>,
+    },
+    /// Request closing an open tab on another connected device (`close-uri/v1`).
+    TabCloseOnDevice {
+        device_id: String,
+        url: String,
+    },
+    /// Open the Library on the Synced Tabs section.
+    SyncedTabsOpen,
     /// Extension point for commands registered by modules or not yet promoted to a typed variant.
     Custom {
         name: String,
@@ -1846,7 +2395,49 @@ impl Command {
     pub fn name(&self) -> &str {
         match self {
             Self::TabNew { .. } => "tab.new",
+            Self::TabNewAt { .. } => "tab.new_at",
+            Self::SpaceOpenUrl { .. } => "space.open_url",
+            Self::DndDrop { .. } => "dnd.drop",
             Self::TabClose { .. } => "tab.close",
+            Self::PageDialogAnswer { .. } => "page.dialog.answer",
+            Self::PasswordsOpen => "passwords.open",
+            Self::AutofillPromptAnswer { .. } => "autofill.prompt.answer",
+            Self::AutofillPromptShow { .. } => "autofill.prompt.show",
+            Self::AutofillAddressSave { .. } => "autofill.address.save",
+            Self::AutofillCardSave { .. } => "autofill.card.save",
+            Self::AutofillRemove { .. } => "autofill.remove",
+            Self::FormHistoryRemove { .. } => "form_history.remove",
+            Self::FormHistoryClear => "form_history.clear",
+            Self::PasswordPromptAnswer { .. } => "password.prompt.answer",
+            Self::PasswordPromptShow { .. } => "password.prompt.show",
+            Self::LoginSave { .. } => "login.save",
+            Self::LoginRemove { .. } => "login.remove",
+            Self::LoginsRemoveAll => "logins.remove_all",
+            Self::LoginNeverSaveRemove { .. } => "login.never_save.remove",
+            Self::LoginsImport { .. } => "logins.import",
+            Self::LoginsExport { .. } => "logins.export",
+            Self::LoginDropdownMove { .. } => "login.dropdown.move",
+            Self::LoginDropdownPick { .. } => "login.dropdown.pick",
+            Self::LoginDropdownClose => "login.dropdown.close",
+            Self::PasswordsSetPrimary { .. } => "passwords.set_primary",
+            Self::PasswordsUnlock { .. } => "passwords.unlock",
+            Self::NotificationClick { .. } => "notification.click",
+            Self::WebNotificationDismiss { .. } => "web_notification.dismiss",
+            Self::NotificationFocusTab { .. } => "notification.focus_tab",
+            Self::NotificationOpenUrl { .. } => "notification.open_url",
+            Self::NotificationsToggleDoNotDisturb => "notifications.toggle_dnd",
+            Self::NotificationsFlushHeld => "notifications.flush_held",
+            Self::PermissionPromptShow { .. } => "permission.prompt.show",
+            Self::PermissionPromptSetRemember { .. } => "permission.prompt.set_remember",
+            Self::PermissionPromptSelectDevice { .. } => "permission.prompt.select_device",
+            Self::PermissionPromptAnswer { .. } => "permission.prompt.answer",
+            Self::SitePermissionClearAll { .. } => "site.permission.clear_all",
+            Self::SitePermissionPolicySet { .. } => "site.permission.policy.set",
+            Self::SharingToggleMic { .. } => "sharing.toggle_mic",
+            Self::SharingToggleCamera { .. } => "sharing.toggle_camera",
+            Self::SharingStop { .. } => "sharing.stop",
+            Self::SharingFocusTab { .. } => "sharing.focus_tab",
+            Self::PageDialogColor { .. } => "page.dialog.color",
             Self::TabActivate { .. } => "tab.activate",
             Self::TabNext => "tab.next",
             Self::TabPrevious => "tab.previous",
@@ -1959,6 +2550,7 @@ impl Command {
             Self::AgentExtract { .. } => "agent.extract",
             Self::AgentFetch { .. } => "agent.fetch",
             Self::AgentVersion => "agent.version",
+            Self::AgentCaptureRegion { .. } => "agent.capture_region",
             Self::DebugSampleAgent => "debug.sample_agent",
             Self::DebugToggleAgentService => "debug.toggle_agent_service",
             Self::WebChatToggle => "webchat.toggle",
@@ -1970,6 +2562,15 @@ impl Command {
             Self::WebChatOpenInTab { .. } => "webchat.open_in_tab",
             Self::WebChatSetDictating { .. } => "webchat.set_dictating",
             Self::WebChatAsk { .. } => "webchat.ask",
+            Self::WebChatAskRun { request } => match request.target {
+                crate::webchat::WebChatAskTarget::All => "webchat.ask_all",
+                crate::webchat::WebChatAskTarget::Site(_) => "webchat.ask",
+            },
+            Self::WebChatSetLanguage { .. } => "webchat.set_language",
+            Self::WebChatAskPrepared { .. } => "webchat.ask_prepared",
+            Self::WebChatPickImageChosen { .. } => "webchat.pick_image_chosen",
+            Self::WebChatAttach { .. } => "webchat.attach",
+            Self::WebChatDropData { .. } => "webchat.drop_data",
             Self::ThemeSet { .. } => "theme.set",
             Self::ThemeSetSystemDark { .. } => "theme.set_system_dark",
             Self::LayoutSetToolbarLayout { .. } => "layout.set_toolbar_layout",
@@ -1987,9 +2588,60 @@ impl Command {
             Self::MenuAppToggle => "menu.app.toggle",
             Self::AppAbout => "app.about",
             Self::AppCheckUpdates => "app.check_updates",
+            Self::AppDownloadUpdate => "app.download_update",
+            Self::AppRestartToUpdate => "app.restart_to_update",
+            Self::AppDismissUpdatePrompt => "app.dismiss_update_prompt",
             Self::AppSetUpdateStatus { .. } => "app.set_update_status",
+            Self::ProfileManagerOpen => "profiles.open",
+            Self::ProfileManagerClose => "profiles.close",
+            Self::ProfileCreate { .. } => "profiles.create",
+            Self::ProfileRename { .. } => "profiles.rename",
+            Self::ProfileDelete { .. } => "profiles.delete",
+            Self::ProfileSetDefault { .. } => "profiles.set_default",
+            Self::ProfileSetStartWithLast { .. } => "profiles.set_start_with_last",
+            Self::ProfileLaunch { .. } => "profiles.launch",
+            Self::ClearDataDialogOpen { .. } => "privacy.clear_history.open",
+            Self::ClearDataDialogClose => "privacy.clear_data.close",
+            Self::ClearDataSetTimeSpan { .. } => "privacy.clear_data.set_time_span",
+            Self::ClearDataToggleItem { .. } => "privacy.clear_data.toggle_item",
+            Self::ClearDataConfirm => "privacy.clear_data.confirm",
+            Self::PrivacyRefreshEngineSettings => "privacy.refresh_engine",
+            Self::PrivacySetGlobalPrivacyControl { .. } => "privacy.set_gpc",
+            Self::PrivacySetContentBlockerEnabled { .. } => "privacy.set_content_blocker",
+            Self::PrivacySetContentBlockerForSite { .. } => "privacy.set_content_blocker_for_site",
+            Self::PrivacyContentBlockerClearExceptions => "privacy.content_blocker.clear_exceptions",
+            Self::PrivacySetDoh { .. } => "privacy.set_doh",
+            Self::PrivacyDohExceptionAdd { .. } => "privacy.doh.exception_add",
+            Self::PrivacyDohExceptionRemove { .. } => "privacy.doh.exception_remove",
+            Self::PrivacyCookieExceptionSet { .. } => "privacy.cookie_exception.set",
+            Self::PrivacyCookieExceptionRemove { .. } => "privacy.cookie_exception.remove",
+            Self::PrivacyCookieExceptionsClear => "privacy.cookie_exceptions.clear",
+            Self::PrivacySetHttpsOnly { .. } => "privacy.set_https_only",
+            Self::PrivacyHttpsOnlyExceptionAdd { .. } => "privacy.https_only.exception_add",
+            Self::PrivacyHttpsOnlyExceptionRemove { .. } => "privacy.https_only.exception_remove",
+            Self::PrivacyCertificatesOpen => "privacy.certificates.open",
+            Self::PrivacyCertificatesClose => "privacy.certificates.close",
             Self::AppQuit => "app.quit",
+            Self::AppQuitShortcut => "app.quit_shortcut",
+            Self::WindowFocus { .. } => "window.focus",
+            Self::WindowReopenClosed { .. } => "window.reopen_closed",
+            Self::WindowReopenAllClosed => "window.reopen_all_closed",
+            Self::CloseWarningAnswer { .. } => "window.close_warning_answer",
+            Self::PageOpenLinkInNewWindow { .. } => "page.open_link_in_new_window",
+            Self::PageOpenLinkInPrivateWindow { .. } => "page.open_link_in_private_window",
             Self::PageInspectElement { .. } => "page.inspect_element",
+            Self::PageUndo { .. } => "page.undo",
+            Self::PageRedo { .. } => "page.redo",
+            Self::PageCopyLinkToHighlight { .. } => "page.copy_link_to_highlight",
+            Self::PageSearchSelectedText { .. } => "page.search_selected_text",
+            Self::PageReportIssue { .. } => "page.report_issue",
+            Self::PageReportIssueSubmit { .. } => "page.report_issue.send",
+            Self::PageReportIssueClose => "page.report_issue.close",
+            Self::SearchSuggestionsFetch { .. } => "search_suggestions.fetch",
+            Self::SearchSuggestionsClear => "search_suggestions.clear",
+            Self::SearchEngineAddCustom { .. } => "search_engine.add_custom",
+            Self::HelpShortcuts => "help.shortcuts",
+            Self::HelpReleaseNotes => "help.release_notes",
             Self::PageCut { .. } => "page.cut",
             Self::PageCopy { .. } => "page.copy",
             Self::PagePaste { match_style, .. } => {
@@ -2031,6 +2683,13 @@ impl Command {
             Self::ToastShow { .. } => "toast.show",
             Self::ToastDismiss { .. } => "toast.dismiss",
             Self::MediaSessionControl { control, .. } => control.command_name(),
+            Self::PipToggle { .. } => "pip.toggle",
+            Self::PipBackToTab => "pip.back_to_tab",
+            Self::FullscreenExit => "fullscreen.exit",
+            Self::FullscreenExitDom => "fullscreen.exit_dom",
+            Self::PointerLockExit => "pointer_lock.exit",
+            Self::PipClose { .. } => "pip.close",
+            Self::PipControl { action } => action.command_name(),
             Self::LayoutSetCompactHide { .. } => "layout.set_compact_hide",
             Self::LayoutCompactRevealSidebar => "layout.compact_reveal_sidebar",
             Self::LayoutSetTabSwitchMotion { .. } => "layout.set_tab_switch_motion",
@@ -2247,6 +2906,12 @@ impl Command {
             Self::OnboardingSetDefaultBrowser { .. } => "onboarding.set_default_browser",
             Self::OnboardingToggleEssential { .. } => "onboarding.toggle_essential",
             Self::ShieldSetEnabled { .. } => "shield.set_enabled",
+            Self::ShortcutSet { .. } => "shortcut.set",
+            Self::SearchEngineAdd { .. } => "search.engine_add",
+            Self::SearchEngineRemove { .. } => "search.engine_remove",
+            Self::SearchEngineSetKeyword { .. } => "search.engine_set_keyword",
+            Self::SearchEnginesRestoreDefaults => "search.engines_restore_defaults",
+            Self::ShortcutsRestoreAll => "shortcuts.restore_all",
             Self::ImportStart { .. } => "import.start",
             Self::ImportSetDefaultBrowser { .. } => "import.set_default_browser",
             Self::SpaceCreateFormOpen => "space.create_form.open",
@@ -2305,6 +2970,44 @@ impl Command {
             Self::Chrome(action) => action.name(),
             Self::YankWebChat(action) => action.name(),
             Self::Page(action) => action.name(),
+            Self::DevTools(action) => action.name(),
+            Self::Reader(action) => action.name(),
+            Self::ImportOpen { .. } => "import.open",
+            Self::ImportClose => "import.close",
+            Self::ImportRefresh => "import.refresh",
+            Self::ImportSelectSource { .. } => "import.select_source",
+            Self::ImportToggleResource { .. } => "import.toggle_resource",
+            Self::ImportFile { .. } => "import.file",
+            Self::DefaultBrowserCheck => "default_browser.check",
+            Self::DefaultBrowserSet => "default_browser.set",
+            Self::DefaultBrowserDismissPrompt { .. } => "default_browser.dismiss_prompt",
+            Self::DefaultBrowserShowPrompt => "default_browser.show_prompt",
+            Self::SpellCheckSetEnabled { .. } => "spellcheck.set_enabled",
+            Self::SpellCheckToggleLanguage { .. } => "spellcheck.toggle_language",
+            Self::SpellCheckLearn { .. } => "spellcheck.learn",
+            Self::SpellCheckUnlearn { .. } => "spellcheck.unlearn",
+            Self::SpellCheckRefreshDictionaries => "spellcheck.refresh_dictionaries",
+            Self::Translation(action) => action.name(),
+            Self::AccountSignIn { .. } => "account.sign_in",
+            Self::AccountSignOut { .. } => "account.sign_out",
+            Self::AccountReconnect => "account.reconnect",
+            Self::AccountManage => "account.manage",
+            Self::AccountOpenMenu => "account.open_menu",
+            Self::AccountConfirmLink { .. } => "account.confirm_link",
+            Self::SyncNow => "sync.now",
+            Self::SyncDisconnect => "sync.disconnect",
+            Self::SyncTurnOn => "sync.turn_on",
+            Self::SyncPromptSignOut => "sync.prompt_sign_out",
+            Self::SyncPromptDisconnect => "sync.prompt_disconnect",
+            Self::SyncSetEngines { .. } => "sync.set_engines",
+            Self::SyncSetDeviceName { .. } => "sync.set_device_name",
+            Self::SyncManageDevices => "sync.manage_devices",
+            Self::SyncRefreshDevices => "sync.refresh_devices",
+            Self::SyncConfirmRemoteSpaceDelete { .. } => "sync.confirm_remote_space_delete",
+            Self::SyncRestartService => "sync.restart_service",
+            Self::TabSendToDevice { .. } => "tab.send_to_device",
+            Self::TabCloseOnDevice { .. } => "tab.close_on_device",
+            Self::SyncedTabsOpen => "synced_tabs.open",
             Self::Custom { name, .. } => name.as_str(),
         }
     }
@@ -2317,6 +3020,213 @@ impl Command {
                 url: find_arg(args, "url").map(str::to_string),
                 after: parse_optional_u64_arg(name, args, "after")?.map(TabId),
                 activate: parse_bool_arg(name, args, "activate", true)?,
+            }),
+            "tab.new_at" => {
+                let target = parse_tab_move_target(name, args)?;
+                Ok(Self::TabNewAt {
+                    url: find_arg(args, "url").map(str::to_string),
+                    target,
+                    activate: parse_bool_arg(name, args, "activate", true)?,
+                })
+            }
+            "space.open_url" => Ok(Self::SpaceOpenUrl {
+                space_id: SpaceId(parse_required_u64_arg(name, args, "space_id")?),
+                url: parse_required_string_arg(name, args, "url")?,
+                activate: parse_bool_arg(name, args, "activate", true)?,
+            }),
+            "dnd.drop" => parse_dnd_drop_command(name, args),
+            "page.dialog.answer" => Ok(Self::PageDialogAnswer {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                accepted: parse_bool_arg(name, args, "accepted", true)?,
+                text: find_arg(args, "text").map(str::to_string),
+                color: find_arg(args, "color").map(str::to_string),
+                checked: parse_bool_arg(name, args, "checked", false)?,
+            }),
+            "passwords.open" => Ok(Self::PasswordsOpen),
+            "autofill.prompt.answer" => Ok(Self::AutofillPromptAnswer {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                action: {
+                    let raw = parse_required_string_arg(name, args, "action")?;
+                    crate::autofill::AutofillPromptAction::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown action {raw:?}, expected save, not_now or never"),
+                    })?
+                },
+            }),
+            "autofill.prompt.show" => Ok(Self::AutofillPromptShow {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                open: parse_bool_arg(name, args, "open", true)?,
+            }),
+            "autofill.address.save" => {
+                let get = |key: &str| find_arg(args, key).unwrap_or_default().to_string();
+                Ok(Self::AutofillAddressSave {
+                    address: Box::new(crate::autofill::Address {
+                        guid: get("guid"),
+                        name: get("name"),
+                        organization: get("organization"),
+                        street_address: get("street_address"),
+                        address_level2: get("city"),
+                        address_level1: get("state"),
+                        postal_code: get("postal_code"),
+                        country: get("country"),
+                        tel: get("tel"),
+                        email: get("email"),
+                        ..Default::default()
+                    }),
+                })
+            }
+            "autofill.card.save" => Ok(Self::AutofillCardSave {
+                guid: find_arg(args, "guid").map(str::to_string).filter(|g| !g.is_empty()),
+                name: find_arg(args, "name").unwrap_or_default().to_string(),
+                number: parse_required_string_arg(name, args, "number")?,
+                exp_month: parse_optional_u64_arg(name, args, "exp_month")?.unwrap_or(0) as u32,
+                exp_year: parse_optional_u64_arg(name, args, "exp_year")?.unwrap_or(0) as i32,
+            }),
+            "autofill.remove" => Ok(Self::AutofillRemove {
+                guid: parse_required_string_arg(name, args, "guid")?,
+            }),
+            "form_history.remove" => Ok(Self::FormHistoryRemove {
+                field: parse_required_string_arg(name, args, "field")?,
+                value: parse_required_string_arg(name, args, "value")?,
+            }),
+            "form_history.clear" => Ok(Self::FormHistoryClear),
+            "password.prompt.answer" => Ok(Self::PasswordPromptAnswer {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                action: {
+                    let raw = parse_required_string_arg(name, args, "action")?;
+                    crate::passwords::PasswordPromptAction::parse(&raw).ok_or_else(|| {
+                        CommandError::InvalidArgument {
+                            command: name.to_string(),
+                            message: format!("unknown action {raw:?}, expected save, update, not_now, never or remove"),
+                        }
+                    })?
+                },
+                username: find_arg(args, "username").map(str::to_string),
+                password: find_arg(args, "password").map(str::to_string),
+            }),
+            "password.prompt.show" => Ok(Self::PasswordPromptShow {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                open: parse_bool_arg(name, args, "open", true)?,
+            }),
+            "notification.click" => Ok(Self::NotificationClick {
+                id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "web_notification.dismiss" => Ok(Self::WebNotificationDismiss {
+                id: parse_required_u64_arg(name, args, "id")?,
+                by_user: parse_bool_arg(name, args, "by_user", true)?,
+            }),
+            "notification.focus_tab" => Ok(Self::NotificationFocusTab {
+                tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+            }),
+            "notification.open_url" => Ok(Self::NotificationOpenUrl {
+                url: parse_required_string_arg(name, args, "url")?,
+                after: parse_optional_u64_arg(name, args, "after")?.map(TabId),
+            }),
+            "notifications.toggle_dnd" => Ok(Self::NotificationsToggleDoNotDisturb),
+            "notifications.flush_held" => Ok(Self::NotificationsFlushHeld),
+            "permission.prompt.show" => Ok(Self::PermissionPromptShow {
+                view_id: parse_required_u64_arg(name, args, "view_id")?,
+                answer_id: parse_required_u64_arg(name, args, "answer_id")?,
+                open: parse_bool_arg(name, args, "open", true)?,
+            }),
+            "permission.prompt.set_remember" => Ok(Self::PermissionPromptSetRemember {
+                view_id: parse_required_u64_arg(name, args, "view_id")?,
+                answer_id: parse_required_u64_arg(name, args, "answer_id")?,
+                remember: parse_bool_arg(name, args, "remember", true)?,
+            }),
+            "permission.prompt.select_device" => Ok(Self::PermissionPromptSelectDevice {
+                view_id: parse_required_u64_arg(name, args, "view_id")?,
+                answer_id: parse_required_u64_arg(name, args, "answer_id")?,
+                kind: parse_required_string_arg(name, args, "kind")?,
+                device_id: parse_required_string_arg(name, args, "device_id")?,
+            }),
+            "permission.prompt.answer" => Ok(Self::PermissionPromptAnswer {
+                view_id: parse_required_u64_arg(name, args, "view_id")?,
+                answer_id: parse_required_u64_arg(name, args, "answer_id")?,
+                action: {
+                    let raw = parse_required_string_arg(name, args, "action")?;
+                    crate::permissions::PermissionDecisionAction::parse(&raw).ok_or_else(|| {
+                        CommandError::InvalidArgument {
+                            command: name.to_string(),
+                            message: format!("unknown permission action {raw:?}, expected allow, block or dismiss"),
+                        }
+                    })?
+                },
+            }),
+            "site.permission.clear_all" => Ok(Self::SitePermissionClearAll {
+                permission: {
+                    let raw = parse_required_string_arg(name, args, "permission")?;
+                    SitePermissionKind::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown permission {raw:?}"),
+                    })?
+                },
+            }),
+            "site.permission.policy.set" => Ok(Self::SitePermissionPolicySet {
+                permission: {
+                    let raw = parse_required_string_arg(name, args, "permission")?;
+                    SitePermissionKind::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown permission {raw:?}"),
+                    })?
+                },
+                block_new: parse_bool_arg(name, args, "block_new", true)?,
+            }),
+            "sharing.toggle_mic" => Ok(Self::SharingToggleMic {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "sharing.toggle_camera" => Ok(Self::SharingToggleCamera {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "sharing.stop" => Ok(Self::SharingStop {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "sharing.focus_tab" => Ok(Self::SharingFocusTab {
+                tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+            }),
+            "login.save" => Ok(Self::LoginSave {
+                guid: find_arg(args, "guid").map(str::to_string),
+                origin: parse_required_string_arg(name, args, "origin")?,
+                username: find_arg(args, "username").unwrap_or_default().to_string(),
+                password: parse_required_string_arg(name, args, "password")?,
+            }),
+            "login.remove" => Ok(Self::LoginRemove {
+                guid: parse_required_string_arg(name, args, "guid")?,
+            }),
+            "logins.remove_all" => Ok(Self::LoginsRemoveAll),
+            "login.never_save.remove" => Ok(Self::LoginNeverSaveRemove {
+                origin: parse_required_string_arg(name, args, "origin")?,
+            }),
+            "logins.import" => Ok(Self::LoginsImport {
+                path: parse_required_string_arg(name, args, "path")?,
+            }),
+            "logins.export" => Ok(Self::LoginsExport {
+                path: parse_required_string_arg(name, args, "path")?,
+            }),
+            "login.dropdown.move" => Ok(Self::LoginDropdownMove {
+                delta: find_arg(args, "delta")
+                    .map(|v| v.trim().parse::<i32>())
+                    .transpose()
+                    .map_err(|_| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "delta must be a whole number".to_string(),
+                    })?
+                    .unwrap_or(1),
+            }),
+            "login.dropdown.pick" => Ok(Self::LoginDropdownPick {
+                index: parse_optional_u64_arg(name, args, "index")?.map(|i| i as usize),
+            }),
+            "login.dropdown.close" => Ok(Self::LoginDropdownClose),
+            "passwords.set_primary" => Ok(Self::PasswordsSetPrimary {
+                current: find_arg(args, "current").map(str::to_string),
+                new: find_arg(args, "new").map(str::to_string).filter(|v| !v.is_empty()),
+            }),
+            "passwords.unlock" => Ok(Self::PasswordsUnlock {
+                password: parse_required_string_arg(name, args, "password")?,
+            }),
+            "page.dialog.color" => Ok(Self::PageDialogColor {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                color: parse_required_string_arg(name, args, "color")?,
             }),
             "tab.close" => Ok(Self::TabClose {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
@@ -2382,7 +3292,7 @@ impl Command {
             "site.bookmark.toggle" => Ok(Self::SiteBookmarkToggle {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
-            "site.screenshot" => Ok(Self::SiteScreenshot {
+            "site.screenshot" | "page.take_screenshot" => Ok(Self::SiteScreenshot {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
             "site.share" => Ok(Self::SiteShare {
@@ -2823,6 +3733,9 @@ impl Command {
                 url: find_arg(args, "url").map(str::to_string),
             }),
             "agent.version" => Ok(Self::AgentVersion),
+            "agent.capture_region" => Ok(Self::AgentCaptureRegion {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
             "debug.sample_agent" => Ok(Self::DebugSampleAgent),
             "debug.toggle_agent_service" => Ok(Self::DebugToggleAgentService),
             "webchat.toggle" | "zendia.webchat.toggle" => Ok(Self::WebChatToggle),
@@ -2849,15 +3762,189 @@ impl Command {
                 listening: find_arg(args, "listening")
                     .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")),
             }),
-            "webchat.ask" => match (find_arg(args, "site_id"), find_arg(args, "prompt")) {
-                (None, None) => Ok(Self::YankWebChat(
-                    crate::yank_webchat_actions::YankWebChatAction::WebChatAskPrompt,
-                )),
-                _ => Ok(Self::WebChatAsk {
-                    site_id: ChatSiteId::new(parse_required_string_arg(name, args, "site_id")?),
-                    prompt: parse_required_string_arg(name, args, "prompt")?,
-                }),
-            },
+            "webchat.ask" | "webchat.ask_all" => {
+                let is_all = name == "webchat.ask_all"
+                    || find_arg(args, "all")
+                        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+                    || find_arg(args, "site_id") == Some("*");
+                let has_rich_args = is_all
+                    || find_arg(args, "prompt_id").is_some()
+                    || find_arg(args, "kind").is_some()
+                    || find_arg(args, "send").is_some()
+                    || find_arg(args, "lang").is_some()
+                    || find_arg(args, "tab_id").is_some()
+                    || find_arg(args, "tab_ids").is_some()
+                    || find_arg(args, "link_url").is_some()
+                    || find_arg(args, "media_url").is_some()
+                    || find_arg(args, "click_x").is_some()
+                    || find_arg(args, "click_y").is_some()
+                    || find_arg(args, "image_mark").is_some();
+                if !has_rich_args {
+                    match (find_arg(args, "site_id"), find_arg(args, "prompt")) {
+                        (None, None) => Ok(Self::YankWebChat(
+                            crate::yank_webchat_actions::YankWebChatAction::WebChatAskPrompt,
+                        )),
+                        _ => Ok(Self::WebChatAsk {
+                            site_id: ChatSiteId::new(parse_required_string_arg(name, args, "site_id")?),
+                            prompt: parse_required_string_arg(name, args, "prompt")?,
+                        }),
+                    }
+                } else {
+                    let target = if is_all {
+                        crate::webchat::WebChatAskTarget::All
+                    } else {
+                        crate::webchat::WebChatAskTarget::Site(
+                            find_arg(args, "site_id")
+                                .filter(|s| !s.trim().is_empty() && *s != "*")
+                                .map(ChatSiteId::new),
+                        )
+                    };
+                    let tab_id = parse_optional_u64_arg(name, args, "tab_id")?.map(TabId);
+                    let tab_ids = find_arg(args, "tab_ids")
+                        .map(|raw| {
+                            raw.split(',')
+                                .filter_map(|p| p.trim().parse::<u64>().ok())
+                                .map(TabId)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let kind = find_arg(args, "kind").and_then(crate::webchat::AskKind::parse);
+                    let send = find_arg(args, "send")
+                        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+                        .unwrap_or(true);
+                    Ok(Self::WebChatAskRun {
+                        request: Box::new(crate::webchat::WebChatAskRequest {
+                            target,
+                            tab_id,
+                            tab_ids,
+                            prompt_id: find_arg(args, "prompt_id")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string),
+                            literal_prompt: find_arg(args, "prompt")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string),
+                            kind,
+                            lang: find_arg(args, "lang")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string),
+                            send,
+                            link_url: find_arg(args, "link_url")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string),
+                            link_text: find_arg(args, "link_text")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string),
+                            media_url: find_arg(args, "media_url")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string),
+                            click_x: find_arg(args, "click_x").and_then(|v| v.parse::<f32>().ok()),
+                            click_y: find_arg(args, "click_y").and_then(|v| v.parse::<f32>().ok()),
+                            image_mark: find_arg(args, "image_mark")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string),
+                        }),
+                    })
+                }
+            }
+            "webchat.set_language" => Ok(Self::WebChatSetLanguage {
+                code: parse_required_string_arg(name, args, "code")?,
+            }),
+            "webchat.ask_prepared" => Ok(Self::WebChatAskPrepared {
+                token: parse_required_string_arg(name, args, "token")?,
+                prompt_id: parse_required_string_arg(name, args, "prompt_id")?,
+                send: find_arg(args, "send")
+                    .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+                    .unwrap_or(true),
+            }),
+            "webchat.pick_image_chosen" => Ok(Self::WebChatPickImageChosen {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                mark: parse_required_string_arg(name, args, "mark")?,
+                site_id: find_arg(args, "site_id")
+                    .filter(|s| !s.trim().is_empty() && *s != "*")
+                    .map(ChatSiteId::new),
+                all: find_arg(args, "all")
+                    .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")),
+            }),
+            "webchat.attach" => {
+                let site_id = find_arg(args, "site_id")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ChatSiteId::new);
+                let mut paths = Vec::new();
+                if let Some(single) = find_arg(args, "path").filter(|s| !s.trim().is_empty()) {
+                    paths.push(std::path::PathBuf::from(single));
+                }
+                if let Some(multi) = find_arg(args, "paths") {
+                    for part in multi.split('\n').map(str::trim).filter(|s| !s.is_empty()) {
+                        paths.push(std::path::PathBuf::from(part));
+                    }
+                }
+                let image_url = find_arg(args, "image_url")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let image_path = find_arg(args, "image_path")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from);
+                let title = find_arg(args, "title")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let source_tab_id = parse_optional_u64_arg(name, args, "tab_id")?.map(TabId);
+                let image = if image_url.is_some() || image_path.is_some() {
+                    Some(Box::new(crate::webchat::WebChatImageAttachment {
+                        url: image_url,
+                        path: image_path,
+                        title,
+                        source_tab_id,
+                        bytes: None,
+                        mime: None,
+                    }))
+                } else {
+                    None
+                };
+                if paths.is_empty() && image.is_none() {
+                    return Err(CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "expected `path`, `paths`, `image_url`, or `image_path`".to_string(),
+                    });
+                }
+                Ok(Self::WebChatAttach { site_id, paths, image })
+            }
+            "webchat.drop_data" => {
+                let site_id = find_arg(args, "site_id")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ChatSiteId::new);
+                let text = find_arg(args, "text")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string);
+                let mut urls = Vec::new();
+                if let Some(u) = find_arg(args, "url").filter(|s| !s.trim().is_empty()) {
+                    urls.push(u.trim().to_string());
+                }
+                if let Some(raw) = find_arg(args, "urls") {
+                    for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+                        urls.push(line.to_string());
+                    }
+                }
+                let title = find_arg(args, "title")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string);
+                if text.is_none() && urls.is_empty() {
+                    return Err(CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "expected `text`, `url`, or `urls`".to_string(),
+                    });
+                }
+                Ok(Self::WebChatDropData {
+                    site_id,
+                    text,
+                    urls,
+                    title,
+                    local_x: find_arg(args, "x").and_then(|s| s.parse::<f32>().ok()),
+                    local_y: find_arg(args, "y").and_then(|s| s.parse::<f32>().ok()),
+                })
+            }
             "theme.set" => {
                 let scheme = match find_arg(args, "scheme") {
                     None => None,
@@ -2936,6 +4023,9 @@ impl Command {
             "menu.app.toggle" => Ok(Self::MenuAppToggle),
             "app.about" => Ok(Self::AppAbout),
             "app.check_updates" => Ok(Self::AppCheckUpdates),
+            "app.download_update" => Ok(Self::AppDownloadUpdate),
+            "app.restart_to_update" => Ok(Self::AppRestartToUpdate),
+            "app.dismiss_update_prompt" => Ok(Self::AppDismissUpdatePrompt),
             "app.set_update_status" => {
                 let raw = parse_required_string_arg(name, args, "status")?;
                 let status = crate::menus::AboutUpdateStatus::from_preset(&raw).ok_or_else(|| {
@@ -2946,10 +4036,241 @@ impl Command {
                 })?;
                 Ok(Self::AppSetUpdateStatus { status })
             }
-            "app.quit" => Ok(Self::AppQuit),
+            "profiles.open" => Ok(Self::ProfileManagerOpen),
+            "profiles.close" => Ok(Self::ProfileManagerClose),
+            "profiles.create" => Ok(Self::ProfileCreate {
+                name: parse_required_string_arg(name, args, "name")?,
+                directory: find_arg(args, "directory").map(ToString::to_string),
+            }),
+            "profiles.rename" => Ok(Self::ProfileRename {
+                profile_id: parse_required_string_arg(name, args, "profile_id")?,
+                name: parse_required_string_arg(name, args, "name")?,
+            }),
+            "profiles.delete" => Ok(Self::ProfileDelete {
+                profile_id: parse_required_string_arg(name, args, "profile_id")?,
+                delete_files: parse_bool_arg(name, args, "delete_files", false)?,
+            }),
+            "profiles.set_default" => Ok(Self::ProfileSetDefault {
+                profile_id: parse_required_string_arg(name, args, "profile_id")?,
+            }),
+            "profiles.set_start_with_last" => Ok(Self::ProfileSetStartWithLast {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "profiles.launch" => Ok(Self::ProfileLaunch {
+                profile_id: parse_required_string_arg(name, args, "profile_id")?,
+            }),
+            "privacy.clear_history.open" | "privacy.clear_data.open" => {
+                let mode = match find_arg(args, "mode") {
+                    Some(raw) => crate::privacy::ClearDataDialogMode::parse(raw).ok_or_else(|| {
+                        CommandError::InvalidArgument {
+                            command: name.to_string(),
+                            message: format!("unknown clear data mode `{raw}`"),
+                        }
+                    })?,
+                    None => crate::privacy::ClearDataDialogMode::ClearHistory,
+                };
+                Ok(Self::ClearDataDialogOpen {
+                    mode,
+                    from_settings: parse_bool_arg(name, args, "from_settings", false)?,
+                })
+            }
+            "privacy.clear_data.close" => Ok(Self::ClearDataDialogClose),
+            "privacy.clear_data.set_time_span" => {
+                let raw = parse_required_string_arg(name, args, "time_span")?;
+                let time_span =
+                    crate::privacy::ClearTimeSpan::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown clear time span `{raw}`"),
+                    })?;
+                Ok(Self::ClearDataSetTimeSpan { time_span })
+            }
+            "privacy.clear_data.toggle_item" => {
+                let raw = parse_required_string_arg(name, args, "item")?;
+                let item = crate::privacy::ClearDataItem::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown clear data item `{raw}`"),
+                })?;
+                Ok(Self::ClearDataToggleItem {
+                    item,
+                    checked: parse_bool_arg(name, args, "checked", true)?,
+                })
+            }
+            "privacy.clear_data.confirm" => Ok(Self::ClearDataConfirm),
+            "privacy.refresh_engine" => Ok(Self::PrivacyRefreshEngineSettings),
+            "privacy.set_gpc" => Ok(Self::PrivacySetGlobalPrivacyControl {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "privacy.set_content_blocker" => Ok(Self::PrivacySetContentBlockerEnabled {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "privacy.set_content_blocker_for_site" => Ok(Self::PrivacySetContentBlockerForSite {
+                site: parse_required_string_arg(name, args, "site")?,
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "privacy.content_blocker.clear_exceptions" => Ok(Self::PrivacyContentBlockerClearExceptions),
+            "privacy.set_doh" => {
+                let mode = match find_arg(args, "mode") {
+                    Some(raw) => {
+                        Some(
+                            crate::privacy::DohMode::parse(raw).ok_or_else(|| CommandError::InvalidArgument {
+                                command: name.to_string(),
+                                message: format!("unknown DoH mode `{raw}`"),
+                            })?,
+                        )
+                    }
+                    None => None,
+                };
+                let provider =
+                    match find_arg(args, "provider") {
+                        Some(raw) => Some(crate::privacy::DohProvider::parse(raw).ok_or_else(|| {
+                            CommandError::InvalidArgument {
+                                command: name.to_string(),
+                                message: format!("unknown DoH provider `{raw}`"),
+                            }
+                        })?),
+                        None => None,
+                    };
+                let custom_uri = find_arg(args, "custom_uri").map(ToString::to_string);
+                let custom_type = match find_arg(args, "custom_type") {
+                    Some(raw) => Some(crate::privacy::EngineDnsType::parse(raw).ok_or_else(|| {
+                        CommandError::InvalidArgument {
+                            command: name.to_string(),
+                            message: format!("unknown DNS type `{raw}`"),
+                        }
+                    })?),
+                    None => None,
+                };
+                let dnssec = if find_arg(args, "dnssec").is_some() {
+                    Some(parse_bool_arg(name, args, "dnssec", false)?)
+                } else {
+                    None
+                };
+                Ok(Self::PrivacySetDoh {
+                    mode,
+                    provider,
+                    custom_uri,
+                    custom_type,
+                    dnssec,
+                })
+            }
+            "privacy.doh.exception_add" => Ok(Self::PrivacyDohExceptionAdd {
+                host: parse_required_string_arg(name, args, "host")?,
+            }),
+            "privacy.doh.exception_remove" => Ok(Self::PrivacyDohExceptionRemove {
+                host: parse_required_string_arg(name, args, "host")?,
+            }),
+            "privacy.cookie_exception.set" => {
+                let policy = match find_arg(args, "policy") {
+                    Some(raw) => crate::privacy::CookieExceptionPolicy::parse(raw).ok_or_else(|| {
+                        CommandError::InvalidArgument {
+                            command: name.to_string(),
+                            message: format!("unknown cookie exception policy `{raw}`"),
+                        }
+                    })?,
+                    None => crate::privacy::CookieExceptionPolicy::Allow,
+                };
+                Ok(Self::PrivacyCookieExceptionSet {
+                    host: parse_required_string_arg(name, args, "host")?,
+                    policy,
+                })
+            }
+            "privacy.cookie_exception.remove" => Ok(Self::PrivacyCookieExceptionRemove {
+                host: parse_required_string_arg(name, args, "host")?,
+            }),
+            "privacy.cookie_exceptions.clear" => Ok(Self::PrivacyCookieExceptionsClear),
+            "privacy.set_https_only" => {
+                let raw = parse_required_string_arg(name, args, "mode")?;
+                let mode = crate::privacy::HttpsOnlyMode::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown HTTPS-Only mode `{raw}`"),
+                })?;
+                Ok(Self::PrivacySetHttpsOnly { mode })
+            }
+            "privacy.https_only.exception_add" => Ok(Self::PrivacyHttpsOnlyExceptionAdd {
+                host: parse_required_string_arg(name, args, "host")?,
+            }),
+            "privacy.https_only.exception_remove" => Ok(Self::PrivacyHttpsOnlyExceptionRemove {
+                host: parse_required_string_arg(name, args, "host")?,
+            }),
+            "privacy.certificates.open" => Ok(Self::PrivacyCertificatesOpen),
+            "privacy.certificates.close" => Ok(Self::PrivacyCertificatesClose),
+            "app.quit" => {
+                if parse_bool_arg(name, args, "from_shortcut", false)? {
+                    Ok(Self::AppQuitShortcut)
+                } else {
+                    Ok(Self::AppQuit)
+                }
+            }
+            "app.quit_shortcut" => Ok(Self::AppQuitShortcut),
+            "window.focus" => Ok(Self::WindowFocus {
+                window_id: crate::model::WindowId(parse_required_u64_arg(name, args, "window_id")?),
+            }),
+            "window.reopen_closed" => Ok(Self::WindowReopenClosed {
+                index: parse_optional_u64_arg(name, args, "index")?.map(|v| v as usize),
+            }),
+            "window.reopen_all_closed" => Ok(Self::WindowReopenAllClosed),
+            "window.close_warning_answer" => {
+                let raw = parse_required_string_arg(name, args, "action")?;
+                let action =
+                    crate::windows::CloseWarningAction::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown close warning action `{raw}`"),
+                    })?;
+                let ask_again = parse_bool_arg(name, args, "ask_again", true)?;
+                Ok(Self::CloseWarningAnswer { action, ask_again })
+            }
+            "page.open_link_in_new_window" => Ok(Self::PageOpenLinkInNewWindow {
+                url: parse_required_string_arg(name, args, "url")?,
+            }),
+            "page.open_link_in_private_window" => Ok(Self::PageOpenLinkInPrivateWindow {
+                url: parse_required_string_arg(name, args, "url")?,
+            }),
             "page.inspect_element" => Ok(Self::PageInspectElement {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
+            "page.undo" => Ok(Self::PageUndo {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "page.redo" => Ok(Self::PageRedo {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "page.copy_link_to_highlight" => Ok(Self::PageCopyLinkToHighlight {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "page.search_selected_text" => Ok(Self::PageSearchSelectedText {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                query: parse_required_string_arg(name, args, "query")?,
+            }),
+            "page.report_issue" => Ok(Self::PageReportIssue {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "page.report_issue.send" => Ok(Self::PageReportIssueSubmit {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                website: parse_required_string_arg(name, args, "website")?,
+                description: find_arg(args, "description").unwrap_or_default().to_string(),
+            }),
+            "page.report_issue.close" => Ok(Self::PageReportIssueClose),
+            "search_suggestions.fetch" => Ok(Self::SearchSuggestionsFetch {
+                query: find_arg(args, "query").unwrap_or_default().to_string(),
+                filter: match find_arg(args, "filter").unwrap_or("all") {
+                    "tabs" => crate::address_bar::AddressBarFilter::Tabs,
+                    "bookmarks" => crate::address_bar::AddressBarFilter::Bookmarks,
+                    "history" => crate::address_bar::AddressBarFilter::History,
+                    "search" => crate::address_bar::AddressBarFilter::Search,
+                    _ => crate::address_bar::AddressBarFilter::All,
+                },
+            }),
+            "search_suggestions.clear" => Ok(Self::SearchSuggestionsClear),
+            "search_engine.add_custom" => Ok(Self::SearchEngineAddCustom {
+                name: parse_required_string_arg(name, args, "name")?,
+                search_url: parse_required_string_arg(name, args, "search_url")?,
+                suggestions_url: find_arg(args, "suggestions_url")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                make_default: parse_bool_arg(name, args, "make_default", true)?,
+            }),
+            "help.shortcuts" => Ok(Self::HelpShortcuts),
+            "help.release_notes" => Ok(Self::HelpReleaseNotes),
             "page.cut" => Ok(Self::PageCut {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
@@ -3048,10 +4369,20 @@ impl Command {
                 direction: parse_direction_arg(name, args, "direction", SplitDirection::Horizontal)?,
             }),
             "split.new_empty" => Ok(Self::SplitNewEmpty),
-            "split.open_url" => Ok(Self::SplitOpenUrl {
-                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
-                url: parse_required_string_arg(name, args, "url")?,
-            }),
+            "split.open_url" => {
+                let zone = match find_arg(args, "zone") {
+                    Some(raw) => Some(DropZone::parse(raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown drop zone `{raw}`"),
+                    })?),
+                    None => None,
+                };
+                Ok(Self::SplitOpenUrl {
+                    tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                    url: parse_required_string_arg(name, args, "url")?,
+                    zone,
+                })
+            }
             "split.drop" => {
                 let raw = parse_required_string_arg(name, args, "zone")?;
                 let zone = DropZone::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
@@ -3142,6 +4473,69 @@ impl Command {
                     control,
                 })
             }
+            "pip.toggle" => Ok(Self::PipToggle {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                video_ref: parse_optional_u64_arg(name, args, "video_ref")?,
+            }),
+            "pip.back_to_tab" => Ok(Self::PipBackToTab),
+            "fullscreen.exit" => Ok(Self::FullscreenExit),
+            "fullscreen.exit_dom" => Ok(Self::FullscreenExitDom),
+            "pointer_lock.exit" => Ok(Self::PointerLockExit),
+            "pip.close" => Ok(Self::PipClose {
+                keep_playing: parse_bool_arg(name, args, "keep_playing", false)?,
+            }),
+            "pip.play_pause" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::TogglePlay,
+            }),
+            "pip.seek_back" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::SeekBack,
+            }),
+            "pip.seek_forward" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::SeekForward,
+            }),
+            "pip.seek" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::Seek(
+                    parse_optional_f32_arg(name, args, "position")?.ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `position`".to_string(),
+                    })?,
+                ),
+            }),
+            "pip.toggle_mute" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::ToggleMute,
+            }),
+            "pip.set_volume" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::SetVolume(
+                    parse_optional_f32_arg(name, args, "volume")?.ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `volume`".to_string(),
+                    })?,
+                ),
+            }),
+            "pip.set_playback_rate" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::SetPlaybackRate(
+                    parse_optional_f32_arg(name, args, "rate")?.ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "missing required argument `rate`".to_string(),
+                    })?,
+                ),
+            }),
+            "pip.toggle_subtitles" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::ToggleSubtitles,
+            }),
+            "pip.set_subtitle_size" => {
+                let raw = parse_required_string_arg(name, args, "size")?;
+                let size = crate::pip::PipSubtitleSize::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown subtitle size `{raw}` (expected small, medium, or large)"),
+                })?;
+                Ok(Self::PipControl {
+                    action: crate::pip::PipControlAction::SetSubtitleSize(size),
+                })
+            }
+            "pip.toggle_fullscreen" => Ok(Self::PipControl {
+                action: crate::pip::PipControlAction::ToggleFullscreen,
+            }),
             "layout.set_compact_hide" => {
                 let raw = parse_required_string_arg(name, args, "hide")?;
                 let hide = CompactHide::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
@@ -3906,6 +5300,25 @@ impl Command {
             "onboarding.toggle_essential" => Ok(Self::OnboardingToggleEssential {
                 url: parse_required_string_arg(name, args, "url")?,
             }),
+            "shortcut.set" => Ok(Self::ShortcutSet {
+                id: parse_required_string_arg(name, args, "id")?,
+                // Keys are separated by spaces (a key notation never contains one: `<Space>`).
+                keys: find_arg(args, "keys").map(|keys| keys.split_whitespace().map(str::to_string).collect()),
+            }),
+            "shortcuts.restore_all" => Ok(Self::ShortcutsRestoreAll),
+            "search.engine_add" => Ok(Self::SearchEngineAdd {
+                name: parse_required_string_arg(name, args, "name")?,
+                search_url: parse_required_string_arg(name, args, "search_url")?,
+                keyword: find_arg(args, "keyword").unwrap_or_default().trim().to_string(),
+            }),
+            "search.engine_remove" => Ok(Self::SearchEngineRemove {
+                name: parse_required_string_arg(name, args, "name")?,
+            }),
+            "search.engine_set_keyword" => Ok(Self::SearchEngineSetKeyword {
+                name: parse_required_string_arg(name, args, "name")?,
+                keyword: find_arg(args, "keyword").unwrap_or_default().trim().to_string(),
+            }),
+            "search.engines_restore_defaults" => Ok(Self::SearchEnginesRestoreDefaults),
             "shield.set_enabled" => Ok(Self::ShieldSetEnabled {
                 enabled: parse_bool_arg(name, args, "enabled", true)?,
             }),
@@ -3920,6 +5333,142 @@ impl Command {
             "import.set_default_browser" => Ok(Self::ImportSetDefaultBrowser {
                 enabled: parse_bool_arg(name, args, "enabled", false)?,
             }),
+            "import.open" => Ok(Self::ImportOpen {
+                source_key: find_arg(args, "source_key")
+                    .map(str::to_string)
+                    .filter(|v| !v.trim().is_empty()),
+            }),
+            "import.close" => Ok(Self::ImportClose),
+            "import.refresh" => Ok(Self::ImportRefresh),
+            "import.select_source" => Ok(Self::ImportSelectSource {
+                source_key: parse_required_string_arg(name, args, "source_key")?,
+                profile_id: find_arg(args, "profile_id")
+                    .map(str::to_string)
+                    .filter(|v| !v.trim().is_empty()),
+            }),
+            "import.toggle_resource" => {
+                let raw = parse_required_string_arg(name, args, "resource")?;
+                let resource =
+                    crate::import::ImportResourceKind::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown import resource `{raw}`"),
+                    })?;
+                Ok(Self::ImportToggleResource {
+                    resource,
+                    enabled: parse_bool_arg(name, args, "enabled", true)?,
+                })
+            }
+            "import.file" => {
+                let raw = parse_required_string_arg(name, args, "kind")?;
+                let kind = crate::import::ImportFileKind::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown import file kind `{raw}`"),
+                })?;
+                Ok(Self::ImportFile {
+                    kind,
+                    path: parse_required_string_arg(name, args, "path")?,
+                })
+            }
+            "default_browser.check" => Ok(Self::DefaultBrowserCheck),
+            "default_browser.set" => Ok(Self::DefaultBrowserSet),
+            "default_browser.dismiss_prompt" => Ok(Self::DefaultBrowserDismissPrompt {
+                dont_ask_again: parse_bool_arg(name, args, "dont_ask_again", false)?,
+            }),
+            "default_browser.show_prompt" => Ok(Self::DefaultBrowserShowPrompt),
+            "spellcheck.set_enabled" => Ok(Self::SpellCheckSetEnabled {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "spellcheck.toggle_language" => {
+                let language = parse_required_string_arg(name, args, "language")?;
+                let enabled = if find_arg(args, "enabled").is_some() {
+                    Some(parse_bool_arg(name, args, "enabled", true)?)
+                } else {
+                    None
+                };
+                Ok(Self::SpellCheckToggleLanguage { language, enabled })
+            }
+            "spellcheck.learn" => Ok(Self::SpellCheckLearn {
+                word: parse_required_string_arg(name, args, "word")?,
+            }),
+            "spellcheck.unlearn" => Ok(Self::SpellCheckUnlearn {
+                word: parse_required_string_arg(name, args, "word")?,
+            }),
+            "spellcheck.refresh_dictionaries" => Ok(Self::SpellCheckRefreshDictionaries),
+            "translation.panel.open" => Ok(Self::Translation(crate::translation::TranslationAction::PanelOpen {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            })),
+            "translation.panel.close" => Ok(Self::Translation(crate::translation::TranslationAction::PanelClose)),
+            "translation.translate" => Ok(Self::Translation(crate::translation::TranslationAction::Translate {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                source_language: parse_required_string_arg(name, args, "source")?,
+                target_language: parse_required_string_arg(name, args, "target")?,
+            })),
+            "translation.show_original" => Ok(Self::Translation(crate::translation::TranslationAction::ShowOriginal {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            })),
+            "translation.always_translate_language" => Ok(Self::Translation(
+                crate::translation::TranslationAction::ToggleAlwaysLanguage {
+                    language: parse_required_string_arg(name, args, "language")?,
+                    tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                    from_settings: parse_bool_arg(name, args, "from_settings", false)?,
+                },
+            )),
+            "translation.never_translate_language" => Ok(Self::Translation(
+                crate::translation::TranslationAction::ToggleNeverLanguage {
+                    language: parse_required_string_arg(name, args, "language")?,
+                    tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                    from_settings: parse_bool_arg(name, args, "from_settings", false)?,
+                },
+            )),
+            "translation.never_translate_site" => Ok(Self::Translation(
+                crate::translation::TranslationAction::ToggleNeverSite {
+                    origin: parse_required_string_arg(name, args, "origin")?,
+                    tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                    from_settings: parse_bool_arg(name, args, "from_settings", false)?,
+                },
+            )),
+            "translation.set_always_offer" => Ok(Self::Translation(
+                crate::translation::TranslationAction::SetAutomaticallyPopup {
+                    enabled: parse_bool_arg(name, args, "enabled", true)?,
+                },
+            )),
+            "translation.set_enabled" => Ok(Self::Translation(crate::translation::TranslationAction::SetEnabled {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            })),
+            "translation.set_prefer_higher_quality" => Ok(Self::Translation(
+                crate::translation::TranslationAction::SetPreferHigherQuality {
+                    prefer: parse_bool_arg(name, args, "prefer", false)?,
+                    tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                },
+            )),
+            "translation.download_language" => Ok(Self::Translation(
+                crate::translation::TranslationAction::DownloadLanguage {
+                    language: parse_required_string_arg(name, args, "language")?,
+                },
+            )),
+            "translation.download_all_languages" => Ok(Self::Translation(
+                crate::translation::TranslationAction::DownloadAllLanguages,
+            )),
+            "translation.remove_language" => Ok(Self::Translation(
+                crate::translation::TranslationAction::RemoveLanguage {
+                    language: parse_required_string_arg(name, args, "language")?,
+                },
+            )),
+            "translation.remove_all_languages" => Ok(Self::Translation(
+                crate::translation::TranslationAction::RemoveAllLanguages,
+            )),
+            "translation.set_preferred_languages" => {
+                let raw = parse_required_string_arg(name, args, "languages")?;
+                let languages: Vec<String> = raw
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                Ok(Self::Translation(
+                    crate::translation::TranslationAction::SetPreferredLanguages { languages },
+                ))
+            }
+            "translation.open_settings" => Ok(Self::Translation(crate::translation::TranslationAction::OpenSettings)),
             "region.pick" => Ok(Self::RegionPick {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
@@ -3995,6 +5544,15 @@ impl Command {
                 }
                 if let Some(cmd) = crate::stub::settings_modules::parse_command(name, args)? {
                     return Ok(cmd);
+                }
+                if let Some(action) = crate::devtools::DevToolsAction::from_name_and_args(name, args)? {
+                    return Ok(Self::DevTools(action));
+                }
+                if let Some(cmd) = crate::sync::parse_command(name, args)? {
+                    return Ok(cmd);
+                }
+                if let Some(action) = crate::reader::ReaderAction::from_name_and_args(name, args)? {
+                    return Ok(Self::Reader(action));
                 }
                 Ok(Self::vim_profile_alias(name, args)?.unwrap_or_else(|| Self::Custom {
                     name: name.to_string(),
@@ -4096,6 +5654,133 @@ fn parse_f32_list_arg(command: &str, args: &[(String, String)], key: &str) -> Re
         .collect()
 }
 
+fn parse_tab_move_target(command: &str, args: &[(String, String)]) -> Result<TabMoveTarget, CommandError> {
+    let index = parse_optional_u64_arg(command, args, "index")?.unwrap_or(0) as usize;
+    let section = find_arg(args, "section").unwrap_or("normal");
+    match section {
+        "normal" => Ok(TabMoveTarget::Normal {
+            space_id: parse_optional_u64_arg(command, args, "space_id")?.map(SpaceId),
+            index,
+        }),
+        "pinned" => Ok(TabMoveTarget::Pinned {
+            space_id: parse_optional_u64_arg(command, args, "space_id")?.map(SpaceId),
+            index,
+        }),
+        "folder" => Ok(TabMoveTarget::Folder {
+            folder_id: FolderId(parse_required_u64_arg(command, args, "folder_id")?),
+            index,
+        }),
+        "essential" => Ok(TabMoveTarget::Essential { index }),
+        other => Err(CommandError::InvalidArgument {
+            command: command.to_string(),
+            message: format!("unknown section `{other}`"),
+        }),
+    }
+}
+
+fn parse_dnd_drop_command(name: &str, args: &[(String, String)]) -> Result<Command, CommandError> {
+    use crate::dnd::{DragPayload, DropTarget};
+
+    let target_name = parse_required_string_arg(name, args, "target")?;
+    let target = match target_name.as_str() {
+        "tab_list" => DropTarget::TabList {
+            target: parse_tab_move_target(name, args)?,
+        },
+        "tab" => DropTarget::Tab {
+            tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+        },
+        "space" => DropTarget::SpaceIcon {
+            space_id: SpaceId(parse_required_u64_arg(name, args, "space_id")?),
+        },
+        "folder" => DropTarget::Folder {
+            folder_id: FolderId(parse_required_u64_arg(name, args, "folder_id")?),
+        },
+        "essentials" => DropTarget::Essentials {
+            index: parse_optional_u64_arg(name, args, "index")?.unwrap_or(usize::MAX as u64) as usize,
+        },
+        "split_edge" => {
+            let raw_zone = find_arg(args, "zone").unwrap_or("right");
+            let zone = DropZone::parse(raw_zone).ok_or_else(|| CommandError::InvalidArgument {
+                command: name.to_string(),
+                message: format!("unknown drop zone `{raw_zone}`"),
+            })?;
+            DropTarget::SplitEdge {
+                target_tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+                zone,
+            }
+        }
+        "address_bar" => DropTarget::AddressBar,
+        "downloads" => DropTarget::DownloadsLibrary,
+        "webchat" => DropTarget::WebChat {
+            site_id: find_arg(args, "site_id")
+                .filter(|s| !s.trim().is_empty())
+                .map(ChatSiteId::new),
+        },
+        other => {
+            return Err(CommandError::InvalidArgument {
+                command: name.to_string(),
+                message: format!("unknown dnd.drop target `{other}`"),
+            });
+        }
+    };
+
+    let kind = parse_required_string_arg(name, args, "kind")?;
+    let payload = match kind.as_str() {
+        "link" => DragPayload::Link {
+            url: parse_required_string_arg(name, args, "url")?,
+            title: find_arg(args, "title").map(str::to_string),
+        },
+        "text" => DragPayload::Text {
+            text: parse_required_string_arg(name, args, "text")?,
+        },
+        "file" => DragPayload::Files {
+            paths: vec![std::path::PathBuf::from(parse_required_string_arg(name, args, "path")?)],
+        },
+        "image" => {
+            let url = find_arg(args, "url")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let path = find_arg(args, "path")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            if url.is_none() && path.is_none() {
+                return Err(CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: "image drag payload requires `url` or `path`".to_string(),
+                });
+            }
+            DragPayload::Image {
+                url,
+                path,
+                title: find_arg(args, "title").map(str::to_string),
+                source_tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                bytes: None,
+                mime: None,
+            }
+        }
+        "tabs" => DragPayload::Tabs {
+            tab_ids: parse_u64_list_arg(name, args, "tab_ids")?
+                .into_iter()
+                .map(TabId)
+                .collect(),
+        },
+        other => {
+            return Err(CommandError::InvalidArgument {
+                command: name.to_string(),
+                message: format!("unknown dnd.drop payload kind `{other}`"),
+            });
+        }
+    };
+
+    Ok(Command::DndDrop {
+        target,
+        payload,
+        in_background: parse_bool_arg(name, args, "in_background", false)?,
+    })
+}
+
 /// Scalar or identifier type expected for a command argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgumentType {
@@ -4194,6 +5879,352 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentSchema::new("url", ArgumentType::String, false, "Initial URL to load"),
                 ArgumentSchema::new("after", ArgumentType::TabId, false, "Insert after this tab"),
                 ArgumentSchema::new("activate", ArgumentType::Bool, false, "Focus the new tab"),
+            ],
+        },
+        CommandDescriptor {
+            name: "page.dialog.answer".to_string(),
+            title: "Answer Page Dialog".to_string(),
+            description: "Answer the dialog the page is waiting on (OK, Leave page, Open Link, Done)".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab whose dialog to answer"),
+                ArgumentSchema::new("accepted", ArgumentType::Bool, false, "OK rather than Cancel"),
+                ArgumentSchema::new("text", ArgumentType::String, false, "A prompt's text or a picked date"),
+                ArgumentSchema::new("color", ArgumentType::String, false, "A picked colour, #rrggbb"),
+                ArgumentSchema::new("checked", ArgumentType::Bool, false, "The dialog's checkbox"),
+            ],
+        },
+        CommandDescriptor {
+            name: "passwords.open".to_string(),
+            title: "Saved Passwords".to_string(),
+            description: "Open your saved logins".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "password.prompt.answer".to_string(),
+            title: "Answer Password Prompt".to_string(),
+            description: "Save, update, or decline the login a page sent".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new(
+                    "action",
+                    ArgumentType::String,
+                    true,
+                    "save, update, not_now, never or remove",
+                ),
+                ArgumentSchema::new("username", ArgumentType::String, false, "Username to save"),
+                ArgumentSchema::new("password", ArgumentType::String, false, "Password to save"),
+            ],
+        },
+        CommandDescriptor {
+            name: "password.prompt.show".to_string(),
+            title: "Show Password Prompt".to_string(),
+            description: "Open the page's folded password prompt".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new("open", ArgumentType::Bool, false, "Open rather than fold"),
+            ],
+        },
+        CommandDescriptor {
+            name: "notification.click".to_string(),
+            title: "Click Notification".to_string(),
+            description: "Activate a web notification and switch to its tab and space".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "id",
+                ArgumentType::Integer,
+                true,
+                "Notification id",
+            )],
+        },
+        CommandDescriptor {
+            name: "web_notification.dismiss".to_string(),
+            title: "Dismiss Web Notification".to_string(),
+            description: "Close an active or fallback web notification".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("id", ArgumentType::Integer, true, "Notification id"),
+                ArgumentSchema::new("by_user", ArgumentType::Bool, false, "Dismissed by user"),
+            ],
+        },
+        CommandDescriptor {
+            name: "notification.focus_tab".to_string(),
+            title: "Focus Notification Tab".to_string(),
+            description: "Switch to a notification's space and activate its tab".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, true, "Tab to focus")],
+        },
+        CommandDescriptor {
+            name: "notification.open_url".to_string(),
+            title: "Open Notification URL".to_string(),
+            description: "Open a URL from a closed tab's notification in a new tab".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("url", ArgumentType::String, true, "URL to open"),
+                ArgumentSchema::new("after", ArgumentType::TabId, false, "Insert after tab"),
+            ],
+        },
+        CommandDescriptor {
+            name: "notifications.toggle_dnd".to_string(),
+            title: "Toggle Do Not Disturb".to_string(),
+            description: "Hold or resume website notifications".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "notifications.flush_held".to_string(),
+            title: "Show Held Notifications".to_string(),
+            description: "Deliver website notifications held during full screen or Do Not Disturb".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "permission.prompt.show".to_string(),
+            title: "Show Permission Prompt".to_string(),
+            description: "Open or fold a waiting site permission prompt".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("view_id", ArgumentType::Integer, true, "Hub view id"),
+                ArgumentSchema::new("answer_id", ArgumentType::Integer, true, "Prompt answer id"),
+                ArgumentSchema::new("open", ArgumentType::Bool, false, "Open rather than fold"),
+            ],
+        },
+        CommandDescriptor {
+            name: "permission.prompt.set_remember".to_string(),
+            title: "Toggle Remember Permission".to_string(),
+            description: "Toggle 'Remember this decision' on a pending permission prompt".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("view_id", ArgumentType::Integer, true, "Hub view id"),
+                ArgumentSchema::new("answer_id", ArgumentType::Integer, true, "Prompt answer id"),
+                ArgumentSchema::new("remember", ArgumentType::Bool, false, "Remember decision"),
+            ],
+        },
+        CommandDescriptor {
+            name: "permission.prompt.select_device".to_string(),
+            title: "Select Permission Device".to_string(),
+            description: "Choose a camera, microphone, or screen source in a permission prompt".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("view_id", ArgumentType::Integer, true, "Hub view id"),
+                ArgumentSchema::new("answer_id", ArgumentType::Integer, true, "Prompt answer id"),
+                ArgumentSchema::new("kind", ArgumentType::String, true, "audio, video or screen"),
+                ArgumentSchema::new("device_id", ArgumentType::String, true, "Device identifier"),
+            ],
+        },
+        CommandDescriptor {
+            name: "permission.prompt.answer".to_string(),
+            title: "Answer Permission Prompt".to_string(),
+            description: "Allow, block, or dismiss a pending site permission prompt".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("view_id", ArgumentType::Integer, true, "Hub view id"),
+                ArgumentSchema::new("answer_id", ArgumentType::Integer, true, "Prompt answer id"),
+                ArgumentSchema::new("action", ArgumentType::String, true, "allow, block or dismiss"),
+            ],
+        },
+        CommandDescriptor {
+            name: "site.permission.clear_all".to_string(),
+            title: "Clear Site Permissions".to_string(),
+            description: "Remove all per-site overrides for a permission kind".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "permission",
+                ArgumentType::String,
+                true,
+                "Permission kind (notifications, location, microphone, ...)",
+            )],
+        },
+        CommandDescriptor {
+            name: "site.permission.policy.set".to_string(),
+            title: "Set Default Permission Policy".to_string(),
+            description: "Block or allow new permission requests globally".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("permission", ArgumentType::String, true, "Permission kind"),
+                ArgumentSchema::new("block_new", ArgumentType::Bool, false, "Block new requests"),
+            ],
+        },
+        CommandDescriptor {
+            name: "sharing.toggle_mic".to_string(),
+            title: "Mute or Unmute Shared Microphone".to_string(),
+            description: "Toggle microphone mute for a tab sharing devices".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab")],
+        },
+        CommandDescriptor {
+            name: "sharing.toggle_camera".to_string(),
+            title: "Turn Shared Camera On or Off".to_string(),
+            description: "Toggle camera output for a tab sharing devices".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab")],
+        },
+        CommandDescriptor {
+            name: "sharing.stop".to_string(),
+            title: "Stop Sharing Devices".to_string(),
+            description: "Stop active camera, microphone, screen, or location sharing for a tab".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab")],
+        },
+        CommandDescriptor {
+            name: "sharing.focus_tab".to_string(),
+            title: "Focus Sharing Tab".to_string(),
+            description: "Switch to the tab currently sharing camera, microphone, or screen".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, true, "Tab")],
+        },
+        CommandDescriptor {
+            name: "login.save".to_string(),
+            title: "Save Login".to_string(),
+            description: "Add a login or change a saved one".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("guid", ArgumentType::String, false, "Login to change"),
+                ArgumentSchema::new("origin", ArgumentType::String, true, "Site"),
+                ArgumentSchema::new("username", ArgumentType::String, false, "Username"),
+                ArgumentSchema::new("password", ArgumentType::String, true, "Password"),
+            ],
+        },
+        CommandDescriptor {
+            name: "login.remove".to_string(),
+            title: "Remove Login".to_string(),
+            description: "Remove a saved login".to_string(),
+            arguments: vec![ArgumentSchema::new("guid", ArgumentType::String, true, "Login")],
+        },
+        CommandDescriptor {
+            name: "logins.remove_all".to_string(),
+            title: "Remove All Logins".to_string(),
+            description: "Remove every saved login".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "login.never_save.remove".to_string(),
+            title: "Allow Saving for Site".to_string(),
+            description: "Take a site off the Never save list".to_string(),
+            arguments: vec![ArgumentSchema::new("origin", ArgumentType::String, true, "Site")],
+        },
+        CommandDescriptor {
+            name: "logins.import".to_string(),
+            title: "Import Passwords".to_string(),
+            description: "Import logins from a CSV file".to_string(),
+            arguments: vec![ArgumentSchema::new("path", ArgumentType::String, true, "CSV file")],
+        },
+        CommandDescriptor {
+            name: "logins.export".to_string(),
+            title: "Export Passwords".to_string(),
+            description: "Export your logins to a CSV file".to_string(),
+            arguments: vec![ArgumentSchema::new("path", ArgumentType::String, true, "CSV file")],
+        },
+        CommandDescriptor {
+            name: "login.dropdown.move".to_string(),
+            title: "Next Saved Login".to_string(),
+            description: "Move through the logins offered for a field".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "delta",
+                ArgumentType::String,
+                false,
+                "Rows to move",
+            )],
+        },
+        CommandDescriptor {
+            name: "login.dropdown.pick".to_string(),
+            title: "Use Saved Login".to_string(),
+            description: "Fill the chosen login".to_string(),
+            arguments: vec![ArgumentSchema::new("index", ArgumentType::String, false, "Row")],
+        },
+        CommandDescriptor {
+            name: "login.dropdown.close".to_string(),
+            title: "Close Saved Logins".to_string(),
+            description: "Close the list of logins under a field".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "passwords.set_primary".to_string(),
+            title: "Change Primary Password".to_string(),
+            description: "Set, change or remove the primary password".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("current", ArgumentType::String, false, "Current primary password"),
+                ArgumentSchema::new(
+                    "new",
+                    ArgumentType::String,
+                    false,
+                    "New primary password, empty to remove",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "passwords.unlock".to_string(),
+            title: "Unlock Passwords".to_string(),
+            description: "Give the primary password so logins fill".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "password",
+                ArgumentType::String,
+                true,
+                "Primary password",
+            )],
+        },
+        CommandDescriptor {
+            name: "autofill.prompt.answer".to_string(),
+            title: "Answer Autofill Prompt".to_string(),
+            description: "Save, update or decline the address or card a form sent".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new("action", ArgumentType::String, true, "save, not_now or never"),
+            ],
+        },
+        CommandDescriptor {
+            name: "autofill.prompt.show".to_string(),
+            title: "Show Autofill Prompt".to_string(),
+            description: "Open the page's folded save address or card prompt".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new("open", ArgumentType::Bool, false, "Open rather than fold"),
+            ],
+        },
+        CommandDescriptor {
+            name: "autofill.address.save".to_string(),
+            title: "Save Address".to_string(),
+            description: "Add or change a saved address".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("guid", ArgumentType::String, false, "Address to change"),
+                ArgumentSchema::new("name", ArgumentType::String, false, "Name"),
+                ArgumentSchema::new("organization", ArgumentType::String, false, "Organization"),
+                ArgumentSchema::new("street_address", ArgumentType::String, false, "Street address"),
+                ArgumentSchema::new("city", ArgumentType::String, false, "City"),
+                ArgumentSchema::new("state", ArgumentType::String, false, "State or province"),
+                ArgumentSchema::new("postal_code", ArgumentType::String, false, "Postal code"),
+                ArgumentSchema::new("country", ArgumentType::String, false, "Country"),
+                ArgumentSchema::new("tel", ArgumentType::String, false, "Phone"),
+                ArgumentSchema::new("email", ArgumentType::String, false, "Email"),
+            ],
+        },
+        CommandDescriptor {
+            name: "autofill.card.save".to_string(),
+            title: "Save Payment Card".to_string(),
+            description: "Add or change a saved card".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("guid", ArgumentType::String, false, "Card to change"),
+                ArgumentSchema::new("name", ArgumentType::String, false, "Name on card"),
+                ArgumentSchema::new("number", ArgumentType::String, true, "Card number"),
+                ArgumentSchema::new("exp_month", ArgumentType::String, false, "Expiry month"),
+                ArgumentSchema::new("exp_year", ArgumentType::String, false, "Expiry year"),
+            ],
+        },
+        CommandDescriptor {
+            name: "autofill.remove".to_string(),
+            title: "Remove Address or Card".to_string(),
+            description: "Remove a saved address or card".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "guid",
+                ArgumentType::String,
+                true,
+                "Address or card",
+            )],
+        },
+        CommandDescriptor {
+            name: "form_history.remove".to_string(),
+            title: "Forget Form Entry".to_string(),
+            description: "Forget one value typed in a field".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("field", ArgumentType::String, true, "Field name"),
+                ArgumentSchema::new("value", ArgumentType::String, true, "Value"),
+            ],
+        },
+        CommandDescriptor {
+            name: "form_history.clear".to_string(),
+            title: "Clear Form History".to_string(),
+            description: "Forget everything typed in forms".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "page.dialog.color".to_string(),
+            title: "Pick Colour".to_string(),
+            description: "Change the colour of the open colour picker".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab whose picker it is"),
+                ArgumentSchema::new("color", ArgumentType::String, true, "Colour, #rrggbb"),
             ],
         },
         CommandDescriptor {
@@ -4848,6 +6879,18 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             )],
         },
         CommandDescriptor {
+            name: "agent.capture_region".to_string(),
+            title: "Capture Region for Agent".to_string(),
+            description: "Drag a screen region on the active tab and attach the screenshot to the Agent composer"
+                .to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "tab_id",
+                ArgumentType::TabId,
+                false,
+                "Optional tab to capture from (defaults to active tab)",
+            )],
+        },
+        CommandDescriptor {
             name: "webchat.toggle".to_string(),
             title: "Toggle Web Chat Panel".to_string(),
             description: "Open or close the web chat side panel".to_string(),
@@ -4935,6 +6978,75 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             arguments: vec![
                 ArgumentSchema::new("site_id", ArgumentType::ChatSiteId, true, "Target chat site"),
                 ArgumentSchema::new("prompt", ArgumentType::String, true, "Prompt text"),
+            ],
+        },
+        CommandDescriptor {
+            name: "webchat.ask_all".to_string(),
+            title: "Ask Every Web Chat Site".to_string(),
+            description: "Send a prompt to every configured web chat site at once".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("prompt_id", ArgumentType::String, false, "Optional prompt template ID"),
+                ArgumentSchema::new(
+                    "kind",
+                    ArgumentType::String,
+                    false,
+                    "Subject kind (selection, page, image, tabs, ...)",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "webchat.set_language".to_string(),
+            title: "Set Web Chat Language".to_string(),
+            description: "Set the preferred language for Web Chat Ask prompts".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "code",
+                ArgumentType::String,
+                true,
+                "Language tag (e.g. en, ja, fr)",
+            )],
+        },
+        CommandDescriptor {
+            name: "webchat.attach".to_string(),
+            title: "Attach Files or Image to Web Chat".to_string(),
+            description: "Attach dropped local files or an image to a web chat site's message box".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "site_id",
+                    ArgumentType::ChatSiteId,
+                    false,
+                    "Target chat site (default active)",
+                ),
+                ArgumentSchema::new("path", ArgumentType::String, false, "Local file path to attach"),
+                ArgumentSchema::new(
+                    "paths",
+                    ArgumentType::String,
+                    false,
+                    "Newline-separated local file paths to attach",
+                ),
+                ArgumentSchema::new(
+                    "image_url",
+                    ArgumentType::String,
+                    false,
+                    "Image URL to fetch with source tab credentials and attach",
+                ),
+                ArgumentSchema::new("image_path", ArgumentType::String, false, "Local image path to attach"),
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Source tab for image credentials"),
+            ],
+        },
+        CommandDescriptor {
+            name: "webchat.drop_data".to_string(),
+            title: "Drop Text or Links on Web Chat".to_string(),
+            description: "Deliver dropped plain text or link URLs to the active web chat site's page".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "site_id",
+                    ArgumentType::ChatSiteId,
+                    false,
+                    "Target chat site (default active)",
+                ),
+                ArgumentSchema::new("text", ArgumentType::String, false, "Plain text to drop"),
+                ArgumentSchema::new("url", ArgumentType::String, false, "Link URL to drop"),
+                ArgumentSchema::new("title", ArgumentType::String, false, "Optional link title"),
             ],
         },
         CommandDescriptor {
@@ -5088,6 +7200,35 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             arguments: Vec::new(),
         },
         CommandDescriptor {
+            name: "window.reopen_closed".to_string(),
+            title: "Reopen Closed Window".to_string(),
+            description: "Reopen a recently closed browser window".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "index",
+                ArgumentType::Integer,
+                false,
+                "Index in recently closed windows (0 = most recent)",
+            )],
+        },
+        CommandDescriptor {
+            name: "window.reopen_all_closed".to_string(),
+            title: "Reopen All Closed Windows".to_string(),
+            description: "Reopen every recently closed browser window".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "page.open_link_in_new_window".to_string(),
+            title: "Open Link in New Window".to_string(),
+            description: "Open a URL in a new browser window".to_string(),
+            arguments: vec![ArgumentSchema::new("url", ArgumentType::String, true, "URL to open")],
+        },
+        CommandDescriptor {
+            name: "page.open_link_in_private_window".to_string(),
+            title: "Open Link in New Private Window".to_string(),
+            description: "Open a URL in a new private browsing window".to_string(),
+            arguments: vec![ArgumentSchema::new("url", ArgumentType::String, true, "URL to open")],
+        },
+        CommandDescriptor {
             name: "page.inspect_element".to_string(),
             title: "Inspect Element".to_string(),
             description: "Open developer tools on the right-clicked page element".to_string(),
@@ -5215,6 +7356,72 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             arguments: vec![
                 ArgumentSchema::new("url", ArgumentType::String, true, "URL to open"),
                 ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab to split with"),
+                ArgumentSchema::new(
+                    "zone",
+                    ArgumentType::String,
+                    false,
+                    "Split edge (left, right, top, or bottom; defaults to right)",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "tab.new_at".to_string(),
+            title: "New Tab at Position".to_string(),
+            description: "Open a new tab at a specific sidebar section and index".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("url", ArgumentType::String, false, "URL to load"),
+                ArgumentSchema::new(
+                    "section",
+                    ArgumentType::String,
+                    false,
+                    "Destination section (normal, pinned, folder, or essential)",
+                ),
+                ArgumentSchema::new("index", ArgumentType::Integer, false, "Insertion index"),
+                ArgumentSchema::new("space_id", ArgumentType::SpaceId, false, "Destination space"),
+                ArgumentSchema::new("folder_id", ArgumentType::FolderId, false, "Destination folder"),
+                ArgumentSchema::new("activate", ArgumentType::Bool, false, "Activate the new tab"),
+            ],
+        },
+        CommandDescriptor {
+            name: "space.open_url".to_string(),
+            title: "Open URL in Space".to_string(),
+            description: "Open a URL in a new tab inside the target space".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("space_id", ArgumentType::SpaceId, true, "Destination space"),
+                ArgumentSchema::new("url", ArgumentType::String, true, "URL to open"),
+                ArgumentSchema::new("activate", ArgumentType::Bool, false, "Switch to the space and tab"),
+            ],
+        },
+        CommandDescriptor {
+            name: "dnd.drop".to_string(),
+            title: "Perform Drag-and-Drop".to_string(),
+            description: "Drop a link, text, file, or tab onto a browser drop target".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "target",
+                    ArgumentType::String,
+                    true,
+                    "Drop target (tab_list, tab, space, folder, essentials, split_edge, address_bar, downloads, webchat)",
+                ),
+                ArgumentSchema::new(
+                    "kind",
+                    ArgumentType::String,
+                    true,
+                    "Payload kind (link, text, file, tabs)",
+                ),
+                ArgumentSchema::new("url", ArgumentType::String, false, "URL for link drops"),
+                ArgumentSchema::new("text", ArgumentType::String, false, "Text for text drops"),
+                ArgumentSchema::new("path", ArgumentType::String, false, "File path for file drops"),
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab id"),
+                ArgumentSchema::new("space_id", ArgumentType::SpaceId, false, "Target space id"),
+                ArgumentSchema::new("folder_id", ArgumentType::FolderId, false, "Target folder id"),
+                ArgumentSchema::new(
+                    "zone",
+                    ArgumentType::String,
+                    false,
+                    "Split edge (left, right, top, bottom)",
+                ),
+                ArgumentSchema::new("in_background", ArgumentType::Bool, false, "Open without activating"),
             ],
         },
         CommandDescriptor {
@@ -5383,6 +7590,130 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             "Picture in Picture",
             "Show the media in picture-in-picture",
         ),
+        CommandDescriptor {
+            name: "pip.toggle".to_string(),
+            title: "Toggle Picture-in-Picture".to_string(),
+            description: "Open or close Picture-in-Picture for the active tab's video".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::Integer, false, "Target tab"),
+                ArgumentSchema::new("video_ref", ArgumentType::Integer, false, "Target video reference"),
+            ],
+        },
+        CommandDescriptor {
+            name: "pip.back_to_tab".to_string(),
+            title: "Back to Tab (Picture-in-Picture)".to_string(),
+            description: "Return the Picture-in-Picture video to its tab".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "pip.close".to_string(),
+            title: "Close Picture-in-Picture".to_string(),
+            description: "Close the active Picture-in-Picture window".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "keep_playing",
+                ArgumentType::Bool,
+                false,
+                "Keep playing the video after closing Picture-in-Picture",
+            )],
+        },
+        CommandDescriptor {
+            name: "pip.play_pause".to_string(),
+            title: "Play / Pause Picture-in-Picture".to_string(),
+            description: "Toggle playback in the Picture-in-Picture window".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "pip.seek_back".to_string(),
+            title: "Picture-in-Picture Seek Back".to_string(),
+            description: "Seek backward 5 seconds in Picture-in-Picture".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "pip.seek_forward".to_string(),
+            title: "Picture-in-Picture Seek Forward".to_string(),
+            description: "Seek forward 5 seconds in Picture-in-Picture".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "pip.seek".to_string(),
+            title: "Picture-in-Picture Seek".to_string(),
+            description: "Seek to a timestamp in Picture-in-Picture".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "position",
+                ArgumentType::String,
+                true,
+                "Target position in seconds",
+            )],
+        },
+        CommandDescriptor {
+            name: "pip.toggle_mute".to_string(),
+            title: "Picture-in-Picture Mute / Unmute".to_string(),
+            description: "Mute or unmute the Picture-in-Picture video".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "pip.set_volume".to_string(),
+            title: "Picture-in-Picture Volume".to_string(),
+            description: "Set volume (0.0 to 1.0) in Picture-in-Picture".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "volume",
+                ArgumentType::String,
+                true,
+                "Volume level between 0.0 and 1.0",
+            )],
+        },
+        CommandDescriptor {
+            name: "pip.set_playback_rate".to_string(),
+            title: "Picture-in-Picture Playback Speed".to_string(),
+            description: "Set playback rate in Picture-in-Picture".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "rate",
+                ArgumentType::String,
+                true,
+                "Playback rate multiplier (e.g. 1.0, 1.5, 2.0)",
+            )],
+        },
+        CommandDescriptor {
+            name: "pip.toggle_subtitles".to_string(),
+            title: "Picture-in-Picture Subtitles".to_string(),
+            description: "Toggle subtitles in Picture-in-Picture".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "pip.set_subtitle_size".to_string(),
+            title: "Picture-in-Picture Subtitle Size".to_string(),
+            description: "Set subtitle font size (small, medium, large) in Picture-in-Picture".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "size",
+                ArgumentType::String,
+                true,
+                "Font size: small, medium, or large",
+            )],
+        },
+        CommandDescriptor {
+            name: "pip.toggle_fullscreen".to_string(),
+            title: "Picture-in-Picture Fullscreen".to_string(),
+            description: "Toggle fullscreen on the Picture-in-Picture window".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "fullscreen.exit".to_string(),
+            title: "Exit Full Screen".to_string(),
+            description: "Exit page fullscreen, pointer lock, or browser fullscreen".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "fullscreen.exit_dom".to_string(),
+            title: "Exit Page Full Screen".to_string(),
+            description: "Exit DOM/page fullscreen and restore browser fullscreen if active".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "pointer_lock.exit".to_string(),
+            title: "Release Pointer Lock".to_string(),
+            description: "Release pointer lock held by the current page".to_string(),
+            arguments: Vec::new(),
+        },
         media_session_descriptor(
             "media.session.focus",
             "Go to Media Tab",
@@ -7363,6 +9694,391 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
     descriptors.extend(crate::chrome_actions::descriptors());
     descriptors.extend(crate::yank_webchat_actions::descriptors());
     descriptors.extend(crate::page_actions::descriptors());
+    descriptors.extend(crate::devtools::command_descriptors());
+    descriptors.extend([
+        CommandDescriptor {
+            name: "page.undo".to_string(),
+            title: "Undo".to_string(),
+            description: "Undo the last text edit on the active page".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "page.redo".to_string(),
+            title: "Redo".to_string(),
+            description: "Redo the last undone text edit on the active page".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "page.copy_link_to_highlight".to_string(),
+            title: "Copy Link to Highlight".to_string(),
+            description: "Copy the text-fragment link for the current page selection".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "page.report_issue".to_string(),
+            title: "Report Website Issue".to_string(),
+            description: "Open the web compatibility report review dialog for the active page".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "page.take_screenshot".to_string(),
+            title: "Take Screenshot".to_string(),
+            description: "Start the page screenshot tool on the active tab".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "search_suggestions.fetch".to_string(),
+            title: "Fetch Search Suggestions".to_string(),
+            description: "Fetch remote search suggestions for the floating address bar".to_string(),
+            arguments: vec![ArgumentSchema::new("query", ArgumentType::String, true, "Search query")],
+        },
+        CommandDescriptor {
+            name: "search_suggestions.clear".to_string(),
+            title: "Clear Search Suggestions".to_string(),
+            description: "Cancel any in-flight search suggestion request and clear cached suggestions".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "search_engine.add_custom".to_string(),
+            title: "Add Custom Search Engine".to_string(),
+            description: "Register a custom search engine with optional OpenSearch suggestions URL".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("name", ArgumentType::String, true, "Engine name"),
+                ArgumentSchema::new("search_url", ArgumentType::String, true, "Search URL template (%s)"),
+                ArgumentSchema::new(
+                    "suggestions_url",
+                    ArgumentType::String,
+                    false,
+                    "OpenSearch suggestions URL template (%s)",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "help.shortcuts".to_string(),
+            title: "Keyboard Shortcuts".to_string(),
+            description: "Show the keyboard shortcuts reference".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "help.release_notes".to_string(),
+            title: "Release Notes".to_string(),
+            description: "Open Zendia release notes in a new tab".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "page.search_selected_text".to_string(),
+            title: "Search Selected Text".to_string(),
+            description: "Search the selected text with the default search engine in a new tab".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab"),
+                ArgumentSchema::new("query", ArgumentType::String, true, "Selected text to search"),
+            ],
+        },
+    ]);
+    descriptors.extend(crate::import::import_command_descriptors());
+    descriptors.extend(crate::default_browser::default_browser_command_descriptors());
+    descriptors.extend(crate::spellcheck::spellcheck_command_descriptors());
+    descriptors.extend(crate::translation::TranslationAction::descriptors());
+    descriptors.extend(crate::sync::command_descriptors());
+    descriptors.extend([
+        CommandDescriptor {
+            name: "app.download_update".to_string(),
+            title: "Download Update".to_string(),
+            description: "Download and stage the available Zendia update".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "app.restart_to_update".to_string(),
+            title: "Restart to Update".to_string(),
+            description: "Apply the staged Zendia update and restart the browser".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "app.dismiss_update_prompt".to_string(),
+            title: "Dismiss Update Prompt".to_string(),
+            description: "Dismiss the current Zendia update prompt".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "profiles.open".to_string(),
+            title: "Manage Profiles".to_string(),
+            description: "Open the Zendia Profile Manager (about:profiles)".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.clear_history.open".to_string(),
+            title: "Clear Recent History…".to_string(),
+            description: "Open the Clear Recent History dialog to clear browsing history, cookies, cache, form data, or site settings".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.clear_data.close".to_string(),
+            title: "Close Clear Recent History".to_string(),
+            description: "Close the Clear Recent History dialog".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.clear_data.set_time_span".to_string(),
+            title: "Set Clear History Time Range".to_string(),
+            description: "Choose the time range in the Clear Recent History dialog".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.clear_data.toggle_item".to_string(),
+            title: "Toggle Clear History Item".to_string(),
+            description: "Check or uncheck a category in the Clear Recent History dialog".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.clear_data.confirm".to_string(),
+            title: "Confirm Clear Recent History".to_string(),
+            description: "Clear the selected browsing data categories or save shutdown clearing preferences".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.refresh_engine".to_string(),
+            title: "Refresh Privacy Settings".to_string(),
+            description: "Read current privacy, content blocking, DNS, and disk usage settings from the engine".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.set_gpc".to_string(),
+            title: "Set Global Privacy Control".to_string(),
+            description: "Tell websites not to sell or share your data (Global Privacy Control)".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.set_content_blocker".to_string(),
+            title: "Set Built-In Content Blocker".to_string(),
+            description: "Enable or disable Ladybird's built-in tracking and ad content blocker".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.set_content_blocker_for_site".to_string(),
+            title: "Set Content Blocker Exception".to_string(),
+            description: "Enable or disable the engine content blocker for a specific website".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.content_blocker.clear_exceptions".to_string(),
+            title: "Clear Content Blocker Exceptions".to_string(),
+            description: "Re-enable content blocking on all excepted websites".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.set_doh".to_string(),
+            title: "Configure DNS over HTTPS".to_string(),
+            description: "Configure encrypted DNS protection level, provider, or custom server".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.doh.exception_add".to_string(),
+            title: "Add DNS Exception".to_string(),
+            description: "Add a domain to the DNS over HTTPS exception list".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.doh.exception_remove".to_string(),
+            title: "Remove DNS Exception".to_string(),
+            description: "Remove a domain from the DNS over HTTPS exception list".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.cookie_exception.set".to_string(),
+            title: "Set Cookie Exception".to_string(),
+            description: "Allow or block cookies and site data for a website".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.cookie_exception.remove".to_string(),
+            title: "Remove Cookie Exception".to_string(),
+            description: "Remove a website from cookie and site data exceptions".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.cookie_exceptions.clear".to_string(),
+            title: "Clear Cookie Exceptions".to_string(),
+            description: "Remove all cookie and site data exceptions".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.set_https_only".to_string(),
+            title: "Set HTTPS-Only Mode".to_string(),
+            description: "Choose whether to upgrade browser-initiated HTTP navigations to HTTPS".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.https_only.exception_add".to_string(),
+            title: "Add HTTPS-Only Exception".to_string(),
+            description: "Allow a website to load over plain HTTP when HTTPS-Only Mode is on".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.https_only.exception_remove".to_string(),
+            title: "Remove HTTPS-Only Exception".to_string(),
+            description: "Remove a website from HTTPS-Only Mode exceptions".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.certificates.open".to_string(),
+            title: "View Certificates".to_string(),
+            description: "Open the trusted root CA certificates viewer".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "privacy.certificates.close".to_string(),
+            title: "Close Certificates Viewer".to_string(),
+            description: "Close the trusted root CA certificates viewer".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "profiles.close".to_string(),
+            title: "Close Profile Manager".to_string(),
+            description: "Close the Zendia Profile Manager overlay".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "profiles.create".to_string(),
+            title: "Create Profile".to_string(),
+            description: "Create a new isolated user profile".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("name", ArgumentType::String, true, "Profile display name"),
+                ArgumentSchema::new(
+                    "directory",
+                    ArgumentType::String,
+                    false,
+                    "Optional custom profile folder",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "profiles.rename".to_string(),
+            title: "Rename Profile".to_string(),
+            description: "Rename an existing user profile".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("profile_id", ArgumentType::String, true, "Profile identifier"),
+                ArgumentSchema::new("name", ArgumentType::String, true, "New profile name"),
+            ],
+        },
+        CommandDescriptor {
+            name: "profiles.delete".to_string(),
+            title: "Delete Profile".to_string(),
+            description: "Remove a user profile and optionally delete its data files".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("profile_id", ArgumentType::String, true, "Profile identifier"),
+                ArgumentSchema::new(
+                    "delete_files",
+                    ArgumentType::Bool,
+                    false,
+                    "Delete profile directory on disk",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "profiles.set_default".to_string(),
+            title: "Set Default Profile".to_string(),
+            description: "Mark a profile as the default startup profile".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "profile_id",
+                ArgumentType::String,
+                true,
+                "Profile identifier",
+            )],
+        },
+        CommandDescriptor {
+            name: "profiles.set_start_with_last".to_string(),
+            title: "Use Selected Profile Without Asking".to_string(),
+            description: "Skip the profile picker on startup when multiple profiles exist".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "enabled",
+                ArgumentType::Bool,
+                true,
+                "Skip picker on startup",
+            )],
+        },
+        CommandDescriptor {
+            name: "profiles.launch".to_string(),
+            title: "Launch Profile in New Browser".to_string(),
+            description: "Start a separate Zendia process using another user profile".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "profile_id",
+                ArgumentType::String,
+                true,
+                "Profile identifier",
+            )],
+        },
+    ]);
+    descriptors.push(CommandDescriptor {
+        name: "shortcut.set".to_string(),
+        title: "Change Keyboard Shortcut".to_string(),
+        description: "Change, clear or restore one shortcut of the standard keymap.".to_string(),
+        arguments: vec![
+            ArgumentSchema::new("id", ArgumentType::String, true, "Shortcut id (command and arguments)"),
+            ArgumentSchema::new(
+                "keys",
+                ArgumentType::String,
+                false,
+                "New keys separated by spaces; empty clears the shortcut; omitted restores the default",
+            ),
+        ],
+    });
+    for (name, title, description, arguments) in [
+        (
+            "search.engine_add",
+            "Add Search Engine",
+            "Add a search engine with a URL (%s for the terms) and a keyword.",
+            vec![
+                ArgumentSchema::new("name", ArgumentType::String, true, "Engine name"),
+                ArgumentSchema::new(
+                    "search_url",
+                    ArgumentType::String,
+                    true,
+                    "URL with %s for the search terms",
+                ),
+                ArgumentSchema::new(
+                    "keyword",
+                    ArgumentType::String,
+                    false,
+                    "Keyword to type before the terms",
+                ),
+            ],
+        ),
+        (
+            "search.engine_remove",
+            "Remove Search Engine",
+            "Remove a search engine from the list.",
+            vec![ArgumentSchema::new("name", ArgumentType::String, true, "Engine name")],
+        ),
+        (
+            "search.engine_set_keyword",
+            "Set Search Engine Keyword",
+            "Set the keyword that searches an engine from the address bar.",
+            vec![
+                ArgumentSchema::new("name", ArgumentType::String, true, "Engine name"),
+                ArgumentSchema::new("keyword", ArgumentType::String, false, "Keyword; empty removes it"),
+            ],
+        ),
+        (
+            "search.engines_restore_defaults",
+            "Restore Default Search Engines",
+            "Bring back removed built-in search engines and their keywords.",
+            Vec::new(),
+        ),
+    ] {
+        descriptors.push(CommandDescriptor {
+            name: name.to_string(),
+            title: title.to_string(),
+            description: description.to_string(),
+            arguments,
+        });
+    }
+    descriptors.push(CommandDescriptor {
+        name: "shortcuts.restore_all".to_string(),
+        title: "Restore Default Keyboard Shortcuts".to_string(),
+        description: "Remove every custom keyboard shortcut.".to_string(),
+        arguments: Vec::new(),
+    });
+    descriptors.extend(crate::reader::ReaderAction::descriptors());
     descriptors
 }
 

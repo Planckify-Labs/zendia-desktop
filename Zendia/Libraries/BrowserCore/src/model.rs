@@ -9,7 +9,7 @@
 //! Views read this model to draw windows, tabs, spaces, panels, and service state. None of these types depend on any UI
 //! toolkit so headless runners and background services can share the crate.
 
-use crate::address_bar::SearchEngine;
+use crate::address_bar::{SearchEngine, SearchSuggestionsState};
 use crate::agent::{
     AgentDeclaredPage, AgentHtmlPage, AgentInstruction, AgentSelection, AgentTable, ContextChoice, SidePanelPrefs,
     SteerStatus, WorkSummary,
@@ -17,18 +17,25 @@ use crate::agent::{
 use crate::contributions::{
     Contributions, SidePanelId, ToolbarArea, ToolbarItem, ToolbarPlacement, ToolbarPlacementRules,
 };
+use crate::crash_reports::{CrashReportSummary, TabCrashOverlay, WebCompatReportDraft};
+use crate::default_browser::DefaultBrowserState;
+use crate::devtools::{CompositorLayersSnapshot, DevToolsState, ProcessSnapshot, TabPerformanceStats};
 use crate::events::Event;
 use crate::focus::FocusState;
+use crate::ime::ImeCompositionState;
+use crate::import::ImportDialogState;
 use crate::input_state::{StatuslineAnnouncement, StatuslineSettings};
 use crate::modules::{ExtensionCommand, ExtensionId, ExtensionInfo, ExtensionInstall, ExtensionPrompt, PluginInfo};
 use crate::onboarding::OnboardingState;
 use crate::settings::BrowserSettings;
 use crate::share::ShareSettings;
-use crate::site_info::{SiteExtension, SiteInfo, origin_for_url};
+use crate::site_info::{SiteExtension, SiteInfo, TabContentBlocking, origin_for_url};
 use crate::space_appearance::SpaceAppearance;
 use crate::space_routing::SpaceRoutingSettings;
+use crate::spellcheck::SpellCheckState;
 use crate::split::Glance;
 use crate::toasts::Toast;
+use crate::translation::{TabTranslationState, TranslationState};
 use std::collections::BTreeMap;
 
 /// Stable identifier for a browser window.
@@ -154,6 +161,7 @@ pub enum ServiceId {
     AgentServer,
     PluginHost,
     ExtensionServer,
+    SyncServer,
 }
 
 /// A top-level browser window.
@@ -161,8 +169,45 @@ pub enum ServiceId {
 pub struct Window {
     pub id: WindowId,
     pub title: String,
+    pub kind: crate::windows::WindowKind,
+    pub is_private: bool,
     pub active_space: Option<SpaceId>,
     pub active_tab: Option<TabId>,
+}
+
+impl Window {
+    pub fn new_normal(id: WindowId, active_space: Option<SpaceId>, active_tab: Option<TabId>) -> Self {
+        Self {
+            id,
+            title: crate::windows::WindowKind::Normal.window_title().to_string(),
+            kind: crate::windows::WindowKind::Normal,
+            is_private: false,
+            active_space,
+            active_tab,
+        }
+    }
+
+    pub fn new_blank(id: WindowId, active_space: Option<SpaceId>, active_tab: Option<TabId>) -> Self {
+        Self {
+            id,
+            title: crate::windows::WindowKind::Blank.window_title().to_string(),
+            kind: crate::windows::WindowKind::Blank,
+            is_private: false,
+            active_space,
+            active_tab,
+        }
+    }
+
+    pub fn new_private(id: WindowId, active_space: Option<SpaceId>, active_tab: Option<TabId>) -> Self {
+        Self {
+            id,
+            title: crate::windows::WindowKind::Private.window_title().to_string(),
+            kind: crate::windows::WindowKind::Private,
+            is_private: true,
+            active_space,
+            active_tab,
+        }
+    }
 }
 
 /// Background gradient configuration for a space.
@@ -242,6 +287,9 @@ pub struct Tab {
     pub is_loading: bool,
     pub can_navigate_back: bool,
     pub can_navigate_forward: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub is_node_picker_active: bool,
     pub is_audible: bool,
     pub is_muted: bool,
     pub closing: bool,
@@ -617,20 +665,33 @@ pub fn root_bookmark_folders() -> Vec<BookmarkFolder> {
     .collect()
 }
 
-/// Media currently playing in a tab, surfaced in the sidebar media controls.
+/// Media currently playing in a tab, surfaced in the sidebar media controls and system now-playing (MPRIS).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaSession {
     pub id: MediaSessionId,
     pub tab_id: TabId,
     pub title: String,
     pub artist: String,
+    pub album: String,
+    /// `file://` or `https://` artwork URL when supplied by the page's Media Session metadata.
+    pub artwork_url: Option<String>,
     pub is_playing: bool,
     pub is_muted: bool,
     pub position_secs: f32,
     pub duration_secs: Option<f32>,
+    pub playback_rate: f32,
+    /// True for livestreams (infinite or `>= 900_000 s` duration): hides time and seek bar.
+    pub is_live: bool,
     pub has_previous: bool,
     pub has_next: bool,
+    pub can_seek: bool,
     pub supports_pip: bool,
+    /// True once playback has survived Zen's 1 s confirmation window (or for sample/gallery sessions).
+    pub confirmed: bool,
+    /// True while this tab's video is shown in Picture-in-Picture (hides the sidebar card).
+    pub in_pip: bool,
+    /// True while this tab's video is fullscreen (hides the sidebar card).
+    pub in_fullscreen: bool,
     /// Set when the user closes the controls; cleared when the media plays again.
     pub dismissed: bool,
     /// True while the tab is capturing the microphone.
@@ -1166,6 +1227,10 @@ pub struct BrowserModel {
     pub pending_power: Option<crate::downloads::add::PendingPowerAction>,
     /// A window or page is full screen (notifications wait).
     pub window_fullscreen: bool,
+    /// Detailed browser/DOM fullscreen, pointer lock, and keyboard lock state.
+    pub fullscreen: crate::fullscreen::FullscreenState,
+    /// Keyboard shortcuts the user changed in Settings → Keyboard Shortcuts (`crate::shortcuts`).
+    pub shortcut_overrides: crate::shortcuts::ShortcutOverrides,
     /// A copied link the clipboard watcher offers to download.
     pub clipboard_offer: Option<String>,
     pub library_media_enabled: bool,
@@ -1184,12 +1249,60 @@ pub struct BrowserModel {
     pub content_blocker_disabled_hosts: std::collections::BTreeSet<String>,
     /// Reader view per tab: `(available, active)`.
     pub tab_reader: BTreeMap<TabId, (bool, bool)>,
+    /// Active Reader View article & Read Aloud session per tab.
+    pub reader_sessions: BTreeMap<TabId, crate::reader::ReaderTabSession>,
+    /// Discovered system TTS voices for Reader View Read Aloud.
+    pub reader_voices: Vec<crate::tts::TtsVoice>,
     /// Tabs capturing from the microphone right now.
     pub tab_microphone_in_use: std::collections::BTreeSet<TabId>,
+    /// Active web notifications (OS-delivered and Zendia fallback toasts).
+    pub web_notifications: Vec<crate::notifications::WebNotification>,
+    /// Number of web notifications currently held while fullscreen or Do Not Disturb is active.
+    pub held_web_notifications_count: usize,
+    /// Active or quiet-waiting site permission prompts.
+    pub permission_prompts: Vec<crate::permissions::PermissionPrompt>,
+    /// Global default policies for new permission requests (synced with the engine).
+    pub permission_defaults: crate::permissions::PermissionDefaults,
+    /// Privacy & Security runtime state (engine GPC/content blocker/DNS, Clear Recent History dialog, disk usage, certificates).
+    pub privacy: crate::privacy::PrivacyRuntimeState,
+    /// Live camera/microphone/screen/location sharing state per tab.
+    pub tab_sharing: BTreeMap<TabId, crate::permissions::TabSharingState>,
     /// Each tab's latest page load, kept after it ends so the load bar can say how it ended.
     pub page_loads: BTreeMap<TabId, crate::page_load::PageLoad>,
+    /// The dialog each tab is waiting on (`alert`, "Leave page?", a picker), at most one per tab.
+    pub page_dialogs: BTreeMap<TabId, crate::page_dialog::PageDialog>,
+    /// Saved logins, decrypted (empty while a primary password locks them).
+    pub logins: Vec<crate::passwords::Login>,
+    /// Origins set to "Never save".
+    pub logins_never_save: std::collections::BTreeSet<String>,
+    /// A primary password protects the logins.
+    pub logins_have_primary_password: bool,
+    /// The primary password has not been given yet: nothing fills or saves.
+    pub logins_locked: bool,
+    /// Logins of sites that leaked passwords since they last changed: GUID → the breach's name.
+    pub logins_breached: BTreeMap<String, String>,
+    /// The save or update prompt of each tab.
+    pub password_prompts: BTreeMap<TabId, crate::passwords::PasswordPrompt>,
+    /// The list under the focused login field (or form field: addresses, cards, form history).
+    pub login_dropdown: Option<crate::passwords::LoginDropdown>,
+    /// Tabs of private windows: their visits, logins and sessions are never kept.
+    pub private_tabs: std::collections::BTreeSet<TabId>,
+    /// Saved addresses.
+    pub autofill_addresses: Vec<crate::autofill::Address>,
+    /// Saved payment cards, numbers decrypted (empty while a primary password locks them).
+    pub autofill_cards: Vec<crate::autofill::CreditCard>,
+    /// The save address or card prompt of each tab.
+    pub autofill_prompts: BTreeMap<TabId, crate::autofill::AutofillPrompt>,
     pub site_extensions: Vec<SiteExtension>,
     pub media_sessions: Vec<MediaSession>,
+    /// Active Picture-in-Picture window state, if one is open.
+    pub pip: Option<crate::pip::PipSession>,
+    /// Per-tab video playback and PiP eligibility summary from the Automation World.
+    pub tab_videos: BTreeMap<TabId, crate::pip::TabVideoInfo>,
+    /// Floating hover PiP toggle over a video `>= 45 s` in the active tab, when pointed at.
+    pub pip_hover_toggle: Option<crate::pip::PipHoverToggle>,
+    /// True while the browser holds a display wake lock (engine wake lock or visible/PiP playing video).
+    pub wake_lock_active: bool,
     pub sidebar_notifications: Vec<SidebarNotification>,
     pub show_essentials_promo: bool,
     /// The Glance shown over the active tab.
@@ -1231,6 +1344,12 @@ pub struct BrowserModel {
     pub active_chat_site_id: Option<ChatSiteId>,
     pub webchat_pending_prompt: Option<(ChatSiteId, String)>,
     pub webchat_dictating: bool,
+    /// Per-site live replying / unseen-reply indicator state for the Web Chat strip and toolbar button.
+    pub webchat_site_status: BTreeMap<ChatSiteId, crate::webchat::WebChatSiteStatus>,
+    /// Remembered editable-field target whose Web Chat reply can be put back in place.
+    pub webchat_put_back: Option<crate::webchat::WebChatPutBackTarget>,
+    /// Recently selected Web Chat Ask language tags, newest first.
+    pub webchat_recent_languages: Vec<String>,
     pub services: Vec<ServiceState>,
     pub input_mode: InputMode,
     pub pending_keys: Vec<String>,
@@ -1260,10 +1379,30 @@ pub struct BrowserModel {
     pub mode_transition_pending: bool,
     pub shield_enabled: bool,
     pub onboarding: OnboardingState,
+    /// Browser data import dialog state and discovered profiles.
+    pub import_dialog: ImportDialogState,
+    /// Operating-system default browser status and startup prompt state.
+    pub default_browser: DefaultBrowserState,
+    /// Hunspell spell-checking state, available/active languages, and personal dictionary words.
+    pub spellcheck: SpellCheckState,
+    /// Global full-page translation preferences, automatic lists, and offline language packs.
+    pub translation: TranslationState,
+    /// Per-tab full-page translation detection, language selection, and progress state.
+    pub tab_translations: BTreeMap<TabId, TabTranslationState>,
+    /// Active web-page IME preedit composition state (used to suppress Vim key interception while composing).
+    pub ime: ImeCompositionState,
+    /// Whether an assistive technology / screen reader is currently observing the accessibility tree.
+    pub screen_reader_active: bool,
+    /// Firefox account, Sync engines, connected devices, and remote synced tabs.
+    pub sync: crate::sync::SyncState,
     pub zoom_level: f32,
     /// Per-tab zoom levels (`SL-03`, `JMP-01`).
     pub tab_zoom: BTreeMap<TabId, f32>,
     pub about_update_status: crate::menus::AboutUpdateStatus,
+    /// Application updater state (version, feed status, OS-managed flag, prompt banner).
+    pub updater: crate::updater::UpdaterState,
+    /// User profile registry and in-browser Profile Manager (`about:profiles`) state.
+    pub profile_manager: crate::profiles::ProfileManagerState,
     /// Original URL recorded when a tab was pinned (for Zen's pinned URL-drift reset button).
     pub pinned_urls: BTreeMap<TabId, String>,
     /// Tabs currently unloaded/discarded (`pending="true"` in Zen).
@@ -1284,6 +1423,49 @@ pub struct BrowserModel {
     pub chip_flash: Option<(TabId, u64)>,
     /// Find in page: the last text searched, which `n` and `N` search again, and its matches.
     pub page_find: PageFind,
+    /// Developer tools, debug toggles, and page behaviour overrides.
+    pub devtools: DevToolsState,
+    /// Latest process snapshots reported by Hub for the Task Manager.
+    pub process_snapshots: Vec<ProcessSnapshot>,
+    /// Per-tab live performance stats for the toolbar performance monitor.
+    pub tab_performance_stats: BTreeMap<TabId, TabPerformanceStats>,
+    /// Per-tab compositor layer snapshots for the Compositor Layers inspector window.
+    pub compositor_layers: BTreeMap<TabId, CompositorLayersSnapshot>,
+    /// Per-tab crash overlay state (crashed, OOM, embedded report review).
+    pub tab_crash_overlays: BTreeMap<TabId, TabCrashOverlay>,
+    /// Pending unreviewed crash reports found on disk in `crash_report_directory`.
+    pub pending_crash_reports: Vec<CrashReportSummary>,
+    /// Directory where Hub writes `.txt` crash reports (from `Hub::InitialState`).
+    pub crash_report_directory: Option<std::path::PathBuf>,
+    /// Active "Report Website Issue" draft, if open.
+    pub webcompat_draft: Option<WebCompatReportDraft>,
+    /// Latest `#:~:text=` link-to-highlight URL generated for a tab's open context menu.
+    pub tab_link_to_highlight: BTreeMap<TabId, String>,
+    /// Live content blocking status and blocked resources reported by Hub per tab.
+    pub tab_content_blocking: BTreeMap<TabId, TabContentBlocking>,
+    /// Live remote search suggestions for the floating address bar.
+    pub search_suggestions: SearchSuggestionsState,
+    /// User-configured custom search engines (mirrored with Hub's `searchEngine.custom`).
+    pub custom_search_engines: Vec<SearchEngine>,
+    /// Most recent debug page dump `(title, body)` returned by Hub.
+    pub last_page_dump: Option<(String, String)>,
+    /// Window currently holding OS keyboard focus (or most recently focused).
+    pub focused_window: Option<WindowId>,
+    /// Window this projected snapshot represents (set by [`BrowserModel::project_for_window`]).
+    pub current_window: Option<WindowId>,
+    /// Owning window of each non-synced tab (normal tabs in synced windows, and all tabs in blank/private windows).
+    /// Synced pinned and essential tabs have no entry here because they appear in every synced normal window.
+    pub tab_windows: BTreeMap<TabId, WindowId>,
+    /// Owning window of isolated local spaces (blank and private windows). Shared synced spaces have no entry.
+    pub space_owners: BTreeMap<SpaceId, WindowId>,
+    /// Per-window memory of the last active tab in each space so switching spaces in one window never overwrites another.
+    pub window_space_last_active: BTreeMap<(WindowId, SpaceId), TabId>,
+    /// Recently closed normal windows (newest first, capped by `settings.max_windows_undo`).
+    pub closed_windows: Vec<crate::windows::ClosedWindowEntry>,
+    /// Open close-tabs or quit confirmation modal, if any.
+    pub close_warning: Option<crate::windows::CloseWarningPrompt>,
+    /// Hex-encoded `WebView::SessionHistorySnapshot` per non-private tab, persisted into `session.json`.
+    pub tab_session_history: BTreeMap<TabId, String>,
 }
 
 /// Find in page (`/`, `n`, `N`).
@@ -1352,6 +1534,17 @@ impl BrowserModel {
 
     pub fn active_tab(&self) -> Option<&Tab> {
         self.active_tab.and_then(|id| self.tab(id))
+    }
+
+    /// Turns vim mode on or off, and the App Menu's Vim mode switch with it, so the two never disagree.
+    pub fn set_vim_mode_enabled(&mut self, enabled: bool) {
+        self.vim_mode_enabled = enabled;
+        for entry in &mut self.contributions.menu_entries {
+            if entry.id.as_str() == crate::menus::APP_MENU_VIM_MODE_ID {
+                entry.kind = crate::contributions::MenuEntryKind::Toggle { checked: enabled };
+                entry.command_args = vec![("enabled".to_string(), (!enabled).to_string())];
+            }
+        }
     }
 
     /// Returns the page (`TabId`) that currently receives page-level vim keys and commands:
@@ -1740,11 +1933,213 @@ impl BrowserModel {
         self.services.iter().find(|state| state.service == service)
     }
 
+    /// Returns the window matching `id`, if open.
+    pub fn window(&self, id: WindowId) -> Option<&Window> {
+        self.windows.iter().find(|window| window.id == id)
+    }
+
+    /// Returns the window matching `id` mutably, if open.
+    pub fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|window| window.id == id)
+    }
+
     /// Returns the window that takes view requests from callers with no window of their own.
-    ///
-    /// The core does not track window focus yet, so this is the first window.
     pub fn focused_window(&self) -> Option<WindowId> {
-        self.windows.first().map(|window| window.id)
+        self.focused_window
+            .filter(|id| self.window(*id).is_some())
+            .or_else(|| self.windows.first().map(|window| window.id))
+    }
+
+    /// Returns the window this model snapshot represents (`current_window` when projected, else `focused_window`).
+    pub fn effective_window_id(&self) -> Option<WindowId> {
+        self.current_window
+            .filter(|id| self.window(*id).is_some())
+            .or_else(|| self.focused_window())
+    }
+
+    /// Returns the [`WindowKind`] of this snapshot's window.
+    pub fn current_window_kind(&self) -> crate::windows::WindowKind {
+        self.effective_window_id()
+            .and_then(|id| self.window(id))
+            .map(|window| window.kind)
+            .unwrap_or(crate::windows::WindowKind::Normal)
+    }
+
+    /// Whether this snapshot represents a private browsing window.
+    pub fn is_private_window(&self) -> bool {
+        self.effective_window_id()
+            .and_then(|id| self.window(id))
+            .is_some_and(|window| window.is_private)
+    }
+
+    /// Whether this snapshot represents an unsynced blank window.
+    pub fn is_blank_window(&self) -> bool {
+        self.current_window_kind().is_blank()
+    }
+
+    /// Whether this snapshot participates in Zen's window sync (synced normal windows only).
+    pub fn is_synced_window(&self) -> bool {
+        self.current_window_kind().is_synced()
+    }
+
+    /// First open synced normal window (used as fallback owner for legacy unowned normal tabs).
+    pub fn first_normal_window_id(&self) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|window| window.kind == crate::windows::WindowKind::Normal)
+            .map(|window| window.id)
+            .or_else(|| self.windows.first().map(|window| window.id))
+    }
+
+    /// Whether `tab` is visible inside `window_id` according to Zen's window sync rules:
+    /// - Synced normal windows share pinned/essential tabs (unowned in `tab_windows`) plus their own normal tabs.
+    /// - Blank and Private windows show strictly their own tabs (`tab_windows[tab.id] == window_id`).
+    pub fn is_tab_visible_in_window(&self, tab: &Tab, window_id: WindowId) -> bool {
+        let Some(window) = self.window(window_id) else {
+            return false;
+        };
+        if window.kind.is_synced() {
+            if tab.kind != TabKind::Normal && !self.tab_windows.contains_key(&tab.id) {
+                return true;
+            }
+            match self.tab_windows.get(&tab.id).copied() {
+                Some(owner) => owner == window_id,
+                None => self.first_normal_window_id() == Some(window_id),
+            }
+        } else {
+            self.tab_windows.get(&tab.id).copied() == Some(window_id)
+        }
+    }
+
+    /// Whether `space_id` belongs to `window_id` (shared synced spaces for normal windows; local space for blank/private).
+    pub fn is_space_visible_in_window(&self, space_id: SpaceId, window_id: WindowId) -> bool {
+        let Some(window) = self.window(window_id) else {
+            return false;
+        };
+        if window.kind.is_synced() {
+            !self.space_owners.contains_key(&space_id)
+        } else {
+            self.space_owners.get(&space_id).copied() == Some(window_id)
+        }
+    }
+
+    /// Returns the window that owns `tab_id` (or the focused/first synced window for shared pinned/essential tabs).
+    pub fn window_for_tab(&self, tab_id: TabId) -> Option<WindowId> {
+        if let Some(owner) = self.tab_windows.get(&tab_id).copied()
+            && self.window(owner).is_some()
+        {
+            return Some(owner);
+        }
+        if let Some(focused) = self.focused_window()
+            && let Some(tab) = self.tab(tab_id)
+            && self.is_tab_visible_in_window(tab, focused)
+        {
+            return Some(focused);
+        }
+        if let Some(showing) = self.windows.iter().find(|w| w.active_tab == Some(tab_id)) {
+            return Some(showing.id);
+        }
+        self.first_normal_window_id()
+    }
+
+    /// Counts visible, loaded (non-pending, non-glance) tabs in `window_id`'s active space, matching Zen's
+    /// `browser-js.patch` / `BrowserGlue-sys-mjs.patch` count for close-tabs warnings.
+    pub fn visible_loaded_tab_count_in_window(&self, window_id: WindowId) -> usize {
+        let Some(window) = self.window(window_id) else {
+            return 0;
+        };
+        self.tabs
+            .iter()
+            .filter(|tab| {
+                self.is_tab_visible_in_window(tab, window_id)
+                    && !self.is_glance_tab(tab.id)
+                    && !self.unloaded_tabs.contains(&tab.id)
+                    && (tab.kind == TabKind::Essential || tab.space_id == window.active_space)
+            })
+            .count()
+    }
+
+    /// Counts all visible (non-glance) tabs in `window_id`'s active space (loaded or unloaded).
+    pub fn visible_tab_count_in_window(&self, window_id: WindowId) -> usize {
+        let Some(window) = self.window(window_id) else {
+            return 0;
+        };
+        self.tabs
+            .iter()
+            .filter(|tab| {
+                self.is_tab_visible_in_window(tab, window_id)
+                    && !self.is_glance_tab(tab.id)
+                    && (tab.kind == TabKind::Essential || tab.space_id == window.active_space)
+            })
+            .count()
+    }
+
+    /// Builds a snapshot [`Event::WindowsChanged`] carrying all window ownership and focus maps.
+    pub fn windows_changed_event(&self) -> Event {
+        Event::WindowsChanged {
+            windows: self.windows.clone(),
+            focused_window: self.focused_window(),
+            tab_windows: self.tab_windows.clone(),
+            space_owners: self.space_owners.clone(),
+            window_space_last_active: self.window_space_last_active.clone(),
+            private_tabs: self.private_tabs.clone(),
+        }
+    }
+
+    /// Projects this global browser model into the per-window snapshot rendered by `window_id`'s Freya UI tree.
+    pub fn project_for_window(&self, window_id: WindowId) -> Self {
+        let Some(window) = self.window(window_id) else {
+            let mut copy = self.clone();
+            copy.current_window = Some(window_id);
+            return copy;
+        };
+        let mut projected = self.clone();
+        projected.current_window = Some(window_id);
+        projected.active_space = window.active_space;
+        projected.active_tab = window.active_tab;
+
+        if window.kind.is_synced() {
+            projected
+                .spaces
+                .retain(|space| !self.space_owners.contains_key(&space.id));
+            for space in &mut projected.spaces {
+                if let Some(last) = self.window_space_last_active.get(&(window_id, space.id)).copied() {
+                    space.last_active_tab = Some(last);
+                }
+            }
+        } else {
+            projected
+                .spaces
+                .retain(|space| self.space_owners.get(&space.id).copied() == Some(window_id));
+            projected.pinned_tabs.clear();
+            projected.essentials.clear();
+            projected.folders.clear();
+            projected.folder_parents.clear();
+        }
+
+        projected
+            .tabs
+            .retain(|tab| self.is_tab_visible_in_window(tab, window_id));
+        let visible_ids: std::collections::BTreeSet<TabId> = projected.tabs.iter().map(|t| t.id).collect();
+        projected
+            .split_groups
+            .retain(|group| group.tab_ids.iter().all(|id| visible_ids.contains(id)));
+        projected.glances.retain(|glance| visible_ids.contains(&glance.tab_id));
+        projected.glance = projected.active_tab.and_then(|active| {
+            projected
+                .glances
+                .iter()
+                .find(|g| g.parent_tab_id == Some(active))
+                .cloned()
+        });
+        if projected
+            .close_warning
+            .as_ref()
+            .is_some_and(|warning| warning.window_id != window_id)
+        {
+            projected.close_warning = None;
+        }
+        projected
     }
 
     /// Returns whether a view request addressed to `target` is for the view of `window`.
@@ -1917,6 +2312,27 @@ impl BrowserModel {
                 if self.tab_microphone_in_use.contains(&tab.id) {
                     info.in_use.push(crate::site_info::SitePermissionKind::Microphone);
                 }
+                if let Some(sharing) = self.tab_sharing.get(&tab.id) {
+                    for kind in sharing.active_kinds() {
+                        if !info.in_use.contains(&kind) {
+                            info.in_use.push(kind);
+                        }
+                    }
+                }
+                if let Some(blocking) = self.tab_content_blocking.get(&tab.id) {
+                    info.content_blocking = Some(blocking.clone());
+                    match blocking.status {
+                        crate::site_info::ContentBlockingStatus::Enabled
+                        | crate::site_info::ContentBlockingStatus::NoRules => {
+                            info.tracking_protection_enabled = true;
+                        }
+                        crate::site_info::ContentBlockingStatus::SiteDisabled
+                        | crate::site_info::ContentBlockingStatus::Disabled => {
+                            info.tracking_protection_enabled = false;
+                        }
+                        crate::site_info::ContentBlockingStatus::Unavailable => {}
+                    }
+                }
                 info
             }
             None => SiteInfo::for_url("about:blank"),
@@ -1955,11 +2371,33 @@ impl BrowserModel {
                 self.pinned_tabs.retain(|item| item.tab_id != *tab_id);
                 self.pinned_urls.remove(tab_id);
                 self.unloaded_tabs.remove(tab_id);
+                self.private_tabs.remove(tab_id);
+                self.tab_windows.remove(tab_id);
+                self.tab_session_history.remove(tab_id);
+                self.window_space_last_active.retain(|_, tid| tid != tab_id);
                 self.tab_zoom.remove(tab_id);
                 self.tab_captcha_findings.remove(tab_id);
                 self.tab_reader.remove(tab_id);
+                self.reader_sessions.remove(tab_id);
+                self.tab_translations.remove(tab_id);
+                if self.ime.tab_id == Some(*tab_id) {
+                    self.ime.clear();
+                }
                 self.tab_microphone_in_use.remove(tab_id);
+                self.tab_sharing.remove(tab_id);
+                self.permission_prompts.retain(|p| p.tab_id != Some(*tab_id));
+                self.tab_performance_stats.remove(tab_id);
+                self.compositor_layers.remove(tab_id);
+                self.tab_crash_overlays.remove(tab_id);
+                self.tab_link_to_highlight.remove(tab_id);
+                self.tab_content_blocking.remove(tab_id);
                 self.page_loads.remove(tab_id);
+                self.page_dialogs.remove(tab_id);
+                self.password_prompts.remove(tab_id);
+                self.autofill_prompts.remove(tab_id);
+                if self.login_dropdown.as_ref().is_some_and(|d| d.tab_id == *tab_id) {
+                    self.login_dropdown = None;
+                }
                 self.driving_tabs.remove(tab_id);
                 self.active_conversations.remove(tab_id);
                 for tabs in self.conversation_tabs.values_mut() {
@@ -1988,6 +2426,10 @@ impl BrowserModel {
                 }
                 self.glances.retain(|glance| glance.tab_id != *tab_id);
                 self.media_sessions.retain(|session| session.tab_id != *tab_id);
+                self.tab_videos.remove(tab_id);
+                if self.pip_hover_toggle.as_ref().is_some_and(|h| h.tab_id == *tab_id) {
+                    self.pip_hover_toggle = None;
+                }
                 for window in &mut self.windows {
                     if window.active_tab == Some(*tab_id) {
                         window.active_tab = None;
@@ -2150,6 +2592,29 @@ impl BrowserModel {
             }
             Event::MediaSessionsChanged { sessions } => {
                 self.media_sessions = sessions.clone();
+                true
+            }
+            Event::PipChanged { pip } => {
+                self.pip = pip.clone();
+                true
+            }
+            Event::TabVideosChanged { tab_videos } => {
+                self.tab_videos = tab_videos.clone();
+                true
+            }
+            Event::PipHoverToggleChanged { hover } => {
+                self.pip_hover_toggle = hover.clone();
+                true
+            }
+            Event::FullscreenChanged { state } => {
+                let window_fs = state.is_window_fullscreen();
+                let changed = self.fullscreen != *state || self.window_fullscreen != window_fs;
+                self.fullscreen = state.clone();
+                self.window_fullscreen = window_fs;
+                changed
+            }
+            Event::WakeLockChanged { active } => {
+                self.wake_lock_active = *active;
                 true
             }
             Event::DownloadStarted { download } => {
@@ -2375,6 +2840,72 @@ impl BrowserModel {
                 }
                 true
             }
+            Event::LoginsChanged {
+                logins,
+                never_save,
+                has_primary_password,
+                locked,
+                breached,
+            } => {
+                self.logins_breached = breached.clone();
+                self.logins = logins.clone();
+                self.logins_never_save = never_save.clone();
+                self.logins_have_primary_password = *has_primary_password;
+                self.logins_locked = *locked;
+                true
+            }
+            Event::AutofillChanged { addresses, cards } => {
+                self.autofill_addresses = addresses.clone();
+                self.autofill_cards = cards.clone();
+                true
+            }
+            Event::AutofillPromptChanged { tab_id, prompt } => {
+                match prompt {
+                    Some(prompt) => {
+                        self.autofill_prompts.insert(*tab_id, prompt.clone());
+                    }
+                    None => {
+                        if self.autofill_prompts.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::PasswordPromptChanged { tab_id, prompt } => {
+                match prompt {
+                    Some(prompt) => {
+                        self.password_prompts.insert(*tab_id, prompt.clone());
+                    }
+                    None => {
+                        if self.password_prompts.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::LoginDropdownChanged { dropdown } => {
+                if self.login_dropdown == *dropdown {
+                    return false;
+                }
+                self.login_dropdown = dropdown.clone();
+                true
+            }
+            Event::PageDialogChanged { tab_id, dialog } => {
+                match dialog {
+                    // NB: Panels' pages (web chat) have dialogs too, under their view's id.
+                    Some(dialog) => {
+                        self.page_dialogs.insert(*tab_id, dialog.clone());
+                    }
+                    None => {
+                        if self.page_dialogs.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
             Event::PageLoadChanged { tab_id, load } => {
                 if !self.tabs.iter().any(|tab| tab.id == *tab_id) {
                     return false;
@@ -2504,12 +3035,33 @@ impl BrowserModel {
                 self.about_update_status = status.clone();
                 true
             }
+            Event::UpdaterStateChanged { state } => {
+                self.updater = state.clone();
+                true
+            }
+            Event::ProfileManagerChanged { state } => {
+                self.profile_manager = state.clone();
+                true
+            }
+            Event::UpdateCheckRequested | Event::UpdateDownloadRequested | Event::UpdateRestartRequested => false,
             Event::TabPinnedUrlsChanged { pinned_urls } => {
                 self.pinned_urls = pinned_urls.clone();
                 true
             }
             Event::TabUnloadedChanged { unloaded_tabs } => {
                 self.unloaded_tabs = unloaded_tabs.clone();
+                self.media_sessions
+                    .retain(|session| !unloaded_tabs.contains(&session.tab_id));
+                for tab_id in unloaded_tabs {
+                    self.tab_videos.remove(tab_id);
+                }
+                if self
+                    .pip_hover_toggle
+                    .as_ref()
+                    .is_some_and(|h| unloaded_tabs.contains(&h.tab_id))
+                {
+                    self.pip_hover_toggle = None;
+                }
                 true
             }
             Event::PinnedCollapsedChanged {
@@ -2553,10 +3105,14 @@ impl BrowserModel {
             }
             Event::ContentBlockerExceptionsChanged { hosts } => {
                 let next: std::collections::BTreeSet<String> = hosts.iter().cloned().collect();
-                if self.content_blocker_disabled_hosts == next {
+                let next_vec: Vec<String> = next.iter().cloned().collect();
+                if self.content_blocker_disabled_hosts == next
+                    && self.privacy.content_blocker_disabled_sites == next_vec
+                {
                     return false;
                 }
                 self.content_blocker_disabled_hosts = next;
+                self.privacy.content_blocker_disabled_sites = next_vec;
                 true
             }
             Event::TabReaderStateChanged {
@@ -2564,6 +3120,17 @@ impl BrowserModel {
                 available,
                 active,
             } => self.tab_reader.insert(*tab_id, (*available, *active)) != Some((*available, *active)),
+            Event::TabReaderSessionChanged { tab_id, session } => match session {
+                Some(next) => self.reader_sessions.insert(*tab_id, next.clone()).as_ref() != Some(next),
+                None => self.reader_sessions.remove(tab_id).is_some(),
+            },
+            Event::ReaderVoicesChanged { voices } => {
+                if self.reader_voices == *voices {
+                    return false;
+                }
+                self.reader_voices = voices.clone();
+                true
+            }
             Event::TabMicrophoneInUseChanged { tab_id, in_use } => {
                 if *in_use {
                     self.tab_microphone_in_use.insert(*tab_id)
@@ -2571,6 +3138,30 @@ impl BrowserModel {
                     self.tab_microphone_in_use.remove(tab_id)
                 }
             }
+            Event::WebNotificationsChanged { active, held_count } => {
+                let changed = self.web_notifications != *active || self.held_web_notifications_count != *held_count;
+                self.web_notifications = active.clone();
+                self.held_web_notifications_count = *held_count;
+                changed
+            }
+            Event::PermissionPromptsChanged { prompts } => {
+                if self.permission_prompts == *prompts {
+                    return false;
+                }
+                self.permission_prompts = prompts.clone();
+                true
+            }
+            Event::PermissionDefaultsChanged { defaults } => {
+                if self.permission_defaults == *defaults {
+                    return false;
+                }
+                self.permission_defaults = *defaults;
+                true
+            }
+            Event::TabSharingChanged { tab_id, sharing } => match sharing {
+                Some(state) => self.tab_sharing.insert(*tab_id, state.clone()).as_ref() != Some(state),
+                None => self.tab_sharing.remove(tab_id).is_some(),
+            },
             Event::SiteDataCleared { origin } => {
                 if let Some(info) = self.site_info.get_mut(origin) {
                     info.clear_data();
@@ -2589,6 +3180,19 @@ impl BrowserModel {
                 self.active_chat_site_id = active_site_id.clone();
                 self.webchat_pending_prompt = pending_prompt.clone();
                 self.webchat_dictating = *dictating;
+                true
+            }
+            Event::WebChatStatusChanged { status } => {
+                self.webchat_site_status = status.clone();
+                true
+            }
+            Event::WebChatPutBackChanged { target } => {
+                self.webchat_put_back = target.clone();
+                true
+            }
+            Event::WebChatLanguagesChanged { languages } => {
+                self.webchat_recent_languages = languages.clone();
+                self.settings.webchat_recent_languages = languages.clone();
                 true
             }
             Event::PageHintsChanged { hints } => {
@@ -2619,7 +3223,213 @@ impl BrowserModel {
                 }
                 true
             }
-            Event::AgentRosterChanged
+            Event::DevToolsStateChanged { state } => {
+                if self.devtools == *state {
+                    return false;
+                }
+                self.devtools = state.clone();
+                true
+            }
+            Event::ProcessSnapshotsChanged { snapshots } => {
+                self.process_snapshots = snapshots.clone();
+                true
+            }
+            Event::TabPerformanceStatsChanged { tab_id, stats } => {
+                match stats {
+                    Some(stats) => {
+                        self.tab_performance_stats.insert(*tab_id, stats.clone());
+                    }
+                    None => {
+                        if self.tab_performance_stats.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::CompositorLayersChanged { tab_id, snapshot } => {
+                match snapshot {
+                    Some(snapshot) => {
+                        self.compositor_layers.insert(*tab_id, snapshot.clone());
+                    }
+                    None => {
+                        if self.compositor_layers.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::TabCrashOverlayChanged { tab_id, overlay } => {
+                match overlay {
+                    Some(overlay) => {
+                        self.tab_crash_overlays.insert(*tab_id, overlay.clone());
+                    }
+                    None => {
+                        if self.tab_crash_overlays.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::PendingCrashReportsChanged { reports, directory } => {
+                self.pending_crash_reports = reports.clone();
+                if directory.is_some() {
+                    self.crash_report_directory = directory.clone();
+                }
+                true
+            }
+            Event::WebCompatDraftChanged { draft } => {
+                if self.webcompat_draft == *draft {
+                    return false;
+                }
+                self.webcompat_draft = draft.clone();
+                true
+            }
+            Event::TabLinkToHighlightChanged { tab_id, url } => {
+                match url {
+                    Some(url) => {
+                        self.tab_link_to_highlight.insert(*tab_id, url.clone());
+                    }
+                    None => {
+                        if self.tab_link_to_highlight.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::TabContentBlockingChanged { tab_id, blocking } => {
+                match blocking {
+                    Some(blocking) => {
+                        self.tab_content_blocking.insert(*tab_id, blocking.clone());
+                    }
+                    None => {
+                        if self.tab_content_blocking.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::SearchSuggestionsChanged { suggestions } => {
+                if self.search_suggestions == *suggestions {
+                    return false;
+                }
+                self.search_suggestions = suggestions.clone();
+                true
+            }
+            Event::CustomSearchEnginesChanged { engines } => {
+                self.custom_search_engines = engines.clone();
+                true
+            }
+            Event::PageDumpReceived { title, body } => {
+                self.last_page_dump = Some((title.clone(), body.clone()));
+                true
+            }
+            Event::DefaultBrowserChanged { state } => {
+                self.default_browser = state.clone();
+                true
+            }
+            Event::PrivacyStateChanged { state } => {
+                self.privacy = (**state).clone();
+                true
+            }
+            Event::SpellCheckChanged { state } => {
+                self.spellcheck = state.clone();
+                true
+            }
+            Event::TranslationChanged { state } => {
+                self.translation = state.clone();
+                true
+            }
+            Event::TabTranslationChanged { tab_id, state } => {
+                match state {
+                    Some(st) => {
+                        self.tab_translations.insert(*tab_id, st.clone());
+                    }
+                    None => {
+                        self.tab_translations.remove(tab_id);
+                    }
+                }
+                true
+            }
+            Event::ImeCompositionChanged { state } => {
+                self.ime = state.clone();
+                true
+            }
+            Event::ScreenReaderActiveChanged { active } => {
+                if self.screen_reader_active == *active {
+                    return false;
+                }
+                self.screen_reader_active = *active;
+                true
+            }
+            Event::ImportDialogChanged { state } => {
+                self.import_dialog = state.clone();
+                true
+            }
+            Event::ShortcutsChanged { overrides } => {
+                self.shortcut_overrides = overrides.clone();
+                true
+            }
+            Event::ImportFinished { summary } => {
+                self.import_dialog.last_summary = Some(summary.clone());
+                true
+            }
+            Event::WindowOpened { window } => {
+                if !self.windows.iter().any(|w| w.id == window.id) {
+                    self.windows.push(window.clone());
+                }
+                true
+            }
+            Event::WindowClosed { window_id } => {
+                let before = self.windows.len();
+                self.windows.retain(|w| w.id != *window_id);
+                if self.focused_window == Some(*window_id) {
+                    self.focused_window = self.windows.first().map(|w| w.id);
+                }
+                self.windows.len() != before
+            }
+            Event::WindowsChanged {
+                windows,
+                focused_window,
+                tab_windows,
+                space_owners,
+                window_space_last_active,
+                private_tabs,
+            } => {
+                self.windows = windows.clone();
+                self.focused_window = *focused_window;
+                self.tab_windows = tab_windows.clone();
+                self.space_owners = space_owners.clone();
+                self.window_space_last_active = window_space_last_active.clone();
+                self.private_tabs = private_tabs.clone();
+                true
+            }
+            Event::ClosedWindowsChanged { closed_windows } => {
+                self.closed_windows = closed_windows.clone();
+                true
+            }
+            Event::CloseWarningChanged { warning } => {
+                if self.close_warning == *warning {
+                    return false;
+                }
+                self.close_warning = warning.clone();
+                true
+            }
+            Event::SyncStateChanged { sync } => {
+                if self.sync == **sync {
+                    return false;
+                }
+                self.sync = (**sync).clone();
+                true
+            }
+            Event::WindowClosePreflightRequested { .. }
+            | Event::QuitPreflightRequested { .. }
+            | Event::ResetPrivateBrowsingSessionRequested
+            | Event::AgentRosterChanged
             | Event::QuitRequested
             | Event::ClipboardCopyRequested { .. }
             | Event::PickerChosen { .. }

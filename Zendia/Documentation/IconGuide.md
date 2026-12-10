@@ -433,10 +433,14 @@ a check, dictation's bars move while it listens, the library button's books lean
 
 ### Menus
 
-The app menu keeps icons on its places group (history, bookmarks, downloads, passwords, extensions) and its settings
-group (Vim mode, settings); the new-window group, the page commands, More Tools, Help and Quit have none, nor do the
-submenus or the history row menu. Menu icons take the secondary text colour, and every menu keeps its icon column so
-labels line up. Submenus are marked with `chevron-right`.
+Every item at a menu's top level has an icon (user decision, 2026-12-10, over the macOS 27 advice in section 5): the
+app menu's new-window group (`new-tab`, `new-window`, `window`, `private-window`), its page commands (`print`,
+`save`, `find-in-page`) and Quit (`quit`) included, and in the page menu the edit commands (`undo`, `redo`, `cut`,
+`copy`, `paste`, `check` for Select All). Inside a submenu a group has an icon on every item or on none. A test holds
+every menu to it (`context_menu.rs`, `every_menu_item_has_an_icon`): the app, tab, folder, space and page menus (page,
+link, image, video, selection, editable) with their submenus. `report` (a flag), `new-window`, `quit` (the power
+symbol), `undo` and `redo` were drawn for it. Menu icons take the secondary text colour, and every menu keeps its icon
+column so labels line up. Submenus are marked with `chevron-right`.
 
 ### Adding an icon
 

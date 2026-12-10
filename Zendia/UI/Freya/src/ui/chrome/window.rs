@@ -18,9 +18,10 @@ use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::layout::{
     BackdropEndpoints, COMPACT_TOP_BAR_HEIGHT, ChromePalette, ELEMENT_SEPARATION, PAGE_CARD_RADIUS,
     RESIZE_HANDLE_WIDTH, SPACE_GRADIENT_CROSSFADE, TOP_TOOLBAR_HEIGHT, ToolbarSlots, page_card_margins,
-    window_backdrop_endpoints_for_appearance, window_backdrop_extra_stops,
+    private_window_backdrop_endpoints, window_backdrop_endpoints_for_appearance, window_backdrop_extra_stops,
 };
 use crate::ui::chrome::menus::try_use_menu_state;
+use crate::ui::chrome::notification_toasts::WebNotificationHost;
 use crate::ui::chrome::sidebar::{SidebarFrame, SidebarResizeHandle, try_use_sidebar_state};
 use crate::ui::chrome::toasts::ToastHost;
 use crate::ui::chrome::toolbar::{CompactTopBar, TopToolbar, WindowControls};
@@ -29,7 +30,7 @@ use crate::ui::extensions::ExtensionInstallCard;
 use crate::ui::kit::surface_glass;
 use crate::ui::library::{LIBRARY_SLIDE_DURATION, Library, try_use_library_state};
 use crate::ui::liquid_glass::{GlassTokens, WindowGlass, use_glass_appearance, window_glass_alpha, window_pane_alpha};
-use crate::ui::page::{LoadBarGap, PageLoadBar};
+use crate::ui::page::{FullscreenNoticeLayer, LoadBarGap, PageLoadBar};
 use crate::ui::panels::{
     DockClosedPill, DockFrame, SPLIT_GAP, SlideGutter, active_agent_accent, build_dock_slide_handles,
     resolve_open_dock_panels, try_use_dock_state,
@@ -71,6 +72,7 @@ pub struct WindowShell {
     location_a11y_id: AccessibilityId,
     page: Element,
     interactive_window_controls: bool,
+    pin_fullscreen_notice: Option<bool>,
     key: DiffKey,
 }
 
@@ -87,6 +89,7 @@ impl WindowShell {
             location_a11y_id,
             page: page.into_element(),
             interactive_window_controls: true,
+            pin_fullscreen_notice: None,
             key: DiffKey::None,
         }
     }
@@ -94,6 +97,12 @@ impl WindowShell {
     /// Disables OS window minimize/maximize/close actions (used when previewing the shell inside `zendia-gallery`).
     pub fn interactive_window_controls(mut self, interactive: bool) -> Self {
         self.interactive_window_controls = interactive;
+        self
+    }
+
+    /// Pins the DOM fullscreen / pointer lock notice visibility for deterministic UI gallery previews.
+    pub fn pin_fullscreen_notice(mut self, visible: bool) -> Self {
+        self.pin_fullscreen_notice = Some(visible);
         self
     }
 }
@@ -110,6 +119,8 @@ impl Component for WindowShell {
         let space_editing = try_use_space_editing_state();
         let dock_state = try_use_dock_state();
         let library_state = try_use_library_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();
         let library_open = library_state.is_some_and(|state| state.is_open());
         let library_pinned_progress = library_state.and_then(|state| *state.pinned_progress.read());
         let library_slide = use_animation_with_dependencies(&library_open, move |conf, open| {
@@ -130,6 +141,7 @@ impl Component for WindowShell {
         let mut toolbar_revealed = use_state(|| false);
         let mut toolbar_hide_seq = use_state(|| 0u64);
         let mut last_compact_mode = use_state(|| false);
+        let mut last_browser_fs = use_state(|| false);
         let mut last_pointer_in_sidebar = use_state(|| false);
         let mut last_active_tab = use_state(|| None::<TabId>);
         let mut top_controls_revealed = use_state(|| false);
@@ -140,6 +152,7 @@ impl Component for WindowShell {
         let (
             layout,
             settings,
+            fullscreen,
             active_tab_id,
             active_in_split,
             glance_open,
@@ -155,6 +168,7 @@ impl Component for WindowShell {
             resolved_panels,
             agent_accent,
             agent_driving_active,
+            is_private_window,
         ) = {
             let model = core.model().read();
             let cur_stage_w = *stage_width.read();
@@ -185,6 +199,7 @@ impl Component for WindowShell {
             (
                 model.layout.clone(),
                 model.settings.clone(),
+                model.fullscreen.clone(),
                 model.active_tab,
                 active_in_split,
                 model.glance.is_some(),
@@ -204,8 +219,24 @@ impl Component for WindowShell {
                 resolved_panels,
                 accent,
                 agent_driving_active,
+                model.is_private_window(),
             )
         };
+
+        let dom_fs = fullscreen.is_dom_fullscreen();
+        let browser_fs = fullscreen.is_browser_fullscreen_only();
+        let fs_autohide = browser_fs && settings.fullscreen_autohide;
+
+        if *last_browser_fs.peek() != browser_fs {
+            last_browser_fs.set(browser_fs);
+            if !browser_fs && !layout.compact_mode {
+                toolbar_revealed.set_if_modified(false);
+                if let Some(state) = sidebar_state {
+                    let mut revealed = state.compact_revealed;
+                    revealed.set_if_modified(false);
+                }
+            }
+        }
 
         // Keep the vim statusline clear of any floating/sliding side panel on its resting corner edge.
         if let Some(sl) = statusline_state {
@@ -317,6 +348,8 @@ impl Component for WindowShell {
                 theme.scheme,
                 space_opacity,
             )
+        } else if is_private_window {
+            glassy(private_window_backdrop_endpoints(theme.scheme))
         } else {
             glassy(window_backdrop_endpoints_for_appearance(
                 active_space.as_ref(),
@@ -336,11 +369,12 @@ impl Component for WindowShell {
         } else {
             base_target_endpoints
         };
-        let gradient_key: (Option<SpaceId>, ResolvedScheme, bool, InputMode) = (
+        let gradient_key: (Option<SpaceId>, ResolvedScheme, bool, InputMode, bool) = (
             active_space.as_ref().map(|s| s.id),
             theme.scheme,
             vim_mode_enabled,
             input_mode,
+            is_private_window,
         );
 
         let mut from_endpoints = use_state(|| target_endpoints);
@@ -380,9 +414,10 @@ impl Component for WindowShell {
                 .function(motion::ease_out_fn())
         });
 
-        let compact_sidebar = layout.compact_hides_sidebar();
-        let compact_toolbar = layout.compact_hides_toolbar() && layout.has_top_toolbar();
-        let compact_single_top_bar = layout.has_compact_top_bar();
+        let compact_sidebar = !dom_fs && (layout.compact_hides_sidebar() || fs_autohide);
+        let compact_toolbar = !dom_fs && (layout.compact_hides_toolbar() || fs_autohide) && layout.has_top_toolbar();
+        let compact_single_top_bar =
+            !dom_fs && (layout.has_compact_top_bar() || (fs_autohide && !layout.has_top_toolbar()));
         let has_collapsible_top_bar = compact_toolbar || compact_single_top_bar;
         let animate_sidebar = settings.compact_animate_sidebar;
 
@@ -403,6 +438,7 @@ impl Component for WindowShell {
             s.renaming_tab.read().is_some() || s.renaming_folder.read().is_some() || s.renaming_space.read().is_some()
         });
         let sidebar_dragging = sidebar_state.is_some_and(|s| s.drag_state.read().is_some());
+        let dnd_active = drag_ctx.as_ref().is_some_and(|d| d.is_active());
 
         // Anchored sidebar/toolbar popups, renames, and drags force the surface open; context menus only keep an
         // already-revealed surface open so right-clicking the page never pops a hidden compact sidebar out.
@@ -411,10 +447,10 @@ impl Component for WindowShell {
             || space_editor_open
             || create_new_open
             || (!layout.has_top_toolbar() && (app_or_ext_menu_open || site_panel_open || extension_popup_open));
-        let sidebar_keep_open = sidebar_force_open || context_menu_open;
+        let sidebar_keep_open = sidebar_force_open || context_menu_open || dnd_active;
         let toolbar_force_open = self.location_a11y_id.is_focused()
             || (layout.has_top_toolbar() && (app_or_ext_menu_open || site_panel_open || extension_popup_open));
-        let toolbar_keep_open = toolbar_force_open || context_menu_open;
+        let toolbar_keep_open = toolbar_force_open || context_menu_open || dnd_active;
 
         let sidebar_pinned = sidebar_state.is_some_and(|state| *state.compact_pinned.read());
         let sidebar_flashing = sidebar_state.is_some_and(|state| *state.compact_flash.read());
@@ -502,7 +538,9 @@ impl Component for WindowShell {
 
         // WIN-05: top-edge hover window controls in Single + Left layout outside compact mode (in compact mode the
         // collapsible CompactTopBar holds Agents, Chat, and the window controls).
-        let needs_hover_window_controls = !layout.has_top_toolbar()
+        let needs_hover_window_controls = !dom_fs
+            && !browser_fs
+            && !layout.has_top_toolbar()
             && !compact_single_top_bar
             && layout.sidebar_side == SidebarSide::Left
             && !compact_toolbar;
@@ -518,7 +556,7 @@ impl Component for WindowShell {
         });
 
         let t = crossfade.get().value().clamp(0.0, 1.0);
-        let (mid_stop, overlay_stop) = if vim_mode_enabled {
+        let (mid_stop, overlay_stop) = if vim_mode_enabled || is_private_window {
             (None, None)
         } else {
             let (mid, overlay) = window_backdrop_extra_stops(effective_appearance, theme.scheme);
@@ -576,16 +614,24 @@ impl Component for WindowShell {
                 .background(grad)
         });
         let slots = ToolbarSlots::resolve(&toolbar_items, &layout);
-        let (mut card_top, mut card_right, card_bottom, mut card_left) = page_card_margins(&layout);
-        if compact_sidebar {
-            card_left = ELEMENT_SEPARATION;
-            card_right = ELEMENT_SEPARATION;
-        }
-        if has_collapsible_top_bar {
-            // The in-flow collapsible top bar already provides `ELEMENT_SEPARATION` at rest and expands to toolbar
-            // height on hover, pushing the page, open side panels, and toasts down smoothly.
+        let (mut card_top, mut card_right, mut card_bottom, mut card_left) = page_card_margins(&layout);
+        if dom_fs || fs_autohide {
             card_top = 0.0;
+            card_right = 0.0;
+            card_bottom = 0.0;
+            card_left = 0.0;
+        } else {
+            if compact_sidebar {
+                card_left = ELEMENT_SEPARATION;
+                card_right = ELEMENT_SEPARATION;
+            }
+            if has_collapsible_top_bar {
+                // The in-flow collapsible top bar already provides `ELEMENT_SEPARATION` at rest and expands to toolbar
+                // height on hover, pushing the page, open side panels, and toasts down smoothly.
+                card_top = 0.0;
+            }
         }
+        let card_radius = if dom_fs || fs_autohide { 0.0 } else { PAGE_CARD_RADIUS };
 
         let make_top_bar = || TopToolbar {
             slots: slots.clone(),
@@ -594,44 +640,47 @@ impl Component for WindowShell {
             interactive_window_controls: self.interactive_window_controls,
         };
         let toolbar_shown = toolbar_slide.get().value().clamp(0.0, 1.0);
-        let (in_flow_top_bar, in_flow_top_bar_height): (Option<Element>, f32) =
-            if layout.has_top_toolbar() && !compact_toolbar {
-                (Some(make_top_bar().into_element()), TOP_TOOLBAR_HEIGHT)
-            } else if compact_toolbar {
-                let h = ELEMENT_SEPARATION + (TOP_TOOLBAR_HEIGHT - ELEMENT_SEPARATION) * toolbar_shown;
-                let interactive = if toolbar_shown > 0.1 {
-                    Interactive::Yes
-                } else {
-                    Interactive::No
-                };
-                let bar = rect()
-                    .width(Size::fill())
-                    .height(Size::px(h))
-                    .overflow(Overflow::Clip)
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(TOP_TOOLBAR_HEIGHT))
-                            .opacity(toolbar_shown)
-                            .interactive(interactive)
-                            .child(make_top_bar()),
-                    )
-                    .into_element();
-                (Some(bar), h)
-            } else if compact_single_top_bar {
-                let h = ELEMENT_SEPARATION + (COMPACT_TOP_BAR_HEIGHT - ELEMENT_SEPARATION) * toolbar_shown;
-                let bar = CompactTopBar {
-                    slots: slots.clone(),
-                    location: self.location,
-                    location_a11y_id: self.location_a11y_id,
-                    interactive_window_controls: self.interactive_window_controls,
-                    revealed: toolbar_shown,
-                }
-                .into_element();
-                (Some(bar), h)
+        let top_bar_rest_h = if fs_autohide { 0.0 } else { ELEMENT_SEPARATION };
+        let (in_flow_top_bar, in_flow_top_bar_height): (Option<Element>, f32) = if dom_fs {
+            (None, 0.0)
+        } else if layout.has_top_toolbar() && !compact_toolbar {
+            (Some(make_top_bar().into_element()), TOP_TOOLBAR_HEIGHT)
+        } else if compact_toolbar {
+            let h = top_bar_rest_h + (TOP_TOOLBAR_HEIGHT - top_bar_rest_h) * toolbar_shown;
+            let interactive = if toolbar_shown > 0.1 {
+                Interactive::Yes
             } else {
-                (None, 0.0)
+                Interactive::No
             };
+            let bar = rect()
+                .width(Size::fill())
+                .height(Size::px(h))
+                .overflow(Overflow::Clip)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(TOP_TOOLBAR_HEIGHT))
+                        .opacity(toolbar_shown)
+                        .interactive(interactive)
+                        .child(make_top_bar()),
+                )
+                .into_element();
+            (Some(bar), h)
+        } else if compact_single_top_bar {
+            let h = top_bar_rest_h + (COMPACT_TOP_BAR_HEIGHT - top_bar_rest_h) * toolbar_shown;
+            let bar = CompactTopBar {
+                slots: slots.clone(),
+                location: self.location,
+                location_a11y_id: self.location_a11y_id,
+                interactive_window_controls: self.interactive_window_controls,
+                revealed: toolbar_shown,
+                resting_height: top_bar_rest_h,
+            }
+            .into_element();
+            (Some(bar), h)
+        } else {
+            (None, 0.0)
+        };
 
         let window_w = shell_area.read().2;
         let sidebar_width = effective_sidebar_width_for_window(&layout, window_w);
@@ -658,9 +707,31 @@ impl Component for WindowShell {
             .blur(8.0)
             .color(Color::from_argb(61, 0, 0, 0));
 
+        let has_open_agent_panel = resolved_panels.iter().any(|p| p.panel_id.0 == AGENT_PANEL_ID);
+        if !has_open_agent_panel && let Some(ref dnd) = drag_ctx {
+            dnd.register_agent_panel(None);
+        }
+        let has_open_webchat_panel = resolved_panels.iter().any(|p| p.panel_id.0 == WEBCHAT_PANEL_ID);
+        if !has_open_webchat_panel && let Some(ref dnd) = drag_ctx {
+            dnd.register_webchat_panel(None);
+        }
+
+        let dnd_for_agent = drag_ctx.clone();
         let build_panel_content = |resolved: &crate::ui::panels::ResolvedDockPanel| -> Element {
             match resolved.panel_id.0.as_str() {
-                AGENT_PANEL_ID => AgentPanel::new(resolved.clone()).into_element(),
+                AGENT_PANEL_ID => {
+                    let dnd = dnd_for_agent.clone();
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            if let Some(ref dnd) = dnd {
+                                dnd.register_agent_panel(Some(crate::ui::dnd::RectBounds::from_area(e.area)));
+                            }
+                        })
+                        .child(AgentPanel::new(resolved.clone()))
+                        .into_element()
+                }
                 AGENTS_PANEL_ID => AgentsPanel::new(resolved.clone()).into_element(),
                 WEBCHAT_PANEL_ID => WebChatPanel::new(resolved.clone()).into_element(),
                 _ => crate::ui::panels::GenericSidePanel::new(resolved.clone(), agent_accent).into_element(),
@@ -712,7 +783,7 @@ impl Component for WindowShell {
         // With Glance open, the page behind it is the card that shrinks, with its own corners and shadow, and the
         // Glance may spring past the card's edges, as in the old Zendia (`.zen-glance-background`).
         // In a split, each pane is its own card with its own ring and shadow (`page_area.rs`), not one around them all.
-        let page_border = if glance_open || active_in_split {
+        let page_border = if dom_fs || glance_open || active_in_split || (fs_autohide && page_focus_t <= 0.02) {
             Border::new().width(0.0).fill(Color::TRANSPARENT)
         } else {
             page_border
@@ -722,12 +793,12 @@ impl Component for WindowShell {
             .position(Position::new_absolute().left(0.0).top(0.0))
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
-            .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
+            .corner_radius(CornerRadius::new_all(card_radius))
             .interactive(Interactive::No)
             .border(page_border);
 
         // An empty tab shows the glass through its card; a shadow under a see-through card would show through too.
-        let glass_page = !active_in_split && {
+        let glass_page = !dom_fs && !active_in_split && {
             let model = core.model().read();
             model
                 .active_tab
@@ -737,17 +808,19 @@ impl Component for WindowShell {
         let page_card_inner = rect()
             .width(Size::flex(1.0))
             .height(Size::fill())
-            .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
+            .corner_radius(CornerRadius::new_all(card_radius))
             .overflow(if glance_open || active_in_split {
                 Overflow::None
             } else {
                 Overflow::Clip
             })
-            .shadow(if glance_open || glass_page || active_in_split {
-                Shadow::new().color(Color::TRANSPARENT)
-            } else {
-                card_shadow
-            })
+            .shadow(
+                if dom_fs || fs_autohide || glance_open || glass_page || active_in_split {
+                    Shadow::new().color(Color::TRANSPARENT)
+                } else {
+                    card_shadow
+                },
+            )
             .on_pointer_down({
                 let page_click_core = core.clone();
                 move |_| {
@@ -797,21 +870,30 @@ impl Component for WindowShell {
                 Color::TRANSPARENT
             })
             .child(self.page.clone())
-            .maybe_child(agent_driving_active.then_some(AgentDrivingPageGlow {
+            .maybe_child((!dom_fs && agent_driving_active).then_some(AgentDrivingPageGlow {
                 accent: agent_accent,
                 static_snapshot: dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some()),
             }))
             .child(page_border_overlay);
 
-        let stage_inner = rect()
-            .width(Size::fill())
-            .height(Size::fill())
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .spacing(SPLIT_GAP)
-            .children(split_left)
-            .child(page_card_inner)
-            .children(split_right);
+        let stage_inner = if dom_fs {
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .child(page_card_inner)
+        } else {
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .spacing(SPLIT_GAP)
+                .children(split_left)
+                .child(page_card_inner)
+                .children(split_right)
+        };
 
         // Closed Slide panels' sticks sit in the gutter beside the card: the card's own margin, or on the sidebar's side
         // the sidebar's resize strip.
@@ -819,22 +901,28 @@ impl Component for WindowShell {
             width: if margin > 0.0 { margin } else { RESIZE_HANDLE_WIDTH },
             shared_with_resize: margin <= 0.0,
         };
-        let slide_handle_els = dock_state
-            .map(|ds| {
-                let model = core.model().read();
-                build_dock_slide_handles(
-                    &model,
-                    ds,
-                    &theme,
-                    *stage_width.read(),
-                    [gutter_for(card_left), gutter_for(card_right)],
-                )
-            })
-            .unwrap_or_default();
+        let slide_handle_els = if dom_fs {
+            Vec::new()
+        } else {
+            dock_state
+                .map(|ds| {
+                    let model = core.model().read();
+                    build_dock_slide_handles(
+                        &model,
+                        ds,
+                        &theme,
+                        *stage_width.read(),
+                        [gutter_for(card_left), gutter_for(card_right)],
+                    )
+                })
+                .unwrap_or_default()
+        };
 
         // The load bar sits in the gap over the card's top edge, centred on the page between any Split panels. A split
         // draws one per pane (`page_area.rs`), from the same gap.
-        let load_gap = if has_collapsible_top_bar {
+        let load_gap = if dom_fs || fs_autohide {
+            0.0
+        } else if has_collapsible_top_bar {
             ELEMENT_SEPARATION
         } else {
             card_top
@@ -847,7 +935,7 @@ impl Component for WindowShell {
                 .map(|p| p.width + SPLIT_GAP)
                 .sum()
         };
-        let load_bar = (!active_in_split)
+        let load_bar = (!dom_fs && !active_in_split && load_gap > 0.5)
             .then_some(active_tab_id)
             .flatten()
             .map(|tab_id| PageLoadBar {
@@ -877,14 +965,20 @@ impl Component for WindowShell {
                     .width(Size::fill())
                     .height(Size::fill())
                     .child(stage_inner)
-                    .children(overlay_panel_els)
-                    .maybe_child(dock_state.is_some().then_some(DockClosedPill))
+                    .children(if dom_fs { Vec::new() } else { overlay_panel_els })
+                    .maybe_child((!dom_fs && dock_state.is_some()).then_some(DockClosedPill))
                     .children(slide_handle_els)
                     .maybe_child(load_bar),
             );
 
         let chrome_opacity = if inactive_dim { 0.8 } else { 1.0 };
-        let library_visible = library_state.is_some() && (library_open || library_progress > 0.001);
+        let library_visible = !dom_fs && library_state.is_some() && (library_open || library_progress > 0.001);
+        if let Some(ref dnd) = drag_ctx {
+            dnd.set_library_open(library_visible);
+            if !library_visible {
+                dnd.register_library_panel(None);
+            }
+        }
         // With multiple toolbars and the sidebar in place, the top toolbar belongs to the page's column, so the sidebar
         // keeps the window's full height beside it. The library takes the sidebar's place and runs edge to edge as
         // well, so while it shows, the top bar (even compact mode's resting strip) stays over the page.
@@ -893,15 +987,14 @@ impl Component for WindowShell {
         } else {
             (in_flow_top_bar, None)
         };
-        let page_card = match column_top_bar {
-            Some(bar) => rect()
-                .width(Size::flex(1.0))
-                .height(Size::fill())
-                .content(Content::Flex)
-                .child(rect().width(Size::fill()).opacity(chrome_opacity).child(bar))
-                .child(page_card.width(Size::fill()).height(Size::flex(1.0))),
-            None => page_card,
-        };
+        let page_card = rect()
+            .width(Size::flex(1.0))
+            .height(Size::fill())
+            .content(Content::Flex)
+            .maybe_child(column_top_bar.map(|bar| rect().width(Size::fill()).opacity(chrome_opacity).child(bar)))
+            .maybe_child((!dom_fs).then(crate::ui::devtools::DevToolsBanner::new))
+            .maybe_child((!dom_fs).then(crate::ui::devtools::PerformanceMonitorBar::new))
+            .child(page_card.width(Size::fill()).height(Size::flex(1.0)));
 
         let sidebar_side = layout.sidebar_side;
         // XCM-01: keep floating compact sidebar cleanly below the in-flow top toolbar / compact top bar.
@@ -1020,12 +1113,22 @@ impl Component for WindowShell {
                 Alignment::End
             })
             .child(ExtensionInstallCard)
+            .child(WebNotificationHost {
+                align_left: sidebar_side == SidebarSide::Right,
+            })
             .child(ToastHost {
                 align_left: sidebar_side == SidebarSide::Right,
             });
 
         let docked_margin_factor = compact_margin_anim.get().value().clamp(0.0, 1.0);
-        let body = if library_visible {
+        let body = if dom_fs {
+            rect()
+                .width(Size::fill())
+                .height(Size::flex(1.0))
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .child(page_card)
+        } else if library_visible {
             let space_count = core.model().read().spaces.len();
             let shell_w = shell_area.read().2.max(800.0);
             if let Some(lib) = library_state {
@@ -1063,10 +1166,16 @@ impl Component for WindowShell {
                     .opacity(toolbox_opacity)
                     .child(sidebar.clone())
             });
+            let dnd_for_lib = drag_ctx.clone();
             let library_slot = rect()
                 .width(Size::px(slot_w))
                 .height(Size::fill())
                 .overflow(Overflow::Clip)
+                .on_sized(move |e: Event<SizedEventData>| {
+                    if let Some(ref dnd) = dnd_for_lib {
+                        dnd.register_library_panel(Some(crate::ui::dnd::RectBounds::from_area(e.area)));
+                    }
+                })
                 .maybe_child(fading_sidebar)
                 .child(
                     rect()
@@ -1161,7 +1270,8 @@ impl Component for WindowShell {
         // - Sidebar uses Zen's 150ms keep-hover delay (`CM-01`) and stays open while keep-open conditions hold (`CM-02`).
         // - Top toolbar hides when pointer moves down into page (staying open when keep-open conditions hold, `XCM-03`).
         let panel_resizing = dock_state.is_some_and(|ds| ds.is_any_panel_resizing());
-        let suppress_compact_reveal = !settings.compact_show_on_hover
+        let suppress_compact_reveal = dom_fs
+            || (!settings.compact_show_on_hover && !fs_autohide)
             || address_bar_open
             || menu_open
             || site_panel_open
@@ -1169,7 +1279,20 @@ impl Component for WindowShell {
             || library_open
             || panel_resizing;
 
+        let drag_ctx_move = drag_ctx.clone();
+        let drag_core_move = core.clone();
+        let drag_page_move = page_ctx.clone();
         let on_global_pointer_move = move |e: Event<PointerEventData>| {
+            if let Some(ref dnd) = drag_ctx_move {
+                let wid = drag_core_move.window_id();
+                dnd.update_internal_pointer(
+                    wid,
+                    e.global_location().x as f32,
+                    e.global_location().y as f32,
+                    &drag_core_move,
+                    drag_page_move.as_ref(),
+                );
+            }
             let (x0, y0, width, _) = *shell_area.peek();
             let x = e.global_location().x as f32 - x0;
             let y = e.global_location().y as f32 - y0;
@@ -1303,6 +1426,57 @@ impl Component for WindowShell {
                     .window_drag()
             });
 
+        let drag_ctx_up = drag_ctx.clone();
+        let drag_core_up = core.clone();
+        let drag_page_up = page_ctx.clone();
+        let sidebar_up = crate::ui::chrome::sidebar::try_use_sidebar_state();
+        let on_global_pointer_up = move |_: Event<PointerEventData>| {
+            if let Some(ref dnd) = drag_ctx_up {
+                let wid = drag_core_up.window_id();
+                dnd.finish_internal_drag(wid, false, &drag_core_up, drag_page_up.as_ref());
+            }
+            // A sidebar tab drag is its row's to drop; one still open a moment after the release lost its row (the
+            // drag switched space), and drops here instead of staying stuck on screen.
+            if let Some(state) = sidebar_up
+                && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
+            {
+                let core = drag_core_up.clone();
+                spawn(async move {
+                    timer(std::time::Duration::from_millis(30)).await;
+                    state.finish_orphaned_tab_drag(&core, false);
+                });
+            }
+        };
+
+        // A drag still open at a new press lost its release (let go outside the window, or reported after it): end it,
+        // or the page that started it stays mid-drag and takes no input. No drag has started yet at a press.
+        let drag_ctx_down = drag_ctx.clone();
+        let drag_core_down = core.clone();
+        let drag_page_down = page_ctx.clone();
+        let sidebar_down = crate::ui::chrome::sidebar::try_use_sidebar_state();
+        let on_global_pointer_down_drag = move |_: Event<PointerEventData>| {
+            if let Some(ref dnd) = drag_ctx_down {
+                let wid = drag_core_down.window_id();
+                dnd.finish_internal_drag(wid, true, &drag_core_down, drag_page_down.as_ref());
+            }
+            // Likewise a sidebar tab drag still open at a press lost its release: it ends without dropping.
+            if let Some(state) = sidebar_down {
+                state.finish_orphaned_tab_drag(&drag_core_down, true);
+            }
+        };
+
+        let drag_ctx_key = drag_ctx.clone();
+        let drag_core_key = core.clone();
+        let drag_page_key = page_ctx.clone();
+        let on_global_key_down = move |e: Event<KeyboardEventData>| {
+            if matches!(e.key, Key::Named(NamedKey::Escape))
+                && let Some(ref dnd) = drag_ctx_key
+            {
+                let wid = drag_core_key.window_id();
+                dnd.finish_internal_drag(wid, true, &drag_core_key, drag_page_key.as_ref());
+            }
+        };
+
         rect()
             .width(Size::fill())
             .height(Size::fill())
@@ -1324,6 +1498,9 @@ impl Component for WindowShell {
                 }
             })
             .on_global_pointer_move(on_global_pointer_move)
+            .on_global_pointer_up(on_global_pointer_up)
+            .on_global_pointer_down(on_global_pointer_down_drag)
+            .on_global_key_down(on_global_key_down)
             .on_pointer_out(on_pointer_out)
             .maybe_child(third_stop_overlay)
             .maybe_child(texture_overlay)
@@ -1333,6 +1510,11 @@ impl Component for WindowShell {
             .child(toasts)
             .maybe_child(floating_sidebar)
             .maybe_child(floating_window_controls)
+            .child(match self.pin_fullscreen_notice {
+                Some(v) => FullscreenNoticeLayer::new().pinned(v),
+                None => FullscreenNoticeLayer::new(),
+            })
+            .child(crate::ui::dnd::DragOverlayLayer)
             // Shallow, so it paints under the chrome; last, so mounting it never shifts its siblings.
             .maybe_child(window_glass.then(|| WindowGlass::new(glass_tokens)))
     }
@@ -1352,7 +1534,8 @@ pub fn window_glass_enabled() -> bool {
 /// Whether a page shows the window's glass instead of itself: an empty tab (`about:newtab`, `about:blank`, no URL yet)
 /// draws nothing, so the glass shows through its card rather than a sheet of white.
 pub fn page_shows_window_glass(url: &str) -> bool {
-    window_glass_enabled() && (url.is_empty() || url == "about:blank" || url == "about:newtab")
+    window_glass_enabled()
+        && (url.is_empty() || url == "about:blank" || url == "about:newtab" || url == "about:privatebrowsing")
 }
 
 /// Breathing accent glow overlay drawn around the page card while an AI agent is actively driving the tab (`DF-15`).

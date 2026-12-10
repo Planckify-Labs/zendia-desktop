@@ -28,21 +28,42 @@ const BUILTIN_SEARCH_ENGINES: &[(&str, &str)] = &[
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub new_tab_page_url: String,
+    /// Active default search engine name (`searchEngine.engine`).
+    pub search_engine_name: Option<String>,
     /// The search URL, with %s where the query goes.
     pub search_url: String,
+    /// Optional OpenSearch suggestions URL template (`%s`) for the active search engine.
+    pub search_suggestions_url: Option<String>,
+    /// Whether search suggestions are enabled in Hub settings (`searchEngine.suggestions`).
+    pub search_suggestions_enabled: Option<bool>,
+    /// Custom search engines (`searchEngine.custom`) as `(name, url, suggestions_url)`.
+    pub custom_search_engines: Vec<(String, String, Option<String>)>,
     /// Hosts the content blocker skips (`contentBlockers.disabledSites`): the site panel's Tracking Protection off.
     pub content_blocker_disabled_sites: Vec<String>,
     /// Per-site autoplay rules (`autoplay.siteFilters`) as `(filter, policy)`.
     pub autoplay_site_filters: Vec<(String, String)>,
+    /// Global default policies for new permission requests (`notifications`, `geolocation`, `microphone`, `autoplay`).
+    pub permission_defaults: zendia_browser_core::permissions::PermissionDefaults,
+    /// Engine-owned privacy settings (`globalPrivacyControl`, `contentBlockers`, `dnsSettings`).
+    pub privacy_snapshot: zendia_browser_core::privacy::EnginePrivacySnapshot,
+    /// Whether the tab performance monitor strip is enabled (`configVariables["debug.ui.show_tab_performance_monitor"]`).
+    pub show_tab_performance_monitor: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             new_tab_page_url: DEFAULT_NEW_TAB_PAGE_URL.to_string(),
+            search_engine_name: None,
             search_url: hub_protocol::location::DEFAULT_SEARCH_URL.to_string(),
+            search_suggestions_url: None,
+            search_suggestions_enabled: None,
+            custom_search_engines: Vec::new(),
             content_blocker_disabled_sites: Vec::new(),
             autoplay_site_filters: Vec::new(),
+            permission_defaults: zendia_browser_core::permissions::PermissionDefaults::default(),
+            privacy_snapshot: zendia_browser_core::privacy::EnginePrivacySnapshot::default(),
+            show_tab_performance_monitor: false,
         }
     }
 }
@@ -60,21 +81,48 @@ impl Settings {
         }
 
         if let Some(search_engine) = value.get("searchEngine") {
-            let custom_engines = search_engine.get("custom").and_then(Value::as_array);
-            let find_custom = |name: &str| {
-                custom_engines?.iter().find_map(|engine| {
-                    (engine.get("name")?.as_str()? == name).then(|| engine.get("url")?.as_str().map(str::to_string))?
-                })
-            };
+            if let Some(custom_engines) = search_engine.get("custom").and_then(Value::as_array) {
+                for engine in custom_engines {
+                    let (Some(name), Some(url)) = (
+                        engine.get("name").and_then(Value::as_str),
+                        engine.get("url").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    let suggestions_url = engine
+                        .get("suggestionsUrl")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    settings
+                        .custom_search_engines
+                        .push((name.to_string(), url.to_string(), suggestions_url));
+                }
+            }
             if let Some(name) = search_engine.get("engine").and_then(Value::as_str) {
                 let builtin = BUILTIN_SEARCH_ENGINES
                     .iter()
                     .find(|(builtin_name, _)| *builtin_name == name)
-                    .map(|(_, url)| url.to_string());
-                if let Some(url) = builtin.or_else(|| find_custom(name)) {
+                    .map(|(_, url)| (url.to_string(), None));
+                let custom = settings
+                    .custom_search_engines
+                    .iter()
+                    .find(|(custom_name, _, _)| custom_name == name)
+                    .map(|(_, url, sug)| (url.clone(), sug.clone()));
+                if let Some((url, sug)) = builtin.or(custom) {
+                    settings.search_engine_name = Some(name.to_string());
                     settings.search_url = url;
+                    settings.search_suggestions_url = sug;
                 }
             }
+            settings.search_suggestions_enabled = search_engine.get("suggestions").and_then(Value::as_bool);
+        }
+        if let Some(config_vars) = value.get("configVariables").and_then(Value::as_object)
+            && let Some(show_perf) = config_vars
+                .get("debug.ui.show_tab_performance_monitor")
+                .and_then(Value::as_bool)
+        {
+            settings.show_tab_performance_monitor = show_perf;
         }
         if let Some(sites) = value
             .get("contentBlockers")
@@ -100,6 +148,24 @@ impl Settings {
                 })
                 .collect();
         }
+        let policy_is_block = |section: &str| {
+            value
+                .get(section)
+                .and_then(|obj| obj.get("policy"))
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case("block"))
+        };
+        settings.permission_defaults.block_new_notifications = policy_is_block("notifications");
+        settings.permission_defaults.block_new_location = policy_is_block("geolocation");
+        settings.permission_defaults.block_new_microphone = policy_is_block("microphone");
+        settings.permission_defaults.block_new_autoplay = value
+            .get("autoplay")
+            .and_then(|obj| obj.get("policy"))
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.starts_with("block"));
+        if let Some(snapshot) = zendia_browser_core::privacy::EnginePrivacySnapshot::from_engine_settings_json(json) {
+            settings.privacy_snapshot = snapshot;
+        }
         settings
     }
 }
@@ -111,7 +177,12 @@ mod tests {
     #[test]
     fn reads_blocker_exceptions_and_autoplay_rules() {
         let json = br#"{"contentBlockers":{"enabled":true,"disabledSites":["example.com","news.test"]},
-            "autoplay":{"policy":"block-audio","siteFilters":[{"filter":"https://video.test","policy":"allow-audio-and-video"}]}}"#;
+            "globalPrivacyControl":true,
+            "dnsSettings":{"mode":"custom","type":"tls","server":"9.9.9.9","port":853,"dnssec":true},
+            "autoplay":{"policy":"block-audio","siteFilters":[{"filter":"https://video.test","policy":"allow-audio-and-video"}]},
+            "notifications":{"policy":"block"},
+            "geolocation":{"policy":"ask"},
+            "microphone":{"policy":"block"}}"#;
         let settings = Settings::from_json(json);
         assert_eq!(
             settings.content_blocker_disabled_sites,
@@ -121,5 +192,15 @@ mod tests {
             settings.autoplay_site_filters,
             vec![("https://video.test".to_string(), "allow-audio-and-video".to_string())]
         );
+        assert!(settings.permission_defaults.block_new_notifications);
+        assert!(!settings.permission_defaults.block_new_location);
+        assert!(settings.permission_defaults.block_new_microphone);
+        assert!(settings.permission_defaults.block_new_autoplay);
+        assert!(settings.privacy_snapshot.global_privacy_control);
+        assert!(settings.privacy_snapshot.content_blocker_enabled);
+        assert!(settings.privacy_snapshot.dns.custom);
+        assert_eq!(settings.privacy_snapshot.dns.server, "9.9.9.9");
+        assert_eq!(settings.privacy_snapshot.dns.port, 853);
+        assert!(settings.privacy_snapshot.dns.dnssec);
     }
 }

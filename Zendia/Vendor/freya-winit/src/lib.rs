@@ -25,9 +25,12 @@ use crate::{
 mod accessibility;
 mod clipboard;
 pub mod config;
+pub mod dnd;
 mod drivers;
 pub mod extensions;
 pub mod integration;
+pub mod page_a11y;
+pub mod page_ime;
 pub mod plugins;
 pub mod renderer;
 #[cfg(feature = "tray")]
@@ -35,7 +38,10 @@ mod tray_icon;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland_dnd;
 mod window;
+pub use window::{display_refresh_rate, set_frame_rate_cap};
 mod winit_mappings;
+#[cfg(target_os = "linux")]
+pub(crate) mod x11_dnd;
 
 pub use extensions::*;
 use futures_util::task::{
@@ -48,6 +54,8 @@ use crate::winit::event_loop::EventLoopProxy;
 pub mod winit {
     pub use winit::*;
 }
+
+pub use accesskit;
 
 #[cfg(feature = "tray")]
 pub mod tray {
@@ -104,6 +112,7 @@ fn launch_inner(mut launch_config: LaunchConfig) {
     });
 
     let proxy = event_loop.create_proxy();
+    crate::page_ime::maybe_spawn_test_ime_hook(proxy.clone());
 
     let mut font_collection = FontCollection::new();
     let def_mgr = FontMgr::default();
@@ -142,10 +151,33 @@ fn launch_inner(mut launch_config: LaunchConfig) {
             let _ = proxy.send_event(NativeEvent::Generic(NativeGenericEvent::User(event)));
         }
     }));
-    global_contexts.insert_context(crate::clipboard::create_clipboard(
-        event_loop.owned_display_handle(),
-        proxy.clone(),
-    ));
+    let clipboard_bundle =
+        crate::clipboard::create_clipboard(event_loop.owned_display_handle(), proxy.clone());
+    global_contexts.insert_context(clipboard_bundle.clipboard);
+    #[cfg(target_os = "linux")]
+    let wayland_dnd = clipboard_bundle.wayland_dnd;
+    #[cfg(target_os = "linux")]
+    let x11_dnd = {
+        use raw_window_handle::{
+            HasDisplayHandle,
+            RawDisplayHandle,
+        };
+        let is_x11 = event_loop
+            .owned_display_handle()
+            .display_handle()
+            .ok()
+            .is_some_and(|h| {
+                matches!(
+                    h.as_raw(),
+                    RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)
+                )
+            });
+        if is_x11 {
+            crate::x11_dnd::X11DndManager::new(proxy.clone())
+        } else {
+            None
+        }
+    };
     for insert_global in launch_config.globals {
         insert_global(&global_contexts);
     }
@@ -173,6 +205,11 @@ fn launch_inner(mut launch_config: LaunchConfig) {
         exit_on_close: launch_config.exit_on_close,
         gpu_resource_cache_limit: launch_config.gpu_resource_cache_limit,
         graphics_context: GraphicsContext::default(),
+        #[cfg(target_os = "linux")]
+        wayland_dnd,
+        #[cfg(target_os = "linux")]
+        x11_dnd,
+        active_outgoing_drag_window: None,
     };
 
     #[cfg(feature = "tray")]

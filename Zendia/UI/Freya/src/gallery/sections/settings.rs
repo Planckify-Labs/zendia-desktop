@@ -231,6 +231,10 @@ fn initial_group_for_state(state_id: &str) -> SettingsGroupId {
         return SettingsGroupId::Downloads;
     }
     match state_id {
+        "general" => SettingsGroupId::General,
+        "search" => SettingsGroupId::Search,
+        "privacy" => SettingsGroupId::Privacy,
+        "shortcuts" => SettingsGroupId::Shortcuts,
         "tab-management" => SettingsGroupId::TabManagement,
         "spaces" => SettingsGroupId::Spaces,
         "glance" => SettingsGroupId::Glance,
@@ -239,6 +243,7 @@ fn initial_group_for_state(state_id: &str) -> SettingsGroupId {
         "webchat" => SettingsGroupId::WebChat,
         "plugins" | "plugins-stopped" => SettingsGroupId::Plugins,
         "extensions-services" => SettingsGroupId::Extensions,
+        "passwords" => SettingsGroupId::Passwords,
         _ => SettingsGroupId::LookAndFeel,
     }
 }

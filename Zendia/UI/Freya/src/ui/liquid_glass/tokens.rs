@@ -169,7 +169,8 @@ impl GlassTokens {
         track: rgba(59.0, 59.0, 66.0, 0.3),
         rail: rgba(0.0, 0.0, 0.0, 0.1),
         on: rgb(0x34 as f32, 0xc7 as f32, 0x59 as f32),
-        fill: rgb(0.0, 0x88 as f32, 0xff as f32),
+        // Zendia's brand green (the Normal mode's, deepened for light glass), not glisse's blue.
+        fill: rgb(0x3d as f32, 0x7a as f32, 0x1f as f32),
         ring: rgba(0.0, 0.0, 0.0, 0.4),
         lens_shine: -1.5,
         rim_shine: 0.3,
@@ -208,7 +209,8 @@ impl GlassTokens {
         track: rgba(235.0, 235.0, 245.0, 0.3),
         rail: rgba(255.0, 255.0, 255.0, 0.1),
         on: rgb(0x30 as f32, 0xd1 as f32, 0x58 as f32),
-        fill: rgb(0.0, 0x91 as f32, 0xff as f32),
+        // Zendia's brand green (the Normal mode's).
+        fill: rgb(0xc3 as f32, 0xe8 as f32, 0x8d as f32),
         ring: rgba(255.0, 255.0, 255.0, 0.5),
         lens_shine: 1.0,
         rim_shine: 0.13,

@@ -7,8 +7,11 @@
 //! Zen-styled application menu panel with icons, right-aligned shortcuts, submenu cascades, the built-in zoom row,
 //! and the Vim mode switch backed by [`BrowserCore`](zendia_browser_core::BrowserCore).
 
+use crate::ui::chrome::menus::context_menu::native_menu_hover_bg;
 use crate::ui::chrome::menus::state::{AnchorRect, compute_app_menu_origin, invoke_menu_command, use_menu_state};
 use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::kit::Pressable;
+use crate::ui::kit::SelectionPlate;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
@@ -22,16 +25,15 @@ use freya::animation::*;
 use freya::prelude::*;
 use std::time::Instant;
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::contributions::{MenuEntryKind, MenuLocation};
-use zendia_browser_core::menus::{
-    APP_MENU_GROUPS, ResolvedMenuItem, ZOOM_CONTROLS_WIDGET_ID, resolve_contributed_menu,
-};
-use zendia_keymap::KeyTable;
+use zendia_browser_core::contributions::MenuEntryKind;
+use zendia_browser_core::menus::{ResolvedMenuItem, ZOOM_CONTROLS_WIDGET_ID, build_app_menu};
 
 const APP_MENU_WIDTH: f32 = 348.0;
 const APP_MENU_ROW_HEIGHT: f32 = 32.0;
 const APP_MENU_SEP_HEIGHT: f32 = 11.0;
-const APP_MENU_MAX_HEIGHT: f32 = 640.0;
+/// Tall enough for the whole main menu (Vim mode and Settings included) in a normal window; it scrolls only in short
+/// windows.
+const APP_MENU_MAX_HEIGHT: f32 = 680.0;
 
 fn is_app_menu_selectable(items: &[ResolvedMenuItem], idx: usize) -> bool {
     let Some(item) = items.get(idx) else {
@@ -94,7 +96,6 @@ impl Component for AppMenuOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let menu_state = use_menu_state();
-        let key_table = use_hook(KeyTable::standard);
         let is_open = *menu_state.app_menu_open.read();
         let anchor = *menu_state.app_menu_anchor.read();
         let mut open_seq = use_state(|| 0u64);
@@ -109,12 +110,8 @@ impl Component for AppMenuOverlay {
 
         let (items, zoom_level) = {
             let model = core.model().read();
-            let resolved = resolve_contributed_menu(
-                &model.contributions.menu_entries,
-                MenuLocation::AppMenu,
-                Some(&key_table),
-                APP_MENU_GROUPS,
-            );
+            let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
+            let resolved = build_app_menu(&model, Some(&key_table));
             (resolved, model.zoom_level)
         };
 
@@ -127,7 +124,8 @@ impl Component for AppMenuOverlay {
 
         PopupPresence::anchored(is_open, origin)
             .open_seq(seq)
-            .on_backdrop_mouse_down(move |_| {
+            .on_backdrop_mouse_down(move |e: Event<MouseEventData>| {
+                e.stop_propagation();
                 menu_state.close_app_menu();
             })
             .child(
@@ -227,11 +225,20 @@ impl Component for AppMenuInteractive {
             .and_then(|id| self.items.iter().position(|item| item.id.as_str() == id));
 
         let mut active_index = use_state(move || initial_submenu_idx);
-        let mut open_submenu_index = use_state(move || initial_submenu_idx);
+        let mut submenu_path = use_state(move || initial_submenu_idx.into_iter().collect::<Vec<usize>>());
         let mut submenu_active_index = use_state(|| None::<usize>);
         let mut typeahead = use_state(TypeaheadState::default);
         let mut main_scroll = use_scroll_controller(ScrollConfig::default);
         let mut sub_scroll = use_scroll_controller(ScrollConfig::default);
+
+        fn resolve_submenu<'a>(root: &'a [ResolvedMenuItem], path: &[usize]) -> Option<&'a ResolvedMenuItem> {
+            let (&first, rest) = path.split_first()?;
+            let mut cur = root.get(first)?;
+            for &idx in rest {
+                cur = cur.children.get(idx)?;
+            }
+            (!cur.children.is_empty()).then_some(cur)
+        }
 
         let max_h = max_popup_height(self.window_size.1, 12.0, APP_MENU_MAX_HEIGHT);
         let raw_main_height = estimate_app_menu_height(&self.items);
@@ -259,21 +266,21 @@ impl Component for AppMenuInteractive {
             e.stop_propagation();
             e.prevent_default();
 
-            let active_sub = *open_submenu_index.peek();
+            let cur_path = submenu_path.peek().clone();
+            let active_parent = resolve_submenu(&items_for_keys, &cur_path);
             match action {
                 ListNavAction::Dismiss => {
                     typeahead.write().clear();
-                    if active_sub.is_some() {
-                        open_submenu_index.set(None);
+                    if !cur_path.is_empty() {
+                        submenu_path.write().pop();
                         submenu_active_index.set(None);
+                        sub_scroll.scroll_to_y(0);
                     } else if let Some(close) = &on_close_keys {
                         close.call(());
                     }
                 }
                 ListNavAction::MoveNext => {
-                    if let Some(sub_idx) = active_sub
-                        && let Some(parent) = items_for_keys.get(sub_idx)
-                    {
+                    if let Some(parent) = active_parent {
                         let next = step_selectable(parent.children.len(), *submenu_active_index.peek(), 1, true, |i| {
                             is_app_menu_selectable(&parent.children, i)
                         });
@@ -305,9 +312,7 @@ impl Component for AppMenuInteractive {
                     }
                 }
                 ListNavAction::MovePrev => {
-                    if let Some(sub_idx) = active_sub
-                        && let Some(parent) = items_for_keys.get(sub_idx)
-                    {
+                    if let Some(parent) = active_parent {
                         let next =
                             step_selectable(parent.children.len(), *submenu_active_index.peek(), -1, true, |i| {
                                 is_app_menu_selectable(&parent.children, i)
@@ -341,9 +346,7 @@ impl Component for AppMenuInteractive {
                 }
                 ListNavAction::PageDown(page) | ListNavAction::PageUp(page) => {
                     let forward = matches!(action, ListNavAction::PageDown(_));
-                    if let Some(sub_idx) = active_sub
-                        && let Some(parent) = items_for_keys.get(sub_idx)
-                    {
+                    if let Some(parent) = active_parent {
                         let next = page_step_selectable(
                             parent.children.len(),
                             *submenu_active_index.peek(),
@@ -380,9 +383,7 @@ impl Component for AppMenuInteractive {
                     }
                 }
                 ListNavAction::First => {
-                    if let Some(sub_idx) = active_sub
-                        && let Some(parent) = items_for_keys.get(sub_idx)
-                    {
+                    if let Some(parent) = active_parent {
                         let next =
                             first_selectable(parent.children.len(), |i| is_app_menu_selectable(&parent.children, i));
                         submenu_active_index.set(next);
@@ -395,9 +396,7 @@ impl Component for AppMenuInteractive {
                     }
                 }
                 ListNavAction::Last => {
-                    if let Some(sub_idx) = active_sub
-                        && let Some(parent) = items_for_keys.get(sub_idx)
-                    {
+                    if let Some(parent) = active_parent {
                         let next =
                             last_selectable(parent.children.len(), |i| is_app_menu_selectable(&parent.children, i));
                         submenu_active_index.set(next);
@@ -427,28 +426,39 @@ impl Component for AppMenuInteractive {
                     }
                 }
                 ListNavAction::OpenSubmenu => {
-                    if active_sub.is_none()
-                        && let Some(idx) = *active_index.peek()
+                    if let Some(parent) = active_parent {
+                        let cur_child = *submenu_active_index.peek();
+                        if let Some(child_idx) = cur_child
+                            && let Some(child) = parent.children.get(child_idx)
+                            && child.is_submenu()
+                        {
+                            submenu_path.write().push(child_idx);
+                            submenu_active_index.set(first_selectable(child.children.len(), |i| {
+                                is_app_menu_selectable(&child.children, i)
+                            }));
+                            sub_scroll.scroll_to_y(0);
+                        }
+                    } else if let Some(idx) = *active_index.peek()
                         && let Some(item) = items_for_keys.get(idx)
                         && item.is_submenu()
                     {
-                        open_submenu_index.set(Some(idx));
+                        submenu_path.set(vec![idx]);
                         submenu_active_index.set(first_selectable(item.children.len(), |i| {
                             is_app_menu_selectable(&item.children, i)
                         }));
+                        sub_scroll.scroll_to_y(0);
                     }
                 }
                 ListNavAction::CloseSubmenu => {
-                    if active_sub.is_some() {
-                        open_submenu_index.set(None);
+                    if !cur_path.is_empty() {
+                        submenu_path.write().pop();
                         submenu_active_index.set(None);
+                        sub_scroll.scroll_to_y(0);
                     }
                 }
                 ListNavAction::Typeahead(ch) => {
                     let now = Instant::now();
-                    if let Some(sub_idx) = active_sub
-                        && let Some(parent) = items_for_keys.get(sub_idx)
-                    {
+                    if let Some(parent) = active_parent {
                         let found = typeahead.write().push_and_find(
                             ch,
                             now,
@@ -490,27 +500,37 @@ impl Component for AppMenuInteractive {
                     }
                 }
                 ListNavAction::Activate => {
-                    if let Some(sub_idx) = active_sub
-                        && let Some(parent) = items_for_keys.get(sub_idx)
-                        && let Some(child_idx) = *submenu_active_index.peek()
-                        && let Some(child) = parent.children.get(child_idx)
-                        && child.enabled
-                    {
-                        invoke_menu_command(&core_for_keys, &child.command, &child.command_args);
-                        if !child.keeps_menu_open
-                            && let Some(close) = &on_close_keys
+                    if let Some(parent) = active_parent {
+                        let cur_child = *submenu_active_index.peek();
+                        if let Some(child_idx) = cur_child
+                            && let Some(child) = parent.children.get(child_idx)
+                            && child.enabled
                         {
-                            close.call(());
+                            if child.is_submenu() {
+                                submenu_path.write().push(child_idx);
+                                submenu_active_index.set(first_selectable(child.children.len(), |i| {
+                                    is_app_menu_selectable(&child.children, i)
+                                }));
+                                sub_scroll.scroll_to_y(0);
+                            } else {
+                                invoke_menu_command(&core_for_keys, &child.command, &child.command_args);
+                                if !child.keeps_menu_open
+                                    && let Some(close) = &on_close_keys
+                                {
+                                    close.call(());
+                                }
+                            }
                         }
                     } else if let Some(idx) = *active_index.peek()
                         && let Some(item) = items_for_keys.get(idx)
                         && is_app_menu_selectable(&items_for_keys, idx)
                     {
                         if item.is_submenu() {
-                            open_submenu_index.set(Some(idx));
+                            submenu_path.set(vec![idx]);
                             submenu_active_index.set(first_selectable(item.children.len(), |i| {
                                 is_app_menu_selectable(&item.children, i)
                             }));
+                            sub_scroll.scroll_to_y(0);
                         } else {
                             invoke_menu_command(&core_for_keys, &item.command, &item.command_args);
                             if let MenuEntryKind::Toggle { checked } = &item.kind
@@ -530,17 +550,18 @@ impl Component for AppMenuInteractive {
         };
 
         let current_active = *active_index.read();
-        let current_submenu = *open_submenu_index.read();
+        let current_path = submenu_path.read().clone();
         let current_sub_active = *submenu_active_index.read();
         let stagger_trigger = self.stagger_trigger;
         let back_fb = use_interactive_feedback(true);
         let back_fb_liquid = use_liquid_press(true);
 
-        // APP-03: In-panel PanelMultiView slide transition between main view and active subview.
-        let subview_slide = use_animation_with_dependencies(&current_submenu, move |conf, sub| {
+        // APP-03: In-panel PanelMultiView slide transition between main view and nested subviews.
+        let subview_depth = current_path.len();
+        let subview_slide = use_animation_with_dependencies(&subview_depth, move |conf, depth| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
-            let from = if sub.is_some() { 18.0 } else { -12.0 };
+            let from = if *depth > 0 { 18.0 } else { -12.0 };
             AnimNum::new(from, 0.0)
                 .duration(motion::SUBMENU_HOVER_INTENT)
                 .ease(Ease::Out)
@@ -548,9 +569,15 @@ impl Component for AppMenuInteractive {
         });
         let slide_x = subview_slide.get().value();
 
-        let active_sub_parent = current_submenu
-            .and_then(|idx| self.items.get(idx))
-            .filter(|parent| !parent.children.is_empty());
+        let (is_fullscreen, update_status, manual_download_url) = {
+            let model = core.model().read();
+            (
+                model.fullscreen.is_window_fullscreen(),
+                model.about_update_status.clone(),
+                model.updater.manual_download_url.clone(),
+            )
+        };
+        let active_sub_parent = resolve_submenu(&self.items, &current_path);
 
         let panel_body: Element = if let Some(parent) = active_sub_parent {
             let raw_sub_h = estimate_app_menu_height(&parent.children) + 42.0;
@@ -565,6 +592,7 @@ impl Component for AppMenuInteractive {
                         return app_menu_separator(&theme, sub_idx);
                     }
                     let enabled = child.enabled;
+                    let is_nested_submenu = child.is_submenu();
                     let keeps_menu_open = child.keeps_menu_open;
                     let command = child.command.clone();
                     let command_args = child.command_args.clone();
@@ -585,9 +613,15 @@ impl Component for AppMenuInteractive {
                             if !enabled {
                                 return;
                             }
-                            invoke_menu_command(&core_sub, &command, &command_args);
-                            if !keeps_menu_open && let Some(close) = &on_close_sub {
-                                close.call(());
+                            if is_nested_submenu {
+                                submenu_path.write().push(sub_idx);
+                                submenu_active_index.set(None);
+                                sub_scroll.scroll_to_y(0);
+                            } else {
+                                invoke_menu_command(&core_sub, &command, &command_args);
+                                if !keeps_menu_open && let Some(close) = &on_close_sub {
+                                    close.call(());
+                                }
                             }
                         },
                     )
@@ -599,7 +633,7 @@ impl Component for AppMenuInteractive {
                     // Lifts into glass while pressed (LiquidGlassEverywhere.md).
                     .child(back_fb_liquid.lift(Corners::Fixed(6.0)))
                     .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt("Back to main menu")
+                    .a11y_alt("Back")
                     .width(Size::px(28.0))
                     .height(Size::px(28.0))
                     .corner_radius(CornerRadius::new_all(6.0))
@@ -614,8 +648,9 @@ impl Component for AppMenuInteractive {
                     .on_pointer_out(back_fb.on_pointer_out())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        open_submenu_index.set(None);
+                        submenu_path.write().pop();
                         submenu_active_index.set(None);
+                        sub_scroll.scroll_to_y(0);
                     })
                     .child(Icon::new("chevron-left").size(IconSize::Regular).role(ThemeRole::Text)),
                 Some(back_fb),
@@ -643,15 +678,28 @@ impl Component for AppMenuInteractive {
                 )
                 .child(rect().width(Size::px(28.0)));
 
+            let sub_plate = SelectionPlate::new(
+                current_sub_active
+                    .filter(|idx| is_app_menu_selectable(&parent.children, *idx))
+                    .map(|idx| (row_y_offset(&parent.children, idx) - 7.0, APP_MENU_ROW_HEIGHT)),
+                native_menu_hover_bg(&theme),
+            )
+            .corner_radius(6.0)
+            .key("app-menu-sub-plate");
             let sub_list: Element = if sub_scrolls {
                 ScrollView::new_controlled(sub_scroll)
                     .width(Size::fill())
                     .height(Size::px(sub_viewport_h))
                     .show_scrollbar(false)
+                    .child(sub_plate)
                     .children(sub_rows)
                     .into_element()
             } else {
-                rect().width(Size::fill()).children(sub_rows).into_element()
+                rect()
+                    .width(Size::fill())
+                    .child(sub_plate)
+                    .children(sub_rows)
+                    .into_element()
             };
 
             rect()
@@ -672,7 +720,7 @@ impl Component for AppMenuInteractive {
                     } else if let MenuEntryKind::Widget { widget_id } = &item.kind
                         && widget_id == ZOOM_CONTROLS_WIDGET_ID
                     {
-                        app_menu_zoom_row(&theme, &core, self.zoom_level, idx)
+                        app_menu_zoom_row(&theme, &core, self.zoom_level, is_fullscreen, idx)
                     } else {
                         let highlighted = current_active == Some(idx);
                         let is_submenu = item.is_submenu();
@@ -704,8 +752,9 @@ impl Component for AppMenuInteractive {
                                     return;
                                 }
                                 if is_submenu {
-                                    open_submenu_index.set(Some(idx));
+                                    submenu_path.set(vec![idx]);
                                     submenu_active_index.set(None);
+                                    sub_scroll.scroll_to_y(0);
                                 } else {
                                     invoke_menu_command(&core_press, &command, &command_args);
                                     if let Some(was_checked) = toggle_checked
@@ -732,20 +781,42 @@ impl Component for AppMenuInteractive {
                 })
                 .collect();
 
+            // The highlight glides from row to row on glass's selection spring, as in the context menus.
+            let main_plate = SelectionPlate::new(
+                current_active
+                    .filter(|idx| is_app_menu_selectable(&self.items, *idx))
+                    .map(|idx| (row_y_offset(&self.items, idx) - 7.0, APP_MENU_ROW_HEIGHT)),
+                native_menu_hover_bg(&theme),
+            )
+            .corner_radius(6.0)
+            .key("app-menu-plate");
             let main_list: Element = if main_scrolls {
                 ScrollView::new_controlled(main_scroll)
                     .width(Size::fill())
                     .height(Size::px(main_viewport_h))
                     .show_scrollbar(false)
+                    .child(main_plate)
                     .children(rows)
                     .into_element()
             } else {
-                PopupContent::new(stagger_trigger).children(rows).into_element()
+                PopupContent::new(stagger_trigger)
+                    .child(main_plate)
+                    .children(rows)
+                    .into_element()
             };
+
+            let update_banner: Option<Element> = app_menu_update_banner(
+                &theme,
+                &core,
+                &update_status,
+                &manual_download_url,
+                self.on_close.clone(),
+            );
 
             rect()
                 .width(Size::fill())
                 .offset_x(slide_x)
+                .maybe_child(update_banner)
                 .child(main_list)
                 .into_element()
         };
@@ -768,6 +839,97 @@ impl Component for AppMenuInteractive {
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
     }
+}
+
+fn app_menu_update_banner(
+    theme: &ResolvedTheme,
+    core: &CoreView,
+    status: &zendia_browser_core::menus::AboutUpdateStatus,
+    manual_url: &str,
+    on_close: Option<EventHandler<()>>,
+) -> Option<Element> {
+    use zendia_browser_core::menus::AboutUpdateStatus;
+
+    let (icon_name, label_text, action_cmd): (&'static str, String, Option<Command>) = match status {
+        AboutUpdateStatus::Available { .. } => (
+            "update",
+            "Update available — download now".to_string(),
+            Some(Command::AppDownloadUpdate),
+        ),
+        AboutUpdateStatus::Downloading { .. } | AboutUpdateStatus::Applying => (
+            "update",
+            "Downloading Zendia update".to_string(),
+            Some(Command::AppAbout),
+        ),
+        AboutUpdateStatus::ReadyForRestart => (
+            "restart",
+            "Update available — restart now".to_string(),
+            Some(Command::AppRestartToUpdate),
+        ),
+        AboutUpdateStatus::Failed { retryable: false, .. } if !manual_url.is_empty() => (
+            "update",
+            "Update available — download manually".to_string(),
+            Some(Command::TabNew {
+                url: Some(manual_url.to_string()),
+                after: None,
+                activate: true,
+            }),
+        ),
+        _ => return None,
+    };
+
+    let bg = theme
+        .rgba(ThemeRole::Accent)
+        .with_alpha(if theme.scheme.is_dark() { 0.22 } else { 0.14 })
+        .to_color();
+    let border = theme.rgba(ThemeRole::Accent).with_alpha(0.38).to_color();
+    let accent = theme.color(ThemeRole::Accent);
+    let fg = theme.color(ThemeRole::Text);
+    let core_click = core.clone();
+
+    Some(
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(0.0, 0.0, 4.0, 0.0))
+            .child(
+                Pressable::new(8.0).width(Size::fill()).child(
+                    rect()
+                        .width(Size::fill())
+                        .min_height(Size::px(34.0))
+                        .padding(Gaps::new(6.0, 10.0, 6.0, 10.0))
+                        .corner_radius(CornerRadius::new_all(8.0))
+                        .background(bg)
+                        .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .cursor(CursorIcon::Pointer)
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            if let Some(cmd) = &action_cmd {
+                                core_click.invoke_or_log(cmd.clone());
+                            }
+                            if let Some(close) = &on_close {
+                                close.call(());
+                            }
+                        })
+                        .child(Icon::new(icon_name).size(IconSize::Regular).color(accent))
+                        .child(
+                            label()
+                                .width(Size::flex(1.0))
+                                .text(label_text)
+                                .font_size(theme.font_sizes.sm)
+                                .font_weight(FontWeight::MEDIUM)
+                                .color(fg)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                ),
+            )
+            .child(app_menu_separator(theme, 9998))
+            .into_element(),
+    )
 }
 
 fn app_menu_separator(theme: &ResolvedTheme, key: usize) -> Element {
@@ -800,11 +962,9 @@ fn app_menu_row(
     } else {
         ThemeRole::TextMuted
     };
-    let bg = if highlighted && item.enabled {
-        app_menu_hover_bg(theme)
-    } else {
-        Color::TRANSPARENT
-    };
+    // The highlight is the menu's gliding `SelectionPlate`, as in the context menus; the row itself stays clear.
+    let _ = highlighted;
+    let bg = Color::TRANSPARENT;
 
     let trailing: Option<Element> = match &item.kind {
         MenuEntryKind::Submenu => Some(
@@ -919,6 +1079,20 @@ fn app_menu_row(
                 .font_size(theme.font_sizes.md)
                 .color(theme.color(text_role)),
         )
+        .maybe_child(item.badge.as_ref().map(|badge_text| {
+            rect()
+                .padding(Gaps::new(1.0, 6.0, 1.0, 6.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(theme.rgba(ThemeRole::Danger).with_alpha(0.20).to_color())
+                .child(
+                    label()
+                        .text(badge_text.clone())
+                        .font_size(10.5)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(theme.color(ThemeRole::Danger))
+                        .max_lines(1),
+                )
+        }))
         .maybe_child(trailing);
 
     if let Some(tip) = row_tooltip {
@@ -928,7 +1102,13 @@ fn app_menu_row(
     }
 }
 
-fn app_menu_zoom_row(theme: &ResolvedTheme, core: &CoreView, zoom_level: f32, key: usize) -> Element {
+fn app_menu_zoom_row(
+    theme: &ResolvedTheme,
+    core: &CoreView,
+    zoom_level: f32,
+    is_fullscreen: bool,
+    key: usize,
+) -> Element {
     let pct_text = format!("{}%", (zoom_level * 100.0).round() as i32);
     let out_core = core.clone();
     let reset_core = core.clone();
@@ -964,11 +1144,20 @@ fn app_menu_zoom_row(theme: &ResolvedTheme, core: &CoreView, zoom_level: f32, ke
         .key(key)
         .width(Size::fill())
         .height(Size::px(34.0))
-        .padding(Gaps::new(0.0, 6.0, 0.0, 36.0))
+        .padding(Gaps::new(0.0, 6.0, 0.0, 10.0))
         .spacing(4.0)
         .direction(Direction::Horizontal)
         .content(Content::Flex)
         .cross_align(Alignment::center())
+        // The icon column every row keeps, so "Zoom" lines up with the labels above and below.
+        .child(
+            rect()
+                .width(Size::px(16.0))
+                .height(Size::px(16.0))
+                .margin(Gaps::new(0.0, 6.0, 0.0, 0.0))
+                .center()
+                .child(Icon::new("zoom-in").size(IconSize::Regular).role(ThemeRole::TextMuted)),
+        )
         .child(
             label()
                 .text("Zoom")
@@ -1036,13 +1225,29 @@ fn app_menu_zoom_row(theme: &ResolvedTheme, core: &CoreView, zoom_level: f32, ke
                 .cursor(CursorIcon::Pointer)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    invoke_menu_command(&fs_core, "window.toggle_fullscreen", &[]);
+                    invoke_menu_command(
+                        &fs_core,
+                        if is_fullscreen {
+                            "fullscreen.exit"
+                        } else {
+                            "window.toggle_fullscreen"
+                        },
+                        &[],
+                    );
                 })
                 .child(
                     rect()
-                        .a11y_alt("Toggle fullscreen")
+                        .a11y_alt(if is_fullscreen {
+                            "Exit Full Screen"
+                        } else {
+                            "Toggle fullscreen"
+                        })
                         .center()
-                        .child(Icon::new("fullscreen").size(IconSize::Regular).role(ThemeRole::Text)),
+                        .child(
+                            Icon::new(if is_fullscreen { "fullscreen-exit" } else { "fullscreen" })
+                                .size(IconSize::Regular)
+                                .role(ThemeRole::Text),
+                        ),
                 ),
         )
         .into_element()
@@ -1052,4 +1257,57 @@ fn app_menu_zoom_row(theme: &ResolvedTheme, core: &CoreView, zoom_level: f32, ke
 #[allow(dead_code)]
 pub fn anchor_from_area(area: Area) -> AnchorRect {
     AnchorRect::from_area(area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zendia_browser_core::BrowserCore;
+    use zendia_browser_core::menus::APP_MENU_VIM_MODE_ID;
+    use zendia_browser_core::stub::StubBackend;
+
+    fn top_level_ids(items: &[ResolvedMenuItem]) -> Vec<String> {
+        items.iter().map(|i| i.id.as_str().to_string()).collect()
+    }
+
+    /// The main menu never scrolls in a normal window: a scrolling menu hides Vim mode and Settings below the fold and
+    /// drops the popup's row stagger. New entries go into submenus instead of growing the main list.
+    #[test]
+    fn app_menu_fits_without_scrolling_and_keeps_vim_mode_in_view() {
+        let core = StubBackend::new();
+        let model = core.model();
+        let items = build_app_menu(&model, None);
+        let height = estimate_app_menu_height(&items);
+        eprintln!("app menu height {height}: {:?}", top_level_ids(&items));
+        assert!(
+            height <= APP_MENU_MAX_HEIGHT,
+            "app menu is {height}px, over {APP_MENU_MAX_HEIGHT}px"
+        );
+        // Vim mode stays where it was before the port: in the first screenful of a short window.
+        let vim_y = row_y_offset(
+            &items,
+            items
+                .iter()
+                .position(|i| i.id.as_str() == APP_MENU_VIM_MODE_ID)
+                .unwrap(),
+        );
+        assert!(vim_y < 480.0, "Vim mode starts at {vim_y}px");
+        assert!(items.iter().any(|i| i.id.as_str() == APP_MENU_VIM_MODE_ID));
+        assert!(items.iter().any(|i| i.id.as_str() == "zendia.app.settings"));
+        assert!(items.iter().any(|i| i.id.as_str() == "zendia.app.account"));
+        let more = items.iter().find(|i| i.id.as_str() == "zendia.app.more_tools").unwrap();
+        for id in ["zendia.app.translate_page", "zendia.app.developer"] {
+            assert!(
+                more.children.iter().any(|c| c.id.as_str() == id),
+                "{id} should be in More Tools"
+            );
+        }
+        let history = items.iter().find(|i| i.id.as_str() == "zendia.app.history").unwrap();
+        assert!(
+            history
+                .children
+                .iter()
+                .any(|c| c.id.as_str() == "zendia.app.synced_tabs")
+        );
+    }
 }

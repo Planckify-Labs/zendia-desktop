@@ -16,7 +16,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_glass_linger;
 use crate::ui::kit::reveal::Reveal;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KitCheckbox, PopupContent, PopupPresence, PressWrap, SelectionPlate};
+use crate::ui::kit::{Icon, IconSize, KitCheckbox, PopupContent, PressWrap, SelectionPlate};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
@@ -92,6 +92,7 @@ impl Component for BookmarkPanelOverlay {
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
         let origin = compute_site_panel_origin(anchor, (PANEL_WIDTH, height), window_size);
         let seq = *open_seq.read();
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         // Closing without Cancel keeps the edits, as Firefox's `StarUI` does.
         let commit_core = core.clone();
@@ -125,6 +126,7 @@ impl Component for BookmarkPanelOverlay {
         let card = current.map(|(id, is_new)| BookmarkPanelCard {
             bookmark_id: id,
             is_new,
+            pops_in: reduce_motion,
             name,
             folder_id,
             spaces,
@@ -147,17 +149,22 @@ impl Component for BookmarkPanelOverlay {
             }),
         });
 
-        PopupPresence::anchored(current.is_some(), origin)
-            .open_seq(seq)
-            .on_escape(move |_| {
-                if *location_menu_open.peek() {
-                    location_menu_open.set(false);
-                } else {
-                    commit_escape(true);
-                }
-            })
-            .on_backdrop_mouse_down(move |_| commit_backdrop(true))
-            .child(PopupContent::new(seq).maybe_child(card))
+        // It morphs out of the site button and back (LiquidGlassMotion.md §6.5).
+        crate::ui::kit::MorphPopup::new(
+            current.is_some(),
+            (anchor.x, anchor.y, anchor.width, anchor.height),
+            origin,
+            (PANEL_WIDTH, height),
+        )
+        .on_escape(move |_| {
+            if *location_menu_open.peek() {
+                location_menu_open.set(false);
+            } else {
+                commit_escape(true);
+            }
+        })
+        .on_dismiss(move |_| commit_backdrop(true))
+        .content(PopupContent::new(seq).animate_on_mount(true).maybe_child(card))
     }
 }
 
@@ -165,6 +172,8 @@ impl Component for BookmarkPanelOverlay {
 struct BookmarkPanelCard {
     bookmark_id: BookmarkId,
     is_new: bool,
+    /// Whether its glass pops in when mounted; not when it lands from a morph out of its button.
+    pops_in: bool,
     name: State<String>,
     folder_id: State<u64>,
     spaces: State<Vec<SpaceId>>,
@@ -681,7 +690,7 @@ impl Component for BookmarkPanelCard {
             });
 
         rect().layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL)).child(
-            surface_glass(16.0).child(
+            surface_glass(16.0).pops_in(self.pops_in).child(
                 rect()
                     .a11y_role(AccessibilityRole::Dialog)
                     .a11y_alt(if self.is_new { "Add bookmark" } else { "Edit bookmark" })

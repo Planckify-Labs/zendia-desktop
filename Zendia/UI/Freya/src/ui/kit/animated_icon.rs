@@ -380,6 +380,8 @@ impl Ongoing {
                     }
                     // An agent at work looks from side to side.
                     Some("eyes") => fx.offset.0 = 0.05 * (t * std::f32::consts::TAU).sin(),
+                    // Sync arrows turn smoothly while a sync cycle is running.
+                    Some("sync_arrows") => fx.rotate = 360.0 * t,
                     _ => {}
                 }
             }

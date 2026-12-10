@@ -76,6 +76,8 @@ impl LibraryVimAction {
             Self::GotoSection(LibrarySection::Media) => "library.goto_media",
             Self::GotoSection(LibrarySection::SpaceRouting) => "library.goto_routing",
             Self::GotoSection(LibrarySection::Bookmarks) => "library.goto_bookmarks",
+            Self::GotoSection(LibrarySection::Passwords) => "library.goto_passwords",
+            Self::GotoSection(LibrarySection::SyncedTabs) => "library.goto_synced_tabs",
         }
     }
 }
@@ -176,6 +178,8 @@ impl ChromeAction {
                 LibrarySection::Media => "library.goto_media",
                 LibrarySection::SpaceRouting => "library.goto_routing",
                 LibrarySection::Bookmarks => "library.goto_bookmarks",
+                LibrarySection::Passwords => "library.goto_passwords",
+                LibrarySection::SyncedTabs => "library.goto_synced_tabs",
             },
             Self::Library { action, .. } => action.name(),
         }
@@ -279,6 +283,7 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
         "library.goto_media" => ChromeAction::LibraryGoto(LibrarySection::Media),
         "library.goto_routing" => ChromeAction::LibraryGoto(LibrarySection::SpaceRouting),
         "library.goto_bookmarks" => ChromeAction::LibraryGoto(LibrarySection::Bookmarks),
+        "library.goto_passwords" => ChromeAction::LibraryGoto(LibrarySection::Passwords),
         "library.down" => ChromeAction::Library {
             action: LibraryVimAction::Down,
             count: parse_count_arg(name, args)?,

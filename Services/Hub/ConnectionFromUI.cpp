@@ -1642,6 +1642,96 @@ void ConnectionFromUI::zendia_clear_site_data(String base_domain)
     Application::the().clear_site_data(base_domain);
 }
 
+Messages::HubServer::ZendiaEngineSettingsResponse ConnectionFromUI::zendia_engine_settings()
+{
+    return { Application::settings().serialize_json().serialized() };
+}
+
+void ConnectionFromUI::zendia_set_engine_setting(String name, String value_json)
+{
+    auto parsed = JsonValue::from_string(value_json);
+    if (parsed.is_error())
+        return;
+    auto value = parsed.release_value();
+    auto& settings = Application::settings();
+
+    if (name == "dnsSettings"sv) {
+        settings.set_dns_settings(WebView::Settings::parse_dns_settings(value));
+    } else if (name == "globalPrivacyControl"sv && value.is_bool()) {
+        settings.set_global_privacy_control(value.as_bool() ? WebView::GlobalPrivacyControl::Yes : WebView::GlobalPrivacyControl::No);
+    } else if (name == "contentBlockerEnabled"sv && value.is_bool()) {
+        // The lists already on disk apply at once (the settings observer reloads them); about:settings also fetches
+        // missing ones, which only it may do.
+        settings.set_content_blocker_enabled(value.as_bool());
+    } else if (name == "contentBlockerEnabledForSite"sv && value.is_object()) {
+        auto site = value.as_object().get_string("site"sv);
+        auto enabled = value.as_object().get_bool("enabled"sv);
+        if (site.has_value() && enabled.has_value())
+            (void)settings.set_content_blocker_enabled_for_site(*site, *enabled);
+    }
+}
+
+void ConnectionFromUI::zendia_estimate_browsing_data(u64 request_id, i64 since_ms)
+{
+    auto since = since_ms > 0 ? UnixDateTime::from_milliseconds_since_epoch(since_ms) : UnixDateTime::earliest();
+    Application::the().estimate_browsing_data_size_accessed_since(since)->when_resolved([this, request_id](WebView::Application::BrowsingDataSizes const& sizes) {
+        JsonObject result;
+        result.set("cacheSizeSinceRequestedTime"sv, sizes.cache_size_since_requested_time);
+        result.set("totalCacheSize"sv, sizes.total_cache_size);
+        result.set("siteDataSizeSinceRequestedTime"sv, sizes.site_data_size_since_requested_time);
+        result.set("totalSiteDataSize"sv, sizes.total_site_data_size);
+        async_zendia_browsing_data_estimated(request_id, result.serialized());
+    });
+}
+
+void ConnectionFromUI::zendia_clear_browsing_data(u64 request_id, String options_json)
+{
+    auto parsed = JsonValue::from_string(options_json);
+    if (parsed.is_error() || !parsed.value().is_object()) {
+        async_zendia_browsing_data_cleared(request_id, false);
+        return;
+    }
+    auto const& options = parsed.value().as_object();
+    using Delete = WebView::Application::ClearBrowsingDataOptions::Delete;
+    auto flag = [&](StringView key) { return options.get_bool(key).value_or(false) ? Delete::Yes : Delete::No; };
+
+    WebView::Application::ClearBrowsingDataOptions clear_options;
+    if (auto since = options.get_integer<i64>("since"sv); since.has_value() && *since > 0)
+        clear_options.since = UnixDateTime::from_milliseconds_since_epoch(*since);
+    clear_options.delete_cached_files = flag("cachedFiles"sv);
+    clear_options.delete_history = flag("history"sv);
+    clear_options.delete_download_history = flag("downloadHistory"sv);
+    clear_options.delete_site_data = flag("siteData"sv);
+
+    Application::the().clear_browsing_data(clear_options)->when_resolved([this, request_id](Empty) { async_zendia_browsing_data_cleared(request_id, true); }).when_rejected([this, request_id](Error const&) { async_zendia_browsing_data_cleared(request_id, false); });
+}
+
+Messages::HubServer::ZendiaImportCookiesResponse ConnectionFromUI::zendia_import_cookies(String cookies_json)
+{
+    return { Application::the().zendia_import_cookies(cookies_json) };
+}
+
+void ConnectionFromUI::view_exit_pointer_lock(u64 view_id)
+{
+    if (auto* view = find_view(view_id))
+        view->exit_pointer_lock();
+}
+
+void ConnectionFromUI::zendia_watch_network(u64 view_id, bool enabled)
+{
+    auto* view = find_view(view_id);
+    if (!view)
+        return;
+    if (enabled) {
+        view->on_zendia_network_event = [this, view_id](String const& event_json) { async_zendia_network_event(view_id, event_json); };
+        view->on_zendia_network_body = [this, view_id](u64 request_id, ByteBuffer const& data) { async_zendia_network_body(view_id, request_id, data); };
+    } else {
+        view->on_zendia_network_event = nullptr;
+        view->on_zendia_network_body = nullptr;
+    }
+    view->set_zendia_network_watch(enabled);
+}
+
 void ConnectionFromUI::zendia_take_screenshot(u64 view_id, u64 request_id, WebView::ViewImplementation::ScreenshotType screenshot_type)
 {
     auto* view = find_view(view_id);

@@ -1891,6 +1891,14 @@ public:
     bool content_blocker_style_sheet_may_need_refresh_for_class_or_id(Utf16FlyString const* id, ReadonlySpan<Utf16FlyString> class_names);
 
     void exit_pointer_lock();
+    // https://w3c.github.io/pointerlock/
+    GC::Ptr<Element> pointer_lock_element() const { return m_pointer_lock_element; }
+    void set_pointer_lock_element(GC::Ptr<Element>);
+    void fire_pointer_lock_event(Utf16FlyString const& name);
+    [[nodiscard]] WebIDL::CallbackType* onpointerlockchange();
+    void set_onpointerlockchange(WebIDL::CallbackType*);
+    [[nodiscard]] WebIDL::CallbackType* onpointerlockerror();
+    void set_onpointerlockerror(WebIDL::CallbackType*);
 
     RefPtr<SelectorQuery const> selector_query_for(Utf16String const&) const;
     QuerySelectorResultCache& query_selector_result_cache();
@@ -2085,6 +2093,7 @@ private:
     RefPtr<JS::SourceCode const> m_source;
 
     GC::Ptr<Element> m_pending_parsing_blocking_script;
+    GC::Ptr<Element> m_pointer_lock_element;
 
     Vector<GC::Ref<Element>> m_scripts_to_execute_when_parsing_has_finished;
 

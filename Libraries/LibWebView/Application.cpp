@@ -2900,6 +2900,57 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
     return promise;
 }
 
+size_t Application::zendia_import_cookies(StringView cookies_json)
+{
+    auto parsed = JsonValue::from_string(cookies_json);
+    if (parsed.is_error() || !parsed.value().is_array())
+        return 0;
+
+    auto now = UnixDateTime::now();
+    size_t imported = 0;
+    parsed.value().as_array().for_each([&](JsonValue const& item) {
+        if (!item.is_object())
+            return;
+        auto const& object = item.as_object();
+        auto name = object.get_string("name"sv);
+        auto value = object.get_string("value"sv);
+        auto host = object.get_string("host"sv);
+        if (!name.has_value() || !value.has_value() || !host.has_value() || host->is_empty())
+            return;
+
+        HTTP::Cookie::Cookie cookie;
+        cookie.name = *name;
+        cookie.value = *value;
+        cookie.host_only = !host->starts_with('.');
+        cookie.domain = cookie.host_only ? host->to_ascii_lowercase() : MUST(host->substring_from_byte_offset(1)).to_ascii_lowercase();
+        cookie.path = object.get_string("path"sv).value_or("/"_string);
+        cookie.secure = object.get_bool("secure"sv).value_or(false);
+        cookie.http_only = object.get_bool("httpOnly"sv).value_or(false);
+        auto same_site = object.get_string("sameSite"sv).value_or({});
+        cookie.same_site = same_site == "strict"sv ? HTTP::Cookie::SameSite::Strict
+            : same_site == "lax"sv                 ? HTTP::Cookie::SameSite::Lax
+            : same_site == "none"sv                ? HTTP::Cookie::SameSite::None
+                                                   : HTTP::Cookie::SameSite::Default;
+        auto expiry = object.get_integer<i64>("expiry"sv).value_or(0);
+        if (expiry > 0) {
+            cookie.persistent = true;
+            cookie.expiry_time = UnixDateTime::from_seconds_since_epoch(expiry);
+            if (cookie.expiry_time <= now)
+                return;
+        } else {
+            cookie.persistent = false;
+            cookie.expiry_time = UnixDateTime::from_seconds_since_epoch(NumericLimits<i32>::max());
+        }
+        auto creation = object.get_integer<i64>("creation"sv).value_or(0);
+        cookie.creation_time = creation > 0 ? UnixDateTime::from_seconds_since_epoch(creation) : now;
+        cookie.last_access_time = now;
+
+        m_default_session->cookie_jar->update_cookie(move(cookie));
+        ++imported;
+    });
+    return imported;
+}
+
 Application::SiteDataUsage Application::clear_site_data(StringView base_domain, bool dry_run)
 {
     SiteDataUsage usage;

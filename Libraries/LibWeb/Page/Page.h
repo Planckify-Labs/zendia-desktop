@@ -869,6 +869,8 @@ public:
     virtual void page_did_request_minimize_window() { }
     virtual void page_did_request_fullscreen_window() { }
     virtual void page_did_request_exit_fullscreen() { }
+    // Zendia: a document took or released the pointer lock: the UI hides the pointer and reports its motion only.
+    virtual void page_did_change_pointer_lock(bool) { }
     virtual void page_did_exit_picture_in_picture() { }
     virtual void page_did_change_picture_in_picture_video_size(Gfx::IntSize) { }
     virtual void page_did_change_picture_in_picture_player_controls_visibility(bool) { }
@@ -912,6 +914,9 @@ public:
     virtual void page_did_middle_click_link(HTML::PreparedNavigationDescriptor, [[maybe_unused]] ByteString const& target, [[maybe_unused]] unsigned modifiers) { }
     virtual void page_did_request_external_url([[maybe_unused]] URL::URL const& url, [[maybe_unused]] URL::Origin const& initiator_origin, [[maybe_unused]] bool has_transient_activation) { }
     virtual void page_did_enter_tooltip_area(ByteString const&) { }
+    // Zendia: a drag started in the page (a link, an image or a draggable element) after its dragstart was not
+    // cancelled: the drag data store's text items, so the embedder can carry the drag out of the page.
+    virtual void page_did_start_drag(Vector<String> const&, Vector<String> const&) { }
     virtual void page_did_leave_tooltip_area() { }
     virtual void page_did_change_favicon(Gfx::Bitmap const&) { }
     virtual void page_did_change_media_session_state(Optional<MediaSession::MediaSessionState> const&) { }

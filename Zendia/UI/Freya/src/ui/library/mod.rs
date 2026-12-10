@@ -89,7 +89,11 @@ impl LibraryViewState {
         let mut ins = self.nav.inserting;
         ins.set_if_modified(matches!(
             target,
-            LibrarySection::History | LibrarySection::Downloads | LibrarySection::Media | LibrarySection::Bookmarks
+            LibrarySection::History
+                | LibrarySection::Downloads
+                | LibrarySection::Media
+                | LibrarySection::Bookmarks
+                | LibrarySection::Passwords
         ));
         let mut open = self.open;
         open.set_if_modified(true);
@@ -282,6 +286,8 @@ pub fn section_icon_name(section: LibrarySection) -> &'static str {
         LibrarySection::Spaces => "spaces",
         LibrarySection::History => "history",
         LibrarySection::Bookmarks => "bookmark",
+        LibrarySection::Passwords => "key",
+        LibrarySection::SyncedTabs => "synced-tabs",
     }
 }
 
@@ -479,6 +485,8 @@ impl Component for Library {
             LibrarySection::Spaces => sections::spaces::SpacesSection.into_element(),
             LibrarySection::SpaceRouting => sections::space_routing::SpaceRoutingSection.into_element(),
             LibrarySection::Bookmarks => sections::bookmarks::BookmarksSection.into_element(),
+            LibrarySection::Passwords => sections::passwords::PasswordsSection.into_element(),
+            LibrarySection::SyncedTabs => sections::synced_tabs::SyncedTabsSection.into_element(),
         };
 
         let list_focus_id = state.map(|s| s.nav.list_focus_a11y_id);
@@ -700,7 +708,11 @@ impl Component for RailTabButton {
                         LibrarySection::History => build_history_tab_context_menu(),
                         LibrarySection::Downloads => build_downloads_tab_context_menu(),
                         LibrarySection::Media => build_media_tab_context_menu(media_enabled),
-                        LibrarySection::Spaces | LibrarySection::SpaceRouting | LibrarySection::Bookmarks => Vec::new(),
+                        LibrarySection::Spaces
+                        | LibrarySection::SpaceRouting
+                        | LibrarySection::Bookmarks
+                        | LibrarySection::Passwords
+                        | LibrarySection::SyncedTabs => Vec::new(),
                     };
                     if !items.is_empty() {
                         e.stop_propagation();

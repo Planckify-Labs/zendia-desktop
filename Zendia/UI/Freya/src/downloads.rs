@@ -52,6 +52,8 @@ struct LiveDownloadService {
     generation: u64,
     started_at: Option<Instant>,
     allowed_dirs: BTreeSet<PathBuf>,
+    /// A restart to admit a new folder is on its way: starts wait for it (the replay after it starts them).
+    restart_pending: bool,
 }
 
 /// Taskbar progress as sent: the percent (none when unknown) and how many downloads run.
@@ -86,6 +88,7 @@ impl DownloadAdapter {
                 generation: 0,
                 started_at: None,
                 allowed_dirs,
+                restart_pending: false,
             }),
         })
     }
@@ -207,6 +210,7 @@ impl DownloadAdapter {
 
     /// Resumes all active `DownloadOwner::Engine` transfers after `zendia-download-server` restarts from a crash.
     pub fn resume_active_after_restart(&self) {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).restart_pending = false;
         let default_dir = self.default_download_dir();
         let preserve_mtime = self.core.model().settings.downloads_preserve_server_mtime;
         for dl in self.core.active_engine_downloads() {
@@ -517,26 +521,36 @@ impl DownloadAdapter {
         }
     }
 
-    fn ensure_folder_allowed(&self, folder: &str) {
+    /// Lets the sandboxed server write to `folder`; returns whether that restarts the server (a folder it was not
+    /// allowed before).
+    fn ensure_folder_allowed(&self, folder: &str) -> bool {
         if folder.is_empty() {
-            return;
+            return false;
         }
         let target = PathBuf::from(folder);
-        let already_covered = {
+        let (already_covered, restart_pending) = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let covered = live.allowed_dirs.iter().any(|allowed| target.starts_with(allowed));
+            let pending = live.restart_pending;
             if !covered {
                 live.allowed_dirs.insert(target);
+                live.restart_pending = true;
             }
-            covered
+            (covered, pending)
         };
-        if !already_covered {
-            // Trigger a controlled restart so Landlock admits the user-chosen Save-As folder.
+        if already_covered {
+            // Admitted, but the server that will admit it may not be up yet.
+            return restart_pending;
+        }
+        // Trigger a controlled restart so Landlock admits the user-chosen Save-As folder. A second new folder before
+        // it happens rides on the same restart.
+        if !restart_pending {
             let _ = self.tx_ui.send_blocking(DownloadUiEvent::ServiceDisconnected {
                 reason: "Restarting DownloadServer".to_string(),
                 uptime: Duration::from_secs(60),
             });
         }
+        true
     }
 
     /// A video row starts (and resumes, and retries) as its yt-dlp job, with the site's cookies when Settings allow.
@@ -1174,7 +1188,11 @@ impl DownloadSource for DownloadAdapter {
             return result;
         }
         self.enrich_spec(download, &mut spec);
-        self.ensure_folder_allowed(&spec.target_folder);
+        if self.ensure_folder_allowed(&spec.target_folder) {
+            // NB: The server restarts to admit the folder and `resume_active_after_restart` starts this job then.
+            //     Starting it on the server that is going away left a dead `.zdl.part` and a "name (1)" copy.
+            return Ok(());
+        }
         self.send_cmd(CoreToServer::Start {
             id: download.id.0,
             spec: Box::new(spec),

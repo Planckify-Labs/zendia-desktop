@@ -8,9 +8,12 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
+use crate::ui::kit::use_interactive_feedback;
+use crate::ui::kit::use_liquid_press;
 use crate::ui::kit::{
     Icon, IconSize, PopupPresence, TextField, focus_ring_border, handle_modal_tab_key, use_last_some,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::share::state::try_use_share_state;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -172,6 +175,90 @@ impl Component for ShareConfirmDialog {
         let checked = *dont_ask.read();
         let share_url = self.payload.url.clone();
         let share_title = self.payload.title.clone();
+        let (sync_signed_in, sync_send_devices) = {
+            let model = core.model().read();
+            let signed_in = model.sync.status == zendia_browser_core::sync::SyncAccountStatus::SignedIn;
+            let devices: Vec<(String, String, &'static str)> = model
+                .sync
+                .send_tab_targets()
+                .into_iter()
+                .map(|d| (d.id.clone(), d.name.clone(), d.device_type.icon_name()))
+                .collect();
+            (signed_in, devices)
+        };
+        let sendable_url = share_url.starts_with("http://") || share_url.starts_with("https://");
+        let send_to_device_section = (sync_signed_in && sendable_url && !sync_send_devices.is_empty()).then(|| {
+            let mut pills: Vec<Element> = sync_send_devices
+                .iter()
+                .map(|(dev_id, dev_name, dev_icon)| {
+                    let core_dev = core.clone();
+                    let u = share_url.clone();
+                    let t = share_title.clone();
+                    let id = dev_id.clone();
+                    ShareSendDevicePill {
+                        icon: dev_icon,
+                        label: dev_name.clone(),
+                        bg: cancel_bg,
+                        hover_bg: cancel_hover_bg,
+                        fg: cancel_fg,
+                        on_press: EventHandler::new(move |_| {
+                            core_dev.invoke_or_log(Command::TabSendToDevice {
+                                tab_id: None,
+                                url: Some(u.clone()),
+                                title: Some(t.clone()),
+                                device_id: Some(id.clone()),
+                            });
+                            core_dev.invoke_or_log(Command::ShareCancel);
+                        }),
+                        key: DiffKey::from(&format!("share-send-dev-{dev_id}")),
+                    }
+                    .into_element()
+                })
+                .collect();
+            if sync_send_devices.len() > 1 {
+                let core_all = core.clone();
+                let u = share_url.clone();
+                let t = share_title.clone();
+                pills.push(
+                    ShareSendDevicePill {
+                        icon: "send-to-device",
+                        label: "Send to All Devices".to_string(),
+                        bg: cancel_bg,
+                        hover_bg: cancel_hover_bg,
+                        fg: cancel_fg,
+                        on_press: EventHandler::new(move |_| {
+                            core_all.invoke_or_log(Command::TabSendToDevice {
+                                tab_id: None,
+                                url: Some(u.clone()),
+                                title: Some(t.clone()),
+                                device_id: None,
+                            });
+                            core_all.invoke_or_log(Command::ShareCancel);
+                        }),
+                        key: DiffKey::from(&"share-send-all"),
+                    }
+                    .into_element(),
+                );
+            }
+            rect()
+                .width(Size::fill())
+                .spacing(6.0)
+                .child(
+                    label()
+                        .text("Send to device")
+                        .font_size(12.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(muted_color),
+                )
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .content(Content::wrap())
+                        .spacing(6.0)
+                        .children(pills),
+                )
+        });
 
         let confirm_core = core.clone();
         let confirm_url = share_url.clone();
@@ -352,6 +439,7 @@ impl Component for ShareConfirmDialog {
                                 .color(body_color),
                         ),
                 )
+                .maybe_child(send_to_device_section)
                 .child(
                     rect()
                         .width(Size::fill())
@@ -440,5 +528,64 @@ impl Component for ShareConfirmDialog {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct ShareSendDevicePill {
+    icon: &'static str,
+    label: String,
+    bg: Color,
+    hover_bg: Color,
+    fg: Color,
+    on_press: EventHandler<()>,
+    key: DiffKey,
+}
+
+impl KeyExt for ShareSendDevicePill {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl Component for ShareSendDevicePill {
+    fn render(&self) -> impl IntoElement {
+        let hovered_fb = use_interactive_feedback(true);
+        let hovered_lp = use_liquid_press(true);
+        let on_press = self.on_press.clone();
+        hovered_lp.attach(
+            rect()
+                .child(hovered_lp.lift(Corners::Fixed(8.0)))
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(format!("Send to {}", self.label))
+                .padding(Gaps::new(5.0, 10.0, 5.0, 10.0))
+                .corner_radius(CornerRadius::new_all(8.0))
+                .background(if hovered_fb.is_hovered() {
+                    self.hover_bg
+                } else {
+                    self.bg
+                })
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(6.0)
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(hovered_fb.on_pointer_over())
+                .on_pointer_out(hovered_fb.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    on_press.call(());
+                })
+                .child(Icon::new(self.icon).size(IconSize::Small).color(self.fg))
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(12.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(self.fg)
+                        .max_lines(1),
+                ),
+            Some(hovered_fb),
+        )
     }
 }

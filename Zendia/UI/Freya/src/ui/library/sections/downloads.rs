@@ -165,6 +165,15 @@ impl Component for DownloadsSection {
             ctrl,
             shift,
         });
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            move || {
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.register_downloads_panel(None);
+                }
+            }
+        });
 
         // Advance any simulated sample downloads while this section is mounted, and refresh `retry_clock` once per
         // second whenever a row is in `WaitingToRetry` so countdowns tick smoothly in real time.
@@ -689,6 +698,14 @@ impl Component for DownloadsSection {
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
+            .on_sized({
+                let drag_ctx = drag_ctx.clone();
+                move |e: Event<SizedEventData>| {
+                    if let Some(ref dnd) = drag_ctx {
+                        dnd.register_downloads_panel(Some(crate::ui::dnd::RectBounds::from_area(e.area)));
+                    }
+                }
+            })
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
                 // The modifier's own key press does not carry the modifier yet, so the key itself counts too.
                 let is = |k: NamedKey| e.key == Key::Named(k);
@@ -891,8 +908,12 @@ impl Component for DownloadRow {
         let theme = use_theme();
         let menu_state = try_use_menu_state();
         let details_state = try_use_download_details_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();
         let mut hovered = use_state(|| false);
         let mut row_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
+        let mut drag_origin = use_state(|| None::<(f32, f32)>);
+        let mut did_drag = use_state(|| false);
 
         let target_fraction = progress_fraction(&self.download).unwrap_or(0.25);
         let target_bytes = self.download.bytes_received as f32;
@@ -988,6 +1009,10 @@ impl Component for DownloadRow {
         let selection = try_consume_context::<DownloadSelection>();
         let is_selected = selection.is_some_and(|s| s.selected.read().contains(&download_id));
         let on_row_press = move |_| {
+            if *did_drag.peek() {
+                did_drag.set(false);
+                return;
+            }
             if exiting {
                 return;
             }
@@ -1077,6 +1102,14 @@ impl Component for DownloadRow {
             Color::TRANSPARENT
         };
 
+        let target_path_str = download.target_path.as_deref().unwrap_or("");
+        let can_drag_file =
+            download.status == DownloadStatus::Completed && download.file_exists && !target_path_str.is_empty();
+        let drag_path = std::path::PathBuf::from(target_path_str);
+        let drag_url = download.url.clone();
+        let drag_filename = download.filename.clone();
+        let drag_core = core.clone();
+
         let content = crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
             .width(Size::fill())
             // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
@@ -1111,6 +1144,49 @@ impl Component for DownloadRow {
                     })
                     .on_pointer_over(move |_| hovered.set(true))
                     .on_pointer_out(move |_| hovered.set(false))
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        if e.button() == Some(MouseButton::Left) && can_drag_file && !exiting {
+                            did_drag.set(false);
+                            drag_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+                        }
+                    })
+                    .on_global_pointer_move({
+                        let drag_ctx = drag_ctx.clone();
+                        let drag_page = page_ctx.clone();
+                        move |e: Event<PointerEventData>| {
+                            let Some((ox, oy)) = *drag_origin.peek() else {
+                                return;
+                            };
+                            let px = e.global_location().x as f32;
+                            let py = e.global_location().y as f32;
+                            let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
+                            if dist >= crate::ui::dnd::ITEM_DRAG_THRESHOLD_PX {
+                                drag_origin.set(None);
+                                did_drag.set(true);
+                                if let Some(ref dnd) = drag_ctx {
+                                    let wid = drag_core.window_id();
+                                    dnd.start_internal_drag(
+                                        wid,
+                                        zendia_browser_core::dnd::DragPayload::Download {
+                                            download_id,
+                                            path: drag_path.clone(),
+                                            url: drag_url.clone(),
+                                            filename: drag_filename.clone(),
+                                        },
+                                        px,
+                                        py,
+                                        &drag_core,
+                                        drag_page.as_ref(),
+                                    );
+                                }
+                            }
+                        }
+                    })
+                    .on_global_pointer_up(move |_: Event<PointerEventData>| {
+                        if drag_origin.peek().is_some() {
+                            drag_origin.set(None);
+                        }
+                    })
                     .on_mouse_down(on_mouse_down)
                     .on_press(on_row_press)
                     .child(icon_box)

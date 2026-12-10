@@ -12,9 +12,17 @@ use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
 use crate::model::TabId;
 use crate::picker::{PickerRequest, PickerRequestId, build_builtin_picker};
-use crate::region::{RegionCapture, RegionRect};
+use crate::region::{RegionCapture, RegionCaptureTarget, RegionRect};
 
 impl StubBackend {
+    /// Opens a custom picker modal directly (used by Web Chat prompt/image pickers without requiring Vim mode).
+    pub fn open_custom_picker(&self, request: PickerRequest) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.active_picker = Some(request.clone());
+        }
+        self.request_view(ViewRequest::PickerOpen { request });
+    }
     /// Registers a custom picker request so any command, plugin, or agent can open it by `request_id`.
     pub fn register_picker(&self, request: PickerRequest) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -191,11 +199,10 @@ impl StubBackend {
         Ok(())
     }
 
-    fn handle_region_pick(&self, tab_id: Option<TabId>) -> CommandResult {
-        self.require_vim_enabled("region.pick")?;
+    pub(super) fn start_region_pick(&self, tab_id: Option<TabId>, target: RegionCaptureTarget) -> CommandResult {
         let target_tab = {
-            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(id) = tab_id {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let resolved = if let Some(id) = tab_id {
                 if state.model.tab(id).is_none() {
                     return Err(CommandError::TargetNotFound {
                         command: "region.pick".to_string(),
@@ -204,11 +211,18 @@ impl StubBackend {
                 }
                 Some(id)
             } else {
-                state.model.active_tab
-            }
+                state.model.effective_keyed_tab().or(state.model.active_tab)
+            };
+            state.pending_region_target = target;
+            resolved
         };
         self.request_view(ViewRequest::RegionPick { tab_id: target_tab });
         Ok(())
+    }
+
+    fn handle_region_pick(&self, tab_id: Option<TabId>) -> CommandResult {
+        self.require_vim_enabled("region.pick")?;
+        self.start_region_pick(tab_id, RegionCaptureTarget::Agent)
     }
 
     fn handle_region_capture(
@@ -226,31 +240,28 @@ impl StubBackend {
                 message: "captured region is smaller than minimum size".to_string(),
             });
         }
-        let resolved_tab = {
+        let capture = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let resolved = tab_id.or(state.model.active_tab);
+            let target = std::mem::take(&mut state.pending_region_target);
             let capture = RegionCapture {
                 tab_id: resolved,
                 rect,
                 whole_page,
+                target,
             };
-            state.last_region_capture = Some(capture);
-            resolved
+            state.last_region_capture = Some(capture.clone());
+            capture
         };
-        let capture = RegionCapture {
-            tab_id: resolved_tab,
-            rect,
-            whole_page,
-        };
-        eprintln!(
-            "zendia: stub region.capture (tab={:?}, whole_page={}, rect={:?}) — agent handoff not connected yet",
-            capture.tab_id, capture.whole_page, capture.rect
-        );
         self.bus.publish(Event::RegionCaptured { capture });
         Ok(())
     }
 
     fn handle_region_cancel(&self) -> CommandResult {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.pending_region_target = RegionCaptureTarget::Agent;
+        }
         self.request_view(ViewRequest::RegionPickCancelled);
         Ok(())
     }
@@ -453,5 +464,69 @@ mod tests {
         assert!(saw_pick);
         assert_eq!(capture_count, 2);
         assert!(saw_cancel);
+    }
+
+    #[test]
+    fn agent_and_webchat_region_capture_work_without_vim_mode() {
+        use crate::region::RegionCaptureTarget;
+
+        let core = StubBackend::new();
+        assert!(!core.model().vim_mode_enabled);
+
+        // Vim-only RegionPick remains gated when vim mode is off.
+        assert!(core.invoke(Command::RegionPick { tab_id: None }).is_err());
+
+        // Main-agent region capture works regardless of vim mode.
+        let sub = core.subscribe();
+        core.invoke(Command::AgentCaptureRegion { tab_id: None }).unwrap();
+        let rect = RegionRect::new(12.0, 24.0, 200.0, 120.0);
+        core.invoke(Command::RegionCapture {
+            tab_id: None,
+            rect: Some(rect),
+            whole_page: false,
+        })
+        .unwrap();
+        let cap = core.last_region_capture().expect("region capture recorded");
+        assert_eq!(cap.target, RegionCaptureTarget::Agent);
+        assert_eq!(cap.rect, Some(rect));
+
+        // Web Chat region capture also works without vim mode and carries site targeting.
+        use crate::model::ChatSiteId;
+        use crate::yank_webchat_actions::YankWebChatAction;
+        core.invoke(Command::YankWebChat(YankWebChatAction::WebChatAskRegion {
+            site_id: Some("claude".to_string()),
+            all: false,
+            tab_id: None,
+        }))
+        .unwrap();
+        core.invoke(Command::RegionCapture {
+            tab_id: None,
+            rect: None,
+            whole_page: true,
+        })
+        .unwrap();
+        let cap2 = core.last_region_capture().expect("webchat region capture recorded");
+        assert_eq!(
+            cap2.target,
+            RegionCaptureTarget::WebChat {
+                site_id: Some(ChatSiteId::new("claude")),
+                all: false,
+            }
+        );
+        assert!(cap2.whole_page);
+
+        let mut pick_requests = 0usize;
+        while let Ok(ev) = sub.try_recv() {
+            if matches!(
+                ev,
+                Event::ViewRequested {
+                    request: ViewRequest::RegionPick { .. },
+                    ..
+                }
+            ) {
+                pick_requests += 1;
+            }
+        }
+        assert_eq!(pick_requests, 2);
     }
 }

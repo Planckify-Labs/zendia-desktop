@@ -1,0 +1,425 @@
+// Copyright (c) 2026-present, the Zendia developers.
+//
+// SPDX-License-Identifier: BSD-2-Clause
+
+//! The dialogs pages ask for (`page_dialog.rs`): what the engine's requests become in the model, and the answers.
+
+use super::StubBackend;
+use crate::BrowserCore;
+use crate::commands::{Command, CommandError, CommandResult};
+use crate::events::Event;
+use crate::model::TabId;
+use crate::page_dialog::{
+    DialogContext, DialogRequest, PageDialog, PageDialogAnswer, PageDialogKind, PageDialogOffer, PageDialogOpen,
+    dialog_site, parse_color_hex,
+};
+use crate::site_info::{PermissionState, SitePermissionKind, origin_for_url};
+use std::time::Instant;
+
+impl StubBackend {
+    /// A page asks for a dialog. Returns the answer to send at once when it must not be shown (blocked, the tab is
+    /// closing, the site's choice is remembered, or the view is neither a tab nor a panel's page); otherwise the
+    /// dialog waits in the model.
+    ///
+    /// `panel_page` is the address of a page shown in a panel (a web chat site, an extension popup), whose view is
+    /// not a tab: its dialogs show over the panel.
+    pub fn feed_page_dialog(
+        &self,
+        tab_id: TabId,
+        kind: PageDialogKind,
+        answer_id: Option<u64>,
+        anchor: Option<(i32, i32, i32, i32)>,
+        panel_page: Option<&str>,
+    ) -> Option<PageDialogAnswer> {
+        let (open, replaced) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let url = match (state.model.tab(tab_id), panel_page) {
+                (Some(tab), _) => tab.url.clone(),
+                (None, Some(url)) => url.to_string(),
+                (None, None) => return Some(PageDialogAnswer::default()),
+            };
+            let in_panel = state.model.tab(tab_id).is_none();
+            let site = dialog_site(&url);
+            let permission = |kind| {
+                state
+                    .model
+                    .site_info
+                    .get(&origin_for_url(&url))
+                    .map_or(PermissionState::Prompt, |info| info.permission_state(kind))
+            };
+            let context = DialogContext {
+                // NB: A panel's page is in view whenever it can ask.
+                tab_is_active: in_panel || state.model.active_tab == Some(tab_id),
+                may_focus_tab: permission(SitePermissionKind::FocusTabByPrompt) == PermissionState::Allow,
+                may_open_scheme: permission(SitePermissionKind::OpenProtocolHandler) == PermissionState::Allow,
+                blocked_from_opening: permission(SitePermissionKind::OpenProtocolHandler) == PermissionState::Block,
+            };
+            let request = DialogRequest {
+                tab_id,
+                kind,
+                site,
+                answer_id,
+                anchor,
+            };
+            let open = state.page_dialog_rules.open(request, context, Instant::now());
+            let replaced = match &open {
+                PageDialogOpen::Show { dialog, .. } => state.model.page_dialogs.insert(tab_id, dialog.clone()),
+                PageDialogOpen::AnswerNow(_) => None,
+            };
+            (open, replaced)
+        };
+        // NB: A tab shows one dialog. One it replaces (a picker left open when the page asked something else) is
+        // cancelled, so the page is not left waiting on it.
+        if let Some(replaced) = replaced
+            && let Some(source) = self.current_tab_source()
+        {
+            let _ = source.answer_page_dialog(&replaced, &cancelled(&replaced));
+        }
+        match open {
+            PageDialogOpen::AnswerNow(answer) => Some(answer),
+            PageDialogOpen::Show { dialog, bring_forward } => {
+                self.bus.publish(Event::PageDialogChanged {
+                    tab_id,
+                    dialog: Some(dialog),
+                });
+                if bring_forward {
+                    let _ = self.invoke(Command::TabActivate { tab_id });
+                }
+                None
+            }
+        }
+    }
+
+    /// The page changed a prompt's text (WebDriver's "send alert text").
+    pub fn feed_page_dialog_prompt_text(&self, tab_id: TabId, new_text: String) {
+        let dialog = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(dialog) = state.model.page_dialogs.get_mut(&tab_id) else {
+                return;
+            };
+            let PageDialogKind::Prompt { text, .. } = &mut dialog.kind else {
+                return;
+            };
+            *text = new_text;
+            dialog.clone()
+        };
+        self.bus.publish(Event::PageDialogChanged {
+            tab_id,
+            dialog: Some(dialog),
+        });
+    }
+
+    /// The engine asks to accept or dismiss the tab's dialog itself (WebDriver).
+    pub fn feed_page_dialog_close(&self, tab_id: TabId, accept: bool) {
+        let text = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            match state.model.page_dialogs.get(&tab_id).map(|dialog| &dialog.kind) {
+                None => return,
+                Some(PageDialogKind::Prompt { text, .. }) => Some(text.clone()),
+                Some(_) => None,
+            }
+        };
+        let _ = self.answer_page_dialog(
+            tab_id,
+            PageDialogAnswer {
+                accepted: accept,
+                text,
+                ..PageDialogAnswer::default()
+            },
+        );
+    }
+
+    /// The tab is closing or being taken to another page by the browser: its open script dialog is dismissed (an
+    /// alert counts as read) and later ones answer at once. `false` gives that up again (the close was cancelled).
+    pub fn feed_page_dialogs_suppressed(&self, tab_id: TabId, suppressed: bool) {
+        let open = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !suppressed {
+                state.page_dialog_rules.unsuppress(tab_id);
+                return;
+            }
+            state.page_dialog_rules.suppress(tab_id);
+            state
+                .model
+                .page_dialogs
+                .get(&tab_id)
+                .filter(|dialog| dialog.kind.is_script_dialog())
+                .map(|dialog| matches!(dialog.kind, PageDialogKind::Alert { .. }))
+        };
+        if let Some(is_alert) = open {
+            let _ = self.answer_page_dialog(
+                tab_id,
+                PageDialogAnswer {
+                    accepted: is_alert,
+                    ..PageDialogAnswer::default()
+                },
+            );
+        }
+    }
+
+    /// A new document committed in the tab: its predecessor's dialog block ends.
+    pub fn feed_page_document_changed(&self, tab_id: TabId) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .page_dialog_rules
+            .document_changed(tab_id);
+    }
+
+    /// The tab's page process went away: whatever it asked is dropped without an answer.
+    pub fn feed_page_dialogs_dropped(&self, tab_id: TabId) {
+        let removed = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.page_dialog_rules.unsuppress(tab_id);
+            state.model.page_dialogs.remove(&tab_id).is_some()
+        };
+        if removed {
+            self.bus.publish(Event::PageDialogChanged { tab_id, dialog: None });
+        }
+    }
+
+    /// The open dialog of the tab, if any.
+    pub fn page_dialog(&self, tab_id: TabId) -> Option<PageDialog> {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .page_dialogs
+            .get(&tab_id)
+            .cloned()
+    }
+
+    pub(super) fn handle_page_dialog_command(&self, command: Command) -> CommandResult {
+        match command {
+            Command::PageDialogAnswer {
+                tab_id,
+                accepted,
+                text,
+                color,
+                checked,
+            } => {
+                let tab_id = self.resolve_dialog_tab(tab_id, "page.dialog.answer")?;
+                let rgba = match color.as_deref() {
+                    None => None,
+                    Some(color) => Some(parse_color_hex(color).ok_or_else(|| CommandError::InvalidArgument {
+                        command: "page.dialog.answer".to_string(),
+                        message: format!("{color:?} is not a #rrggbb colour"),
+                    })?),
+                };
+                self.answer_page_dialog(
+                    tab_id,
+                    PageDialogAnswer {
+                        accepted,
+                        text,
+                        rgba,
+                        checked,
+                    },
+                )
+            }
+            Command::PageDialogColor { tab_id, color } => {
+                let tab_id = self.resolve_dialog_tab(tab_id, "page.dialog.color")?;
+                let rgba = parse_color_hex(&color).ok_or_else(|| CommandError::InvalidArgument {
+                    command: "page.dialog.color".to_string(),
+                    message: format!("{color:?} is not a #rrggbb colour"),
+                })?;
+                let dialog = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let Some(dialog) = state.model.page_dialogs.get_mut(&tab_id) else {
+                        return Ok(());
+                    };
+                    let PageDialogKind::Color { rgba: current, .. } = &mut dialog.kind else {
+                        return Ok(());
+                    };
+                    if *current == rgba {
+                        return Ok(());
+                    }
+                    *current = rgba;
+                    dialog.clone()
+                };
+                self.bus.publish(Event::PageDialogChanged {
+                    tab_id,
+                    dialog: Some(dialog),
+                });
+                match self.current_tab_source() {
+                    Some(source) => source.update_color_picker(tab_id, rgba),
+                    None => Ok(()),
+                }
+            }
+            other => Err(CommandError::UnknownCommand(other.name().to_string())),
+        }
+    }
+
+    /// The tab whose dialog a command answers: the one named, or the keyed tab when it has a dialog.
+    fn resolve_dialog_tab(&self, tab_id: Option<TabId>, command: &str) -> Result<TabId, CommandError> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let tab_id =
+            tab_id
+                .or_else(|| state.model.effective_keyed_tab())
+                .ok_or_else(|| CommandError::TargetNotFound {
+                    command: command.to_string(),
+                    target: "active tab".to_string(),
+                })?;
+        if !state.model.page_dialogs.contains_key(&tab_id) {
+            return Err(CommandError::TargetNotFound {
+                command: command.to_string(),
+                target: format!("dialog of tab {}", tab_id.0),
+            });
+        }
+        Ok(tab_id)
+    }
+
+    /// Closes the tab's dialog with `answer`: the model forgets it, the site's choices are kept, and the page hears.
+    fn answer_page_dialog(&self, tab_id: TabId, mut answer: PageDialogAnswer) -> CommandResult {
+        let (dialog, url) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(dialog) = state.model.page_dialogs.remove(&tab_id) else {
+                return Ok(());
+            };
+            if let PageDialogKind::Color { rgba, .. } = &dialog.kind
+                && answer.accepted
+                && answer.rgba.is_none()
+            {
+                answer.rgba = Some(*rgba);
+            }
+            state.page_dialog_rules.closed(&dialog, &answer, Instant::now());
+            let url = state.model.tab(tab_id).map(|tab| tab.url.clone()).unwrap_or_default();
+            (dialog, url)
+        };
+        self.bus.publish(Event::PageDialogChanged { tab_id, dialog: None });
+        if answer.checked && !url.is_empty() {
+            let remembered = match dialog.offer {
+                PageDialogOffer::AllowFocusTab => Some(SitePermissionKind::FocusTabByPrompt),
+                PageDialogOffer::AlwaysOpenScheme if answer.accepted => Some(SitePermissionKind::OpenProtocolHandler),
+                _ => None,
+            };
+            if let Some(kind) = remembered {
+                let _ = self.invoke(Command::SitePermissionSet {
+                    origin: Some(url),
+                    permission: kind,
+                    state: PermissionState::Allow,
+                });
+            }
+        }
+        match self.current_tab_source() {
+            Some(source) => source.answer_page_dialog(&dialog, &answer),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The answer that cancels `dialog`: an alert counts as read, everything else as declined.
+fn cancelled(dialog: &PageDialog) -> PageDialogAnswer {
+    PageDialogAnswer {
+        accepted: matches!(dialog.kind, PageDialogKind::Alert { .. }),
+        ..PageDialogAnswer::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BrowserCore;
+
+    fn first_tab(core: &StubBackend) -> TabId {
+        core.model().tabs[0].id
+    }
+
+    #[test]
+    fn a_dialog_waits_in_the_model_until_answered() {
+        let core = StubBackend::new();
+        let tab = first_tab(&core);
+        let kind = PageDialogKind::Prompt {
+            message: "Name?".into(),
+            text: "Ada".into(),
+        };
+        assert_eq!(core.feed_page_dialog(tab, kind, None, None, None), None);
+        assert!(core.model().page_dialogs.contains_key(&tab));
+        core.invoke(Command::PageDialogAnswer {
+            tab_id: Some(tab),
+            accepted: true,
+            text: Some("Grace".into()),
+            color: None,
+            checked: false,
+        })
+        .unwrap();
+        assert!(!core.model().page_dialogs.contains_key(&tab));
+    }
+
+    #[test]
+    fn closing_a_tab_dismisses_its_alert_and_answers_later_ones_at_once() {
+        let core = StubBackend::new();
+        let tab = first_tab(&core);
+        let alert = || PageDialogKind::Alert { message: "hi".into() };
+        assert_eq!(core.feed_page_dialog(tab, alert(), None, None, None), None);
+        core.feed_page_dialogs_suppressed(tab, true);
+        assert!(!core.model().page_dialogs.contains_key(&tab));
+        assert_eq!(
+            core.feed_page_dialog(tab, alert(), None, None, None),
+            Some(PageDialogAnswer::default())
+        );
+        // "Leave page?" still asks while the tab is closing.
+        assert_eq!(
+            core.feed_page_dialog(tab, PageDialogKind::BeforeUnload, Some(1), None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn panel_pages_get_dialogs_and_unknown_views_are_answered() {
+        let core = StubBackend::new();
+        let panel = TabId(77_000);
+        let confirm = || PageDialogKind::Confirm {
+            message: "Delete chat?".into(),
+        };
+        assert_eq!(
+            core.feed_page_dialog(panel, confirm(), None, None, Some("https://chatgpt.com/")),
+            None
+        );
+        let dialog = core.page_dialog(panel).unwrap();
+        assert_eq!(dialog.heading(), "chatgpt.com says");
+        core.feed_page_dialogs_dropped(panel);
+        assert!(core.page_dialog(panel).is_none());
+        assert_eq!(
+            core.feed_page_dialog(TabId(88_000), confirm(), None, None, None),
+            Some(PageDialogAnswer::default())
+        );
+    }
+
+    #[test]
+    fn checking_the_focus_offer_lets_the_site_bring_its_tab_forward() {
+        let core = StubBackend::new();
+        let tabs: Vec<TabId> = core.model().tabs.iter().map(|tab| tab.id).take(2).collect();
+        let (background, front) = (tabs[0], tabs[1]);
+        core.invoke(Command::TabActivate { tab_id: front }).unwrap();
+        core.feed_tab_updated(
+            background,
+            crate::tab_source::TabUpdate {
+                url: Some("https://mail.example.org/".into()),
+                ..Default::default()
+            },
+        );
+        let alert = || PageDialogKind::Alert {
+            message: "New mail".into(),
+        };
+        assert_eq!(core.feed_page_dialog(background, alert(), None, None, None), None);
+        assert_eq!(
+            core.page_dialog(background).unwrap().offer,
+            PageDialogOffer::AllowFocusTab
+        );
+        assert_eq!(core.model().active_tab, Some(front));
+        core.invoke(Command::PageDialogAnswer {
+            tab_id: Some(background),
+            accepted: true,
+            text: None,
+            color: None,
+            checked: true,
+        })
+        .unwrap();
+        assert_eq!(core.feed_page_dialog(background, alert(), None, None, None), None);
+        assert_eq!(
+            core.model().active_tab,
+            Some(background),
+            "the site may now bring its tab forward"
+        );
+    }
+}

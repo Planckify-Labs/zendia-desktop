@@ -64,7 +64,10 @@ impl StubBackend {
     /// A link clicked with a capture key: `force` downloads it with the engine, otherwise the browser keeps it.
     pub(super) fn download_link_clicked(&self, tab_id: crate::model::TabId, url: String, force: bool) {
         if force {
-            let is_private = self.lock_state().is_private;
+            let is_private = {
+                let state = self.lock_state();
+                state.is_private || state.model.private_tabs.contains(&tab_id)
+            };
             let _ = self.handle_library_media_command(Command::DownloadAddFromPage {
                 tab_id: Some(tab_id),
                 url,

@@ -98,6 +98,9 @@ impl Component for MediaPreviewOverlay {
         let theme = use_theme();
         let preview_state = try_use_media_preview_state();
         let menu_state = try_use_menu_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();
+        let mut stage_drag_origin = use_state(|| None::<(f32, f32)>);
         let close_btn_id = use_hook(AccessibilityId::new_unique);
         let prev_btn_id = use_hook(AccessibilityId::new_unique);
         let next_btn_id = use_hook(AccessibilityId::new_unique);
@@ -363,6 +366,10 @@ impl Component for MediaPreviewOverlay {
 
         let stage_media = render_stage_media(&item, panel_width - 96.0, stage_height - 40.0, &theme);
         let stage_ctx_item = item.clone();
+        let stage_drag_path = std::path::PathBuf::from(&item.path);
+        let stage_drag_name = item.name.clone();
+        let can_drag_stage = !item.path.is_empty() && stage_drag_path.exists();
+        let stage_drag_core = core.clone();
         let stage = rect()
             .width(Size::fill())
             .height(Size::px(stage_height))
@@ -374,6 +381,49 @@ impl Component for MediaPreviewOverlay {
                     .fill(hairline),
             )
             .center()
+            .on_pointer_down(move |e: Event<PointerEventData>| {
+                if e.button() == Some(MouseButton::Left) && can_drag_stage {
+                    stage_drag_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+                }
+            })
+            .on_global_pointer_move({
+                let drag_ctx = drag_ctx.clone();
+                let drag_page = page_ctx.clone();
+                move |e: Event<PointerEventData>| {
+                    let Some((ox, oy)) = *stage_drag_origin.peek() else {
+                        return;
+                    };
+                    let px = e.global_location().x as f32;
+                    let py = e.global_location().y as f32;
+                    let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
+                    if dist >= crate::ui::dnd::ITEM_DRAG_THRESHOLD_PX {
+                        stage_drag_origin.set(None);
+                        if let Some(ref dnd) = drag_ctx {
+                            let wid = stage_drag_core.window_id();
+                            dnd.start_internal_drag(
+                                wid,
+                                zendia_browser_core::dnd::DragPayload::Image {
+                                    url: None,
+                                    path: Some(stage_drag_path.clone()),
+                                    title: Some(stage_drag_name.clone()),
+                                    source_tab_id: None,
+                                    bytes: None,
+                                    mime: None,
+                                },
+                                px,
+                                py,
+                                &stage_drag_core,
+                                drag_page.as_ref(),
+                            );
+                        }
+                    }
+                }
+            })
+            .on_global_pointer_up(move |_: Event<PointerEventData>| {
+                if stage_drag_origin.peek().is_some() {
+                    stage_drag_origin.set(None);
+                }
+            })
             .on_mouse_down(move |e: Event<MouseEventData>| {
                 if e.button == Some(MouseButton::Right) {
                     e.stop_propagation();

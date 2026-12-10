@@ -10,8 +10,12 @@ pub mod address_bar;
 pub mod agent_panel;
 pub mod agents_panel;
 pub mod declared;
+pub mod devtools;
+pub mod dnd;
 pub mod extensions_menu;
+pub mod fullscreen_gestures;
 pub mod icons;
+pub mod import_default_spell;
 pub mod keymap;
 pub mod kit;
 pub mod layouts;
@@ -20,22 +24,30 @@ pub mod library_shell;
 pub mod library_spaces;
 pub mod liquid_glass;
 pub mod manage_fixtures;
+pub mod media_pip;
 pub mod menus;
+pub mod notifications_permissions;
 pub mod onboarding;
 pub mod page;
+pub mod page_dialogs;
+pub mod profiles_updates;
+pub mod reader;
 pub mod settings;
 pub mod share;
 pub mod sidebar;
 pub mod spaces_editing;
 pub mod split_glance;
+pub mod sync;
 pub mod theme;
 pub mod torrent_fixtures;
+pub mod translation;
 pub mod video_fixtures;
 pub mod vim_focus;
 pub mod vim_pickers;
 pub mod vim_statusline;
 pub mod webchat_panel;
 pub mod window_shell;
+pub mod windows_private;
 
 use crate::gallery::registry::GalleryCore;
 use crate::ui::theme::{ThemeRole, use_theme};
@@ -109,6 +121,11 @@ pub fn render_section(section_id: &str, state_id: &str, gallery_core: &Arc<Galle
             gallery_core: Arc::clone(gallery_core),
         }
         .into_element(),
+        "media-pip" => media_pip::MediaPipSection {
+            state_id: state_id.to_string(),
+            gallery_core: Arc::clone(gallery_core),
+        }
+        .into_element(),
         "vim-statusline" => vim_statusline::VimStatuslineSection {
             state_id: state_id.to_string(),
             gallery_core: Arc::clone(gallery_core),
@@ -153,10 +170,49 @@ pub fn render_section(section_id: &str, state_id: &str, gallery_core: &Arc<Galle
         "extensions-menu" => extensions_menu::ExtensionsMenuSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),
+        "page-dialogs" => page_dialogs::PageDialogsSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
         "share" => share::ShareSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),
         "settings" => settings::SettingsSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "notifications-permissions" => {
+            notifications_permissions::NotificationsPermissionsSection::new(state_id, Arc::clone(gallery_core))
+                .key(state_id)
+                .into_element()
+        }
+        "devtools" => devtools::DevToolsSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "import-default-spell" => {
+            import_default_spell::ImportDefaultSpellSection::new(state_id, Arc::clone(gallery_core))
+                .key(state_id)
+                .into_element()
+        }
+        "windows-private" => windows_private::WindowsPrivateSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "fullscreen-gestures" => {
+            fullscreen_gestures::FullscreenGesturesSection::new(state_id, Arc::clone(gallery_core))
+                .key(state_id)
+                .into_element()
+        }
+        "dnd" => dnd::DndSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "profiles-updates" => profiles_updates::ProfilesUpdatesSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "reader-view" => reader::ReaderSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "translation" => translation::TranslationSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "sync" => sync::SyncSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),
         other => rect()

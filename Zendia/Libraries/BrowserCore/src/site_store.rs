@@ -8,7 +8,7 @@
 //! manager; autoplay and Tracking Protection exceptions through its settings), so those never go in this file. Every
 //! other kind the old fork lists is stored here, per origin, in the order the decisions were made.
 
-use crate::settings::zendia_profile_dir;
+use crate::profiles::active_profile_file;
 use crate::site_info::{PermissionState, SiteInfo, SitePermission, SitePermissionKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -36,14 +36,9 @@ pub struct StoredPermission {
     pub state: String,
 }
 
-/// `<profile>/site-settings.json`, or `$ZENDIA_PROFILE_DIR/site-settings.json` when that is set.
+/// `<profile>/site-settings.json` for the active profile.
 pub fn site_store_profile_path() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("ZENDIA_PROFILE_DIR")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir).join("site-settings.json"));
-    }
-    zendia_profile_dir().map(|dir| dir.join("site-settings.json"))
+    active_profile_file("site-settings.json")
 }
 
 /// The decisions in `sites` that belong in the file: every kind the engine does not store itself.

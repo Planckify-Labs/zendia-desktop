@@ -425,7 +425,15 @@ pub fn reorder_space(model: &mut BrowserModel, space_id: SpaceId, index: usize) 
 ///
 /// Fails when deleting the only remaining space. Returns the active space id after deletion.
 pub fn delete_space(model: &mut BrowserModel, space_id: SpaceId) -> Result<SpaceId, CommandError> {
-    if model.spaces.len() <= 1 {
+    if model.space_owners.contains_key(&space_id) {
+        return Err(CommandError::Failed("cannot delete a window's local space".to_string()));
+    }
+    let synced_count = model
+        .spaces
+        .iter()
+        .filter(|s| !model.space_owners.contains_key(&s.id))
+        .count();
+    if synced_count <= 1 {
         return Err(CommandError::Failed("cannot delete the last space".to_string()));
     }
     let Some(pos) = model.spaces.iter().position(|s| s.id == space_id) else {
@@ -435,7 +443,14 @@ pub fn delete_space(model: &mut BrowserModel, space_id: SpaceId) -> Result<Space
         });
     };
     model.spaces.remove(pos);
-    let fallback = model.spaces[pos.min(model.spaces.len() - 1)].id;
+    let fallback = model
+        .spaces
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !model.space_owners.contains_key(&s.id))
+        .min_by_key(|(idx, _)| idx.abs_diff(pos))
+        .map(|(_, s)| s.id)
+        .unwrap_or(model.spaces[0].id);
 
     for tab in &mut model.tabs {
         if tab.space_id == Some(space_id) {
@@ -458,11 +473,14 @@ pub fn delete_space(model: &mut BrowserModel, space_id: SpaceId) -> Result<Space
         }
     }
 
-    if model.active_space == Some(space_id) {
-        model.active_space = Some(fallback);
-        if let Some(window) = model.windows.first_mut() {
+    for window in &mut model.windows {
+        if window.kind.is_synced() && window.active_space == Some(space_id) {
             window.active_space = Some(fallback);
         }
+    }
+    model.window_space_last_active.retain(|(_, sid), _| *sid != space_id);
+    if model.active_space == Some(space_id) {
+        model.active_space = Some(fallback);
     }
 
     Ok(model.active_space.unwrap_or(fallback))

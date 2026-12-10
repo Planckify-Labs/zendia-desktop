@@ -23,6 +23,7 @@ pub use state::{
 
 use crate::ui::chrome::about::AboutDialogOverlay;
 use crate::ui::chrome::menus::state::compute_popup_origin_above_or_below;
+use crate::ui::core_view::use_core;
 use crate::ui::kit::PopupPresence;
 use crate::ui::page::PageSurfaceContext;
 use freya::prelude::*;
@@ -34,7 +35,6 @@ use zendia_browser_core::menus::{
     builtin_create_new_menu_items,
 };
 use zendia_browser_core::model::{BrowserModel, FolderId, SpaceId, TabId};
-use zendia_keymap::KeyTable;
 
 /// Single overlay host placed once at the window root above all chrome and page surfaces.
 ///
@@ -62,7 +62,8 @@ struct CreateNewOverlay;
 impl Component for CreateNewOverlay {
     fn render(&self) -> impl IntoElement {
         let menu_state = use_menu_state();
-        let key_table = use_hook(KeyTable::standard);
+        let key_table =
+            zendia_browser_core::shortcuts::standard_key_table(&use_core().model().read().shortcut_overrides);
         let is_open = *menu_state.create_new_open.read();
         let anchor = *menu_state.create_new_anchor.read();
         let mut open_seq = use_state(|| 0u64);
@@ -151,6 +152,8 @@ pub fn open_hub_context_menu(
         kind,
         position: (request.widget_position.x, request.widget_position.y),
         is_editable: request.is_editable,
+        can_undo: tab.is_some_and(|t| t.can_undo),
+        can_redo: tab.is_some_and(|t| t.can_redo),
         selected_text: request
             .selected_text
             .as_ref()
@@ -166,7 +169,17 @@ pub fn open_hub_context_menu(
             .iter()
             .map(|guess| guess.to_string_lossy())
             .collect(),
+        spell_check_available: model.spellcheck.engine_available,
+        spell_check_enabled: model.spellcheck.enabled,
+        spell_check_languages: model
+            .spellcheck
+            .available_languages
+            .iter()
+            .map(|lang| (lang.code.clone(), lang.display_name.clone()))
+            .collect(),
+        active_spell_check_languages: model.spellcheck.active_languages.clone(),
         makes_link_to_highlight: request.makes_link_to_highlight,
+        has_link_to_highlight: tab_id.is_some_and(|id| model.tab_link_to_highlight.contains_key(&id)),
         can_inspect_element: request.can_inspect_element,
         link_url: request.link_navigation.as_ref().map(|n| n.url.as_str().to_string()),
         has_link_navigation: request.link_navigation.is_some(),
@@ -182,12 +195,28 @@ pub fn open_hub_context_menu(
         can_navigate_forward: tab.is_some_and(|t| t.can_navigate_forward),
         can_view_source,
         can_report_website_issue,
-        is_private: false,
+        is_private: tab_id.is_some_and(|id| model.private_tabs.contains(&id)) || model.is_private_window(),
         supports_private_browsing_windows: true,
         search_engine_name,
+        can_put_back: Some(tab_id.is_some_and(|tid| {
+            model
+                .webchat_put_back
+                .as_ref()
+                .is_some_and(|pb| pb.ready && pb.tab_id == tid)
+        })),
+        webchat_ask_menu_hidden: !model.settings.webchat_ask_menu,
+        webchat_active_language: model.webchat_recent_languages.first().cloned(),
+        link_text: None,
+        sync_signed_in: model.sync.status == zendia_browser_core::sync::SyncAccountStatus::SignedIn,
+        sync_devices: model
+            .sync
+            .send_tab_targets()
+            .into_iter()
+            .map(|d| (d.id.clone(), d.name.clone(), d.device_type.icon_name().to_string()))
+            .collect(),
     };
 
-    let key_table = KeyTable::standard();
+    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
     let mut items = build_page_context_menu(&core_request, &model.contributions.menu_entries, Some(&key_table));
     if !extension_items.is_empty() {
         if !items.is_empty() {
@@ -318,7 +347,7 @@ pub fn open_hub_select_dropdown(
 
 /// Opens the tab context menu for `tab_id` at `position`, built from the core's tab menu contributions.
 pub fn open_tab_context_menu(menu_state: &MenuViewState, model: &BrowserModel, tab_id: TabId, position: (f32, f32)) {
-    let key_table = KeyTable::standard();
+    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
     let items = build_tab_context_menu(model, tab_id, Some(&key_table));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
@@ -337,7 +366,7 @@ pub fn open_folder_context_menu(
     folder_id: FolderId,
     position: (f32, f32),
 ) {
-    let key_table = KeyTable::standard();
+    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
     let items = build_folder_context_menu(model, folder_id, Some(&key_table));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
@@ -356,7 +385,7 @@ pub fn open_space_context_menu(
     space_id: SpaceId,
     position: (f32, f32),
 ) {
-    let key_table = KeyTable::standard();
+    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
     let items = build_space_context_menu(model, space_id, Some(&key_table));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
@@ -370,7 +399,7 @@ pub fn open_space_context_menu(
 
 /// Opens the sidebar/toolbar empty-space context menu at `position` (Compact Mode options, Tabs on Right, New Tab/Folder/Space).
 pub fn open_sidebar_context_menu(menu_state: &MenuViewState, model: &BrowserModel, position: (f32, f32)) {
-    let key_table = KeyTable::standard();
+    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
     let items = zendia_browser_core::shell_layout::build_sidebar_context_menu(model, Some(&key_table));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {

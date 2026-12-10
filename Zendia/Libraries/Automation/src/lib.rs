@@ -19,7 +19,59 @@ use std::collections::BTreeMap;
 pub const AUTOMATION_WORLD_NAME: &str = "zendia-automation";
 
 /// The JavaScript runtime installed once per document inside the Automation World.
+/// The automation world, with user activation given to the document before the script runs (Zendia's engine seam in
+/// `PageClient::deliver_embedder_message_in_document`). For requests that start what the web reserves for user
+/// gestures, such as Picture-in-Picture, when the user asked through Zendia's own UI.
+pub const AUTOMATION_ACTIVATION_WORLD_NAME: &str = "zendia-automation#activation";
+
+/// The `action` names of [`AutomationRequest::MediaElementControl`], as `runMediaElementControl` in
+/// `automation_world.js` knows them. Senders use these, never their own strings: a name the page doesn't know does
+/// nothing at all.
+pub mod media_action {
+    pub const PLAY: &str = "play";
+    pub const PAUSE: &str = "pause";
+    pub const TOGGLE_PLAY: &str = "toggle_play";
+    /// To `value` seconds.
+    pub const SEEK_TO: &str = "seek_to";
+    /// By `value` seconds, back if negative.
+    pub const SEEK_OFFSET: &str = "seek_offset";
+    pub const TOGGLE_MUTE: &str = "toggle_mute";
+    /// To `value`, 0 to 1.
+    pub const SET_VOLUME: &str = "set_volume";
+    pub const SET_PLAYBACK_RATE: &str = "set_playback_rate";
+    pub const TOGGLE_SUBTITLES: &str = "toggle_subtitles";
+    pub const SET_SUBTITLE_SIZE: &str = "set_subtitle_size";
+    pub const PREVIOUS: &str = "previous";
+    pub const NEXT: &str = "next";
+    /// Needs user activation: send it in [`super::AUTOMATION_ACTIVATION_WORLD_NAME`].
+    pub const ENTER_PIP: &str = "enter_pip";
+    pub const EXIT_PIP: &str = "exit_pip";
+
+    pub const ALL: &[&str] = &[
+        PLAY,
+        PAUSE,
+        TOGGLE_PLAY,
+        SEEK_TO,
+        SEEK_OFFSET,
+        TOGGLE_MUTE,
+        SET_VOLUME,
+        SET_PLAYBACK_RATE,
+        TOGGLE_SUBTITLES,
+        SET_SUBTITLE_SIZE,
+        PREVIOUS,
+        NEXT,
+        ENTER_PIP,
+        EXIT_PIP,
+    ];
+}
+
 pub const AUTOMATION_WORLD_JS: &str = include_str!("automation_world.js");
+
+/// Unmodified Mozilla Readability.js (Apache-2.0, vendored in `Zendia/Vendor/readability/`).
+pub const READABILITY_JS: &str = include_str!("../../../Vendor/readability/Readability.js");
+
+/// Unmodified Mozilla Readability-readerable.js (Apache-2.0, vendored in `Zendia/Vendor/readability/`).
+pub const READABILITY_READERABLE_JS: &str = include_str!("../../../Vendor/readability/Readability-readerable.js");
 
 /// What a jump labels on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -317,14 +369,54 @@ pub enum AutomationRequest {
     RefocusTop,
     /// Toggles clean reader view on the current document (`<leader>uz`).
     ToggleReaderMode,
-    /// Asks whether the page can be shown in reader view (the site panel's reader button), and whether it is.
+    /// Asks whether the page can be shown in reader view (address bar + site panel reader button), using Readability's
+    /// `isProbablyReaderable`.
     ReaderableCheck,
+    /// Runs Mozilla Readability on a clone of the document and returns structured blocks, sanitized HTML, inlined
+    /// images, metadata, and the original page scroll offset.
+    ExtractReaderArticle {
+        #[serde(default)]
+        for_simplify: bool,
+    },
+    /// Restores the original page scroll offset when closing reader view.
+    ReaderRestoreScroll {
+        x: f64,
+        y: f64,
+    },
     /// What Page Info shows about the document; answered as `AgentResult` with the facts as JSON.
     PageInfo,
     /// The box of the element under `(x, y)` (viewport CSS pixels) that the screenshot tool highlights on hover.
     ElementBoxAt {
         x: f32,
         y: f32,
+    },
+    /// The box of the focused field (the one a colour or date picker belongs to), in viewport CSS pixels, frames
+    /// included; answered as `ElementBox`, `width` 0 for none.
+    FocusedBox,
+    /// Fills several fields at once (an address or a card); `select` fields take the option whose value or text
+    /// matches.
+    FieldsFill {
+        values: Vec<FieldValue>,
+    },
+    /// Starts watching the page's login forms for the password manager (focus, sending, late forms) and answers with
+    /// them (`LoginForms`).
+    LoginWatch,
+    /// Fills a login form's fields, named by the refs `LoginForms` and `LoginFieldFocus` gave. The username is left
+    /// alone when the field has text, unless `overwrite`; `confirm` puts the password in an empty confirmation field
+    /// too (a generated password).
+    LoginFill {
+        #[serde(default)]
+        username_ref: u64,
+        #[serde(default)]
+        password_ref: u64,
+        #[serde(default)]
+        username: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
+        #[serde(default)]
+        confirm: bool,
     },
     /// Reads the page's visible controls, text, outline, pagers, data regions, and visible frames for an AI agent.
     AgentObserve {
@@ -408,11 +500,133 @@ pub enum AutomationRequest {
     },
     /// Stops all live MediaCapture microphone tracks on the page (exact equivalent of `webrtc:StopSharing`).
     DictationRevoke,
+    /// Reads the current selection and surrounding paragraph/field context on a tab (remembering editable targets for put-back).
+    WebChatSelection {
+        #[serde(default)]
+        remember: bool,
+    },
+    /// Extracts readable article text (or YouTube description/transcript) from the current tab.
+    WebChatPage,
+    /// Resolves and optionally draws an `<img>`, `<video>`, `<canvas>`, or `<svg>` to base64 image data.
+    WebChatImage {
+        #[serde(default)]
+        click_x: Option<f32>,
+        #[serde(default)]
+        click_y: Option<f32>,
+        #[serde(default)]
+        mark: Option<String>,
+        #[serde(default)]
+        src: Option<String>,
+    },
+    /// Labels visible on-screen images/videos/canvases with keyboard shortcut badges for Web Chat image picking.
+    WebChatMarkImages,
+    /// Removes Web Chat image-picker badges from the page.
+    WebChatUnmarkImages,
+    /// Replaces the remembered editable selection on the tab with the chat site's reply.
+    WebChatReplace {
+        text: String,
+    },
+    /// Checks whether the remembered editable put-back target is still connected on the tab.
+    WebChatHasTarget,
+    /// Probes a chat site view for composer readiness, current draft, attachments, streaming state, and latest reply.
+    WebChatProbe {
+        site: String,
+    },
+    /// Clears the chat site's composer box cleanly.
+    WebChatClear {
+        site: String,
+    },
+    /// Attaches one or more files to a chat site via `paste`, `input`, or `drop`.
+    WebChatAttach {
+        site: String,
+        way: String,
+        files: Vec<WebChatFilePayload>,
+    },
+    /// Counts visible attachment previews/chips and whether an upload is still in flight on a chat site.
+    WebChatAttachmentsCount {
+        site: String,
+        #[serde(default)]
+        names: Vec<String>,
+    },
+    /// Inserts or pastes prompt text into a chat site's composer box.
+    WebChatInsertText {
+        site: String,
+        text: String,
+    },
+    /// Finds a chat site's send button (coordinates and enabled state) and composer center for trusted clicking / Enter.
+    WebChatSendButton {
+        site: String,
+    },
+    /// Focuses a chat site's composer box and returns its viewport center coordinates.
+    WebChatFocusComposer {
+        site: String,
+    },
+    /// Delivers dropped plain text or link(s) to a chat site's page (falling through to the page / editable box).
+    WebChatDropData {
+        site: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        urls: Vec<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
+    },
     /// The page's links for the link grabber: `page` (every link), `selection` (links in the selected text),
     /// `images` or `media` (their sources and links to such files). Answered with [`AutomationResponse::Links`].
     CollectLinks {
         scope: String,
     },
+    /// Reads `<video>`/`<audio>` playback state, `navigator.mediaSession` metadata, PiP eligibility and captions.
+    MediaSnapshot,
+    /// Controls a `<video>`/`<audio>` element (or triggers PiP) in the page's Automation World.
+    MediaElementControl {
+        action: String,
+        #[serde(default)]
+        value: Option<f64>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        video_ref: Option<u64>,
+    },
+    /// Configures the Picture-in-Picture hover toggle rules in the Automation World.
+    PipConfig {
+        video_toggle_enabled: bool,
+        respect_disable_pip: bool,
+        #[serde(default = "default_pip_min_secs")]
+        min_video_secs: f64,
+    },
+    /// Probes whether the element chain at `(x, y)` CSS pixels (or zoomed visual viewport) can scroll horizontally
+    /// in the swipe direction (`delta_x > 0` = Back / scroll left toward 0; `delta_x < 0` = Forward / scroll right).
+    CanHorizontalScroll {
+        probe_id: u64,
+        x: f64,
+        y: f64,
+        delta_x: f64,
+    },
+    /// "Save Page As…": the document serialized with its images, stylesheets, scripts and icons pointing into
+    /// `files_dir` (a folder name next to the saved file, `Page_files`), plus the page's text.
+    SerializePage {
+        files_dir: String,
+    },
+    /// Installs the Firefox Accounts WebChannel bridge (`WebChannelMessageToChrome`) strictly on `allowed_origin`.
+    InstallWebChannel {
+        allowed_origin: String,
+        channel_id: String,
+    },
+    /// Delivers a WebChannel reply (`WebChannelMessageToContent`) strictly when `window.location.origin == allowed_origin`.
+    WebChannelToContent {
+        allowed_origin: String,
+        channel_id: String,
+        message_json: String,
+    },
+}
+
+fn default_pip_min_secs() -> f64 {
+    45.0
 }
 
 fn default_media_sample_ms() -> u32 {
@@ -431,7 +645,19 @@ fn default_true() -> bool {
     true
 }
 
+fn default_volume_one() -> f32 {
+    1.0
+}
+
 /// An answer from the Automation World.
+/// One subresource of a page saved with [`AutomationRequest::SerializePage`]: fetch `url` into `path` (relative to
+/// the saved file's folder).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedResource {
+    pub url: String,
+    pub path: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutomationResponse {
@@ -603,6 +829,40 @@ pub enum AutomationResponse {
         #[serde(default)]
         active: bool,
     },
+    /// Extracted article payload produced by Mozilla Readability (`ExtractReaderArticle`).
+    ReaderArticleExtracted {
+        ok: bool,
+        #[serde(default)]
+        for_simplify: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        byline: Option<String>,
+        #[serde(default)]
+        site_name: Option<String>,
+        #[serde(default)]
+        excerpt: Option<String>,
+        #[serde(default)]
+        dir: Option<String>,
+        #[serde(default)]
+        lang: Option<String>,
+        #[serde(default)]
+        length: usize,
+        #[serde(default)]
+        content_html: String,
+        #[serde(default)]
+        blocks: Vec<ReaderExtractedBlock>,
+        #[serde(default)]
+        scroll_x: f64,
+        #[serde(default)]
+        scroll_y: f64,
+        #[serde(default)]
+        text_plain_doc: bool,
+    },
     /// Arbitrary structured JSON payload returned by an `Agent*` automation request.
     AgentResult {
         data: serde_json::Value,
@@ -628,6 +888,10 @@ pub enum AutomationResponse {
     DictationResult {
         data: serde_json::Value,
     },
+    /// Structured JSON payload returned by a `WebChat*` automation request.
+    WebChatResult {
+        data: serde_json::Value,
+    },
     /// The links [`AutomationRequest::CollectLinks`] found.
     Links {
         title: String,
@@ -638,12 +902,239 @@ pub enum AutomationResponse {
     DictationText {
         text: String,
     },
+    /// The page's login forms (`LoginWatch`, and unsolicited when forms appear later).
+    LoginForms {
+        origin: String,
+        forms: Vec<LoginFormInfo>,
+    },
+    /// Unsolicited: a login form was sent, or the page was left with a password typed in one.
+    LoginSubmitted {
+        origin: String,
+        #[serde(default)]
+        action_origin: Option<String>,
+        username: String,
+        password: String,
+        /// The password given to change it, in a change-password form.
+        #[serde(default)]
+        old_password: Option<String>,
+        #[serde(default)]
+        username_field: String,
+        #[serde(default)]
+        password_field: String,
+    },
+    /// Unsolicited: the first step of a login sent only a username.
+    LoginUsernameSubmitted {
+        origin: String,
+        username: String,
+    },
+    /// Unsolicited: a login form's field took focus. `role` is `username`, `password` or `new_password`.
+    LoginFieldFocus {
+        origin: String,
+        role: String,
+        field_ref: u64,
+        #[serde(default)]
+        username_ref: u64,
+        #[serde(default)]
+        password_ref: u64,
+        #[serde(rename = "box")]
+        field_box: ViewportRect,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        password_rules: String,
+        #[serde(default)]
+        max_length: u32,
+    },
+    /// Unsolicited: the login field lost focus.
+    LoginFieldBlur,
+    /// Unsolicited: a form field other than a login's took focus, with the other fields of its form.
+    FieldFocus {
+        origin: String,
+        #[serde(rename = "box")]
+        field_box: ViewportRect,
+        #[serde(default)]
+        siblings: Vec<PageField>,
+        #[serde(flatten)]
+        field: PageField,
+    },
+    /// Unsolicited: what is typed in the focused field changed.
+    FieldInput {
+        field_ref: u64,
+        value: String,
+    },
+    /// Unsolicited: the form field lost focus.
+    FieldBlur,
+    /// Unsolicited: a form was sent; its filled fields.
+    FormSubmitted {
+        origin: String,
+        fields: Vec<PageField>,
+    },
+    /// Snapshot of `<video>`/`<audio>` elements and `navigator.mediaSession` in a tab.
+    MediaSnapshot {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        artist: Option<String>,
+        #[serde(default)]
+        album: Option<String>,
+        #[serde(default)]
+        artwork_src: Option<String>,
+        #[serde(default)]
+        playback_state: String,
+        #[serde(default)]
+        has_media: bool,
+        #[serde(default)]
+        is_playing: bool,
+        #[serde(default)]
+        is_muted: bool,
+        #[serde(default = "default_volume_one")]
+        volume: f32,
+        #[serde(default)]
+        position_secs: f64,
+        #[serde(default)]
+        duration_secs: Option<f64>,
+        #[serde(default)]
+        is_live: bool,
+        #[serde(default = "default_volume_one")]
+        playback_rate: f32,
+        #[serde(default)]
+        eligible_pip_count: u32,
+        #[serde(default)]
+        disabled_pip_count: u32,
+        #[serde(default)]
+        has_playing_video: bool,
+        #[serde(default)]
+        has_unmuted_playing_video: bool,
+        #[serde(default)]
+        has_visible_playing_video: bool,
+        #[serde(default)]
+        is_in_pip: bool,
+        #[serde(default)]
+        in_fullscreen: bool,
+        #[serde(default)]
+        video_width: u32,
+        #[serde(default)]
+        video_height: u32,
+        #[serde(default)]
+        has_subtitles: bool,
+        #[serde(default)]
+        subtitles_enabled: bool,
+        /// The cues showing now on the Picture-in-Picture video, one per line; empty outside PiP.
+        #[serde(default)]
+        subtitle_text: String,
+        #[serde(default)]
+        pip_video_present: bool,
+    },
+    /// Unsolicited: pointer hovers an eligible `<video>` (`>= 45 s`, fully visible, respecting `disablePictureInPicture`).
+    PipHover {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        duration_secs: f64,
+        #[serde(default)]
+        video_ref: u64,
+        #[serde(default)]
+        page_dark: Option<bool>,
+    },
+    /// Unsolicited: pointer left the hovered PiP-eligible video.
+    PipHoverEnd,
+    /// Unsolicited: the video currently in Picture-in-Picture was emptied or removed from the DOM.
+    PipVideoGone,
+    /// Answer to [`AutomationRequest::CanHorizontalScroll`].
+    HorizontalScrollability {
+        probe_id: u64,
+        can_scroll: bool,
+    },
+    /// Answer to [`AutomationRequest::SerializePage`].
+    PageSerialized {
+        html: String,
+        title: String,
+        url: String,
+        text: String,
+        resources: Vec<SavedResource>,
+    },
+    /// Unsolicited Content -> Chrome WebChannel message (`WebChannelMessageToChrome`) from a verified FxA origin.
+    WebChannelToChrome {
+        origin: String,
+        channel_id: String,
+        command: String,
+        #[serde(default)]
+        message_id: Option<String>,
+        #[serde(default)]
+        data_json: String,
+    },
     /// The runtime is not in this document yet: the request goes again with it.
     NeedRuntime,
     Message {
         text: String,
     },
     Ok,
+}
+
+/// A form field as the page describes it, for autofill and form history.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageField {
+    pub field_ref: u64,
+    /// `name`, or `id` when it has none.
+    #[serde(default)]
+    pub field_name: String,
+    #[serde(default)]
+    pub autocomplete: String,
+    /// The name, id, placeholder, aria-label and label text, for guessing its kind.
+    #[serde(default)]
+    pub hints: String,
+    #[serde(default)]
+    pub input_type: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub autocomplete_off: bool,
+}
+
+/// A value for one field of `FieldsFill`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldValue {
+    pub field_ref: u64,
+    pub value: String,
+}
+
+/// A login form of the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginFormInfo {
+    /// The fields, named for `LoginFill`; 0 for none.
+    #[serde(default)]
+    pub username_ref: u64,
+    #[serde(default)]
+    pub password_ref: u64,
+    /// A field for a new password (sign-up, change password).
+    #[serde(default)]
+    pub new_password_ref: u64,
+    #[serde(default)]
+    pub username_field: String,
+    #[serde(default)]
+    pub password_field: String,
+    /// What the fields hold already.
+    #[serde(default)]
+    pub username_value: String,
+    #[serde(default)]
+    pub password_value: String,
+    #[serde(default)]
+    pub action_origin: Option<String>,
+    /// The new-password field's `passwordrules`.
+    #[serde(default)]
+    pub password_rules: String,
+    #[serde(default)]
+    pub max_length: u32,
+}
+
+/// One file attachment sent into a Web Chat site via [`AutomationRequest::WebChatAttach`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebChatFilePayload {
+    pub name: String,
+    pub mime: String,
+    pub data_base64: String,
 }
 
 /// A link the page holds, for the link grabber.
@@ -657,6 +1148,75 @@ pub struct CollectedLink {
     pub kind: String,
 }
 
+/// One inline styled text run inside an extracted Reader View block.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaderExtractedRun {
+    pub text: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub code: bool,
+    #[serde(default)]
+    pub strike: bool,
+    #[serde(default)]
+    pub link: Option<String>,
+}
+
+/// One structural content block extracted from a Readability article.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReaderExtractedBlock {
+    Heading {
+        level: u8,
+        runs: Vec<ReaderExtractedRun>,
+    },
+    Paragraph {
+        runs: Vec<ReaderExtractedRun>,
+    },
+    Blockquote {
+        paragraphs: Vec<Vec<ReaderExtractedRun>>,
+    },
+    List {
+        ordered: bool,
+        #[serde(default = "default_list_start")]
+        start: u32,
+        items: Vec<Vec<ReaderExtractedRun>>,
+    },
+    CodeBlock {
+        code: String,
+        #[serde(default)]
+        language: Option<String>,
+    },
+    Image {
+        src: String,
+        #[serde(default)]
+        alt: String,
+        #[serde(default)]
+        caption: Option<String>,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        data_base64: Option<String>,
+        #[serde(default)]
+        mime: Option<String>,
+    },
+    Table {
+        #[serde(default)]
+        headers: Vec<String>,
+        #[serde(default)]
+        rows: Vec<Vec<String>>,
+    },
+    HorizontalRule,
+}
+
+fn default_list_start() -> u32 {
+    1
+}
+
 /// The script that runs `request` in the Automation World, installing the runtime first when `with_runtime` is
 /// set. Without it, a document that has no runtime yet answers [`AutomationResponse::NeedRuntime`], so the runtime
 /// goes over the channel once per document instead of with every key.
@@ -664,8 +1224,17 @@ pub fn build_eval_script(request: &AutomationRequest, with_runtime: bool) -> Res
     let request_json = serde_json::to_string(request)?;
     let escaped_request = serde_json::to_string(&request_json)?;
     let runtime = if with_runtime { AUTOMATION_WORLD_JS } else { "" };
+    let readability_prelude = match request {
+        AutomationRequest::ReaderableCheck => format!(
+            "if(typeof globalThis.__zendiaIsProbablyReaderable!=='function'){{(function(){{var module={{exports:{{}}}};\n{READABILITY_READERABLE_JS}\nglobalThis.__zendiaIsProbablyReaderable=module.exports;}})();}}\n"
+        ),
+        AutomationRequest::ExtractReaderArticle { .. } | AutomationRequest::ToggleReaderMode => format!(
+            "if(typeof globalThis.__zendiaReadability!=='function'){{(function(){{var module={{exports:{{}}}};\n{READABILITY_JS}\nglobalThis.__zendiaReadability=module.exports;}})();}}\n"
+        ),
+        _ => String::new(),
+    };
     Ok(format!(
-        "(function(){{{runtime}\nif(typeof globalThis.__zendiaAutomation!=='function'){{return '{{\"kind\":\"need_runtime\"}}';}}return globalThis.__zendiaAutomation({escaped_request});}})()"
+        "(function(){{{runtime}\n{readability_prelude}if(typeof globalThis.__zendiaAutomation!=='function'){{return '{{\"kind\":\"need_runtime\"}}';}}return globalThis.__zendiaAutomation({escaped_request});}})()"
     ))
 }
 
@@ -676,6 +1245,18 @@ pub fn parse_response(json: &str) -> Result<AutomationResponse, serde_json::Erro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_media_action_is_known_to_the_page() {
+        for action in super::media_action::ALL {
+            let case = format!("case \"{action}\":");
+            let check = format!("action === \"{action}\"");
+            assert!(
+                super::AUTOMATION_WORLD_JS.contains(&case) || super::AUTOMATION_WORLD_JS.contains(&check),
+                "runMediaElementControl does not handle {action:?}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -798,6 +1379,198 @@ mod tests {
                 assert_eq!(data["state"], serde_json::json!("ready"));
             }
             other => panic!("unexpected dictation response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn webchat_requests_and_responses_round_trip_json() {
+        let probe = AutomationRequest::WebChatProbe {
+            site: "chatgpt".to_string(),
+        };
+        let probe_script = build_eval_script(&probe, true).unwrap();
+        assert!(probe_script.contains("web_chat_probe"));
+        assert!(probe_script.contains("wcSiteSpec"));
+        assert!(probe_script.contains("webChatInsertText"));
+        assert!(probe_script.contains("webChatAttach"));
+        assert!(probe_script.contains("webChatReplace"));
+
+        let attach = AutomationRequest::WebChatAttach {
+            site: "claude".to_string(),
+            way: "paste".to_string(),
+            files: vec![WebChatFilePayload {
+                name: "region.png".to_string(),
+                mime: "image/png".to_string(),
+                data_base64: "iVBORw0KGgo=".to_string(),
+            }],
+        };
+        let attach_script = build_eval_script(&attach, false).unwrap();
+        assert!(attach_script.contains("web_chat_attach"));
+        assert!(attach_script.contains("region.png"));
+
+        let replace = AutomationRequest::WebChatReplace {
+            text: "Rewritten paragraph".to_string(),
+        };
+        let replace_script = build_eval_script(&replace, false).unwrap();
+        assert!(replace_script.contains("web_chat_replace"));
+
+        match parse_response(
+            r#"{"kind":"web_chat_result","data":{"state":"ready","streaming":false,"replyCount":1,"lastReply":"Done"}}"#,
+        )
+        .unwrap()
+        {
+            AutomationResponse::WebChatResult { data } => {
+                assert_eq!(data["state"], serde_json::json!("ready"));
+                assert_eq!(data["replyCount"], serde_json::json!(1));
+                assert_eq!(data["lastReply"], serde_json::json!("Done"));
+            }
+            other => panic!("unexpected webchat response: {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod field_event_tests {
+    use super::*;
+
+    #[test]
+    fn a_field_focus_report_parses() {
+        let json = r#"{"kind":"field_focus","origin":"https://a.test","box":{"x":1,"y":2,"width":3,"height":4},
+            "siblings":[{"field_ref":2,"field_name":"zip","autocomplete":"postal-code","hints":"zip","input_type":"text",
+            "value":"","autocomplete_off":false}],"field_ref":1,"field_name":"q","autocomplete":"","hints":"q",
+            "input_type":"text","value":"ab","autocomplete_off":false}"#;
+        match parse_response(json).unwrap() {
+            AutomationResponse::FieldFocus { field, siblings, .. } => {
+                assert_eq!(field.field_ref, 1);
+                assert_eq!(field.value, "ab");
+                assert_eq!(siblings[0].autocomplete, "postal-code");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn horizontal_scrollability_roundtrips() {
+        let req = AutomationRequest::CanHorizontalScroll {
+            probe_id: 42,
+            x: 320.0,
+            y: 180.0,
+            delta_x: 20.0,
+        };
+        let script = build_eval_script(&req, false).unwrap();
+        assert!(script.contains("can_horizontal_scroll"));
+        assert!(script.contains("42"));
+        assert_eq!(
+            parse_response(r#"{"kind":"horizontal_scrollability","probe_id":42,"can_scroll":false}"#).unwrap(),
+            AutomationResponse::HorizontalScrollability {
+                probe_id: 42,
+                can_scroll: false,
+            }
+        );
+    }
+
+    #[test]
+    fn page_serialization_roundtrips() {
+        let script = build_eval_script(
+            &AutomationRequest::SerializePage {
+                files_dir: "Page_files".to_string(),
+            },
+            false,
+        )
+        .unwrap();
+        assert!(script.contains("serialize_page") && script.contains("Page_files"));
+        assert_eq!(
+            parse_response(
+                r#"{"kind":"page_serialized","html":"<html></html>","title":"T","url":"https://a.test/","text":"x","resources":[{"url":"https://a.test/a.png","path":"Page_files/1-a.png"}]}"#
+            )
+            .unwrap(),
+            AutomationResponse::PageSerialized {
+                html: "<html></html>".to_string(),
+                title: "T".to_string(),
+                url: "https://a.test/".to_string(),
+                text: "x".to_string(),
+                resources: vec![SavedResource {
+                    url: "https://a.test/a.png".to_string(),
+                    path: "Page_files/1-a.png".to_string(),
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn web_channel_requests_and_responses_roundtrip() {
+        let install = AutomationRequest::InstallWebChannel {
+            allowed_origin: "https://accounts.firefox.com".to_string(),
+            channel_id: "account_updates".to_string(),
+        };
+        let script = build_eval_script(&install, true).unwrap();
+        assert!(script.contains("install_web_channel"));
+        assert!(script.contains("WebChannelMessageToChrome"));
+        assert!(script.contains("WebChannelMessageToContent"));
+
+        let reply = AutomationRequest::WebChannelToContent {
+            allowed_origin: "https://accounts.firefox.com".to_string(),
+            channel_id: "account_updates".to_string(),
+            message_json: r#"{"command":"fxaccounts:fxa_status","messageId":"1","data":{}}"#.to_string(),
+        };
+        let reply_script = build_eval_script(&reply, false).unwrap();
+        assert!(reply_script.contains("web_channel_to_content"));
+
+        let parsed = parse_response(
+            r#"{"kind":"web_channel_to_chrome","origin":"https://accounts.firefox.com","channel_id":"account_updates","command":"fxaccounts:fxa_status","message_id":"42","data_json":"{\"isPairing\":false}"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            AutomationResponse::WebChannelToChrome {
+                origin: "https://accounts.firefox.com".to_string(),
+                channel_id: "account_updates".to_string(),
+                command: "fxaccounts:fxa_status".to_string(),
+                message_id: Some("42".to_string()),
+                data_json: r#"{"isPairing":false}"#.to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn readability_requests_and_responses_roundtrip() {
+        let check = build_eval_script(&AutomationRequest::ReaderableCheck, false).unwrap();
+        assert!(check.contains("__zendiaIsProbablyReaderable"));
+        assert!(check.contains("isProbablyReaderable"));
+
+        let extract =
+            build_eval_script(&AutomationRequest::ExtractReaderArticle { for_simplify: false }, false).unwrap();
+        assert!(extract.contains("__zendiaReadability"));
+        assert!(extract.contains("function Readability("));
+        assert!(extract.contains("extract_reader_article"));
+
+        let restore = build_eval_script(&AutomationRequest::ReaderRestoreScroll { x: 0.0, y: 420.5 }, false).unwrap();
+        assert!(restore.contains("reader_restore_scroll"));
+        assert!(restore.contains("420.5"));
+
+        let parsed = parse_response(
+            r#"{"kind":"reader_article_extracted","ok":true,"url":"https://example.org/post","title":"Hello","byline":"Author","site_name":"Example","dir":"rtl","lang":"ar","length":500,"content_html":"<p>Hi</p>","blocks":[{"kind":"paragraph","runs":[{"text":"Hi","bold":true}]}],"scroll_x":0,"scroll_y":312.5}"#,
+        )
+        .unwrap();
+        match parsed {
+            AutomationResponse::ReaderArticleExtracted {
+                ok,
+                title,
+                byline,
+                dir,
+                lang,
+                blocks,
+                scroll_y,
+                ..
+            } => {
+                assert!(ok);
+                assert_eq!(title, "Hello");
+                assert_eq!(byline.as_deref(), Some("Author"));
+                assert_eq!(dir.as_deref(), Some("rtl"));
+                assert_eq!(lang.as_deref(), Some("ar"));
+                assert_eq!(blocks.len(), 1);
+                assert!((scroll_y - 312.5).abs() < 0.01);
+            }
+            other => panic!("unexpected: {other:?}"),
         }
     }
 }

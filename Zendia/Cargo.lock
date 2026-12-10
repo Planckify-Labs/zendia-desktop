@@ -2970,6 +2970,7 @@ dependencies = [
  "wayland-protocols",
  "windows-sys 0.60.2",
  "winit",
+ "x11rb",
 ]
 
 [[package]]
@@ -9399,6 +9400,7 @@ dependencies = [
  "freya",
  "freya-core",
  "freya-skia-safe",
+ "freya-winit",
  "hub-protocol",
  "libc",
  "libipc_rust",
@@ -9415,6 +9417,7 @@ dependencies = [
  "zendia-module-api",
  "zendia-service",
  "zendia-site-security",
+ "zendia-sync-protocol",
 ]
 
 [[package]]
@@ -9452,15 +9455,21 @@ dependencies = [
 name = "zendia-browser-core"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "async-channel",
  "base64 0.22.1",
+ "cbc",
+ "des",
+ "hmac",
  "jiff 0.2.46",
+ "libloading",
  "open",
  "percent-encoding",
  "regex",
  "ring",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "url",
  "zbus",
@@ -9468,6 +9477,7 @@ dependencies = [
  "zendia-download-protocol",
  "zendia-keymap",
  "zendia-module-api",
+ "zendia-sync-protocol",
 ]
 
 [[package]]
@@ -9645,6 +9655,41 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "x509-parser",
+]
+
+[[package]]
+name = "zendia-sync-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "zendia-sync-server"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "anyhow",
+ "base64 0.22.1",
+ "cbc",
+ "getrandom 0.2.17",
+ "hex",
+ "hkdf",
+ "hmac",
+ "p256",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+ "zendia-sandbox",
+ "zendia-service",
+ "zendia-sync-protocol",
 ]
 
 [[package]]

@@ -4,25 +4,17 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! The browser window: its tabs, its toolbar, and the page stage hosting one or more [`PageSurface`]s.
+//! Top-level browser OS window host (`BrowserWindowApp`): each Normal, Blank, or Private OS window renders this
+//! component bound to its own [`WindowId`], sharing the single process-wide [`BrowserRuntime`](crate::runtime::BrowserRuntime).
 
-use crate::agents::{AgentAdapter, AgentUiEvent, encode_screenshot_jpeg};
-use crate::dictation::DictationController;
-use crate::downloads::{DownloadAdapter, DownloadUiEvent};
-use crate::extensions::{ExtensionAdapter, ExtensionUiEvent};
-use crate::hub::{self, startup};
-use crate::hub_adapter::HubTabAdapter;
 use crate::input;
-use crate::ui::agent::{
-    DictationDebugOverlay, PermissionPromptOverlay, use_provide_agent_ui_views, use_provide_dictation_ui,
-};
-use crate::ui::chrome::WindowShell;
+use crate::runtime::{WindowInboxMsg, runtime};
+use crate::ui::agent::{DictationDebugOverlay, use_provide_agent_ui_views, use_provide_dictation_ui};
 use crate::ui::chrome::address_bar::{AddressBarLayer, use_provide_address_bar_state};
-use crate::ui::chrome::menus::{
-    MenuLayer, MenuViewState, open_hub_context_menu, open_hub_select_dropdown, use_provide_menu_state,
-};
+use crate::ui::chrome::menus::{MenuLayer, open_hub_context_menu, open_hub_select_dropdown, use_provide_menu_state};
 use crate::ui::chrome::sidebar::use_provide_sidebar_state;
-use crate::ui::core_view::use_provide_core_with_observer;
+use crate::ui::chrome::{CloseWarningOverlay, PrivateWindowEmptySurface, UpdatePromptOverlay, WindowShell};
+use crate::ui::core_view::use_provide_core_for_window;
 use crate::ui::extensions::{
     ExtensionPopupOverlay, ExtensionPromptOverlay, match_extension_shortcut, use_provide_extension_popup_state,
 };
@@ -33,11 +25,11 @@ use crate::ui::library::sections::spaces::use_provide_spaces_view_state;
 use crate::ui::library::use_provide_library_state;
 use crate::ui::onboarding::{OnboardingOverlay, handle_onboarding_key_down, use_provide_onboarding_state};
 use crate::ui::page::download_arc::{DownloadArcLayer, use_provide_download_arc};
-use crate::ui::page::{
-    PageArea, PageStage, PageSurfaceContext, PaneMode, VimOverlayLayer, use_provide_keymap, use_provide_page_surfaces,
+use crate::ui::page::gestures::{
+    RawPinchGesture, emit_pinch_gesture, gesture_phase_from_touch, use_provide_page_gestures,
 };
+use crate::ui::page::{PageArea, PageStage, PaneMode, VimOverlayLayer, use_provide_keymap, use_provide_page_surfaces};
 use crate::ui::panels::use_provide_dock_state;
-use crate::ui::settings::use_provide_settings_host;
 use crate::ui::share::{ShareConfirmOverlay, use_provide_share_state};
 use crate::ui::spaces::{
     GradientGeneratorOverlay, SpaceDeleteConfirmOverlay, SpaceIconPickerOverlay, use_provide_space_editing_state,
@@ -47,597 +39,77 @@ use crate::ui::vim::use_provide_vim_statusline_state;
 use crate::ui::vim::{VimPickerOverlay, use_provide_region_picker_state, use_provide_vim_picker_state};
 use crate::ui::webchat::use_provide_webchat_views;
 use freya::prelude::*;
-use hub_protocol::ipc_types::hub_client::messages as client;
-use hub_protocol::ipc_types::hub_server::messages as server;
-use hub_protocol::*;
-use std::sync::{Arc, Mutex, OnceLock};
-
-/// Most recent rich clipboard item (`text/html` + `text/plain`) inserted by a page copy or visual yank (`VIS-02`).
-fn cached_rich_clipboard() -> &'static Mutex<Option<Web_Clipboard_SystemClipboardItem>> {
-    static RICH_CLIPBOARD: OnceLock<Mutex<Option<Web_Clipboard_SystemClipboardItem>>> = OnceLock::new();
-    RICH_CLIPBOARD.get_or_init(|| Mutex::new(None))
-}
+use hub_protocol::{Web_DevicePixelPoint, Web_KeyEvent_Type, Web_UIEvents_KeyCode, Web_UIEvents_KeyModifier};
+use std::sync::{Arc, Mutex};
 use zendia_browser_core::BrowserCore;
-use zendia_browser_core::agent_source::AgentSource;
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::download_source::DownloadSource;
 use zendia_browser_core::events::{Event as CoreEvent, ViewRequest};
-use zendia_browser_core::extension_source::ExtensionSource;
-use zendia_browser_core::model::{FaviconImage, TabId};
-use zendia_browser_core::stub::StubBackend;
+use zendia_browser_core::model::{TabId, WindowId};
 use zendia_browser_core::tab_source::TabSource;
 use zendia_browser_core::vim_keys::VimCommand;
+use zendia_browser_core::windows::{CloseWarningAction, WindowKind};
 
-fn cursor_icon(cursor: &Gfx_Cursor) -> CursorIcon {
-    let Gfx_Cursor::Standard(cursor) = cursor else {
-        // FIXME: Show the page's own cursor images.
-        return CursorIcon::Default;
+/// Flushes profile state and shuts down background services after Freya exits.
+pub fn shutdown_runtime() {
+    crate::runtime::shutdown_runtime();
+}
+
+/// Builds the [`WindowConfig`] for the primary browser OS window (`WindowId(1)`).
+pub fn primary_window_config() -> WindowConfig {
+    browser_window_config(WindowId(1), WindowKind::Normal)
+}
+
+/// Builds the [`WindowConfig`] for any top-level browser OS window (Normal, Blank, or Private), attaching an
+/// `on_close` hook that routes OS window close requests through the core's close-warning + `beforeunload` preflight.
+pub fn browser_window_config(window_id: WindowId, kind: WindowKind) -> WindowConfig {
+    let title = match kind {
+        WindowKind::Normal => "Zendia",
+        WindowKind::Blank => "Zendia — Blank Window",
+        WindowKind::Private => "Zendia — Private Window",
     };
-    match cursor {
-        Gfx_StandardCursor::None | Gfx_StandardCursor::Arrow => CursorIcon::Default,
-        Gfx_StandardCursor::Hidden => CursorIcon::Default,
-        Gfx_StandardCursor::Crosshair => CursorIcon::Crosshair,
-        Gfx_StandardCursor::IBeam => CursorIcon::Text,
-        Gfx_StandardCursor::ResizeHorizontal => CursorIcon::EwResize,
-        Gfx_StandardCursor::ResizeVertical => CursorIcon::NsResize,
-        Gfx_StandardCursor::ResizeDiagonalTLBR => CursorIcon::NwseResize,
-        Gfx_StandardCursor::ResizeDiagonalBLTR => CursorIcon::NeswResize,
-        Gfx_StandardCursor::ResizeColumn => CursorIcon::ColResize,
-        Gfx_StandardCursor::ResizeRow => CursorIcon::RowResize,
-        Gfx_StandardCursor::Hand => CursorIcon::Pointer,
-        Gfx_StandardCursor::Help => CursorIcon::Help,
-        Gfx_StandardCursor::OpenHand => CursorIcon::Grab,
-        Gfx_StandardCursor::Drag => CursorIcon::Grabbing,
-        Gfx_StandardCursor::DragCopy => CursorIcon::Copy,
-        Gfx_StandardCursor::Move => CursorIcon::Move,
-        Gfx_StandardCursor::Wait => CursorIcon::Wait,
-        Gfx_StandardCursor::Disallowed => CursorIcon::NotAllowed,
-        Gfx_StandardCursor::Eyedropper => CursorIcon::Crosshair,
-        Gfx_StandardCursor::ZoomIn => CursorIcon::ZoomIn,
-        Gfx_StandardCursor::ZoomOut => CursorIcon::ZoomOut,
+    WindowConfig::new_app(BrowserWindowApp { window_id })
+        .with_title(title)
+        .with_size(1280., 860.)
+        // See-through, so the window is glass over the desktop (`ui::liquid_glass::window`).
+        .with_transparency(crate::ui::chrome::window_glass_enabled())
+        .with_background(Color::TRANSPARENT)
+        .with_on_close(move |_, _| {
+            let rt = runtime();
+            if rt.core.model().window(window_id).is_none() {
+                return CloseDecision::Close;
+            }
+            let _ = rt.core.invoke_in(
+                window_id,
+                Command::Tabs(zendia_browser_core::tab_actions::TabAction::WindowClose),
+            );
+            CloseDecision::KeepOpen
+        })
+}
+
+/// Freya [`App`] mounted inside every top-level browser OS window.
+pub struct BrowserWindowApp {
+    pub window_id: WindowId,
+}
+
+impl App for BrowserWindowApp {
+    fn render(&self) -> impl IntoElement {
+        browser_window(self.window_id)
     }
 }
 
-/// Routes incoming Hub messages to the Hub tab adapter (browser state) or the view-local [`PageSurfaceContext`].
-fn handle_message(
-    core: &StubBackend,
-    adapter: &HubTabAdapter,
-    download_adapter: &Arc<DownloadAdapter>,
-    page_ctx: &PageSurfaceContext,
-    menu_state: &MenuViewState,
-    message: HubMessage,
-) {
-    let hub = hub::connection();
-    let mut surfaces = page_ctx.surfaces();
-    let tracker = page_ctx.tracker();
-
-    match message {
-        HubMessage::ViewInstallBackingStores(client::ViewInstallBackingStores {
-            view_id,
-            page_id,
-            bitmap_ids,
-            backing_stores,
-        }) => {
-            if !adapter.has_view(view_id) {
-                if let Some(front) = bitmap_ids.first() {
-                    hub.post_or_log(server::ReleaseBackingStore {
-                        page_id,
-                        bitmap_id: *front,
-                    });
-                }
-                return;
-            }
-            tracker
-                .borrow_mut()
-                .install_backing_stores(view_id, page_id, bitmap_ids, backing_stores);
-        }
-        HubMessage::ViewAddBackingStores(client::ViewAddBackingStores {
-            view_id,
-            bitmap_ids,
-            backing_stores,
-        }) => {
-            tracker
-                .borrow_mut()
-                .add_backing_stores(view_id, bitmap_ids, backing_stores);
-        }
-        HubMessage::ViewRetireBackingStores(client::ViewRetireBackingStores { view_id, bitmap_ids }) => {
-            tracker.borrow_mut().retire_backing_stores(view_id, &bitmap_ids);
-        }
-        HubMessage::ViewClearBackingStores(client::ViewClearBackingStores { view_id }) => {
-            tracker.borrow_mut().clear_backing_stores(view_id);
-        }
-        HubMessage::ViewPresentBackingStore(present) => {
-            let presentation = tracker.borrow_mut().present_backing_store(
-                present.view_id,
-                present.page_id,
-                present.bitmap_id,
-                present.size.clone(),
-            );
-            if let Some(bitmap_id) = presentation.release {
-                hub.post_or_log(server::ReleaseBackingStore {
-                    page_id: present.page_id,
-                    bitmap_id,
-                });
-            }
-            if let Some(frame) = presentation.frame {
-                let mut surfaces = surfaces.write();
-                let surface = surfaces.entry(present.view_id).or_default();
-                surface.frame = Some(frame);
-                surface.frame_seq = surface.frame_seq.wrapping_add(1);
-                surface.frame_size = (present.size.width, present.size.height);
-                surface.frame_device_pixel_ratio = present.device_pixel_ratio;
-            }
-        }
-        HubMessage::ViewAcceptPresentedBackingStore(_) => {}
-        HubMessage::ZendiaScreenshotTaken(client::ZendiaScreenshotTaken { request_id, bitmap, .. }) => {
-            let rgba = bitmap
-                .and_then(|bitmap| bitmap.0)
-                .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap));
-            adapter.on_screenshot_taken(request_id, rgba);
-        }
-        HubMessage::SettingsChanged(client::SettingsChanged { settings_json, .. }) => {
-            adapter.on_settings_json(&settings_json.0);
-        }
-        HubMessage::ViewStateChanged(client::ViewStateChanged { view_id, state }) => {
-            surfaces
-                .write()
-                .entry(view_id)
-                .or_default()
-                .set_background_from_color(&state.page_background_color);
-            adapter.on_view_state_changed(view_id, &state);
-        }
-        HubMessage::ViewTitleChange(client::ViewTitleChange { view_id, title }) => {
-            adapter.on_title_changed(view_id, title.to_string_lossy());
-        }
-        HubMessage::ViewFaviconChange(client::ViewFaviconChange { view_id, favicon }) => {
-            let image = favicon
-                .and_then(|bitmap| bitmap.0)
-                .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap))
-                .and_then(|(width, height, rgba)| FaviconImage::new(width, height, rgba));
-            adapter.on_favicon_changed(view_id, image);
-        }
-        HubMessage::ViewUrlChange(client::ViewUrlChange { view_id, url }) => {
-            adapter.on_url_changed(view_id, url.as_str().to_string());
-        }
-        HubMessage::ViewLoadingStateChange(client::ViewLoadingStateChange { view_id, is_loading }) => {
-            adapter.note_auxiliary_loading(view_id, is_loading);
-            adapter.on_loading_state_changed(view_id, is_loading);
-        }
-        HubMessage::ViewLoadStart(start) => {
-            adapter.on_load_start(start.view_id);
-        }
-        HubMessage::ViewLoadFinish(finish) => {
-            adapter.on_load_finish(finish.view_id);
-        }
-        HubMessage::ViewPageBackgroundColorChange(client::ViewPageBackgroundColorChange { view_id, color }) => {
-            surfaces
-                .write()
-                .entry(view_id)
-                .or_default()
-                .set_background_from_color(&color);
-        }
-        HubMessage::ViewCursorChange(client::ViewCursorChange { view_id, cursor }) => {
-            surfaces.write().entry(view_id).or_default().cursor = cursor_icon(&cursor);
-        }
-        HubMessage::ViewLinkHover(client::ViewLinkHover { view_id, url }) => {
-            surfaces.write().entry(view_id).or_default().hovered_link = Some(url.as_str().to_string());
-        }
-        HubMessage::ViewLinkUnhover(client::ViewLinkUnhover { view_id }) => {
-            surfaces.write().entry(view_id).or_default().hovered_link = None;
-        }
-        HubMessage::ViewFinishHandlingKeyEvent(_)
-        | HubMessage::ViewFinishHandlingMouseEvent(_)
-        | HubMessage::ViewReleaseInput(_) => {}
-        HubMessage::ViewOpenNewView(client::ViewOpenNewView {
-            view_id,
-            new_view_id,
-            new_view_state,
-            activate_tab,
-            ..
-        }) => {
-            surfaces
-                .write()
-                .entry(new_view_id)
-                .or_default()
-                .set_background_from_color(&new_view_state.page_background_color);
-            adapter.adopt_opened_view(
-                new_view_id,
-                &new_view_state,
-                TabId(view_id),
-                activate_tab == Web_HTML_ActivateTab::Yes,
-            );
-        }
-        HubMessage::AppOpenViewInNewTab(client::AppOpenViewInNewTab {
-            view_id,
-            source_view_id,
-            activate_tab,
-            ..
-        }) => match hub.send_sync(server::ViewDescription { view_id }) {
-            Ok(description) => {
-                surfaces
-                    .write()
-                    .entry(view_id)
-                    .or_default()
-                    .set_background_from_color(&description.state.page_background_color);
-                adapter.adopt_view(
-                    view_id,
-                    &description.state,
-                    source_view_id.map(TabId),
-                    activate_tab == Web_HTML_ActivateTab::Yes,
-                );
-            }
-            Err(error) => eprintln!("zendia: Unable to show view {view_id}: {error}"),
-        },
-        HubMessage::AppOpenUrlInNewTab(client::AppOpenUrlInNewTab {
-            url,
-            activate_tab,
-            source_view_id,
-            ..
-        }) => {
-            let _ = adapter.open_url_tab(
-                Some(url),
-                source_view_id.map(TabId),
-                activate_tab == Web_HTML_ActivateTab::Yes,
-            );
-        }
-        // FIXME: Open new windows, once this UI has more than one.
-        HubMessage::AppOpenUrlInNewWindow(client::AppOpenUrlInNewWindow { url, .. }) => {
-            let _ = adapter.open_url_tab(Some(url), None, true);
-        }
-        HubMessage::AppOpenNewTab(client::AppOpenNewTab { urls })
-        | HubMessage::AppOpenNewWindow(client::AppOpenNewWindow { urls }) => {
-            if urls.is_empty() {
-                let _ = adapter.open_url_tab(None, None, true);
-            }
-            for url in urls {
-                let _ = adapter.open_url_tab(Some(url), None, true);
-            }
-        }
-        HubMessage::ViewActivateTab(client::ViewActivateTab { view_id }) => {
-            adapter.activate_view(view_id);
-        }
-        HubMessage::ViewClose(client::ViewClose { view_id }) => {
-            adapter.finish_close_tab(view_id);
-        }
-        HubMessage::AppSetClipboardText(client::AppSetClipboardText { text, .. }) => {
-            if let Ok(text) = text.into_string() {
-                *cached_rich_clipboard()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = None;
-                let _ = freya::clipboard::Clipboard::set(text);
-            }
-        }
-        HubMessage::AppReadClipboardText(client::AppReadClipboardText { request_id, .. }) => {
-            let text = freya::clipboard::Clipboard::get().unwrap_or_default();
-            hub.post_or_log(server::AnswerClipboardText {
-                request_id,
-                text: libipc_rust::wire::Utf16String::from(text.as_str()),
-            });
-        }
-        // A paste asks for the clipboard as an item of all its forms (`text/html`, `text/plain`, etc.); preserve rich
-        // representations from the last page copy/yank when the system clipboard text still matches (`VIS-02`).
-        HubMessage::AppReadClipboardItem(client::AppReadClipboardItem { request_id }) => {
-            let text = freya::clipboard::Clipboard::get().unwrap_or_default();
-            let rich = cached_rich_clipboard()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .filter(|saved| !text.is_empty() && saved.plain_text_of().as_deref() == Some(text.as_str()))
-                .map(Web_Clipboard_SystemClipboardItem::clone_bytes_only);
-            let item = rich.unwrap_or_else(|| {
-                if text.is_empty() {
-                    Web_Clipboard_SystemClipboardItem::default()
-                } else {
-                    Web_Clipboard_SystemClipboardItem::plain_text(&text)
-                }
-            });
-            hub.post_or_log(server::AnswerClipboardItem { request_id, item });
-        }
-        // What a page puts on the clipboard (a copy or visual yank, `navigator.clipboard.write`): keep all MIME forms
-        // (`text/html` + `text/plain`) for rich pastes and sync plain text to the system clipboard (`VIS-02`).
-        HubMessage::AppInsertClipboardItem(client::AppInsertClipboardItem { item }) => {
-            let cloned = item.clone_bytes_only();
-            if let Some(text) = cloned.plain_text_of() {
-                let _ = freya::clipboard::Clipboard::set(text);
-            }
-            *cached_rich_clipboard()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(cloned);
-        }
-        HubMessage::AppQuitForSignal(_) => Platform::get().exit(),
-        HubMessage::ViewRequestContextMenu(client::ViewRequestContextMenu { view_id, request }) => {
-            let caps = adapter.view_capabilities(view_id);
-            let page_url = core
-                .model()
-                .tab_by_view_id(view_id)
-                .map(|t| t.url.clone())
-                .unwrap_or_default();
-            let media_type = match request.kind {
-                WebView_ContextMenuKind::Image => Some("image"),
-                WebView_ContextMenuKind::Media => {
-                    if request.media.as_ref().is_some_and(|m| m.is_video) {
-                        Some("video")
-                    } else {
-                        Some("audio")
-                    }
-                }
-                _ => None,
-            };
-            let mut target = serde_json::json!({
-                "tabId": view_id as i64,
-                "pageUrl": page_url,
-                "editable": request.is_editable,
-            });
-            if let Some(link) = request.link_navigation.as_ref() {
-                target["linkUrl"] = serde_json::json!(link.url.as_str());
-            }
-            if let Some(sel) = request.selected_text.as_ref().and_then(|s| s.as_str().ok())
-                && !sel.is_empty()
-            {
-                target["selectionText"] = serde_json::json!(sel);
-            }
-            if let Some(mt) = media_type {
-                target["mediaType"] = serde_json::json!(mt);
-                if let Some(m) = request.media.as_ref().and_then(|m| m.media_url.as_ref()) {
-                    target["srcUrl"] = serde_json::json!(m.as_str());
-                } else if let Some(nav) = request.navigation.as_ref() {
-                    target["srcUrl"] = serde_json::json!(nav.url.as_str());
-                }
-            }
-            let target_json = target.to_string();
-            let extension_items = core.extension_context_menu_items(&target_json);
-            open_hub_context_menu(
-                core,
-                page_ctx,
-                menu_state,
-                view_id,
-                &request,
-                caps.can_view_source,
-                caps.can_report_website_issue,
-                adapter.search_engine_name(),
-                extension_items,
-                &target_json,
-            );
-        }
-        HubMessage::ViewRequestSelectDropdown(client::ViewRequestSelectDropdown {
-            view_id,
-            content_position,
-            minimum_width,
-            items,
-        }) => {
-            open_hub_select_dropdown(
-                core,
-                page_ctx,
-                menu_state,
-                view_id,
-                &content_position,
-                minimum_width,
-                &items,
-            );
-        }
-        HubMessage::ViewSelectedText(client::ViewSelectedText { text, .. }) => {
-            if let Some(bytes) = text {
-                let text = String::from_utf8_lossy(&bytes.0).into_owned();
-                if !text.is_empty() {
-                    let _ = freya::clipboard::Clipboard::set(text);
-                }
-            }
-        }
-        HubMessage::ViewFindInPage(client::ViewFindInPage {
-            view_id,
-            current_match_index,
-            total_match_count,
-        }) => {
-            adapter.on_find_in_page(view_id, current_match_index, total_match_count);
-        }
-        HubMessage::ViewRequestPermission(client::ViewRequestPermission {
-            view_id,
-            answer_id,
-            request,
-        }) => {
-            adapter.on_request_permission(view_id, answer_id, request);
-        }
-        HubMessage::ViewCancelPermissionPrompt(client::ViewCancelPermissionPrompt { view_id, request }) => {
-            adapter.on_cancel_permission_prompt(view_id, &request);
-        }
-        HubMessage::ViewTabIndicatorChange(client::ViewTabIndicatorChange {
-            view_id,
-            indicator,
-            visible,
-        }) => {
-            adapter.on_tab_indicator_change(view_id, indicator, visible);
-        }
-        HubMessage::ViewWebContentCrashed(client::ViewWebContentCrashed { view_id, .. }) => {
-            adapter.on_web_content_crashed(view_id);
-        }
-        HubMessage::ViewEmbedderReply(client::ViewEmbedderReply {
-            view_id,
-            request_id,
-            result_json,
-            ..
-        }) => {
-            if let Ok(json) = result_json.as_str() {
-                adapter.on_embedder_reply(view_id, request_id, json);
-            }
-        }
-        HubMessage::ZendiaDownloadOffered(offer) => {
-            download_adapter.on_hub_download_offered(offer);
-        }
-        HubMessage::DownloadAdded(client::DownloadAdded { download }) => {
-            download_adapter.mirror_hub_download(&download, true);
-        }
-        HubMessage::DownloadUpdated(client::DownloadUpdated { download }) => {
-            download_adapter.mirror_hub_download(&download, false);
-        }
-        HubMessage::DownloadRemoved(client::DownloadRemoved { id, .. }) => {
-            download_adapter.on_hub_download_removed(id);
-        }
-        HubMessage::AppAskUserForDownloadPath(ask) => {
-            download_adapter.on_hub_ask_download_path(ask);
-        }
-        HubMessage::AppDisplayDownloadConfirmationDialog(_) => {}
-    }
-}
-
-pub fn app() -> impl IntoElement {
-    let (stub_core, hub_adapter, ext_adapter, agent_adapter, download_adapter, dictation_controller) = use_hook(|| {
-        let device_pixel_ratio = *Platform::get().current_window().scale_factor.peek();
-        let stub = Arc::new(StubBackend::new_for_external_tabs());
-        let adapter = Arc::new(HubTabAdapter::new(Arc::clone(&stub), device_pixel_ratio));
-        stub.attach_tab_source(Arc::clone(&adapter) as Arc<dyn TabSource>);
-        let ext = ExtensionAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
-        stub.attach_extension_source(Arc::clone(&ext) as Arc<dyn ExtensionSource>);
-        if let Err(err) = ext.start() {
-            eprintln!("zendia: ExtensionServer failed to start: {err}");
-        }
-        let agent = AgentAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
-        stub.attach_agent_source(Arc::clone(&agent) as Arc<dyn AgentSource>);
-        if let Err(err) = agent.start() {
-            eprintln!("zendia: AgentServer failed to start: {err}");
-        }
-        let dictation = DictationController::new(Arc::clone(&stub), Arc::clone(&adapter));
-        stub.attach_clipboard_reader(Arc::new(|| freya::clipboard::Clipboard::get().ok()));
-        if let Some(path) = zendia_browser_core::yank_webchat_actions::yank_ring_profile_path()
-            && let Some(ring) = zendia_browser_core::yank_webchat_actions::load_yank_ring_from(&path)
-        {
-            stub.set_yank_ring(ring);
-        }
-        let onboarding_profile = zendia_browser_core::onboarding::onboarding_profile_path()
-            .and_then(|path| zendia_browser_core::onboarding::load_profile_record_from(&path));
-        stub.apply_onboarding_profile(onboarding_profile);
-        let shell_profile = zendia_browser_core::shell_layout::shell_layout_profile_path()
-            .and_then(|path| zendia_browser_core::shell_layout::load_shell_layout_from(&path));
-        stub.apply_shell_layout_profile(shell_profile);
-        let user_json_meta =
-            zendia_browser_core::settings::load_user_keymap_json().map(|(_, raw)| stub.set_user_keymap_json(Some(raw)));
-        let vim_cfg = zendia_browser_core::settings::vim_config_profile_path()
-            .and_then(|path| zendia_browser_core::settings::load_vim_config_from(&path));
-        stub.apply_vim_config_profile(vim_cfg);
-        let downloads_record = zendia_browser_core::downloads_store::downloads_store_profile_path().and_then(|path| {
-            match zendia_browser_core::downloads_store::load_downloads_store_from(&path) {
-                Ok(rec) => rec,
-                Err(err) => {
-                    eprintln!("zendia: failed to load downloads.json: {err}");
-                    None
-                }
-            }
-        });
-        stub.apply_downloads_store_profile(downloads_record);
-        let site_store_path = zendia_browser_core::site_store::site_store_profile_path();
-        let site_store = site_store_path
-            .as_deref()
-            .map(|path| {
-                zendia_browser_core::site_store::load_site_store_from(path).unwrap_or_else(|err| {
-                    eprintln!("zendia: failed to load site-settings.json: {err}");
-                    Default::default()
-                })
-            })
-            .unwrap_or_default();
-        stub.apply_site_store(site_store_path, site_store);
-        let bookmark_store_path = zendia_browser_core::bookmark_store::bookmark_store_profile_path();
-        let bookmark_store = bookmark_store_path.as_deref().and_then(|path| {
-            zendia_browser_core::bookmark_store::load_bookmark_store_from(path).unwrap_or_else(|err| {
-                eprintln!("zendia: failed to load bookmarks.json: {err}");
-                None
-            })
-        });
-        stub.apply_bookmark_store(bookmark_store_path, bookmark_store);
-        let download_prefs_path = zendia_browser_core::download_prefs::download_prefs_profile_path();
-        match download_prefs_path
-            .as_deref()
-            .map(zendia_browser_core::download_prefs::load_download_prefs)
-        {
-            Some(Ok(prefs)) => stub.apply_download_prefs(download_prefs_path.clone(), prefs),
-            Some(Err(err)) => {
-                // Keep the damaged file for the user to inspect: run on defaults without saving over it.
-                eprintln!("zendia: failed to load download-prefs.json: {err}");
-                stub.apply_download_prefs(None, Default::default());
-            }
-            None => stub.apply_download_prefs(None, Default::default()),
-        }
-        if let Some(secrets_path) = download_prefs_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(|dir| dir.join("secrets.json"))
-        {
-            stub.set_secret_store(std::sync::Arc::from(zendia_browser_core::secrets::open_secret_store(
-                secrets_path,
-            )));
-            stub.refresh_archive_password_count();
-        }
-        stub.feed_engine_site_settings(
-            startup().settings.content_blocker_disabled_sites.clone(),
-            startup().settings.autoplay_site_filters.clone(),
-        );
-        let downloads = DownloadAdapter::new(Arc::clone(&stub));
-        if let Err(err) = downloads.start() {
-            eprintln!("zendia: DownloadServer failed to start: {err}");
-        } else {
-            downloads.enable_hub_offers();
-        }
-        stub.attach_download_source(Arc::clone(&downloads) as Arc<dyn DownloadSource>);
-        stub.on_download_server_started();
-        crate::aria2::apply(&stub);
-        if let Some(rss_path) = download_prefs_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(zendia_browser_core::downloads::rss::rss_path)
-        {
-            match zendia_browser_core::downloads::rss::load_rss(&rss_path) {
-                Ok(rss) => stub.apply_rss(Some(rss_path), rss),
-                Err(err) => eprintln!("zendia: failed to load rss.json: {err}"),
-            }
-        }
-        if let Some(queues_path) = download_prefs_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(zendia_browser_core::downloads::queues::queues_path)
-        {
-            match zendia_browser_core::downloads::queues::load_queues(&queues_path) {
-                Ok(queues) => stub.apply_queues(Some(queues_path), queues),
-                Err(err) => eprintln!("zendia: failed to load queues.json: {err}"),
-            }
-        }
-        let torrents = crate::torrents::TorrentAdapter::new(Arc::clone(&stub));
-        downloads.set_torrents(Arc::clone(&torrents));
-        if let Err(err) = torrents.start() {
-            eprintln!("zendia: TorrentServer failed to start: {err}");
-        }
-        downloads.seed_initial_hub_downloads(&startup().initial_downloads);
-        if let Some(meta) = user_json_meta
-            && let Some(err) = meta.error
-        {
-            let _ = stub.invoke(Command::ToastShow {
-                message: format!("Invalid zendia.json keymap config: {err}"),
-                action_label: None,
-                action_command: None,
-                timeout_ms: Some(5000),
-            });
-        }
-        let prev_session = zendia_browser_core::session::rotate_session_on_startup();
-        stub.set_last_session(prev_session);
-        (stub, adapter, ext, agent, downloads, dictation)
-    });
-
-    use_drop({
-        let ext_adapter = Arc::clone(&ext_adapter);
-        let agent_adapter = Arc::clone(&agent_adapter);
-        let download_adapter = Arc::clone(&download_adapter);
-        let dictation_controller = Arc::clone(&dictation_controller);
-        let stub_core = Arc::clone(&stub_core);
+fn browser_window(window_id: WindowId) -> impl IntoElement {
+    let rt = use_hook(runtime);
+    use_hook({
+        let rt = Arc::clone(&rt);
         move || {
-            if let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path() {
-                let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
-                    &path,
-                    &stub_core.downloads_store_record(),
-                );
-            }
-            dictation_controller.shutdown();
-            download_adapter.shutdown();
-            agent_adapter.shutdown();
-            ext_adapter.shutdown();
+            rt.ensure_global_tasks_started();
         }
     });
+
+    let stub_core = Arc::clone(&rt.core);
+    let hub_adapter = Arc::clone(&rt.hub_adapter);
+    let ext_adapter = Arc::clone(&rt.ext_adapter);
+    let dictation_controller = Arc::clone(&rt.dictation_controller);
 
     let mut viewport_known = use_state(|| false);
     let mut location = use_state(String::new);
@@ -651,6 +123,8 @@ pub fn app() -> impl IntoElement {
         let keymap = keymap.clone();
         move || {
             page_ctx.set_core(Arc::clone(&stub_core) as Arc<dyn BrowserCore>);
+            keymap.reload_standard(&stub_core.model().shortcut_overrides);
+            page_ctx.set_window_id(window_id);
             keymap.reload_vim_profile(stub_core.model().settings.vim_timeoutlen);
         }
     });
@@ -674,6 +148,7 @@ pub fn app() -> impl IntoElement {
     let grabber_open = crate::ui::library::sections::downloads::use_provide_grabber_open();
     let space_editing_state = use_provide_space_editing_state();
     let share_state = use_provide_share_state();
+    let mut sync_ui_state = crate::ui::sync::use_provide_sync_ui_state();
     let extension_popup_state = use_provide_extension_popup_state();
     use_hook({
         let stub_core = Arc::clone(&stub_core);
@@ -693,7 +168,7 @@ pub fn app() -> impl IntoElement {
                 close_km.remove_page(TabId(view_id));
                 close_ctx.remove_closed_view(view_id);
                 close_hub.destroy_auxiliary_view(view_id);
-                close_ctx.focus_effective_model_surface(&close_core.model());
+                close_ctx.focus_effective_model_surface(&close_core.model_for_window(window_id));
             });
             let scan_hub = Arc::clone(&hub_adapter);
             extension_popup_state.set_scan_callback(move |view_id| {
@@ -737,161 +212,451 @@ pub fn app() -> impl IntoElement {
         }
     });
     let find_bar = crate::ui::page::find_bar::use_provide_find_bar();
-    let webchat_views = use_provide_webchat_views(Some(Arc::clone(&hub_adapter)));
+    let page_gestures = use_provide_page_gestures(Some(std::rc::Rc::new({
+        let adapter = Arc::clone(&hub_adapter);
+        move |view_id, probe_id, x, y, delta_x| adapter.probe_horizontal_scrollability(view_id, probe_id, x, y, delta_x)
+    })));
+    let mut kb_lock_esc_gen = use_state(|| 0u64);
+    let mut kb_lock_esc_held = use_state(|| false);
+    let webchat_views = use_provide_webchat_views(Some(Arc::clone(&rt.webchat_controller)));
     let screenshot_tool = crate::ui::page::screenshot::use_provide_screenshot_tool(Some(Arc::clone(&hub_adapter)));
     let mut agent_ui_views = use_provide_agent_ui_views(Some(Arc::clone(&hub_adapter)));
     let onboarding_state = use_provide_onboarding_state(false);
     use_hook({
         let stub_core = Arc::clone(&stub_core);
         move || {
-            if !stub_core.model().onboarding.seen {
+            if window_id == WindowId(1) && !stub_core.model().onboarding.seen {
                 onboarding_state.open();
             }
         }
     });
-    let settings_host = use_provide_settings_host();
-    let page_info_host = crate::ui::page_info::use_provide_page_info_host();
+
+    // Share the process-wide secondary OS window hosts with this browser window's descendants.
+    use_provide_context({
+        let host = rt.settings_host.clone();
+        move || host
+    });
+    use_provide_context({
+        let host = rt.page_info_host.clone();
+        move || host
+    });
+    use_provide_context({
+        let host = rt.task_manager_host.clone();
+        move || host
+    });
+    use_provide_context({
+        let host = rt.compositor_layers_host.clone();
+        move || host
+    });
+    use_provide_context({
+        let host = rt.pip_host.clone();
+        move || host
+    });
+    let devtools_modals = crate::ui::devtools::use_provide_devtools_modals();
+    let drag_ctx = crate::ui::dnd::use_provide_drag_context(true);
+    use_hook({
+        let drag_ctx = drag_ctx.clone();
+        let rt = Arc::clone(&rt);
+        move || {
+            drag_ctx.set_agent_sink(crate::ui::dnd::AgentDropSink {
+                composer_text: dock_state.composer_text,
+                staged: dock_state.staged_attachments,
+                attach_image: std::rc::Rc::new(move |image| rt.attach_agent_image(image)),
+            });
+        }
+    });
+    // Pages and Zendia's own interface draw as often as the display refreshes, or 60 times a second under Settings'
+    // limit. The display's rate is known once a window has shown, and changes when a window moves to another display.
+    use_hook({
+        let rt = Arc::clone(&rt);
+        move || {
+            spawn(async move {
+                loop {
+                    let limit = rt.core.model().settings.limit_frame_rate_60;
+                    freya_winit::set_frame_rate_cap(limit.then_some(60.0));
+                    let display = freya_winit::display_refresh_rate().unwrap_or(60.0);
+                    rt.hub_adapter
+                        .set_page_frame_rate(if limit { display.min(60.0) } else { display });
+                    timer(std::time::Duration::from_millis(500)).await;
+                }
+            });
+        }
+    });
+
     let core_slot: std::rc::Rc<std::cell::RefCell<Option<crate::ui::core_view::CoreView>>> =
         use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None)));
 
-    let yank_save_seq = use_hook(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
-    let dl_save_seq = use_hook(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
-    let core = use_provide_core_with_observer(Arc::clone(&stub_core) as Arc<dyn BrowserCore>, {
+    // Register this OS window with the global runtime and listen for fanned-out frames & surface updates.
+    use_hook({
+        let rt = Arc::clone(&rt);
+        let stub_core = Arc::clone(&stub_core);
+        let page_ctx = page_ctx.clone();
+        let page_gestures = page_gestures.clone();
+        let drag_ctx = drag_ctx.clone();
+        let core_slot = std::rc::Rc::clone(&core_slot);
+        let os_wid = Platform::window_id();
+        move || {
+            let (tx, rx) = async_channel::unbounded();
+            page_ctx.set_os_window_id(os_wid);
+            let initial_surfaces = rt.register_window(window_id, os_wid, tx);
+            if !initial_surfaces.is_empty() {
+                let mut surfaces = page_ctx.surfaces();
+                let mut map = surfaces.write();
+                for (vid, data) in initial_surfaces {
+                    map.entry(vid).or_insert(data);
+                }
+            }
+            spawn_in_window(async move {
+                let mut surfaces = page_ctx.surfaces();
+                while let Ok(msg) = rx.recv().await {
+                    match msg {
+                        WindowInboxMsg::Frame {
+                            view_id,
+                            raw,
+                            size,
+                            dpr,
+                        } => {
+                            if let Some(frame) = raw.to_image_handle() {
+                                let mut map = surfaces.write();
+                                let surface = map.entry(view_id).or_default();
+                                surface.frame = Some(frame);
+                                surface.frame_seq = surface.frame_seq.wrapping_add(1);
+                                surface.frame_size = size;
+                                surface.frame_device_pixel_ratio = dpr;
+                            }
+                        }
+                        WindowInboxMsg::Background { view_id, rgb } => {
+                            surfaces.write().entry(view_id).or_default().background = rgb;
+                        }
+                        WindowInboxMsg::Cursor { view_id, cursor } => {
+                            surfaces.write().entry(view_id).or_default().cursor = cursor;
+                        }
+                        WindowInboxMsg::LinkHover { view_id, url } => {
+                            surfaces.write().entry(view_id).or_default().hovered_link = url;
+                        }
+                        WindowInboxMsg::Validation { view_id, bubble } => {
+                            surfaces.write().entry(view_id).or_default().validation = bubble;
+                        }
+                        WindowInboxMsg::Tooltip { view_id, text } => {
+                            surfaces.write().entry(view_id).or_default().tooltip = text;
+                        }
+                        WindowInboxMsg::ClearOverlays { view_id } => {
+                            let mut map = surfaces.write();
+                            let surface = map.entry(view_id).or_default();
+                            surface.validation = None;
+                            surface.tooltip = None;
+                        }
+                        WindowInboxMsg::ContextMenu {
+                            view_id,
+                            request,
+                            can_view_source,
+                            can_report_website_issue,
+                            search_engine_name,
+                            extension_items,
+                            target_json,
+                        } => {
+                            open_hub_context_menu(
+                                stub_core.as_ref(),
+                                &page_ctx,
+                                &menu_state,
+                                view_id,
+                                &request,
+                                can_view_source,
+                                can_report_website_issue,
+                                search_engine_name,
+                                extension_items,
+                                &target_json,
+                            );
+                        }
+                        WindowInboxMsg::SelectDropdown {
+                            view_id,
+                            content_position,
+                            minimum_width,
+                            items,
+                        } => {
+                            open_hub_select_dropdown(
+                                stub_core.as_ref(),
+                                &page_ctx,
+                                &menu_state,
+                                view_id,
+                                &content_position,
+                                minimum_width,
+                                &items,
+                            );
+                        }
+                        WindowInboxMsg::KeyEventFinished { event, .. } => {
+                            // In F11 browser fullscreen, Escape leaves fullscreen only when the focused page did not
+                            // consume it and no browser menu or find bar overlay is open.
+                            if event.r#type == Web_KeyEvent_Type::KeyDown
+                                && event.key == Web_UIEvents_KeyCode::Key_Escape
+                                && event.modifiers == Web_UIEvents_KeyModifier::Mod_None
+                                && stub_core.model().fullscreen.is_browser_fullscreen_only()
+                                && !menu_state.has_open_overlay_peek()
+                                && !find_bar.is_open()
+                            {
+                                let _ = stub_core.invoke_in(window_id, Command::FullscreenExit);
+                            }
+                        }
+                        WindowInboxMsg::WheelFinished {
+                            view_id,
+                            input_id,
+                            result,
+                        } => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                page_gestures.on_wheel_finished(view_id, input_id, result, &core_view);
+                            }
+                        }
+                        WindowInboxMsg::HorizontalScrollability {
+                            view_id,
+                            probe_id,
+                            can_scroll,
+                        } => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                page_gestures.on_horizontal_scrollability(view_id, probe_id, can_scroll, &core_view);
+                            }
+                        }
+                        WindowInboxMsg::FullscreenRequest { view_id } => {
+                            let focused = *Platform::get().current_window().is_app_focused.peek();
+                            if find_bar.is_open() {
+                                find_bar.close();
+                            }
+                            menu_state.close_all();
+                            page_gestures.cancel_active_swipe();
+                            stub_core.feed_view_fullscreen_request(view_id, focused);
+                        }
+                        WindowInboxMsg::Pinch(pinch) => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                page_gestures.on_pinch(pinch, &core_view, &page_ctx);
+                            }
+                        }
+                        WindowInboxMsg::ExternalDnd(ev) => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                drag_ctx.handle_external_dnd(ev, &core_view, &page_ctx);
+                            }
+                        }
+                        WindowInboxMsg::OutgoingDragStatus(status) => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                drag_ctx.handle_outgoing_drag_status(status, &core_view, &page_ctx);
+                            }
+                        }
+                        WindowInboxMsg::PointerLockChanged { view_id, locked } => {
+                            // The pointer is hidden and held in the window while the page has it, and its motion
+                            // goes to the page (`PageSurfaceTracker::lock_pointer`); Escape releases it.
+                            if locked {
+                                page_ctx.tracker().borrow_mut().lock_pointer(view_id);
+                            } else {
+                                page_ctx.tracker().borrow_mut().unlock_pointer();
+                            }
+                            Platform::get().with_window(Platform::window_id(), move |window| {
+                                use freya::winit::window::CursorGrabMode;
+                                window.set_cursor_visible(!locked);
+                                if locked {
+                                    if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+                                        let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                    }
+                                } else {
+                                    let _ = window.set_cursor_grab(CursorGrabMode::None);
+                                }
+                            });
+                            let tab_id = rt.hub_adapter.tab_id_for_view(view_id);
+                            if locked {
+                                let url = stub_core
+                                    .model()
+                                    .tab(tab_id)
+                                    .map(|tab| tab.url.clone())
+                                    .unwrap_or_default();
+                                stub_core.feed_pointer_lock_entered(tab_id, &url);
+                            } else {
+                                stub_core.exit_pointer_lock();
+                            }
+                        }
+                        WindowInboxMsg::PageDragStarted { view_id, types, values } => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                let tab_id = Some(rt.hub_adapter.tab_id_for_view(view_id));
+                                if let Some(payload) =
+                                    zendia_browser_core::dnd::payload_from_page_drag(&types, &values, tab_id)
+                                {
+                                    let (px, py) = drag_ctx.last_pointer();
+                                    drag_ctx.start_page_drag(
+                                        core_view.window_id(),
+                                        Some(view_id),
+                                        payload,
+                                        px,
+                                        py,
+                                        &core_view,
+                                        Some(&page_ctx),
+                                    );
+                                } else {
+                                    // Nothing Zendia can carry: the page's own drag must still end, or the engine stays
+                                    // mid-drag and the page takes no more mouse input.
+                                    crate::hub_adapter::cancel_page_pointer(view_id);
+                                }
+                            } else {
+                                crate::hub_adapter::cancel_page_pointer(view_id);
+                            }
+                        }
+                        WindowInboxMsg::DragEventFinished {
+                            view_id,
+                            input_id,
+                            event_type,
+                        } => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                drag_ctx
+                                    .handle_page_drag_finished(view_id, input_id, event_type, &core_view, &page_ctx);
+                            }
+                        }
+                        WindowInboxMsg::LinkToHighlight { tab_id, enabled } => {
+                            menu_state.set_link_to_highlight_enabled(tab_id, enabled);
+                        }
+                        WindowInboxMsg::ExtensionPopupSize { view_id, width, height } => {
+                            extension_popup_state.resize_popup(view_id, width, height);
+                        }
+                        WindowInboxMsg::ExtensionPopupReady { view_id } => {
+                            extension_popup_state.mark_ready(view_id);
+                        }
+                        WindowInboxMsg::ExtensionPopupClose { view_id } => {
+                            let matches_open = extension_popup_state
+                                .open
+                                .peek()
+                                .as_ref()
+                                .is_some_and(|p| p.view_id == view_id);
+                            if matches_open {
+                                extension_popup_state.request_close();
+                            }
+                        }
+                        WindowInboxMsg::ExtensionServiceDisconnected => {
+                            extension_popup_state.request_close();
+                        }
+                        WindowInboxMsg::AgentAttachFile { path } => {
+                            let existing = dock_state.staged_attachments.peek().clone();
+                            let (next_files, _) = crate::ui::agent::attachments::stage_attachment_paths(
+                                &existing,
+                                &[std::path::PathBuf::from(path)],
+                            );
+                            let mut staged = dock_state.staged_attachments;
+                            staged.set(next_files);
+                        }
+                        WindowInboxMsg::ImeStateChanged { view_id, state } => {
+                            page_ctx.set_view_ime_state(view_id, state);
+                        }
+                        WindowInboxMsg::ImeEvent(ime_event) => {
+                            let focused_view = page_ctx.tracker().borrow().focused_view().or_else(|| {
+                                let model = stub_core.model().project_for_window(window_id);
+                                model.active_tab().and_then(|t| t.view_id)
+                            });
+                            if let Some(view_id) = focused_view {
+                                let tab_id = rt.hub_adapter.tab_id_for_view(view_id);
+                                match ime_event {
+                                    freya_winit::page_ime::PageImeEvent::Enabled { .. } => {}
+                                    freya_winit::page_ime::PageImeEvent::Preedit { text, cursor, .. } => {
+                                        crate::hub::connection().post_or_log(
+                                            hub_protocol::ipc_types::hub_server::messages::ViewSetMarkedTextFromInputMethod {
+                                                view_id,
+                                                text: libipc_rust::wire::Utf16String::from(text.as_str()),
+                                            },
+                                        );
+                                        stub_core.set_ime_composition(Some(tab_id), text, cursor);
+                                    }
+                                    freya_winit::page_ime::PageImeEvent::Commit { text, .. } => {
+                                        crate::hub::connection().post_or_log(
+                                            hub_protocol::ipc_types::hub_server::messages::ViewCommitTextFromInputMethod {
+                                                view_id,
+                                                text: libipc_rust::wire::Utf16String::from(text.as_str()),
+                                                replacement_start: 0,
+                                                replacement_length: 0,
+                                            },
+                                        );
+                                        stub_core.set_ime_composition(None, String::new(), None);
+                                    }
+                                    freya_winit::page_ime::PageImeEvent::Disabled { .. } => {
+                                        if stub_core.ime_composition().is_composing {
+                                            crate::hub::connection().post_or_log(
+                                                hub_protocol::ipc_types::hub_server::messages::ViewSetMarkedTextFromInputMethod {
+                                                    view_id,
+                                                    text: libipc_rust::wire::Utf16String::from(""),
+                                                },
+                                            );
+                                            stub_core.set_ime_composition(None, String::new(), None);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        WindowInboxMsg::A11yTreeUpdated { view_id, tree } => {
+                            page_ctx.set_view_a11y_tree(view_id, tree);
+                        }
+                        WindowInboxMsg::A11yFocusChanged {
+                            view_id,
+                            focused_node_id,
+                        } => {
+                            page_ctx.set_view_a11y_focus(view_id, focused_node_id);
+                        }
+                        WindowInboxMsg::A11yLifecycleChanged { active } => {
+                            page_ctx.on_a11y_lifecycle_changed(active);
+                        }
+                        WindowInboxMsg::A11yFocusSurface { view_id } => {
+                            page_ctx.focus_view(view_id);
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    use_drop({
+        let rt = Arc::clone(&rt);
+        move || {
+            rt.unregister_window(window_id);
+        }
+    });
+
+    let core = use_provide_core_for_window(Arc::clone(&stub_core) as Arc<dyn BrowserCore>, window_id, {
         let stub_core = Arc::clone(&stub_core);
         let hub_adapter = Arc::clone(&hub_adapter);
         let ext_adapter = Arc::clone(&ext_adapter);
         let page_ctx = page_ctx.clone();
+        let page_gestures = page_gestures.clone();
         let keymap = keymap.clone();
         let core_slot = std::rc::Rc::clone(&core_slot);
-        let yank_save_seq = Arc::clone(&yank_save_seq);
-        let dl_save_seq = Arc::clone(&dl_save_seq);
         let last_arc: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
-        // Saves the downloads a moment after the last change: a burst (a playlist's rows) is written once.
-        let save_downloads_soon = |stub: &Arc<StubBackend>, seq: &Arc<std::sync::atomic::AtomicU64>, ms: u64| {
-            let mine = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            let (seq, stub) = (Arc::clone(seq), Arc::clone(stub));
-            spawn(async move {
-                timer(std::time::Duration::from_millis(ms)).await;
-                if seq.load(std::sync::atomic::Ordering::Relaxed) == mine
-                    && let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path()
-                {
-                    let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
-                        &path,
-                        &stub.downloads_store_record(),
-                    );
-                }
-            });
-        };
-        let save_downloads_now = |stub: &StubBackend| {
-            if let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path() {
-                let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
-                    &path,
-                    &stub.downloads_store_record(),
-                );
-            }
-        };
-        let save_live_session = |stub: &StubBackend| {
-            if let Some((session_path, _)) = zendia_browser_core::session::session_profile_paths() {
-                let snap = zendia_browser_core::session::snapshot_from_model(&stub.model());
-                let _ = zendia_browser_core::session::save_session_to(&session_path, &snap);
-            }
-        };
-        let save_vim_cfg = |stub: &StubBackend| {
-            if let Some(path) = zendia_browser_core::settings::vim_config_profile_path() {
-                let _ = zendia_browser_core::settings::save_vim_config_to(&path, &stub.vim_config_record());
-            }
-        };
         move |event| match event {
-            CoreEvent::TabOpened { .. } | CoreEvent::TabUpdated { .. } => {
-                ext_adapter.push_browser_state();
-                save_live_session(&stub_core);
-            }
-            CoreEvent::ZoomChanged { .. } => {
-                ext_adapter.push_browser_state();
-            }
-            // Extensions see tab order, pinning and whether a tab has a view (its id).
-            CoreEvent::TabsReordered { .. }
-            | CoreEvent::PinnedTabsChanged { .. }
-            | CoreEvent::TabUnloadedChanged { .. } => {
-                ext_adapter.push_browser_state();
-                save_live_session(&stub_core);
-            }
-            CoreEvent::SpaceSwitched { .. }
-            | CoreEvent::SpacesUpdated { .. }
-            | CoreEvent::TabPinnedUrlsChanged { .. }
-            | CoreEvent::EssentialsChanged { .. }
-            | CoreEvent::FolderCreated { .. }
-            | CoreEvent::FolderUpdated { .. }
-            | CoreEvent::FolderDeleted { .. }
-            | CoreEvent::FolderHierarchyChanged { .. } => {
-                save_live_session(&stub_core);
-            }
             CoreEvent::TabClosed { tab_id } => {
                 keymap.remove_page(*tab_id);
                 page_ctx.remove_closed_view(tab_id.0);
-                ext_adapter.push_browser_state();
-                save_live_session(&stub_core);
-            }
-            CoreEvent::QuitRequested => {
-                Platform::get().exit();
-            }
-            CoreEvent::ClipboardCopyRequested { text } if !text.is_empty() => {
-                *cached_rich_clipboard()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = None;
-                let _ = freya::clipboard::Clipboard::set(text.clone());
             }
             CoreEvent::DownloadStarted { .. } => {
-                // Launch the icon from the user's last click position (falling back to window center if unknown);
-                // once for a batch (a playlist adds hundreds of rows at once).
-                let mut last = last_arc.lock().unwrap_or_else(|e| e.into_inner());
-                if last.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(400)) {
-                    *last = Some(std::time::Instant::now());
-                    let size = *Platform::get().current_window().root_size.peek();
-                    let start = (*last_click_pos.peek()).unwrap_or((size.width / 2.0, size.height / 2.0));
-                    download_arc.launch(start, (24.0, size.height - 24.0));
-                }
-                drop(last);
-                save_downloads_soon(&stub_core, &dl_save_seq, 150);
-            }
-            CoreEvent::DownloadUpdated { download } => {
-                if !zendia_browser_core::downloads::is_active_transfer(download) {
-                    // Soon rather than now: a batch of rows is saved once, not once a row.
-                    save_downloads_soon(&stub_core, &dl_save_seq, 150);
-                } else {
-                    let seq = dl_save_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    let seq_ref = Arc::clone(&dl_save_seq);
-                    let stub_save = Arc::clone(&stub_core);
-                    spawn(async move {
-                        timer(std::time::Duration::from_millis(1200)).await;
-                        if seq_ref.load(std::sync::atomic::Ordering::Relaxed) == seq
-                            && let Some(path) = zendia_browser_core::downloads_store::downloads_store_profile_path()
-                        {
-                            let _ = zendia_browser_core::downloads_store::save_downloads_store_to(
-                                &path,
-                                &stub_save.downloads_store_record(),
-                            );
-                        }
-                    });
+                if stub_core.model().focused_window() == Some(window_id) {
+                    let mut last = last_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if last.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(400)) {
+                        *last = Some(std::time::Instant::now());
+                        let size = *Platform::get().current_window().root_size.peek();
+                        let start = (*last_click_pos.peek()).unwrap_or((size.width / 2.0, size.height / 2.0));
+                        download_arc.launch(start, (24.0, size.height - 24.0));
+                    }
                 }
             }
-            CoreEvent::DownloadRemoved { .. } | CoreEvent::DownloadsClearedFinished => {
-                save_downloads_now(&stub_core);
-            }
-            CoreEvent::TabActivated { .. } => {
-                // NB: The vim mode follows whether a field of the newly active tab has the focus, and keyboard focus
-                //     moves to the newly active page surface (`INS-04`).
-                let _ = stub_core.invoke(Command::Vim(VimCommand::SyncPageMode));
-                page_ctx.focus_effective_model_surface(&stub_core.model());
-                ext_adapter.push_browser_state();
-                save_live_session(&stub_core);
+            CoreEvent::TabActivated { tab_id } => {
+                let win_model = stub_core.model_for_window(window_id);
+                if win_model.active_tab == *tab_id && stub_core.model().focused_window() == Some(window_id) {
+                    let _ = stub_core.invoke_in(window_id, Command::Vim(VimCommand::SyncPageMode));
+                    page_ctx.focus_effective_model_surface(&win_model);
+                }
             }
             CoreEvent::GlanceChanged { .. } => {
-                page_ctx.focus_effective_model_surface(&stub_core.model());
+                if stub_core.model().focused_window() == Some(window_id) {
+                    page_ctx.focus_effective_model_surface(&stub_core.model_for_window(window_id));
+                }
             }
             CoreEvent::FocusChanged { focus } => {
-                if focus.surface.is_none() {
-                    page_ctx.focus_effective_model_surface(&stub_core.model());
+                if focus.surface.is_none() && stub_core.model().focused_window() == Some(window_id) {
+                    page_ctx.focus_effective_model_surface(&stub_core.model_for_window(window_id));
                 }
             }
             CoreEvent::PageMoved { tab_id, scrolled } => {
@@ -902,20 +667,6 @@ pub fn app() -> impl IntoElement {
             }
             CoreEvent::PopupTargetsUpdated { tab_id, targets } => {
                 extension_popup_state.set_targets(tab_id.0, targets.clone());
-            }
-            CoreEvent::YankRingChanged => {
-                let seq = yank_save_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                let seq_ref = Arc::clone(&yank_save_seq);
-                let stub_save = Arc::clone(&stub_core);
-                spawn(async move {
-                    timer(std::time::Duration::from_millis(2000)).await;
-                    if seq_ref.load(std::sync::atomic::Ordering::Relaxed) == seq
-                        && let Some(path) = zendia_browser_core::yank_webchat_actions::yank_ring_profile_path()
-                    {
-                        let ring = stub_save.yank_ring_snapshot();
-                        let _ = zendia_browser_core::yank_webchat_actions::save_yank_ring_to(&path, &ring);
-                    }
-                });
             }
             CoreEvent::VimPageStateChanged {
                 mode_transition_pending: false,
@@ -934,32 +685,34 @@ pub fn app() -> impl IntoElement {
                 vim_statusline_state.close_all_keymaps();
                 vim_picker_state.close();
                 region_picker_state.stop();
-                save_vim_cfg(&stub_core);
             }
-            CoreEvent::VimModeChanged { enabled: true } => {
-                vim_statusline_state.close_all_keymaps();
-                save_vim_cfg(&stub_core);
-            }
-            CoreEvent::ModeChanged { .. } | CoreEvent::WhichKeyChanged { .. } => {
+            CoreEvent::VimModeChanged { enabled: true }
+            | CoreEvent::ModeChanged { .. }
+            | CoreEvent::WhichKeyChanged { .. } => {
                 vim_statusline_state.close_all_keymaps();
             }
-            CoreEvent::StatuslineSettingsChanged { .. } | CoreEvent::ShieldChanged { .. } => {
-                save_vim_cfg(&stub_core);
-            }
-            CoreEvent::DownloadPrefsChanged { .. } => {
-                hub_adapter.push_download_keys_config();
-                crate::aria2::apply(&stub_core);
+            CoreEvent::ShortcutsChanged { overrides } => {
+                keymap.reload_standard(overrides);
             }
             CoreEvent::BrowserSettingsChanged { settings } => {
                 keymap.reload_vim_profile(settings.vim_timeoutlen);
-                hub_adapter.push_glance_config();
-                save_vim_cfg(&stub_core);
             }
-            CoreEvent::OnboardingChanged { state } => {
-                if let Some(path) = zendia_browser_core::onboarding::onboarding_profile_path() {
-                    let _ = zendia_browser_core::onboarding::save_profile_record_to(&path, &state.to_profile_record());
+            CoreEvent::FullscreenChanged { state } => {
+                vim_statusline_state.set_fullscreen(state.is_dom_fullscreen());
+                if state.is_dom_fullscreen() {
+                    if find_bar.is_open() {
+                        find_bar.close();
+                    }
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    page_gestures.cancel_active_swipe();
                 }
-                save_vim_cfg(&stub_core);
+                if !state.keyboard_locked {
+                    kb_lock_esc_held.set_if_modified(false);
+                    let next_gen = kb_lock_esc_gen.peek().wrapping_add(1);
+                    kb_lock_esc_gen.set(next_gen);
+                }
+                page_ctx.focus_effective_model_surface(&stub_core.model_for_window(window_id));
             }
             CoreEvent::ConversationRemoved { .. } | CoreEvent::ConversationUpdated { .. } => {
                 let convs = stub_core.model().conversations;
@@ -967,21 +720,8 @@ pub fn app() -> impl IntoElement {
                     page_ctx.remove_closed_view(view_id);
                 }
             }
-            CoreEvent::LayoutSettingsChanged { .. } | CoreEvent::PanelPrefsChanged { .. } => {
-                if let Some(path) = zendia_browser_core::shell_layout::shell_layout_profile_path() {
-                    let model = stub_core.model();
-                    let record = zendia_browser_core::shell_layout::ShellLayoutRecord {
-                        layout: model.layout,
-                        panel_prefs: model.side_panel_prefs,
-                        user_customized_compact: stub_core.user_customized_compact(),
-                    };
-                    let _ = zendia_browser_core::shell_layout::save_shell_layout_to(&path, &record);
-                }
-            }
             CoreEvent::ViewRequested { request, .. } => match request {
                 ViewRequest::ExtensionsMenuToggle => {
-                    // Extensions live inside the Site Panel (matching Zen/Zendia), so invoking extensions.menu.toggle
-                    // from the command palette opens the Site Panel rather than an unanchored puzzle-button popover.
                     address_bar_state.close();
                     menu_state.close_all();
                     share_state.close();
@@ -1023,9 +763,12 @@ pub fn app() -> impl IntoElement {
                             anchor,
                             *from_keyboard,
                         );
-                        let _ = stub_core.invoke(Command::Vim(VimCommand::KeyedPageChanged {
-                            tab_id: Some(TabId(view_id)),
-                        }));
+                        let _ = stub_core.invoke_in(
+                            window_id,
+                            Command::Vim(VimCommand::KeyedPageChanged {
+                                tab_id: Some(TabId(view_id)),
+                            }),
+                        );
                         page_ctx.focus_view(view_id);
                     }
                 }
@@ -1035,11 +778,10 @@ pub fn app() -> impl IntoElement {
                 ViewRequest::LibraryToggle { .. } | ViewRequest::LibraryOpen { .. } | ViewRequest::LibraryClose => {
                     library_state.handle_view_request(request);
                     let is_open = *library_state.open.peek();
-                    let _ =
-                        stub_core.invoke(zendia_browser_core::commands::Command::LibraryFocusSet { focused: is_open });
+                    let _ = stub_core.invoke_in(window_id, Command::LibraryFocusSet { focused: is_open });
                     if !is_open {
                         download_details_state.close();
-                        page_ctx.focus_effective_model_surface(&stub_core.model());
+                        page_ctx.focus_effective_model_surface(&stub_core.model_for_window(window_id));
                     }
                 }
                 ViewRequest::OpenDownloadDetails { .. } | ViewRequest::CloseDownloadDetails => {
@@ -1092,10 +834,15 @@ pub fn app() -> impl IntoElement {
                     menu_state.close_all();
                     share_state.close();
                     let current_url = stub_core
-                        .model()
+                        .model_for_window(window_id)
                         .active_tab()
                         .map(|tab| tab.url.clone())
-                        .filter(|url| !url.is_empty() && url != "about:blank" && url != "about:newtab");
+                        .filter(|url| {
+                            !url.is_empty()
+                                && url != "about:blank"
+                                && url != "about:newtab"
+                                && url != "about:privatebrowsing"
+                        });
                     address_bar_state.open_floating(
                         false,
                         current_url,
@@ -1137,7 +884,7 @@ pub fn app() -> impl IntoElement {
                     let (hub, core) = (Arc::clone(&hub_adapter), Arc::clone(&stub_core));
                     let scope = scope.clone();
                     std::thread::spawn(move || {
-                        let Some(tab) = core.model().active_tab else {
+                        let Some(tab) = core.model_for_window(window_id).active_tab else {
                             return;
                         };
                         match hub.eval_automation_sync(
@@ -1148,13 +895,14 @@ pub fn app() -> impl IntoElement {
                             Ok(zendia_automation::AutomationResponse::Links { title, url, links }) => {
                                 let source = if title.trim().is_empty() { url } else { title };
                                 let text = links.into_iter().map(|l| l.href).collect::<Vec<_>>().join("\n");
-                                if let Err(e) =
-                                    core.invoke(zendia_browser_core::commands::Command::DownloadGrabberAdd {
+                                if let Err(e) = core.invoke_in(
+                                    window_id,
+                                    Command::DownloadGrabberAdd {
                                         text,
                                         source: Some(source),
                                         expand: false,
-                                    })
-                                {
+                                    },
+                                ) {
                                     eprintln!("zendia: grabbing links failed: {e}");
                                 }
                             }
@@ -1186,19 +934,6 @@ pub fn app() -> impl IntoElement {
                     menu_state.close_all();
                     address_bar_state.open_identity_popup();
                 }
-                ViewRequest::PageInfoOpen { tab_id, section } => {
-                    let model = stub_core.model();
-                    if let Some(tab) = model.tab(*tab_id) {
-                        page_info_host.open(
-                            Arc::clone(&stub_core) as Arc<dyn BrowserCore>,
-                            Some(Arc::clone(&hub_adapter)),
-                            *tab_id,
-                            tab.url.clone(),
-                            tab.display_title(),
-                            *section,
-                        );
-                    }
-                }
                 ViewRequest::ClearSiteDataConfirm { base_domain } => {
                     let mut confirm = address_bar_state.clear_data_confirm;
                     confirm.set(Some(base_domain.clone()));
@@ -1207,6 +942,14 @@ pub fn app() -> impl IntoElement {
                     menu_state.close_all();
                     share_state.close();
                     address_bar_state.open_bookmark_panel(*bookmark_id, *is_new);
+                }
+                ViewRequest::TranslationPanelOpen { tab_id, auto_opened } => {
+                    menu_state.close_all();
+                    share_state.close();
+                    address_bar_state.open_translation_panel(*tab_id, *auto_opened);
+                }
+                ViewRequest::TranslationPanelClose => {
+                    address_bar_state.close_translation_panel();
                 }
                 ViewRequest::AppMenuToggle => {
                     address_bar_state.close();
@@ -1220,6 +963,20 @@ pub fn app() -> impl IntoElement {
                     share_state.close();
                     menu_state.open_about();
                 }
+                ViewRequest::ProfileManagerOpen => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    share_state.close();
+                }
+                ViewRequest::ProfileManagerClose | ViewRequest::ProfileLaunchRequested { .. } => {}
+                ViewRequest::ClearDataDialogOpen => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    share_state.close();
+                }
+                ViewRequest::ClearDataDialogClose => {}
                 ViewRequest::TabRename { tab_id } => {
                     if let Some(tab) = stub_core.model().tab(*tab_id) {
                         sidebar_state.start_tab_rename(*tab_id, tab.display_title());
@@ -1240,26 +997,22 @@ pub fn app() -> impl IntoElement {
                     }
                 }
                 ViewRequest::PickerOpen { request } => {
-                    if stub_core.model().vim_mode_enabled {
-                        menu_state.close_all();
-                        address_bar_state.close();
-                        address_bar_state.close_site_panel();
-                        region_picker_state.stop();
-                        vim_picker_state.open(request.clone());
-                    }
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    region_picker_state.stop();
+                    vim_picker_state.open(request.clone());
                 }
                 ViewRequest::PickerClosed { .. } => {
                     vim_picker_state.close();
-                    page_ctx.focus_effective_model_surface(&stub_core.model());
+                    page_ctx.focus_effective_model_surface(&stub_core.model_for_window(window_id));
                 }
                 ViewRequest::RegionPick { tab_id } => {
-                    if stub_core.model().vim_mode_enabled {
-                        menu_state.close_all();
-                        address_bar_state.close();
-                        address_bar_state.close_site_panel();
-                        vim_picker_state.close();
-                        region_picker_state.start(*tab_id);
-                    }
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    vim_picker_state.close();
+                    region_picker_state.start(*tab_id);
                 }
                 ViewRequest::RegionPickCancelled => {
                     region_picker_state.stop();
@@ -1302,6 +1055,17 @@ pub fn app() -> impl IntoElement {
                         webchat_views.navigate_home(site);
                     }
                 }
+                ViewRequest::WebChatAskRun { .. }
+                | ViewRequest::WebChatAskPrepared { .. }
+                | ViewRequest::WebChatNewChatAll
+                | ViewRequest::WebChatMarkSeen { .. }
+                | ViewRequest::WebChatPutReply { .. }
+                | ViewRequest::WebChatPickImage { .. }
+                | ViewRequest::WebChatAttach { .. }
+                | ViewRequest::WebChatDropData { .. } => {
+                    let mut wv = webchat_views;
+                    wv.notify_changed();
+                }
                 ViewRequest::OnboardingOpen => {
                     menu_state.close_all();
                     address_bar_state.close();
@@ -1313,6 +1077,13 @@ pub fn app() -> impl IntoElement {
                 ViewRequest::OnboardingClose => {
                     onboarding_state.close();
                 }
+                ViewRequest::ImportDialogOpen | ViewRequest::DefaultBrowserPromptOpen => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    share_state.close();
+                }
+                ViewRequest::ImportDialogClose | ViewRequest::DefaultBrowserPromptClose => {}
                 ViewRequest::SpaceCreateFormOpen => {
                     menu_state.close_all();
                     address_bar_state.close();
@@ -1341,14 +1112,43 @@ pub fn app() -> impl IntoElement {
                 ViewRequest::ShareConfirmClose => {
                     share_state.close();
                 }
-                ViewRequest::SettingsOpen { group } => {
+                ViewRequest::SettingsOpen { .. }
+                | ViewRequest::SettingsClose
+                | ViewRequest::TaskManagerOpen
+                | ViewRequest::TaskManagerClose
+                | ViewRequest::CompositorLayersOpen { .. }
+                | ViewRequest::CompositorLayersClose
+                | ViewRequest::PageInfoOpen { .. }
+                | ViewRequest::PipWindowOpen { .. }
+                | ViewRequest::PipWindowResize { .. }
+                | ViewRequest::PipWindowHide { .. }
+                | ViewRequest::PipWindowClose { .. }
+                | ViewRequest::FocusMainWindow
+                | ViewRequest::FocusWindow => {
+                    // Handled once globally in `BrowserRuntime`.
+                }
+                ViewRequest::CrashReportsOpen => {
                     menu_state.close_all();
                     address_bar_state.close();
                     address_bar_state.close_site_panel();
-                    settings_host.open_os_window(Arc::clone(&stub_core) as Arc<dyn BrowserCore>, *group);
+                    share_state.close();
+                    devtools_modals.open_crash_reports();
                 }
-                ViewRequest::SettingsClose => {
-                    settings_host.close_os_window();
+                ViewRequest::WebCompatReportOpen => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    share_state.close();
+                    devtools_modals.open_webcompat();
+                }
+                // The runtime saves the page (it owns the Hub adapter); nothing to draw here.
+                ViewRequest::SavePage { .. } | ViewRequest::ReaderSaveSimplified { .. } => {}
+                ViewRequest::ShortcutsOpen => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    share_state.close();
+                    devtools_modals.open_shortcuts();
                 }
                 ViewRequest::TabMenu { tab_id } => {
                     address_bar_state.close();
@@ -1358,7 +1158,12 @@ pub fn app() -> impl IntoElement {
                         .tab_anchor(*tab_id)
                         .map(|a| (a.x + a.width.min(180.0) * 0.5, a.y + a.height))
                         .unwrap_or((240.0, 96.0));
-                    crate::ui::chrome::menus::open_tab_context_menu(&menu_state, &stub_core.model(), *tab_id, pos);
+                    crate::ui::chrome::menus::open_tab_context_menu(
+                        &menu_state,
+                        &stub_core.model_for_window(window_id),
+                        *tab_id,
+                        pos,
+                    );
                 }
                 ViewRequest::FolderMenu { folder_id } => {
                     address_bar_state.close();
@@ -1370,7 +1175,7 @@ pub fn app() -> impl IntoElement {
                         .unwrap_or((240.0, 96.0));
                     crate::ui::chrome::menus::open_folder_context_menu(
                         &menu_state,
-                        &stub_core.model(),
+                        &stub_core.model_for_window(window_id),
                         *folder_id,
                         pos,
                     );
@@ -1407,7 +1212,7 @@ pub fn app() -> impl IntoElement {
                             address_bar_state.close_site_panel();
                             share_state.close();
                             let direction = if item_id.as_str() == "builtin.back" { -1 } else { 1 };
-                            let model = stub_core.model();
+                            let model = stub_core.model_for_window(window_id);
                             let history_entries = model
                                 .active_tab
                                 .map(|tid| hub_adapter.session_history_items(tid, direction))
@@ -1448,7 +1253,7 @@ pub fn app() -> impl IntoElement {
                             address_bar_state.close();
                             address_bar_state.close_site_panel();
                             share_state.close();
-                            let model = stub_core.model();
+                            let model = stub_core.model_for_window(window_id);
                             let ext_id = model
                                 .contributions
                                 .toolbar_items
@@ -1475,11 +1280,13 @@ pub fn app() -> impl IntoElement {
                 }
                 ViewRequest::UrlPaste { new_tab } => {
                     if let Ok(raw) = freya::clipboard::Clipboard::get() {
-                        let _ =
-                            stub_core.invoke(Command::Tabs(zendia_browser_core::tab_actions::TabAction::UrlPaste {
+                        let _ = stub_core.invoke_in(
+                            window_id,
+                            Command::Tabs(zendia_browser_core::tab_actions::TabAction::UrlPaste {
                                 new_tab: *new_tab,
                                 text: Some(raw),
-                            }));
+                            }),
+                        );
                     }
                 }
                 ViewRequest::PageFind => {
@@ -1500,12 +1307,27 @@ pub fn app() -> impl IntoElement {
                         window.set_fullscreen(next);
                     });
                 }
+                ViewRequest::WindowSetFullscreen { fullscreen } => {
+                    let target = *fullscreen;
+                    Platform::get().with_window(Platform::window_id(), move |window| {
+                        if window.fullscreen().is_some() != target {
+                            let next = target.then_some(freya::winit::window::Fullscreen::Borderless(None));
+                            window.set_fullscreen(next);
+                        }
+                    });
+                }
                 ViewRequest::WindowToggleMaximize => {
                     Platform::get().with_window(Platform::window_id(), |window| {
                         window.set_maximized(!window.is_maximized());
                     });
                 }
                 ViewRequest::WindowClose => {
+                    let _ = stub_core.invoke_in(
+                        window_id,
+                        Command::Tabs(zendia_browser_core::tab_actions::TabAction::WindowClose),
+                    );
+                }
+                ViewRequest::WindowForceClose => {
                     Platform::get().close_window(Platform::window_id());
                 }
                 ViewRequest::LibraryVimAction { action, count } => {
@@ -1569,7 +1391,7 @@ pub fn app() -> impl IntoElement {
                             } else if !library_state.nav.close_subview_if_open()
                                 && !library_state.nav.close_filter_panel_if_open()
                             {
-                                let _ = stub_core.invoke(Command::LibraryClose);
+                                let _ = stub_core.invoke_in(window_id, Command::LibraryClose);
                             }
                         }
                         LibraryVimAction::Jump => {
@@ -1586,7 +1408,7 @@ pub fn app() -> impl IntoElement {
                                 return;
                             };
                             let pos = library_state.nav.menu_position_for(key);
-                            let model = stub_core.model();
+                            let model = stub_core.model_for_window(window_id);
                             if let Some(id) = key.strip_prefix("history:").and_then(|s| s.parse::<u64>().ok()) {
                                 if let Some(entry) = model
                                     .history
@@ -1629,7 +1451,8 @@ pub fn app() -> impl IntoElement {
                                     });
                                 }
                             } else if let Some(id) = key.strip_prefix("space:").and_then(|s| s.parse::<u64>().ok()) {
-                                let key_table = zendia_keymap::KeyTable::standard();
+                                let key_table =
+                                    zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
                                 let items = zendia_browser_core::space_routing::build_library_space_menu(
                                     &model,
                                     SpaceId(id),
@@ -1703,42 +1526,76 @@ pub fn app() -> impl IntoElement {
                             match active_section {
                                 LibrarySection::History => {
                                     if let Some(id) = key.strip_prefix("history:").and_then(|s| s.parse::<u64>().ok()) {
-                                        let _ = stub_core.invoke(Command::HistoryDelete {
-                                            entry_id: HistoryEntryId(id),
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::HistoryDelete {
+                                                entry_id: HistoryEntryId(id),
+                                            },
+                                        );
                                     }
                                 }
                                 LibrarySection::Downloads => {
                                     if let Some(id) = key.strip_prefix("download:").and_then(|s| s.parse::<u64>().ok())
                                     {
-                                        let _ = stub_core.invoke(Command::DownloadRemove {
-                                            download_id: DownloadId(id),
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::DownloadRemove {
+                                                download_id: DownloadId(id),
+                                            },
+                                        );
                                     }
                                 }
                                 LibrarySection::Spaces => {
                                     if let Some(id) = key.strip_prefix("tab:").and_then(|s| s.parse::<u64>().ok()) {
-                                        let _ = stub_core.invoke(Command::TabClose {
-                                            tab_id: Some(TabId(id)),
-                                            force: false,
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::TabClose {
+                                                tab_id: Some(TabId(id)),
+                                                force: false,
+                                            },
+                                        );
                                     }
                                 }
                                 LibrarySection::SpaceRouting => {
                                     if let Some(id) = key.strip_prefix("rule:").and_then(|s| s.parse::<u64>().ok()) {
-                                        let _ = stub_core.invoke(Command::SpaceRoutingDelete {
-                                            rule_id: SpaceRouteId(id),
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::SpaceRoutingDelete {
+                                                rule_id: SpaceRouteId(id),
+                                            },
+                                        );
                                     }
                                 }
                                 LibrarySection::Media => {}
+                                LibrarySection::Passwords => {
+                                    if let Some(guid) = key.strip_prefix("login:") {
+                                        let _ = stub_core
+                                            .invoke_in(window_id, Command::LoginRemove { guid: guid.to_string() });
+                                    }
+                                }
                                 LibrarySection::Bookmarks => {
                                     if let Some(id) = key.strip_prefix("bookmark:").and_then(|s| s.parse::<u64>().ok())
                                     {
-                                        let _ = stub_core.invoke(Command::BookmarkRemove {
-                                            bookmark_id: zendia_browser_core::model::BookmarkId(id),
-                                            undoable: true,
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::BookmarkRemove {
+                                                bookmark_id: zendia_browser_core::model::BookmarkId(id),
+                                                undoable: true,
+                                            },
+                                        );
+                                    }
+                                }
+                                LibrarySection::SyncedTabs => {
+                                    if let Some(rest) = key.strip_prefix("synced-tab:")
+                                        && let Some((device_id, url)) = rest.split_once('\0')
+                                    {
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::TabCloseOnDevice {
+                                                device_id: device_id.to_string(),
+                                                url: url.to_string(),
+                                            },
+                                        );
                                     }
                                 }
                             }
@@ -1750,24 +1607,33 @@ pub fn app() -> impl IntoElement {
                             match active_section {
                                 LibrarySection::History => {
                                     if let Some(id) = key.strip_prefix("history:").and_then(|s| s.parse::<u64>().ok()) {
-                                        let _ = stub_core.invoke(Command::HistoryCopyUrl {
-                                            entry_id: HistoryEntryId(id),
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::HistoryCopyUrl {
+                                                entry_id: HistoryEntryId(id),
+                                            },
+                                        );
                                     }
                                 }
                                 LibrarySection::Downloads => {
                                     if let Some(id) = key.strip_prefix("download:").and_then(|s| s.parse::<u64>().ok())
                                     {
-                                        let _ = stub_core.invoke(Command::DownloadCopyLink {
-                                            download_id: DownloadId(id),
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::DownloadCopyLink {
+                                                download_id: DownloadId(id),
+                                            },
+                                        );
                                     }
                                 }
                                 LibrarySection::Media => {
                                     if let Some(id) = key.strip_prefix("media:").and_then(|s| s.parse::<u64>().ok()) {
-                                        let _ = stub_core.invoke(Command::LibraryMediaCopy {
-                                            media_id: LibraryMediaId(id),
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::LibraryMediaCopy {
+                                                media_id: LibraryMediaId(id),
+                                            },
+                                        );
                                     }
                                 }
                                 LibrarySection::SpaceRouting => {
@@ -1781,7 +1647,7 @@ pub fn app() -> impl IntoElement {
                                     {
                                         let text = rule.pattern.trim().to_string();
                                         if !text.is_empty() {
-                                            let _ = stub_core.invoke(Command::PageCopyLink { url: text });
+                                            let _ = stub_core.invoke_in(window_id, Command::PageCopyLink { url: text });
                                         }
                                     }
                                 }
@@ -1790,17 +1656,35 @@ pub fn app() -> impl IntoElement {
                                         && let Some(bookmark) =
                                             stub_core.model().bookmarks.iter().find(|b| b.id.0 == id)
                                     {
-                                        let _ = stub_core.invoke(Command::PageCopyLink {
-                                            url: bookmark.url.clone(),
-                                        });
+                                        let _ = stub_core.invoke_in(
+                                            window_id,
+                                            Command::PageCopyLink {
+                                                url: bookmark.url.clone(),
+                                            },
+                                        );
+                                    }
+                                }
+                                LibrarySection::Passwords => {
+                                    if let Some(guid) = key.strip_prefix("login:")
+                                        && let Some(login) = stub_core.model().logins.iter().find(|l| l.guid == guid)
+                                    {
+                                        let _ = freya::clipboard::Clipboard::set(login.username.clone());
                                     }
                                 }
                                 LibrarySection::Spaces => {}
+                                LibrarySection::SyncedTabs => {
+                                    if let Some(rest) = key.strip_prefix("synced-tab:")
+                                        && let Some((_device_id, url)) = rest.split_once('\0')
+                                    {
+                                        let _ = stub_core
+                                            .invoke_in(window_id, Command::PageCopyLink { url: url.to_string() });
+                                    }
+                                }
                             }
                         }
                         LibraryVimAction::Add => match active_section {
                             LibrarySection::Spaces => {
-                                let _ = stub_core.invoke(Command::SpaceCreate { name: None, icon: None });
+                                let _ = stub_core.invoke_in(window_id, Command::SpaceCreate { name: None, icon: None });
                             }
                             LibrarySection::SpaceRouting => {
                                 library_routing_state.start_new();
@@ -1818,7 +1702,7 @@ pub fn app() -> impl IntoElement {
                         LibraryVimAction::SpaceTheme => {
                             let model = stub_core.model();
                             if let Some(space_id) = resolve_cursor_space(&model) {
-                                let _ = stub_core.invoke(Command::SpaceOpenThemePicker { space_id });
+                                let _ = stub_core.invoke_in(window_id, Command::SpaceOpenThemePicker { space_id });
                             }
                         }
                         LibraryVimAction::SpaceIcon => {
@@ -1833,7 +1717,7 @@ pub fn app() -> impl IntoElement {
                             }
                         }
                         LibraryVimAction::MoveSpaceLeft | LibraryVimAction::MoveSpaceRight => {
-                            let model = stub_core.model();
+                            let model = stub_core.model_for_window(window_id);
                             if let Some(space_id) = resolve_cursor_space(&model)
                                 && let Some(pos) = model.spaces.iter().position(|s| s.id == space_id)
                             {
@@ -1847,10 +1731,13 @@ pub fn app() -> impl IntoElement {
                                     as usize;
                                 if target != pos
                                     && stub_core
-                                        .invoke(Command::SpaceReorder {
-                                            space_id,
-                                            index: target,
-                                        })
+                                        .invoke_in(
+                                            window_id,
+                                            Command::SpaceReorder {
+                                                space_id,
+                                                index: target,
+                                            },
+                                        )
                                         .is_ok()
                                 {
                                     let mut cursor = library_state.nav.cursor;
@@ -1873,286 +1760,81 @@ pub fn app() -> impl IntoElement {
                         }
                     }
                 }
+                ViewRequest::AccountMenuToggle => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    share_state.close();
+                    sync_ui_state.toggle_account_menu();
+                }
+                ViewRequest::SyncSignOutPrompt => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::SignOut);
+                }
+                ViewRequest::SyncDisconnectPrompt => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::Disconnect);
+                }
+                ViewRequest::SyncMergeWarningPrompt => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::MergeWarning);
+                }
+                ViewRequest::SyncRemoteSpaceDeletePrompt => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::RemoteSpaceDelete);
+                }
             },
             _ => {}
         }
     });
     *core_slot.borrow_mut() = Some(core.clone());
     let _theme = use_provide_theme(&core);
-    // The desktop's Increase Contrast and Reduce Motion, for icons and glass (IconGuide.md, sections 3 and 6).
     let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
     let theme = use_theme();
 
-    // NB: What the Hub sends arrives on the IPC reader thread, which hands it to this task on the UI thread.
-    use_hook({
-        let stub_core = Arc::clone(&stub_core);
-        let adapter = Arc::clone(&hub_adapter);
-        let download_adapter = Arc::clone(&download_adapter);
-        let page_ctx = page_ctx.clone();
-        move || {
-            spawn_in_window(async move {
-                let incoming = startup().incoming.clone();
-                while let Ok(incoming) = incoming.recv().await {
-                    match incoming {
-                        Incoming::Message(message) => handle_message(
-                            stub_core.as_ref(),
-                            &adapter,
-                            &download_adapter,
-                            &page_ctx,
-                            &menu_state,
-                            *message,
-                        ),
-                        Incoming::Disconnected => {
-                            eprintln!("zendia: The Hub went away");
-                            Platform::get().exit();
-                            break;
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    // The download scheduler (queue schedules, quotas, the power countdown) and the clipboard watcher.
-    use_hook({
-        let core = Arc::clone(&stub_core);
-        move || {
-            spawn_in_window(async move {
-                let mut last_clip = freya::clipboard::Clipboard::get().unwrap_or_default();
-                let mut ticks = 0u32;
-                loop {
-                    timer(std::time::Duration::from_secs(2)).await;
-                    ticks += 1;
-                    if ticks.is_multiple_of(10) {
-                        core.tick_downloads(zendia_browser_core::downloads::current_unix_seconds());
-                    }
-                    let watching = core.model().download_prefs.general.clipboard.enabled;
-                    if watching
-                        && let Ok(text) = freya::clipboard::Clipboard::get()
-                        && text != last_clip
-                    {
-                        core.clipboard_changed(&text);
-                        last_clip = text;
-                    }
-                }
-            });
-        }
-    });
-
-    // NB: DownloadServer crash/restart supervision runs on the UI thread with exponential backoff and resumes any
-    //     in-flight transfers from their atomic `.zdl.json` sidecar files.
-    use_hook({
-        let download_adapter = Arc::clone(&download_adapter);
-        let stub_core_for_cnl = Arc::clone(&stub_core);
-        move || {
-            spawn_in_window(async move {
-                let rx = download_adapter.receiver();
-                let mut consecutive_restarts = 0u32;
-                while let Ok(event) = rx.recv().await {
-                    match event {
-                        DownloadUiEvent::ServiceDisconnected { reason, uptime } => {
-                            let is_manual = reason == "Restarting DownloadServer";
-                            if is_manual || uptime >= std::time::Duration::from_secs(10) {
-                                consecutive_restarts = if is_manual { 0 } else { 1 };
-                            } else {
-                                consecutive_restarts = consecutive_restarts.saturating_add(1);
-                            }
-                            if consecutive_restarts <= 5 {
-                                if !is_manual {
-                                    let backoff_ms =
-                                        200u64.saturating_mul(1u64 << consecutive_restarts.saturating_sub(1).min(4));
-                                    eprintln!(
-                                        "zendia: {reason}; restarting DownloadServer in {backoff_ms}ms (attempt {consecutive_restarts})"
-                                    );
-                                    timer(std::time::Duration::from_millis(backoff_ms)).await;
-                                }
-                                match download_adapter.start() {
-                                    Ok(()) => {
-                                        download_adapter.enable_hub_offers();
-                                        download_adapter.resume_active_after_restart();
-                                        stub_core_for_cnl.on_download_server_started();
-                                    }
-                                    Err(err) => {
-                                        eprintln!("zendia: DownloadServer restart failed: {err}");
-                                    }
-                                }
-                            } else {
-                                eprintln!(
-                                    "zendia: DownloadServer crashed too many times; falling back to page downloads"
-                                );
-                                hub::connection().post_or_log(server::ZendiaSetDownloadOffers { enabled: false });
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    // NB: ExtensionServer events (popup lifecycle, host.* calls, crashes) arrive on its IPC reader thread and execute
-    //     on the UI thread here.
-    use_hook({
-        let stub_core = Arc::clone(&stub_core);
-        let ext_adapter = Arc::clone(&ext_adapter);
-        move || {
-            spawn_in_window(async move {
-                let rx = ext_adapter.receiver();
-                let mut consecutive_restarts = 0u32;
-                while let Ok(event) = rx.recv().await {
-                    match event {
-                        ExtensionUiEvent::OpenPopup {
-                            extension_id,
-                            popup_url,
-                        } => {
-                            stub_core.open_extension_popup(extension_id, popup_url);
-                        }
-                        ExtensionUiEvent::PopupSize { view_id, width, height } => {
-                            extension_popup_state.resize_popup(view_id, width, height);
-                        }
-                        ExtensionUiEvent::PopupReady { view_id } => {
-                            extension_popup_state.mark_ready(view_id);
-                        }
-                        ExtensionUiEvent::ClosePopup { view_id } => {
-                            let matches_open = extension_popup_state
-                                .open
-                                .peek()
-                                .as_ref()
-                                .is_some_and(|p| p.view_id == view_id);
-                            if matches_open {
-                                extension_popup_state.request_close();
-                            }
-                        }
-                        ExtensionUiEvent::HostCall {
-                            token,
-                            extension_id,
-                            function,
-                            args,
-                        } => {
-                            ext_adapter.handle_host_call(token, &extension_id, &function, &args);
-                        }
-                        ExtensionUiEvent::ServiceDisconnected { reason } => {
-                            extension_popup_state.request_close();
-                            let is_manual = reason == "Restarting ExtensionServer";
-                            if is_manual {
-                                consecutive_restarts = 0;
-                            } else {
-                                consecutive_restarts = consecutive_restarts.saturating_add(1);
-                            }
-                            if consecutive_restarts <= 5 {
-                                if !is_manual {
-                                    eprintln!(
-                                        "zendia: {reason}; restarting ExtensionServer (attempt {consecutive_restarts})"
-                                    );
-                                }
-                                if let Err(err) = ext_adapter.start() {
-                                    eprintln!("zendia: ExtensionServer restart failed: {err}");
-                                }
-                            } else {
-                                eprintln!(
-                                    "zendia: ExtensionServer crashed too many times; keeping paused until manual restart"
-                                );
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    // NB: AgentServer events requiring UI-thread access (screenshots from Skia frames, opening trace logs, toasts,
-    //     and service restarts) execute on the UI thread here.
-    use_hook({
-        let stub_core = Arc::clone(&stub_core);
-        let agent_adapter = Arc::clone(&agent_adapter);
-        let page_ctx = page_ctx.clone();
-        move || {
-            spawn_in_window(async move {
-                let rx = agent_adapter.receiver();
-                let mut consecutive_restarts = 0u32;
-                while let Ok(event) = rx.recv().await {
-                    match event {
-                        AgentUiEvent::ScreenshotRequest { tab_id, reply } => {
-                            let view_id = stub_core
-                                .model()
-                                .tab(tab_id)
-                                .and_then(|t| t.view_id)
-                                .unwrap_or(tab_id.0);
-                            let res = {
-                                let surfaces = page_ctx.surfaces();
-                                let map = surfaces.peek();
-                                match map.get(&view_id).and_then(|s| s.frame.as_ref()) {
-                                    Some(frame) => encode_screenshot_jpeg(frame),
-                                    None => Err("no painted frame available for this tab yet".to_string()),
-                                }
-                            };
-                            let _ = reply.send(res);
-                        }
-                        AgentUiEvent::OpenLogFile { path } => {
-                            let url = if path.starts_with("file://") {
-                                path
-                            } else {
-                                format!("file://{path}")
-                            };
-                            let _ = stub_core.invoke(Command::TabNew {
-                                url: Some(url),
-                                after: None,
-                                activate: true,
-                            });
-                        }
-                        AgentUiEvent::Toast { message } => {
-                            let _ = stub_core.invoke(Command::ToastShow {
-                                message,
-                                action_label: None,
-                                action_command: None,
-                                timeout_ms: Some(4000),
-                            });
-                        }
-                        AgentUiEvent::ServiceDisconnected { reason } => {
-                            let is_manual = reason == "Restarting AgentServer";
-                            if is_manual {
-                                consecutive_restarts = 0;
-                            } else {
-                                consecutive_restarts = consecutive_restarts.saturating_add(1);
-                            }
-                            if consecutive_restarts <= 5 {
-                                if !is_manual {
-                                    eprintln!(
-                                        "zendia: {reason}; restarting AgentServer (attempt {consecutive_restarts})"
-                                    );
-                                }
-                                if let Err(err) = agent_adapter.start() {
-                                    eprintln!("zendia: AgentServer restart failed: {err}");
-                                }
-                            } else {
-                                eprintln!(
-                                    "zendia: AgentServer crashed too many times; keeping paused until manual restart"
-                                );
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    // The tabs the browser starts with, once the page stage knows its size.
-    let mut did_open_initial_tabs = use_state(|| false);
-    if *viewport_known.read() && !*did_open_initial_tabs.peek() {
-        did_open_initial_tabs.set(true);
-        hub_adapter.open_initial_tabs();
+    // The tabs the browser starts with, once the first page stage knows its size.
+    if *viewport_known.read() {
+        rt.open_initial_tabs_once();
     }
 
     // The location bar shows the address of the current tab, other than while the user edits it.
-    let (active_url, active_tab_id) = {
+    let (active_url, active_tab_id, active_title, is_private_window) = {
         let model = core.model().read();
         let active = model.active_tab();
-        (active.map(|tab| tab.url.clone()).unwrap_or_default(), model.active_tab)
+        (
+            active.map(|tab| tab.url.clone()).unwrap_or_default(),
+            model.active_tab,
+            active.map(|tab| tab.display_title()).unwrap_or_default(),
+            model.is_private_window(),
+        )
     };
     let shown_url = use_state(String::new);
     if *shown_url.peek() != active_url && !location_a11y_id.is_focused() {
         let mut shown_url = shown_url;
         shown_url.set(active_url.clone());
         location.set(active_url);
+    }
+
+    // Keep the OS window title informative (including Private Window distinction).
+    let mut last_os_title = use_state(String::new);
+    let desired_os_title = if is_private_window {
+        if active_title.is_empty() || active_title == "New Tab" || active_title == "about:blank" {
+            "Zendia — Private Window".to_string()
+        } else {
+            format!("{active_title} — Zendia (Private)")
+        }
+    } else if active_title.is_empty() || active_title == "New Tab" {
+        "Zendia".to_string()
+    } else {
+        format!("{active_title} — Zendia")
+    };
+    if *last_os_title.peek() != desired_os_title {
+        last_os_title.set(desired_os_title.clone());
+        Platform::get().set_window_title(Platform::window_id(), desired_os_title);
     }
 
     // NB: Mouse events carry no modifiers, so each page surface's mouse events take those of the last key event.
@@ -2173,7 +1855,6 @@ pub fn app() -> impl IntoElement {
         core.clone(),
     );
 
-    // Finish active dictation cleanly if the agent panel closes (`ZendiaAgentDock.close()` calls `dictation.stop()`).
     let mut prev_agent_open = use_state(|| false);
     let agent_open_now = dock_state.is_agent_open();
     if *prev_agent_open.peek() && !agent_open_now && dictation_ui.is_active_peek() {
@@ -2181,12 +1862,172 @@ pub fn app() -> impl IntoElement {
     }
     prev_agent_open.set_if_modified(agent_open_now);
 
-    // Release an active hold-to-dictate session if the OS window loses focus (no keyup arrives from another window).
-    let mut prev_app_focused = use_state(|| true);
+    // Sync OS window focus with core's focused_window and release dictation hold on blur.
+    // Optional synthetic touchpad gesture injector for headless QA (`ZENDIA_TEST_GESTURE_FILE`).
+    use_hook({
+        let core_view = core.clone();
+        let page_ctx = page_ctx.clone();
+        let page_gestures = page_gestures.clone();
+        move || {
+            // One injector per process: the first browser window reads the script.
+            if window_id != WindowId(1) {
+                return;
+            }
+            let Some(script_path) = std::env::var_os("ZENDIA_TEST_GESTURE_FILE").filter(|v| !v.is_empty()) else {
+                return;
+            };
+            spawn_in_window(async move {
+                let path = std::path::PathBuf::from(script_path);
+                let mut processed_lines = 0usize;
+                loop {
+                    timer(std::time::Duration::from_millis(25)).await;
+                    let Ok(contents) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let lines: Vec<String> = contents.lines().map(str::to_string).collect();
+                    if lines.len() <= processed_lines {
+                        continue;
+                    }
+                    let pending = lines[processed_lines..].to_vec();
+                    processed_lines = lines.len();
+                    for raw in pending {
+                        let line = raw.trim();
+                        if line.is_empty() || line.starts_with('#') {
+                            continue;
+                        }
+                        let parts: Vec<&str> = line.split_whitespace().collect();
+                        match parts.as_slice() {
+                            ["wait", ms_str] => {
+                                if let Ok(ms) = ms_str.parse::<u64>() {
+                                    timer(std::time::Duration::from_millis(ms)).await;
+                                }
+                            }
+                            ["wheel", x_s, y_s, dx_s, dy_s, phase_s] => {
+                                let (Ok(x), Ok(y), Ok(dx), Ok(dy)) = (
+                                    x_s.parse::<f32>(),
+                                    y_s.parse::<f32>(),
+                                    dx_s.parse::<f64>(),
+                                    dy_s.parse::<f64>(),
+                                ) else {
+                                    continue;
+                                };
+                                let phase = match *phase_s {
+                                    "started" => TouchPhase::Started,
+                                    "moved" => TouchPhase::Moved,
+                                    "ended" => TouchPhase::Ended,
+                                    "cancelled" => TouchPhase::Cancelled,
+                                    _ => continue,
+                                };
+                                let hit = {
+                                    let tracker = page_ctx.tracker().borrow();
+                                    tracker.hit_test_view(x, y).or_else(|| {
+                                        let vid = tracker.focused_view()?;
+                                        let rect = tracker.surface_rect(vid)?;
+                                        Some((vid, rect))
+                                    })
+                                };
+                                let Some((view_id, rect)) = hit else {
+                                    continue;
+                                };
+                                let tab_id = {
+                                    let model = core_view.model().peek();
+                                    model
+                                        .tabs
+                                        .iter()
+                                        .find(|t| t.view_id == Some(view_id))
+                                        .map(|t| t.id)
+                                        .or(model.active_tab)
+                                };
+                                let Some(tab_id) = tab_id else {
+                                    continue;
+                                };
+                                let ctx = {
+                                    let model = core_view.model().peek();
+                                    let tab = model.tab(tab_id);
+                                    zendia_browser_core::gestures::SwipeContext {
+                                        tab_id,
+                                        view_id,
+                                        can_go_back: tab.is_some_and(|t| t.can_navigate_back),
+                                        can_go_forward: tab.is_some_and(|t| t.can_navigate_forward),
+                                        in_glance: model.glance.as_ref().is_some_and(|g| g.tab_id == tab_id),
+                                        enabled: model.settings.touchpad_swipe_navigation
+                                            && !model.fullscreen.is_dom_fullscreen(),
+                                    }
+                                };
+                                let local_x = (x - rect.x).clamp(0.0, rect.width) as f64;
+                                let local_y = (y - rect.y).clamp(0.0, rect.height) as f64;
+                                let input_id = page_gestures.record_touchpad_wheel(
+                                    ctx,
+                                    (local_x, local_y),
+                                    dx,
+                                    dy,
+                                    gesture_phase_from_touch(phase),
+                                );
+                                let dpr = rect.device_pixel_ratio;
+                                let local_pt = Web_DevicePixelPoint {
+                                    x: (local_x * dpr).round() as i32,
+                                    y: (local_y * dpr).round() as i32,
+                                };
+                                let global_pt = Web_DevicePixelPoint {
+                                    x: (x as f64 * dpr).round() as i32,
+                                    y: (y as f64 * dpr).round() as i32,
+                                };
+                                page_ctx.tracker().borrow_mut().send_wheel(
+                                    view_id,
+                                    local_pt,
+                                    global_pt,
+                                    (dx, dy),
+                                    WheelSource::Pixel,
+                                    input::scroll_gesture_phase(WheelSource::Pixel, phase),
+                                    input_id,
+                                    dpr,
+                                );
+                            }
+                            ["pinch", x_s, y_s, delta_s, phase_s, rest @ ..] => {
+                                let (Ok(x), Ok(y), Ok(delta)) =
+                                    (x_s.parse::<f64>(), y_s.parse::<f64>(), delta_s.parse::<f64>())
+                                else {
+                                    continue;
+                                };
+                                let phase = match *phase_s {
+                                    "started" => TouchPhase::Started,
+                                    "moved" => TouchPhase::Moved,
+                                    "ended" => TouchPhase::Ended,
+                                    "cancelled" => TouchPhase::Cancelled,
+                                    _ => continue,
+                                };
+                                let modifiers = if rest.contains(&"shift") {
+                                    Modifiers::SHIFT
+                                } else {
+                                    Modifiers::empty()
+                                };
+                                emit_pinch_gesture(RawPinchGesture {
+                                    delta,
+                                    phase,
+                                    cursor: CursorPoint::new(x, y),
+                                    modifiers,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let mut prev_app_focused = use_state(|| false);
     let app_focused_now = *Platform::get().current_window().is_app_focused.read();
-    if *prev_app_focused.peek() && !app_focused_now {
+    if !*prev_app_focused.peek() && app_focused_now {
+        core.invoke_or_log(Command::WindowFocus { window_id });
+    } else if *prev_app_focused.peek() && !app_focused_now {
         let hold_spec = core.model().peek().settings.dictation_hold_key.clone();
         dictation_ui.release_hold(&hold_spec);
+        kb_lock_esc_held.set_if_modified(false);
+        let next_gen = kb_lock_esc_gen.peek().wrapping_add(1);
+        kb_lock_esc_gen.set(next_gen);
+        page_gestures.cancel_active_swipe();
+        stub_core.on_window_blur_for_fullscreen();
     }
     prev_app_focused.set_if_modified(app_focused_now);
 
@@ -2196,6 +2037,11 @@ pub fn app() -> impl IntoElement {
         let mut dictation_ui = dictation_ui;
         move |e: Event<KeyboardEventData>| {
             track_modifiers_on_up(false, &e);
+            if matches!(e.key, Key::Named(NamedKey::Escape)) && *kb_lock_esc_held.peek() {
+                kb_lock_esc_held.set_if_modified(false);
+                let next_gen = kb_lock_esc_gen.peek().wrapping_add(1);
+                kb_lock_esc_gen.set(next_gen);
+            }
             let hold_spec = core.model().peek().settings.dictation_hold_key.clone();
             if dictation_ui.on_hold_key_up(&e, &hold_spec) {
                 e.stop_propagation();
@@ -2219,10 +2065,46 @@ pub fn app() -> impl IntoElement {
     let on_global_key_down = {
         let core = core.clone();
         let keymap = keymap.clone();
+        let page_ctx = page_ctx.clone();
         move |e: Event<KeyboardEventData>| {
             track_modifiers(true, &e);
             if onboarding_state.is_open() {
                 let _ = handle_onboarding_key_down(&e, &core, &onboarding_state);
+                return;
+            }
+            // Close / Quit warning modal intercepts Escape (cancel) and Enter (confirm) and blocks other shortcuts.
+            let close_warning_for_me = core
+                .model()
+                .peek()
+                .close_warning
+                .as_ref()
+                .is_some_and(|w| w.window_id == window_id);
+            if close_warning_for_me {
+                if matches!(e.key, Key::Named(NamedKey::Escape)) {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    core.invoke_or_log(Command::CloseWarningAnswer {
+                        action: CloseWarningAction::Cancel,
+                        ask_again: true,
+                    });
+                } else if matches!(e.key, Key::Named(NamedKey::Enter)) {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    core.invoke_or_log(Command::CloseWarningAnswer {
+                        action: CloseWarningAction::Confirm,
+                        ask_again: true,
+                    });
+                }
+                return;
+            }
+            // Clear Recent History modal owns Escape/Enter and blocks browser shortcuts while open.
+            let clear_dialog_for_me = {
+                let m = core.model().peek();
+                m.privacy.clear_dialog.open
+                    && !m.privacy.clear_dialog.opened_from_settings
+                    && m.focused_window() == Some(window_id)
+            };
+            if clear_dialog_for_me {
                 return;
             }
             // AGK-03: Window-wide configurable dictation hold key (`zendia.dictation.hold-key`), taken before vim keys.
@@ -2233,26 +2115,71 @@ pub fn app() -> impl IntoElement {
                 keymap.consume_key_up(e.code);
                 return;
             }
-            // Escape dismisses any visible native permission prompt (including dictation microphone prompts).
-            if matches!(e.key, Key::Named(NamedKey::Escape)) {
-                let prompts = dictation_ui.pending_prompts.peek();
-                if !prompts.is_empty() {
-                    let dict_vid = dictation_ui.active_prompt_view_id_peek();
-                    let chosen = {
-                        let model = core.model().peek();
-                        dictation_ui.select_visible_prompt(&prompts, dict_vid, &model)
-                    };
-                    if let Some(prompt) = chosen {
-                        drop(prompts);
+            // Escape exits DOM fullscreen (press-and-hold 1.5s when keyboard lock is active) and pointer lock before
+            // anything else can claim it, matching Firefox `browser-fullScreenAndPointerLock.js`.
+            if matches!(e.key, Key::Named(NamedKey::Escape)) && e.modifiers.is_empty() {
+                let fs_state = core.model().peek().fullscreen.clone();
+                if fs_state.is_dom_fullscreen() {
+                    if fs_state.keyboard_locked {
+                        if !*kb_lock_esc_held.peek() {
+                            kb_lock_esc_held.set(true);
+                            let next_gen = kb_lock_esc_gen.peek().wrapping_add(1);
+                            kb_lock_esc_gen.set(next_gen);
+                            let exit_core = core.clone();
+                            spawn(async move {
+                                timer(std::time::Duration::from_millis(
+                                    zendia_browser_core::fullscreen::KEYBOARD_LOCK_HOLD_ESC_MS,
+                                ))
+                                .await;
+                                if *kb_lock_esc_held.peek() && *kb_lock_esc_gen.peek() == next_gen {
+                                    kb_lock_esc_held.set_if_modified(false);
+                                    exit_core.invoke_or_log(Command::FullscreenExitDom);
+                                }
+                            });
+                        }
+                    } else {
                         e.stop_propagation();
                         e.prevent_default();
-                        dictation_ui.answer_permission_prompt(
-                            prompt.view_id,
-                            prompt.answer_id,
-                            Web_Permissions_PromptOutcome::Dismissed,
-                        );
+                        keymap.consume_key_up(e.code);
+                        core.invoke_or_log(Command::FullscreenExitDom);
                         return;
                     }
+                } else if fs_state.is_pointer_locked() {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    keymap.consume_key_up(e.code);
+                    core.invoke_or_log(Command::PointerLockExit);
+                    return;
+                }
+            }
+            // Escape dismisses any open site or dictation permission prompt.
+            if matches!(e.key, Key::Named(NamedKey::Escape)) {
+                let open_prompt = {
+                    let model = core.model().peek();
+                    let active_tab = model.active_tab;
+                    model
+                        .permission_prompts
+                        .iter()
+                        .find(|p| p.open && (p.is_dictation || p.tab_id == active_tab))
+                        .map(|p| (p.view_id, p.answer_id, p.is_dictation))
+                };
+                if let Some((view_id, answer_id, is_dictation)) = open_prompt {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    if is_dictation {
+                        let _ = core.invoke(Command::PermissionPromptAnswer {
+                            view_id,
+                            answer_id,
+                            action: zendia_browser_core::permissions::PermissionDecisionAction::Dismiss,
+                        });
+                    } else {
+                        let _ = core.invoke(Command::PermissionPromptShow {
+                            view_id,
+                            answer_id,
+                            open: false,
+                        });
+                    }
+                    return;
                 }
             }
             // While the floating address bar or agent model card is open, let Ctrl+N / Ctrl+P navigate its list
@@ -2263,13 +2190,32 @@ pub fn app() -> impl IntoElement {
             {
                 return;
             }
+            // Escape dismisses any open Sync account popover or Sync confirmation dialog.
+            if matches!(e.key, Key::Named(NamedKey::Escape)) && sync_ui_state.has_open_overlay() {
+                e.stop_propagation();
+                e.prevent_default();
+                if *sync_ui_state.active_dialog.peek() == Some(crate::ui::sync::SyncDialogKind::MergeWarning)
+                    && let Some(warning) = core.model().peek().sync.pending_merge_warning.clone()
+                {
+                    core.invoke_or_log(Command::AccountConfirmLink {
+                        request_id: warning.request_id,
+                        allow: false,
+                    });
+                }
+                sync_ui_state.close_all();
+                return;
+            }
             if vim_picker_state.is_open()
                 || region_picker_state.is_active()
                 || media_preview_state.is_open()
                 || share_state.is_open()
+                || sync_ui_state.has_open_overlay()
                 || space_editing_state.has_modal_open()
                 || core.model().peek().pending_extension_prompt.is_some()
             {
+                return;
+            }
+            if core.model().peek().ime.is_composing {
                 return;
             }
             let (vim_enabled, mode_transition_pending) = {
@@ -2293,7 +2239,6 @@ pub fn app() -> impl IntoElement {
                 }
                 false
             };
-            // With vim off, extension shortcuts run before standard shortcuts; with vim on, vim mappings win (`EXT-07`).
             if !vim_enabled && try_extension_shortcut(&e) {
                 return;
             }
@@ -2328,7 +2273,6 @@ pub fn app() -> impl IntoElement {
                 keymap.hold_key_down(e.data().clone());
                 return;
             }
-            // XCM-03: Block compact-mode keyboard toggles while Library is open (`ZenCompactMode.mjs:167-169`).
             if library_state.is_open()
                 && e.code == Code::KeyS
                 && e.modifiers.intersects(Modifiers::CONTROL | Modifiers::META)
@@ -2348,6 +2292,7 @@ pub fn app() -> impl IntoElement {
                 || sidebar_state.is_renaming()
                 || library_space_renaming
                 || menu_state.has_open_overlay()
+                || devtools_modals.is_any_open()
                 || space_editing_state.captures_text_input()
             {
                 return;
@@ -2366,10 +2311,59 @@ pub fn app() -> impl IntoElement {
             }
             if !keymap.handle_global_key_down(&e, &core) {
                 crate::ui::vim::leave_window_mode_on_unused_key(&e, &core, &keymap);
+                // Reader View keyboard shortcuts (Firefox `AboutReader.sys.mjs` / `NarrateControls`):
+                // `n` toggles Read Aloud, `ArrowLeft`/`ArrowRight` skip paragraphs while Narrate is active.
+                if !library_state.is_open() && e.modifiers.is_empty() {
+                    let reader_nav = {
+                        let model = core.model().peek();
+                        model.active_tab.and_then(|tid| {
+                            model.reader_sessions.get(&tid).map(|s| {
+                                let ready = matches!(s.status, zendia_browser_core::reader::ReaderSessionStatus::Ready);
+                                let narrating =
+                                    s.narrate.state != zendia_browser_core::reader::NarratePlaybackState::Stopped;
+                                (tid, ready, narrating)
+                            })
+                        })
+                    };
+                    if let Some((tid, true, narrating)) = reader_nav {
+                        let reader_cmd = match &e.key {
+                            Key::Character(ch) if ch.eq_ignore_ascii_case("n") => {
+                                Some(zendia_browser_core::reader::ReaderAction::NarrateToggle { tab_id: Some(tid) })
+                            }
+                            Key::Named(NamedKey::ArrowLeft) if narrating => {
+                                Some(zendia_browser_core::reader::ReaderAction::NarratePrev { tab_id: Some(tid) })
+                            }
+                            Key::Named(NamedKey::ArrowRight) if narrating => {
+                                Some(zendia_browser_core::reader::ReaderAction::NarrateNext { tab_id: Some(tid) })
+                            }
+                            _ => None,
+                        };
+                        if let Some(action) = reader_cmd {
+                            e.stop_propagation();
+                            e.prevent_default();
+                            keymap.consume_key_up(e.code);
+                            core.invoke_or_log(Command::Reader(action));
+                            return;
+                        }
+                    }
+                }
                 if extension_popup_state.is_open() && e.code == Code::Escape {
                     e.stop_propagation();
                     e.prevent_default();
                     extension_popup_state.request_close();
+                    return;
+                }
+                // In F11 browser fullscreen with no live page surface focused (e.g. empty space or chrome focus),
+                // Escape exits fullscreen directly. When a live page is focused, Escape goes to the page first and
+                // exits F11 on `ViewFinishHandlingKeyEvent` only if the page did not consume it.
+                if matches!(e.key, Key::Named(NamedKey::Escape))
+                    && e.modifiers.is_empty()
+                    && core.model().peek().fullscreen.is_browser_fullscreen_only()
+                    && page_ctx.tracker().borrow().focused_view().is_none()
+                {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    core.invoke_or_log(Command::FullscreenExit);
                     return;
                 }
                 if vim_enabled {
@@ -2379,9 +2373,11 @@ pub fn app() -> impl IntoElement {
         }
     };
 
+    let last_observed_os_fullscreen = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     let on_stage_sized = {
         let adapter = Arc::clone(&hub_adapter);
         let stub_core_for_stage = Arc::clone(&stub_core);
+        let last_os_fs = std::rc::Rc::clone(&last_observed_os_fullscreen);
         move |e: Event<SizedEventData>| {
             let dpr = *Platform::get().current_window().scale_factor.peek();
             let width = (e.area.width() as f64 * dpr).round() as i32;
@@ -2390,21 +2386,28 @@ pub fn app() -> impl IntoElement {
                 viewport_known.set_if_modified(true);
             }
             let fullscreen_core = Arc::clone(&stub_core_for_stage);
+            let last_os_fs = std::rc::Rc::clone(&last_os_fs);
             Platform::get().with_window(Platform::window_id(), move |window| {
-                let fullscreen = window.fullscreen().is_some();
-                vim_statusline_state.set_fullscreen(fullscreen);
-                fullscreen_core.set_window_fullscreen(fullscreen);
+                let os_fullscreen = window.fullscreen().is_some();
+                if os_fullscreen != last_os_fs.get() {
+                    last_os_fs.set(os_fullscreen);
+                    fullscreen_core.reconcile_os_window_fullscreen(os_fullscreen);
+                }
+                vim_statusline_state.set_fullscreen(fullscreen_core.model().fullscreen.is_dom_fullscreen());
             });
         }
     };
 
     // Toasts about downloads stay quiet while the library shows them.
-    stub_core.set_library_open(library_state.is_open());
+    if stub_core.model().focused_window() == Some(window_id) {
+        stub_core.set_library_open(library_state.is_open());
+    }
 
     let page_content: Element = if active_tab_id.is_some() {
         PageArea::new(PaneMode::Live).into_element()
+    } else if is_private_window {
+        PrivateWindowEmptySurface.into_element()
     } else {
-        // An empty space is glass too, as an empty tab is (`page_shows_window_glass`).
         let glass = crate::ui::chrome::page_shows_window_glass("");
         rect()
             .width(Size::fill())
@@ -2442,6 +2445,7 @@ pub fn app() -> impl IntoElement {
         .on_global_key_up(on_global_key_up)
         .child(WindowShell::new(location, location_a11y_id, page_stage))
         .child(MenuLayer)
+        .child(crate::ui::devtools::DevToolsModalLayer)
         .child(AddressBarLayer)
         .child(crate::ui::page::screenshot::ScreenshotOverlay)
         .child(VimPickerOverlay)
@@ -2457,10 +2461,16 @@ pub fn app() -> impl IntoElement {
         .child(SpaceIconPickerOverlay)
         .child(SpaceDeleteConfirmOverlay)
         .child(ShareConfirmOverlay)
+        .child(crate::ui::sync::SyncOverlayLayer)
+        .child(crate::ui::import::ImportDialogOverlay)
+        .child(crate::ui::import::DefaultBrowserPromptOverlay)
+        .child(crate::ui::profiles::ProfileManagerOverlay)
+        .child(crate::ui::privacy::ClearDataDialogOverlay::for_browser())
+        .child(UpdatePromptOverlay)
         .child(ExtensionPopupOverlay)
         .child(ExtensionPromptOverlay)
-        .child(PermissionPromptOverlay::new())
         .child(DictationDebugOverlay::new())
         .child(DownloadArcLayer { pinned_progress: None })
         .child(OnboardingOverlay)
+        .child(CloseWarningOverlay)
 }

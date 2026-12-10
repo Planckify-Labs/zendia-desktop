@@ -128,6 +128,39 @@ pub trait WinitPlatformExt {
     fn post_callback<F, T: 'static>(&self, callback: F) -> futures_channel::oneshot::Receiver<T>
     where
         F: FnOnce(&mut RendererContext) -> T + 'static;
+
+    /// Begin an outgoing OS drag-and-drop session originating from `window_id`.
+    fn start_external_drag(
+        &self,
+        window_id: WindowId,
+        payload: crate::dnd::OutgoingDragPayload,
+    );
+
+    /// Update pointer coordinates (logical window pixels) for an active outgoing OS drag.
+    fn update_external_drag_pointer(&self, window_id: WindowId, logical_x: f64, logical_y: f64);
+
+    /// Finish or cancel an active outgoing OS drag session originating from `window_id`.
+    fn finish_external_drag(&self, window_id: WindowId, cancel: bool);
+
+    /// Override (or clear with `None`) winit's IME allow-state and candidate cursor area for a
+    /// focused web-page editable field inside `window_id`.
+    fn set_page_ime(&self, window_id: WindowId, state: Option<crate::page_ime::PageImeOverride>);
+
+    /// Attach or detach a web-page AccessKit subtree under `host_a11y_id` inside `window_id`.
+    fn set_page_accessibility_tree(
+        &self,
+        window_id: WindowId,
+        host_a11y_id: freya_core::integration::AccessibilityId,
+        subtree: Option<crate::page_a11y::PageA11ySubtree>,
+    );
+
+    /// Update the focused AccessKit node inside the mounted web-page subtree hosted at `host_a11y_id`.
+    fn set_page_accessibility_focus(
+        &self,
+        window_id: WindowId,
+        host_a11y_id: freya_core::integration::AccessibilityId,
+        focused_id: Option<accesskit::NodeId>,
+    );
 }
 
 /// Winit APIs for the selected window, not necessarily the focused window.
@@ -245,6 +278,68 @@ impl WinitPlatformExt for Platform {
             })),
         ))));
         receiver
+    }
+
+    fn start_external_drag(
+        &self,
+        window_id: WindowId,
+        payload: crate::dnd::OutgoingDragPayload,
+    ) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::StartExternalDrag { window_id, payload },
+        ))));
+    }
+
+    fn update_external_drag_pointer(&self, window_id: WindowId, logical_x: f64, logical_y: f64) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::UpdateExternalDragPointer {
+                window_id,
+                logical_x,
+                logical_y,
+            },
+        ))));
+    }
+
+    fn finish_external_drag(&self, window_id: WindowId, cancel: bool) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::FinishExternalDrag { window_id, cancel },
+        ))));
+    }
+
+    fn set_page_ime(&self, window_id: WindowId, state: Option<crate::page_ime::PageImeOverride>) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::SetPageIme { window_id, state },
+        ))));
+    }
+
+    fn set_page_accessibility_tree(
+        &self,
+        window_id: WindowId,
+        host_a11y_id: freya_core::integration::AccessibilityId,
+        subtree: Option<crate::page_a11y::PageA11ySubtree>,
+    ) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::SetPageAccessibilityTree {
+                window_id,
+                host_a11y_id,
+                subtree,
+            },
+        ))));
+    }
+
+    fn set_page_accessibility_focus(
+        &self,
+        window_id: WindowId,
+        host_a11y_id: freya_core::integration::AccessibilityId,
+        focused_id: Option<accesskit::NodeId>,
+    ) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::SetPageAccessibilityFocus {
+                window_id,
+                host_a11y_id,
+                focused_id,
+            },
+        ))));
     }
 }
 

@@ -20,6 +20,7 @@
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Page/DragAndDropEventHandler.h>
+#include <LibWeb/Page/Page.h>
 #include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/MimeSniff/Resource.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
@@ -218,6 +219,31 @@ EventResult DragAndDropEventHandler::handle_drag_start(
     if (drag_event->cancelled()) {
         reset();
         return EventResult::Cancelled;
+    }
+
+    // Zendia: a drag the user started in the page is told to the embedder with its data, so it can leave the page (onto
+    // the browser's own UI or another application). Two hints go with the page's items: what was dragged, and a link's
+    // text.
+    if (auto* source = as_if<DOM::Node>(m_source_node.ptr()); source && m_drag_data_store) {
+        Vector<String> types;
+        Vector<String> values;
+        for (auto const& item : m_drag_data_store->item_list()) {
+            if (item.kind != HTML::DragDataStoreItem::Kind::Text)
+                continue;
+            types.append(item.type_string.to_utf16_string().to_utf8());
+            values.append(item.data.to_utf8());
+        }
+        auto source_kind = "element"_string;
+        if (is<HTML::HTMLAnchorElement>(*source)) {
+            source_kind = "link"_string;
+            types.append("application/x-zendia-link-title"_string);
+            values.append(source->text_content().value_or({}).to_utf8());
+        } else if (is<HTML::HTMLImageElement>(*source)) {
+            source_kind = "image"_string;
+        }
+        types.append("application/x-zendia-drag-source"_string);
+        values.append(source_kind);
+        source->document().page().client().page_did_start_drag(types, values);
     }
 
     // FIXME: 10. Fire a pointer event at the source node named pointercancel, and fire any other follow-up events as

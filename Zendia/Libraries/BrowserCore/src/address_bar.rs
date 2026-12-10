@@ -18,19 +18,72 @@ use zendia_keymap::KeyTable;
 /// Default search URL template when no engine is configured.
 pub const DEFAULT_SEARCH_ENGINE_NAME: &str = "Google";
 pub const DEFAULT_SEARCH_ENGINE_URL: &str = "https://www.google.com/search?q=%s";
+pub const DEFAULT_SEARCH_SUGGESTIONS_URL: &str = "https://www.google.com/complete/search?client=chrome&q=%s";
 
-/// Known built-in search engines matching Ladybird's settings.
-const BUILTIN_SEARCH_ENGINES: &[(&str, &str)] = &[
-    ("Google", "https://www.google.com/search?q=%s"),
-    ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
-    ("Kagi", "https://kagi.com/search?q=%s"),
-    ("Bing", "https://www.bing.com/search?q=%s"),
-    ("Brave", "https://search.brave.com/search?q=%s"),
-    ("Ecosia", "https://ecosia.org/search?q=%s"),
-    ("Mojeek", "https://www.mojeek.com/search?q=%s"),
-    ("Startpage", "https://startpage.com/search?q=%s"),
-    ("Yahoo", "https://search.yahoo.com/search?p=%s"),
-    ("Yandex", "https://yandex.com/search/?text=%s"),
+/// Maximum address bar popup rows (`browser.urlbar.maxRichResults` in Firefox 160).
+pub const MAX_RICH_RESULTS: usize = 10;
+/// Maximum characters before low-result search suggestion suppression kicks in (`maxCharsForSearchSuggestions`).
+pub const MAX_CHARS_FOR_SEARCH_SUGGESTIONS: usize = 100;
+/// Remote suggestion timeout in milliseconds (`browser.search.suggest.timeout`).
+pub const REMOTE_SUGGESTIONS_TIMEOUT_MS: u64 = 500;
+/// Minimum interval between consecutive remote suggestion requests (`Autocomplete.cpp`).
+pub const REMOTE_SUGGESTIONS_THROTTLE_MS: u64 = 100;
+/// Maximum remote suggestions shown alongside competing local results (Firefox flex 4 ratio).
+pub const MAX_REMOTE_SUGGESTIONS_MIXED: usize = 4;
+
+/// Known built-in search engines matching Ladybird's `Libraries/LibWebView/SearchEngine.cpp`.
+const BUILTIN_SEARCH_ENGINES: &[(&str, &str, Option<&str>)] = &[
+    (
+        "Google",
+        "https://www.google.com/search?q=%s",
+        Some("https://www.google.com/complete/search?client=chrome&q=%s"),
+    ),
+    (
+        "DuckDuckGo",
+        "https://duckduckgo.com/?q=%s",
+        Some("https://duckduckgo.com/ac/?q=%s&type=list"),
+    ),
+    (
+        "Kagi",
+        "https://kagi.com/search?q=%s",
+        Some("https://kagisuggest.com/api/autosuggest?q=%s"),
+    ),
+    (
+        "Bing",
+        "https://www.bing.com/search?q=%s",
+        Some("https://www.bing.com/osjson.aspx?query=%s"),
+    ),
+    (
+        "Brave",
+        "https://search.brave.com/search?q=%s",
+        Some("https://search.brave.com/api/suggest?q=%s"),
+    ),
+    (
+        "Ecosia",
+        "https://ecosia.org/search?q=%s",
+        Some("https://ac.ecosia.org/autocomplete?q=%s&type=list"),
+    ),
+    ("Mojeek", "https://www.mojeek.com/search?q=%s", None),
+    (
+        "Qwant",
+        "https://www.qwant.com/?q=%s&t=web",
+        Some("https://api.qwant.com/api/suggest/?client=opensearch&q=%s"),
+    ),
+    (
+        "Startpage",
+        "https://startpage.com/search?q=%s",
+        Some("https://www.startpage.com/osuggestions?q=%s"),
+    ),
+    (
+        "Yahoo",
+        "https://search.yahoo.com/search?p=%s",
+        Some("https://search.yahoo.com/sugg/gossip/gossip-us-ura/?output=fxjson&command=%s"),
+    ),
+    (
+        "Yandex",
+        "https://yandex.com/search/?text=%s",
+        Some("https://suggest.yandex.com/suggest-ff.cgi?part=%s&uil=en&v=3"),
+    ),
 ];
 
 /// Schemes accepted without an authority/host component.
@@ -63,6 +116,8 @@ pub struct SearchEngine {
     pub name: String,
     /// Search URL template containing `%s` where the encoded query is substituted.
     pub search_url: String,
+    /// Optional OpenSearch suggestions URL template containing `%s`.
+    pub suggestions_url: Option<String>,
 }
 
 impl Default for SearchEngine {
@@ -70,16 +125,29 @@ impl Default for SearchEngine {
         Self {
             name: DEFAULT_SEARCH_ENGINE_NAME.to_string(),
             search_url: DEFAULT_SEARCH_ENGINE_URL.to_string(),
+            suggestions_url: Some(DEFAULT_SEARCH_SUGGESTIONS_URL.to_string()),
         }
     }
 }
 
 impl SearchEngine {
     pub fn new(name: impl Into<String>, search_url: impl Into<String>) -> Self {
+        let name = name.into();
+        let search_url = search_url.into();
+        let suggestions_url = BUILTIN_SEARCH_ENGINES
+            .iter()
+            .find(|(builtin_name, _, _)| builtin_name.eq_ignore_ascii_case(&name))
+            .and_then(|(_, _, sug)| sug.map(str::to_string));
         Self {
-            name: name.into(),
-            search_url: search_url.into(),
+            name,
+            search_url,
+            suggestions_url,
         }
+    }
+
+    pub fn with_suggestions_url(mut self, suggestions_url: Option<String>) -> Self {
+        self.suggestions_url = suggestions_url.filter(|u| !u.trim().is_empty());
+        self
     }
 
     /// Infers a [`SearchEngine`] name from a configured search URL template (such as Ladybird's settings).
@@ -89,20 +157,37 @@ impl SearchEngine {
             return Self::default();
         }
         let lower = trimmed.to_ascii_lowercase();
-        for &(name, template) in BUILTIN_SEARCH_ENGINES {
+        for &(name, template, suggestions) in BUILTIN_SEARCH_ENGINES {
             if lower == template.to_ascii_lowercase() || lower.contains(&format!("{}.", name.to_ascii_lowercase())) {
-                return Self::new(name, trimmed);
+                return Self {
+                    name: name.to_string(),
+                    search_url: trimmed.to_string(),
+                    suggestions_url: suggestions.map(str::to_string),
+                };
             }
         }
-        Self::new("Web", trimmed)
+        Self {
+            name: "Web".to_string(),
+            search_url: trimmed.to_string(),
+            suggestions_url: None,
+        }
     }
 
     /// Lists Zendia's built-in search engine presets.
     pub fn builtin_engines() -> Vec<Self> {
         BUILTIN_SEARCH_ENGINES
             .iter()
-            .map(|&(name, url)| Self::new(name, url))
+            .map(|&(name, url, sug)| Self {
+                name: name.to_string(),
+                search_url: url.to_string(),
+                suggestions_url: sug.map(str::to_string),
+            })
             .collect()
+    }
+
+    /// Whether this search engine has a configured suggestions endpoint.
+    pub fn supports_suggestions(&self) -> bool {
+        self.suggestions_url.as_deref().is_some_and(|u| u.contains("%s"))
     }
 
     /// Builds a navigable search URL by percent-encoding `query` into `search_url`.
@@ -114,6 +199,123 @@ impl SearchEngine {
             format!("{}{encoded}", self.search_url)
         }
     }
+}
+
+/// Latest remote search suggestions fetched for the address bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchSuggestionsState {
+    pub query: String,
+    pub engine_name: String,
+    pub items: Vec<String>,
+    /// Tracks a long query (`> MAX_CHARS_FOR_SEARCH_SUGGESTIONS`) that returned 0 remote suggestions so extending it
+    /// avoids redundant network requests (`UrlbarProviderSearchSuggestions._lastLowResultsSearchSuggestion`).
+    pub last_low_results_query: Option<String>,
+}
+
+/// Firefox's `looksLikeUrl` check (`UrlbarProviderSearchSuggestions.sys.mjs:58-67`): single word without spaces
+/// containing `/`, `@`, `:`, `[`, or `.`.
+pub fn looks_like_url_for_suggestions(input: &str) -> bool {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    trimmed.contains('/')
+        || trimmed.contains('@')
+        || trimmed.contains(':')
+        || trimmed.contains('[')
+        || trimmed.contains('.')
+}
+
+/// Decides whether remote search suggestions should be fetched for `query` under Firefox 160's rules
+/// (`UrlbarProviderSearchSuggestions.sys.mjs` + `UrlbarQueryContext.mjs`), returning the sanitized query to send.
+pub fn should_fetch_search_suggestions(
+    query: &str,
+    filter: AddressBarFilter,
+    is_private: bool,
+    settings: &crate::settings::BrowserSettings,
+    engine: &SearchEngine,
+    last_low_results_query: Option<&str>,
+) -> Option<String> {
+    if !matches!(filter, AddressBarFilter::All | AddressBarFilter::Search) {
+        return None;
+    }
+    if !settings.search_suggestions_enabled {
+        return None;
+    }
+    if is_private && !settings.search_suggestions_in_private {
+        return None;
+    }
+    if !engine.supports_suggestions() {
+        return None;
+    }
+
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_CHARS_FOR_SEARCH_SUGGESTIONS {
+        return None;
+    }
+    // Engine token aliases (`@google ...`) are handled locally without querying the default engine.
+    if filter == AddressBarFilter::All && trimmed.starts_with('@') {
+        return None;
+    }
+
+    let in_search_mode = filter == AddressBarFilter::Search;
+    if !in_search_mode {
+        // Firefox `UrlbarQueryContext.allowRemoteResults`: single-character queries don't fetch remote suggestions.
+        if trimmed.chars().count() < 2 {
+            return None;
+        }
+        // Avoid disclosing URLs, origins, intranet hosts, or credentials to search engines.
+        if looks_like_url_for_suggestions(trimmed) {
+            return None;
+        }
+        if matches!(
+            classify_location_input(trimmed, engine),
+            Some(LocationInputKind::Url { .. })
+        ) {
+            return None;
+        }
+        if let Some(low) = last_low_results_query
+            && trimmed.len() > low.len()
+            && trimmed.starts_with(low)
+        {
+            return None;
+        }
+    }
+
+    Some(trimmed.to_string())
+}
+
+/// Parses an OpenSearch JSON suggestion payload (`["query", ["sug1", "sug2", ...]]`), applying Firefox's filters
+/// (drops URL-like suggestions, empty entries, exact duplicates of `query`, and duplicate suggestions).
+pub fn parse_opensearch_suggestions(body: &[u8], query: &str) -> Vec<String> {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(arr) = json.as_array() else {
+        return Vec::new();
+    };
+    let Some(list) = arr.get(1).and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let query_lower = query.trim().to_ascii_lowercase();
+    let mut seen = HashSet::new();
+    seen.insert(query_lower);
+
+    let mut out = Vec::new();
+    for item in list {
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let cleaned = raw.trim();
+        if cleaned.is_empty() || looks_like_url_for_suggestions(cleaned) {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        if seen.insert(lower) {
+            out.push(cleaned.to_string());
+        }
+    }
+    out
 }
 
 /// Classification of raw text entered into the address bar.
@@ -262,6 +464,29 @@ pub fn resolve_navigation_url(input: &str, engine: &SearchEngine) -> Option<Stri
     }
 }
 
+/// Ladybird's internal pages that only work when the UI answers them as web UI pages (`about:history`,
+/// `about:downloads`, `about:bookmarks`; upstream Qt registers them). Zendia shows the same data in the Library, so
+/// going to one of them opens that Library section instead of an empty page.
+pub fn internal_page_library_section(url: &str) -> Option<crate::library::LibrarySection> {
+    let page = url.trim().strip_prefix("about:")?;
+    let page = page.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    match page.as_str() {
+        "history" => Some(crate::library::LibrarySection::History),
+        "downloads" => Some(crate::library::LibrarySection::Downloads),
+        "bookmarks" => Some(crate::library::LibrarySection::Bookmarks),
+        _ => None,
+    }
+}
+
+/// Returns true when `url` is `about:profiles` (with optional query/fragment), matching Firefox's profile manager page.
+pub fn is_about_profiles(url: &str) -> bool {
+    let Some(page) = url.trim().strip_prefix("about:") else {
+        return false;
+    };
+    let page = page.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    page == "profiles"
+}
+
 /// Resolves clipboard text for `url.paste` (`p` / `P`), matching the old fork's `ZendiaNavigation.sys.mjs`:
 /// trims surrounding whitespace, rejects empty or multi-line text, classifies URL vs search with `engine`, and allows
 /// only `http://` and `https://` destinations.
@@ -371,6 +596,12 @@ pub enum AddressBarResultKind {
         space_id: Option<SpaceId>,
         space_name: Option<String>,
         url: String,
+    },
+    SyncedTab {
+        url: String,
+        device_id: String,
+        device_name: String,
+        device_type: crate::sync::SyncDeviceType,
     },
     History {
         entry_id: HistoryEntryId,
@@ -587,7 +818,7 @@ pub fn query_address_bar_filtered(
             if trimmed.is_empty() {
                 return Vec::new();
             }
-            return vec![AddressBarResult {
+            let mut out = vec![AddressBarResult {
                 id: format!("search:{trimmed}"),
                 kind: AddressBarResultKind::Search {
                     query: trimmed.to_string(),
@@ -603,6 +834,26 @@ pub fn query_address_bar_filtered(
                 badge_text: None,
                 badge_accent: None,
             }];
+            let suggestions = matching_remote_suggestions(model, trimmed);
+            for suggestion in suggestions.into_iter().take(max_results.saturating_sub(1)) {
+                out.push(AddressBarResult {
+                    id: format!("suggest:{suggestion}"),
+                    kind: AddressBarResultKind::Search {
+                        query: suggestion.clone(),
+                        engine_name: model.search_engine.name.clone(),
+                        search_url: model.search_engine.search_url_for(&suggestion),
+                    },
+                    title: suggestion,
+                    subtitle: Some(format!("Search with {}", model.search_engine.name)),
+                    icon: Some("search".to_string()),
+                    score: 500,
+                    heuristic: false,
+                    shortcut_hint: None,
+                    badge_text: None,
+                    badge_accent: None,
+                });
+            }
+            return out;
         }
         AddressBarFilter::Tabs => {
             let active_tab_id = model.active_tab;
@@ -658,6 +909,51 @@ pub fn query_address_bar_filtered(
                     badge_text: Some("Switch to Tab".to_string()),
                     badge_accent: None,
                 });
+            }
+            if model.sync.sync_enabled && model.sync.engines.tabs {
+                for device in &model.sync.synced_tabs {
+                    let device_icon = match device.device_type {
+                        crate::sync::SyncDeviceType::Mobile => "device-phone",
+                        crate::sync::SyncDeviceType::Tablet => "device-tablet",
+                        _ => "device-desktop",
+                    };
+                    for remote_tab in &device.tabs {
+                        if remote_tab.url.is_empty() {
+                            continue;
+                        }
+                        let title = if remote_tab.title.trim().is_empty() {
+                            display_url_for_result(&remote_tab.url)
+                        } else {
+                            remote_tab.title.clone()
+                        };
+                        let match_score = if tokens.is_empty() {
+                            160
+                        } else {
+                            let s = token_match_score(&tokens, &title, &remote_tab.url);
+                            if s == 0 {
+                                continue;
+                            }
+                            s
+                        };
+                        out.push(AddressBarResult {
+                            id: format!("synced-tab:{}:{}", device.device_id, remote_tab.url),
+                            kind: AddressBarResultKind::SyncedTab {
+                                url: remote_tab.url.clone(),
+                                device_id: device.device_id.clone(),
+                                device_name: device.device_name.clone(),
+                                device_type: device.device_type,
+                            },
+                            title,
+                            subtitle: Some(display_url_for_result(&remote_tab.url)),
+                            icon: Some(device_icon.to_string()),
+                            score: 700 + match_score,
+                            heuristic: false,
+                            shortcut_hint: None,
+                            badge_text: Some(device.device_name.clone()),
+                            badge_accent: None,
+                        });
+                    }
+                }
             }
             out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
             out.truncate(max_results);
@@ -924,6 +1220,52 @@ pub fn query_address_bar_filtered(
         });
     }
 
+    // 2a. Remote synced tabs across connected Firefox/Zendia devices.
+    if model.sync.sync_enabled && model.sync.engines.tabs {
+        for device in &model.sync.synced_tabs {
+            let device_icon = match device.device_type {
+                crate::sync::SyncDeviceType::Mobile => "device-phone",
+                crate::sync::SyncDeviceType::Tablet => "device-tablet",
+                _ => "device-desktop",
+            };
+            for remote_tab in &device.tabs {
+                if remote_tab.url.is_empty() {
+                    continue;
+                }
+                let title = if remote_tab.title.trim().is_empty() {
+                    display_url_for_result(&remote_tab.url)
+                } else {
+                    remote_tab.title.clone()
+                };
+                let match_score = token_match_score(&tokens, &title, &remote_tab.url);
+                if match_score == 0 {
+                    continue;
+                }
+                let url_key = normalize_url_key(&remote_tab.url);
+                if !seen_urls.insert(url_key) {
+                    continue;
+                }
+                secondary.push(AddressBarResult {
+                    id: format!("synced-tab:{}:{}", device.device_id, remote_tab.url),
+                    kind: AddressBarResultKind::SyncedTab {
+                        url: remote_tab.url.clone(),
+                        device_id: device.device_id.clone(),
+                        device_name: device.device_name.clone(),
+                        device_type: device.device_type,
+                    },
+                    title,
+                    subtitle: Some(display_url_for_result(&remote_tab.url)),
+                    icon: Some(device_icon.to_string()),
+                    score: 700 + match_score,
+                    heuristic: false,
+                    shortcut_hint: None,
+                    badge_text: Some(device.device_name.clone()),
+                    badge_accent: None,
+                });
+            }
+        }
+    }
+
     // 2b. Sidebar folders (matching ZenUBSidebarProvider.#addFolders).
     for folder in &model.folders {
         let space_name = model
@@ -1083,8 +1425,86 @@ pub fn query_address_bar_filtered(
 
     secondary.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
     let remaining = max_results.saturating_sub(results.len());
-    results.extend(secondary.into_iter().take(remaining));
+
+    // Merge remote search suggestions following Firefox's muxing rules:
+    // - Only when the heuristic wasn't a direct URL navigation, suggestions are enabled (and allowed for private tabs),
+    //   and suggestions match the current query.
+    // - Flex budget: up to MAX_REMOTE_SUGGESTIONS_MIXED when competing with local results, expanding to fill unused
+    //   slots up to `remaining` when there are fewer local results.
+    let active_is_private = model.active_tab.is_some_and(|id| model.private_tabs.contains(&id));
+    let allow_suggestions = model.settings.search_suggestions_enabled
+        && (!active_is_private || model.settings.search_suggestions_in_private)
+        && !matches!(
+            results.first().map(|r| &r.kind),
+            Some(AddressBarResultKind::NavigateUrl { .. })
+        );
+    let remote = if allow_suggestions {
+        matching_remote_suggestions(model, trimmed)
+    } else {
+        Vec::new()
+    };
+
+    if remote.is_empty() {
+        results.extend(secondary.into_iter().take(remaining));
+    } else {
+        let remote_budget = if secondary.is_empty() {
+            remaining
+        } else {
+            let local_need = secondary
+                .len()
+                .min(remaining.saturating_sub(MAX_REMOTE_SUGGESTIONS_MIXED));
+            remaining.saturating_sub(local_need)
+        };
+        let taken_remote: Vec<AddressBarResult> = remote
+            .into_iter()
+            .take(remote_budget)
+            .enumerate()
+            .map(|(idx, suggestion)| AddressBarResult {
+                id: format!("suggest:{suggestion}"),
+                kind: AddressBarResultKind::Search {
+                    query: suggestion.clone(),
+                    engine_name: model.search_engine.name.clone(),
+                    search_url: model.search_engine.search_url_for(&suggestion),
+                },
+                title: suggestion,
+                subtitle: Some(format!("Search with {}", model.search_engine.name)),
+                icon: Some("search".to_string()),
+                score: 500 - idx as i32,
+                heuristic: false,
+                shortcut_hint: None,
+                badge_text: None,
+                badge_accent: None,
+            })
+            .collect();
+        let local_slots = remaining.saturating_sub(taken_remote.len());
+        results.extend(taken_remote);
+        results.extend(secondary.into_iter().take(local_slots));
+    }
     results
+}
+
+fn matching_remote_suggestions(model: &BrowserModel, trimmed_query: &str) -> Vec<String> {
+    let state = &model.search_suggestions;
+    if state.items.is_empty() || state.engine_name != model.search_engine.name {
+        return Vec::new();
+    }
+    let q_lower = trimmed_query.to_ascii_lowercase();
+    let stored_lower = state.query.trim().to_ascii_lowercase();
+    if stored_lower.is_empty() {
+        return Vec::new();
+    }
+    // Exact query match shows all suggestions; while typing ahead, keep suggestions that still start with the new text
+    // (matching Ladybird's `drop_remote_suggestions_for_other_text`).
+    let exact = stored_lower == q_lower;
+    state
+        .items
+        .iter()
+        .filter(|s| {
+            let lower = s.to_ascii_lowercase();
+            lower != q_lower && (exact || lower.starts_with(&q_lower))
+        })
+        .cloned()
+        .collect()
 }
 
 fn palette_entry(
@@ -1218,6 +1638,24 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Application",
             "settings",
             "settings.open",
+            Vec::new(),
+        ),
+        palette_entry(
+            "zen.action.import_browser_data",
+            "Import Browser Data…",
+            "Import bookmarks, history, passwords, and spaces from another browser or file",
+            "Application",
+            "import",
+            "import.open",
+            Vec::new(),
+        ),
+        palette_entry(
+            "zen.action.make_default_browser",
+            "Make Zendia Default Browser",
+            "Register Zendia as the operating system's default web browser",
+            "Application",
+            "default-browser",
+            "default_browser.set",
             Vec::new(),
         ),
         palette_entry(
@@ -1916,5 +2354,25 @@ mod tests {
         assert!(!items.iter().any(|i| i.id == "zen.action.theme_dark"));
         assert!(items.iter().any(|i| i.id == "zen.action.theme_light"));
         assert!(items.iter().any(|i| i.title == "Focus on Work"));
+    }
+
+    #[test]
+    fn internal_pages_map_to_library_sections() {
+        use crate::library::LibrarySection;
+        assert_eq!(
+            internal_page_library_section("about:history"),
+            Some(LibrarySection::History)
+        );
+        assert_eq!(
+            internal_page_library_section(" about:downloads "),
+            Some(LibrarySection::Downloads)
+        );
+        assert_eq!(
+            internal_page_library_section("about:Bookmarks#x"),
+            Some(LibrarySection::Bookmarks)
+        );
+        assert_eq!(internal_page_library_section("about:settings"), None);
+        assert_eq!(internal_page_library_section("about:version"), None);
+        assert_eq!(internal_page_library_section("https://example.com/about:history"), None);
     }
 }

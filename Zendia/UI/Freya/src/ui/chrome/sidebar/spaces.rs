@@ -57,10 +57,16 @@ impl Component for SpaceHeader {
             .unwrap_or_else(|| "Space".to_string());
         let icon = self.space.as_ref().map(|s| s.icon.clone()).unwrap_or_default();
         let is_renaming = space_id.is_some() && sidebar_state.is_some_and(|s| *s.renaming_space.read() == space_id);
-        let pinned_collapsed = space_id.is_some_and(|id| core.model().read().collapsed_pinned_spaces.contains(&id));
+        let (pinned_collapsed, is_private_window) = {
+            let model = core.model().read();
+            (
+                space_id.is_some_and(|id| model.collapsed_pinned_spaces.contains(&id)),
+                model.is_private_window(),
+            )
+        };
 
         // SPC-04: Hover fades in the `...` actions button over 100ms (`zen-workspaces.css:280-322`).
-        let show_actions = hovered() && !is_renaming && !self.collapsed && space_id.is_some();
+        let show_actions = hovered() && !is_renaming && !self.collapsed && !is_private_window && space_id.is_some();
         let actions_fade = use_animation_with_dependencies(&show_actions, move |conf, shown| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
@@ -84,7 +90,8 @@ impl Component for SpaceHeader {
 
         let menu_core = core.clone();
         let on_mouse_down = move |e: Event<MouseEventData>| {
-            if e.button == Some(MouseButton::Right)
+            if !is_private_window
+                && e.button == Some(MouseButton::Right)
                 && let Some(id) = space_id
             {
                 e.stop_propagation();
@@ -133,7 +140,7 @@ impl Component for SpaceHeader {
 
         let name_for_dbl = name.clone();
         let on_press = move |_: Event<PressEventData>| {
-            if is_renaming {
+            if is_renaming || is_private_window {
                 return;
             }
             let now = Instant::now();
@@ -296,6 +303,7 @@ impl Component for SpaceHeader {
             .on_mouse_down(on_mouse_down)
             .maybe_child(leading_el)
             .child(title_el)
+            .maybe_child(is_private_window.then(crate::ui::chrome::PrivateWindowBadge::new))
             .maybe_child(actions_btn)
             .into_element()
     }
@@ -522,14 +530,28 @@ impl Component for SpaceSwitcherButton {
         let palette = ChromePalette::for_scheme(theme.scheme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut hovered = use_state(|| false);
         let mut press_origin = use_state(|| None::<(f32, f32)>);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
+        // Counts hovers, so a dragged tab that moves on before the switch delay switches nothing.
+        let mut drag_dwell_seq = use_state(|| 0u64);
 
         let space_id = self.space.id;
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            move || {
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.unregister_space_icon(space_id);
+                }
+            }
+        });
         let index = self.index;
-        let is_hovered = hovered();
+        let is_dnd_hovered = drag_ctx
+            .as_ref()
+            .is_some_and(|d| d.hovered_space_icon() == Some(space_id));
+        let is_hovered = hovered() || is_dnd_hovered;
 
         let (reorder_active, is_dragged_space) = match sidebar_state.and_then(|s| *s.dragging_space.read()) {
             Some((drag_id, _)) => (true, drag_id == space_id),
@@ -634,7 +656,8 @@ impl Component for SpaceSwitcherButton {
             }
         };
 
-        // DND-02: Dragging a tab over a space switcher icon immediately switches to that space!
+        // DND-02: A dragged tab held over a space's icon switches to that space after Zen's delay
+        // (`zen.tabs.dnd-switch-space-delay`), so passing over the icons on the way somewhere switches nothing.
         let drag_switch_core = core.clone();
         let on_pointer_over = move |_| {
             hovered.set_if_modified(true);
@@ -648,12 +671,24 @@ impl Component for SpaceSwitcherButton {
                 }
                 let tab_dragging = state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview);
                 if tab_dragging {
-                    drag_switch_core.invoke_or_log(Command::SpaceSwitch { space_id });
+                    let seq = drag_dwell_seq.peek().wrapping_add(1);
+                    drag_dwell_seq.set(seq);
+                    let core = drag_switch_core.clone();
+                    spawn(async move {
+                        timer(zendia_browser_core::dnd::DND_SWITCH_SPACE_DELAY).await;
+                        if *drag_dwell_seq.peek() == seq
+                            && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
+                        {
+                            core.invoke_or_log(Command::SpaceSwitch { space_id });
+                        }
+                    });
                 }
             }
         };
 
-        let bg = if self.active || is_dragged_space {
+        let bg = if is_dnd_hovered {
+            theme.rgba(ThemeRole::Accent).with_alpha(0.20).to_color()
+        } else if self.active || is_dragged_space {
             palette.surface_pill
         } else if is_hovered {
             palette.tab_hover_bg
@@ -703,7 +738,12 @@ impl Component for SpaceSwitcherButton {
                 .into_element()
         };
 
-        let focus_border = if focus() == Focus::Keyboard {
+        let focus_border = if is_dnd_hovered {
+            Border::new()
+                .width(1.5)
+                .alignment(BorderAlignment::Inner)
+                .fill(theme.color(ThemeRole::Accent))
+        } else if focus() == Focus::Keyboard {
             Border::new()
                 .width(1.5)
                 .alignment(BorderAlignment::Inner)
@@ -738,8 +778,20 @@ impl Component for SpaceSwitcherButton {
                 .opacity(rendered_opacity)
                 .center()
                 .cursor(CursorIcon::Pointer)
+                .on_sized({
+                    let drag_ctx = drag_ctx.clone();
+                    move |e: Event<SizedEventData>| {
+                        if let Some(ref dnd) = drag_ctx {
+                            dnd.register_space_icon(space_id, crate::ui::dnd::RectBounds::from_area(e.area));
+                        }
+                    }
+                })
                 .on_pointer_over(on_pointer_over)
-                .on_pointer_out(move |_| hovered.set_if_modified(false))
+                .on_pointer_out(move |_| {
+                    hovered.set_if_modified(false);
+                    let next = drag_dwell_seq.peek().wrapping_add(1);
+                    drag_dwell_seq.set(next);
+                })
                 .on_pointer_down(on_pointer_down)
                 .on_global_pointer_move(on_global_pointer_move)
                 .on_global_pointer_up(on_global_pointer_up)

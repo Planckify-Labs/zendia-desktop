@@ -35,16 +35,9 @@ pub struct SessionSnapshot {
     pub active_tab_index: Option<usize>,
 }
 
-/// Returns `(current_session_path, last_session_path)` inside the user's Zendia config directory.
+/// Returns `(current_session_path, last_session_path)` inside the active profile directory.
 pub fn session_profile_paths() -> Option<(PathBuf, PathBuf)> {
-    let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        PathBuf::from(xdg).join("zendia")
-    } else {
-        let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
-        PathBuf::from(home).join(".config").join("zendia")
-    };
+    let dir = crate::profiles::active_profile_dir()?;
     Some((dir.join("session.conf"), dir.join("last-session.conf")))
 }
 

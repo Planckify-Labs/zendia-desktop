@@ -6,10 +6,15 @@
 
 //! Event bus for notifying views and services when browser state changes.
 
-use crate::address_bar::SearchEngine;
+use crate::address_bar::{SearchEngine, SearchSuggestionsState};
 use crate::agent::{AgentInstruction, AgentSelection, SidePanelPrefs, WorkSummary};
 use crate::contributions::{Contributions, SidePanelId};
+use crate::crash_reports::{CrashReportSummary, TabCrashOverlay, WebCompatReportDraft};
+use crate::default_browser::DefaultBrowserState;
+use crate::devtools::{CompositorLayersSnapshot, DevToolsState, ProcessSnapshot, TabPerformanceStats};
 use crate::focus::FocusState;
+use crate::ime::ImeCompositionState;
+use crate::import::{ImportDialogState, ImportSummary};
 use crate::input_state::{StatuslineAnnouncement, StatuslineSettings};
 use crate::library::LibrarySection;
 use crate::library_media::LibraryMediaItem;
@@ -25,11 +30,13 @@ use crate::picker::{PickerRequest, PickerRequestId};
 use crate::region::RegionCapture;
 use crate::settings::{BrowserSettings, SettingsGroupId};
 use crate::share::{SharePayload, ShareSettings};
-use crate::site_info::SiteInfo;
+use crate::site_info::{SiteInfo, TabContentBlocking};
 use crate::space_appearance::SpaceAppearance;
 use crate::space_routing::{SpaceRouteId, SpaceRoutingSettings};
+use crate::spellcheck::SpellCheckState;
 use crate::split::{Glance, GlanceTransition};
 use crate::toasts::{Toast, ToastId};
+use crate::translation::{TabTranslationState, TranslationState};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
@@ -238,6 +245,39 @@ pub enum Event {
         default_agent_id: Option<AgentId>,
         selections: BTreeMap<AgentId, AgentSelection>,
     },
+    /// The saved logins or the never-save list changed, or a primary password was set, given or removed.
+    LoginsChanged {
+        logins: Vec<crate::passwords::Login>,
+        never_save: std::collections::BTreeSet<String>,
+        has_primary_password: bool,
+        locked: bool,
+        /// Logins of sites that leaked passwords since they last changed: GUID → the breach's name.
+        breached: BTreeMap<String, String>,
+    },
+    /// The saved addresses or cards changed.
+    AutofillChanged {
+        addresses: Vec<crate::autofill::Address>,
+        cards: Vec<crate::autofill::CreditCard>,
+    },
+    /// A tab's save address or card prompt appeared, changed or went away.
+    AutofillPromptChanged {
+        tab_id: TabId,
+        prompt: Option<crate::autofill::AutofillPrompt>,
+    },
+    /// A tab's password prompt appeared, changed (folded, edited) or went away (`None`).
+    PasswordPromptChanged {
+        tab_id: TabId,
+        prompt: Option<crate::passwords::PasswordPrompt>,
+    },
+    /// The list under a login field opened, moved its selection, or closed.
+    LoginDropdownChanged {
+        dropdown: Option<crate::passwords::LoginDropdown>,
+    },
+    /// A tab's page dialog opened, changed (a prompt's text, a picker's value) or closed (`None`).
+    PageDialogChanged {
+        tab_id: TabId,
+        dialog: Option<crate::page_dialog::PageDialog>,
+    },
     /// A tab's page load moved on: started, the site answered, or it ended (`page_load.rs`).
     PageLoadChanged {
         tab_id: TabId,
@@ -278,6 +318,18 @@ pub enum Event {
         pending_prompt: Option<(ChatSiteId, String)>,
         dictating: bool,
     },
+    /// Published when any Web Chat site's replying or unseen-reply status changes.
+    WebChatStatusChanged {
+        status: BTreeMap<ChatSiteId, crate::webchat::WebChatSiteStatus>,
+    },
+    /// Published when the remembered editable-field put-back target changes.
+    WebChatPutBackChanged {
+        target: Option<crate::webchat::WebChatPutBackTarget>,
+    },
+    /// Published when the ordered list of recent Web Chat Ask languages changes.
+    WebChatLanguagesChanged {
+        languages: Vec<String>,
+    },
     SearchEngineChanged {
         engine: SearchEngine,
     },
@@ -312,6 +364,15 @@ pub enum Event {
         tab_id: TabId,
         available: bool,
         active: bool,
+    },
+    /// Active Reader View session for `tab_id` updated or closed (`None`).
+    TabReaderSessionChanged {
+        tab_id: TabId,
+        session: Option<crate::reader::ReaderTabSession>,
+    },
+    /// Available system text-to-speech voices for Reader View Read Aloud changed.
+    ReaderVoicesChanged {
+        voices: Vec<crate::tts::TtsVoice>,
     },
     /// Whether the tab is capturing from the microphone (the site panel lists it as in use).
     TabMicrophoneInUseChanged {
@@ -409,6 +470,20 @@ pub enum Event {
     AboutUpdateStatusChanged {
         status: crate::menus::AboutUpdateStatus,
     },
+    /// Application updater state (available version, prompt banner, OS-managed flag, last check time) changed.
+    UpdaterStateChanged {
+        state: crate::updater::UpdaterState,
+    },
+    /// The user or schedule asked to check the configured update feed.
+    UpdateCheckRequested,
+    /// The user or auto-install asked to download and stage the available update.
+    UpdateDownloadRequested,
+    /// The user asked to apply the staged update and restart the browser.
+    UpdateRestartRequested,
+    /// The profile manager registry or open state changed.
+    ProfileManagerChanged {
+        state: crate::profiles::ProfileManagerState,
+    },
     QuitRequested,
     ClipboardCopyRequested {
         text: String,
@@ -448,6 +523,61 @@ pub enum Event {
         tab_id: TabId,
         finding: Option<String>,
     },
+    /// Developer tools, debug switches, and page behaviour overrides changed.
+    DevToolsStateChanged {
+        state: DevToolsState,
+    },
+    /// Latest process list snapshot for the Task Manager.
+    ProcessSnapshotsChanged {
+        snapshots: Vec<ProcessSnapshot>,
+    },
+    /// Latest per-tab performance stats for the toolbar performance monitor.
+    TabPerformanceStatsChanged {
+        tab_id: TabId,
+        stats: Option<TabPerformanceStats>,
+    },
+    /// Latest compositor layer tree snapshot for a tab.
+    CompositorLayersChanged {
+        tab_id: TabId,
+        snapshot: Option<CompositorLayersSnapshot>,
+    },
+    /// Per-tab crash overlay state changed (crashed, OOM, report saved, sending/sent).
+    TabCrashOverlayChanged {
+        tab_id: TabId,
+        overlay: Option<TabCrashOverlay>,
+    },
+    /// Pending unreviewed crash reports on disk changed.
+    PendingCrashReportsChanged {
+        reports: Vec<CrashReportSummary>,
+        directory: Option<std::path::PathBuf>,
+    },
+    /// Active "Report Website Issue" draft changed (`None` when closed).
+    WebCompatDraftChanged {
+        draft: Option<WebCompatReportDraft>,
+    },
+    /// Engine produced (or cleared) a `#:~:text=` link-to-highlight URL for `tab_id`'s open context menu.
+    TabLinkToHighlightChanged {
+        tab_id: TabId,
+        url: Option<String>,
+    },
+    /// Engine pushed live content blocking status and blocked resources for `tab_id`.
+    TabContentBlockingChanged {
+        tab_id: TabId,
+        blocking: Option<TabContentBlocking>,
+    },
+    /// Remote search suggestions for the address bar changed.
+    SearchSuggestionsChanged {
+        suggestions: SearchSuggestionsState,
+    },
+    /// Custom search engines list changed.
+    CustomSearchEnginesChanged {
+        engines: Vec<SearchEngine>,
+    },
+    /// A requested page debug dump finished and returned its formatted output.
+    PageDumpReceived {
+        title: String,
+        body: String,
+    },
     /// Top-document jump targets scanned for an extension popup's automatic keyboard hints (`EXT-01`).
     PopupTargetsUpdated {
         tab_id: TabId,
@@ -455,6 +585,86 @@ pub enum Event {
     },
     /// The yank ring changed and should be saved to `<profile>/zendia-yank.json` after a 2 s debounce (`YNK-01`).
     YankRingChanged,
+    /// Active web notifications or held-notification count changed.
+    WebNotificationsChanged {
+        active: Vec<crate::notifications::WebNotification>,
+        held_count: usize,
+    },
+    /// Pending or waiting site permission prompts changed.
+    PermissionPromptsChanged {
+        prompts: Vec<crate::permissions::PermissionPrompt>,
+    },
+    /// Global default policies for new permission requests changed.
+    PermissionDefaultsChanged {
+        defaults: crate::permissions::PermissionDefaults,
+    },
+    /// Privacy & Security runtime state (engine privacy settings, browsing data estimate, Clear Recent History dialog,
+    /// certificates viewer) changed.
+    PrivacyStateChanged {
+        state: Box<crate::privacy::PrivacyRuntimeState>,
+    },
+    /// Live camera/microphone/screen/location sharing state for `tab_id` changed.
+    TabSharingChanged {
+        tab_id: TabId,
+        sharing: Option<crate::permissions::TabSharingState>,
+    },
+    /// Active Picture-in-Picture window state changed.
+    PipChanged {
+        pip: Option<crate::pip::PipSession>,
+    },
+    /// Per-tab video playback and PiP eligibility summary changed.
+    TabVideosChanged {
+        tab_videos: std::collections::BTreeMap<TabId, crate::pip::TabVideoInfo>,
+    },
+    /// The floating PiP toggle hovering over a video `>= 45 s` changed.
+    PipHoverToggleChanged {
+        hover: Option<crate::pip::PipHoverToggle>,
+    },
+    /// Aggregate screen wake lock state changed.
+    WakeLockChanged {
+        active: bool,
+    },
+    /// Default browser status or startup prompt visibility changed.
+    DefaultBrowserChanged {
+        state: DefaultBrowserState,
+    },
+    /// Spell checking state, active languages, or personal dictionary changed.
+    SpellCheckChanged {
+        state: SpellCheckState,
+    },
+    /// Global translation settings, automatic lists, or offline language pack state changed.
+    TranslationChanged {
+        state: TranslationState,
+    },
+    /// Per-tab page translation detection, active language pair, or progress status changed (`None` on reset/close).
+    TabTranslationChanged {
+        tab_id: TabId,
+        state: Option<TabTranslationState>,
+    },
+    /// Active page IME preedit composition state changed.
+    ImeCompositionChanged {
+        state: ImeCompositionState,
+    },
+    /// Whether an assistive technology / screen reader is connected to the accessibility tree changed.
+    ScreenReaderActiveChanged {
+        active: bool,
+    },
+    /// Browser data import dialog state or discovered sources changed.
+    ImportDialogChanged {
+        state: ImportDialogState,
+    },
+    /// A browser profile or file import finished and applied data to Zendia's real stores.
+    ImportFinished {
+        summary: ImportSummary,
+    },
+    /// The user's keyboard shortcut overrides changed (save them and rebuild the standard key table).
+    ShortcutsChanged {
+        overrides: crate::shortcuts::ShortcutOverrides,
+    },
+    /// Browser/DOM fullscreen, pointer lock, or keyboard lock state changed.
+    FullscreenChanged {
+        state: crate::fullscreen::FullscreenState,
+    },
     /// Signals subscribers to reload a fresh snapshot from `BrowserCore::model`.
     ModelReplaced,
     /// A command asked one window's view to do something that only changes view state, such as opening a panel or
@@ -464,6 +674,46 @@ pub enum Event {
     ViewRequested {
         window: Option<WindowId>,
         request: ViewRequest,
+    },
+    /// A new top-level browser window was created in the core; the UI opens an OS window for it.
+    WindowOpened {
+        window: crate::model::Window,
+    },
+    /// A top-level browser window finished closing; the UI closes its OS window.
+    WindowClosed {
+        window_id: WindowId,
+    },
+    /// The window list, focused window, per-window active tabs/spaces, or window ownership maps changed.
+    WindowsChanged {
+        windows: Vec<crate::model::Window>,
+        focused_window: Option<WindowId>,
+        tab_windows: std::collections::BTreeMap<TabId, WindowId>,
+        space_owners: std::collections::BTreeMap<SpaceId, WindowId>,
+        window_space_last_active: std::collections::BTreeMap<(WindowId, SpaceId), TabId>,
+        private_tabs: std::collections::BTreeSet<TabId>,
+    },
+    /// Recently closed normal windows list changed (for the History → Recently Closed Windows menu).
+    ClosedWindowsChanged {
+        closed_windows: Vec<crate::windows::ClosedWindowEntry>,
+    },
+    /// The close-tabs / quit confirmation modal opened or closed.
+    CloseWarningChanged {
+        warning: Option<crate::windows::CloseWarningPrompt>,
+    },
+    /// A window close passed its warning check and now needs asynchronous Hub `beforeunload` preflight across `tab_ids`.
+    WindowClosePreflightRequested {
+        window_id: WindowId,
+        tab_ids: Vec<TabId>,
+    },
+    /// Application quit passed its warning check and now needs asynchronous Hub `beforeunload` preflight across `tab_ids`.
+    QuitPreflightRequested {
+        tab_ids: Vec<TabId>,
+    },
+    /// The last private browsing window closed; the UI asks Hub to clear the private browsing session.
+    ResetPrivateBrowsingSessionRequested,
+    /// Firefox account and Sync state changed (sign-in status, devices, synced tabs, engines, or sync progress).
+    SyncStateChanged {
+        sync: Box<crate::sync::SyncState>,
     },
 }
 
@@ -492,6 +742,43 @@ pub enum ViewRequest {
     WebChatReload { site_id: ChatSiteId },
     /// Load a web chat site's home URL in its Hub view, for a fresh chat.
     WebChatNavigateHome { site_id: ChatSiteId },
+    /// Start a fresh chat on every open Web Chat site view and clear per-page topic memory.
+    WebChatNewChatAll,
+    /// Clear unseen-reply badge state for `site_id` inside the Web Chat controller.
+    WebChatMarkSeen { site_id: ChatSiteId },
+    /// Run a Web Chat Ask workflow (gather page/selection/image/link/tabs, render template, send or stage in box).
+    WebChatAskRun {
+        request: Box<crate::webchat::WebChatAskRequest>,
+    },
+    /// Resolve a pending prepared Web Chat Ask prompt chosen from the prompt picker.
+    WebChatAskPrepared {
+        token: String,
+        prompt_id: String,
+        send: bool,
+    },
+    /// Put the latest finished Web Chat reply back into the remembered editable field on `tab_id`.
+    WebChatPutReply { tab_id: Option<TabId> },
+    /// Label visible images on `tab_id` for keyboard Web Chat image picking.
+    WebChatPickImage {
+        tab_id: Option<TabId>,
+        site_id: Option<ChatSiteId>,
+        all: bool,
+    },
+    /// Attach dropped local file(s) or an image payload to a Web Chat site's message box.
+    WebChatAttach {
+        site_id: Option<ChatSiteId>,
+        paths: Vec<std::path::PathBuf>,
+        image: Option<Box<crate::webchat::WebChatImageAttachment>>,
+    },
+    /// Deliver dropped plain text or link(s) to a Web Chat site's page.
+    WebChatDropData {
+        site_id: Option<ChatSiteId>,
+        text: Option<String>,
+        urls: Vec<String>,
+        title: Option<String>,
+        local_x: Option<f32>,
+        local_y: Option<f32>,
+    },
     /// Focus the location field.
     LocationFocus,
     /// Open the floating address bar.
@@ -609,8 +896,12 @@ pub enum ViewRequest {
     WindowToggleMaximize,
     /// Toggle full screen on the current browser window (`F11`).
     WindowToggleFullscreen,
+    /// Explicitly set the OS window's borderless fullscreen state.
+    WindowSetFullscreen { fullscreen: bool },
     /// Close the current browser window (`<leader>qw`).
     WindowClose,
+    /// Immediately close the OS window after preflight and warnings have already succeeded.
+    WindowForceClose,
     /// Keyboard navigation or action inside the open library panel.
     LibraryVimAction {
         action: crate::chrome_actions::LibraryVimAction,
@@ -632,6 +923,76 @@ pub enum ViewRequest {
     OpenGrabber,
     /// Gather links from the current page into the grabber (`page`, `selection`, `images`, `media`).
     GrabberCollect { scope: String },
+    /// Bring the browser window to the foreground (e.g. after clicking a desktop notification).
+    FocusWindow,
+    /// Open (or focus) the Task Manager window.
+    TaskManagerOpen,
+    /// Close the Task Manager window.
+    TaskManagerClose,
+    /// Open (or focus) the Compositor Layers inspector window for `tab_id` (or the active tab).
+    CompositorLayersOpen { tab_id: Option<TabId> },
+    /// Close the Compositor Layers inspector window.
+    CompositorLayersClose,
+    /// Open the Crash Reports viewer/review modal.
+    CrashReportsOpen,
+    /// Open the Report Website Issue (WebCompat) review modal.
+    WebCompatReportOpen,
+    /// Open the Keyboard Shortcuts reference modal.
+    ShortcutsOpen,
+    /// "Save Page As…" for `tab_id`: the UI asks where, serializes the page and saves it with its files.
+    SavePage { tab_id: TabId },
+    /// Open (or reuse) the frameless always-on-top Picture-in-Picture window for `pip_view_id`.
+    PipWindowOpen {
+        pip_view_id: u64,
+        owner_view_id: u64,
+        video_size: (i32, i32),
+    },
+    /// Update the Picture-in-Picture window's aspect ratio and size for a new `video_size`.
+    PipWindowResize { pip_view_id: u64, video_size: (i32, i32) },
+    /// Hide the Picture-in-Picture window while its page finishes closing.
+    PipWindowHide { pip_view_id: u64 },
+    /// Destroy the Picture-in-Picture window.
+    PipWindowClose { pip_view_id: u64 },
+    /// Bring the main browser window forward (used by PiP "Back to tab" and MPRIS `Raise`).
+    FocusMainWindow,
+    /// Open the browser data import glass dialog.
+    ImportDialogOpen,
+    /// Close the browser data import glass dialog.
+    ImportDialogClose,
+    /// Show the "Make Zendia your default browser?" startup prompt.
+    DefaultBrowserPromptOpen,
+    /// Dismiss the "Make Zendia your default browser?" prompt.
+    DefaultBrowserPromptClose,
+    /// Toggle the toolbar Account & Sync popover menu.
+    AccountMenuToggle,
+    /// Show the "Sign out of your account?" dialog with optional local-data deletion checkbox.
+    SyncSignOutPrompt,
+    /// Show the "Disconnect?" sync-only confirmation dialog.
+    SyncDisconnectPrompt,
+    /// Show Firefox's "Merge Warning" dialog for `fxaccounts:can_link_account`.
+    SyncMergeWarningPrompt,
+    /// Show Zen's "Delete Synced Space?" confirmation dialog.
+    SyncRemoteSpaceDeletePrompt,
+    /// Open the in-browser Profile Manager overlay (`about:profiles` / Settings → General).
+    ProfileManagerOpen,
+    /// Close the in-browser Profile Manager overlay.
+    ProfileManagerClose,
+    /// Launch another profile in a separate Zendia process.
+    ProfileLaunchRequested { profile_id: String, root_dir: String },
+    /// Save a clean print-ready simplified HTML version of an article (`Print → Simplify page` / Save Simplified Page).
+    ReaderSaveSimplified {
+        tab_id: TabId,
+        html: String,
+        suggested_name: String,
+    },
+    /// Open the Clear Recent History / Clear Browsing Data glass dialog.
+    ClearDataDialogOpen,
+    /// Close the Clear Recent History / Clear Browsing Data glass dialog.
+    ClearDataDialogClose,
+    /// Open the address-bar full-page translation panel for `tab_id` (`auto_opened` when triggered by auto-popup).
+    TranslationPanelOpen { tab_id: TabId, auto_opened: bool },
+    /// Close the address-bar full-page translation panel.
+    TranslationPanelClose,
 }
 
 /// Returned when the core's event bus has been dropped.

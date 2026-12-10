@@ -21,11 +21,13 @@ pub mod key_label;
 pub mod liquid;
 pub mod list_nav;
 pub mod list_row;
+pub mod morph_popup;
 pub mod loading;
 pub mod overlay;
 pub mod panel;
 pub mod picker;
 pub mod popup_presence;
+pub mod pressable;
 pub mod reveal;
 pub mod selection_plate;
 pub mod text_field;
@@ -41,12 +43,15 @@ pub use icon_set::{IconSize, SPACE_ICON_TABLE};
 pub use icons::{ICON_TABLE, Icon, SpaceIcon, canonical_icon_name, favicon_glyph, icon_entry, space_icon_entry};
 pub use interactive::{InteractiveFeedback, mix_color, press_scale_for, use_interactive_feedback};
 pub use key_label::{KeyCap, KeyLabel, parse_key_notation};
-pub use liquid::{LiquidPress, PressLift, PressWrap, chip_glass, full_box, surface_glass, use_liquid_press};
+pub use liquid::{
+    LiquidPress, PressLift, PressWrap, chip_glass, full_box, surface_glass, use_glass_linger_list, use_liquid_press,
+};
 pub use list_nav::{
     ListNavAction, ListNavConfig, TYPEAHEAD_TIMEOUT, TypeaheadState, classify_list_key, compute_scroll_into_view_y,
     first_selectable, last_selectable, moved_index, page_step_selectable, scroll_item_into_view, step_selectable,
 };
 pub use list_row::ListRow;
+pub use morph_popup::MorphPopup;
 pub use loading::{IndeterminateBar, Spinner};
 pub use overlay::{AnchoredPopover, ConfirmationCard, Toast};
 pub use panel::{GlassPanel, Pill};
@@ -55,6 +60,7 @@ pub use popup_presence::{
     PopupContent, PopupHorizontalAlign, PopupPlacement, PopupPresence, StaggeredRow, anchor_popup_origin,
     clamp_popup_origin, delayed_ease_out, max_popup_height, popup_transform, use_last_some,
 };
+pub use pressable::Pressable;
 pub use selection_plate::SelectionPlate;
 pub use text_field::{
     TextField, TextFocusTracker, delete_line_back_range, delete_word_back_range, is_text_editing_key,

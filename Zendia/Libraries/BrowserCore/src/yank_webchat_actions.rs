@@ -48,19 +48,9 @@ pub fn format_yank_age(now_ms: u64, entry_time_ms: u64) -> String {
     }
 }
 
-/// Returns the default yank-ring persistence path (`$XDG_CONFIG_HOME/zendia/zendia-yank.json`, `YNK-01`).
+/// Returns `<profile>/zendia-yank.json` for the active profile (`YNK-01`).
 pub fn yank_ring_profile_path() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("zendia").join("zendia-yank.json"));
-    }
-    std::env::var("HOME").ok().filter(|h| !h.is_empty()).map(|home| {
-        PathBuf::from(home)
-            .join(".config")
-            .join("zendia")
-            .join("zendia-yank.json")
-    })
+    crate::profiles::active_profile_file("zendia-yank.json")
 }
 
 /// Loads a persisted [`YankRing`] from `path`, returning `None` when absent or unreadable (`YNK-01`).
@@ -229,7 +219,11 @@ pub enum YankWebChatAction {
     WebChatAskPrompt,
     WebChatSummarizePage,
     WebChatAskImage,
-    WebChatAskRegion,
+    WebChatAskRegion {
+        site_id: Option<String>,
+        all: bool,
+        tab_id: Option<u64>,
+    },
     WebChatAskTabs,
     WebChatPutReply,
     WebChatExplain,
@@ -257,7 +251,7 @@ impl YankWebChatAction {
             Self::WebChatAskPrompt => "webchat.ask",
             Self::WebChatSummarizePage => "webchat.summarize_page",
             Self::WebChatAskImage => "webchat.ask_image",
-            Self::WebChatAskRegion => "webchat.ask_region",
+            Self::WebChatAskRegion { .. } => "webchat.ask_region",
             Self::WebChatAskTabs => "webchat.ask_tabs",
             Self::WebChatPutReply => "webchat.put_reply",
             Self::WebChatExplain => "webchat.explain",
@@ -315,7 +309,11 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
         "webchat.ask" => YankWebChatAction::WebChatAskPrompt,
         "webchat.summarize_page" | "webchat.summarizePage" => YankWebChatAction::WebChatSummarizePage,
         "webchat.ask_image" | "webchat.askImage" => YankWebChatAction::WebChatAskImage,
-        "webchat.ask_region" | "webchat.askRegion" => YankWebChatAction::WebChatAskRegion,
+        "webchat.ask_region" | "webchat.askRegion" => YankWebChatAction::WebChatAskRegion {
+            site_id: arg("site_id").filter(|s| !s.trim().is_empty()).map(str::to_string),
+            all: arg("all").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")),
+            tab_id: arg("tab_id").and_then(|v| v.trim().parse::<u64>().ok()),
+        },
         "webchat.ask_tabs" | "webchat.askTabs" => YankWebChatAction::WebChatAskTabs,
         "webchat.put_reply" | "webchat.putReply" => YankWebChatAction::WebChatPutReply,
         "webchat.explain" => YankWebChatAction::WebChatExplain,

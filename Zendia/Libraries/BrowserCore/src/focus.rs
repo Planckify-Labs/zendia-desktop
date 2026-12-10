@@ -1109,6 +1109,7 @@ mod tests {
                 "zendia.agents",
                 "zendia.chat",
                 "zendia.webchat",
+                "builtin.account",
                 "builtin.app_menu",
                 "builtin.window_minimize",
                 "builtin.window_maximize",

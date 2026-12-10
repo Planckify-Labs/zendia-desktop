@@ -413,6 +413,58 @@ impl SiteExtension {
     }
 }
 
+/// Live content blocking status reported by the engine (`WebView::ContentBlockingState`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ContentBlockingStatus {
+    #[default]
+    Unavailable,
+    Disabled,
+    SiteDisabled,
+    Enabled,
+    NoRules,
+}
+
+impl ContentBlockingStatus {
+    pub fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled | Self::NoRules)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Enabled => "Enabled",
+            Self::SiteDisabled => "Disabled for this site",
+            Self::Disabled => "Disabled",
+            Self::NoRules => "No rules loaded",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
+/// One resource blocked on the page by Ladybird's content blocker (`WebView::BlockedResource`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedResource {
+    pub host: String,
+    pub kind: String,
+}
+
+/// Per-tab content blocking snapshot received via `view_content_blocking_change` (`WebView::ContentBlockingSnapshot`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabContentBlocking {
+    pub site: Option<String>,
+    pub status: ContentBlockingStatus,
+    pub blocked_resources: Vec<BlockedResource>,
+}
+
+impl TabContentBlocking {
+    pub fn enabled(&self) -> bool {
+        self.status.is_enabled()
+    }
+
+    pub fn can_toggle(&self) -> bool {
+        self.site.is_some() && (self.enabled() || self.status == ContentBlockingStatus::SiteDisabled)
+    }
+}
+
 /// Security, permissions, tracking protection, and site data state for a single site origin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteInfo {
@@ -420,6 +472,8 @@ pub struct SiteInfo {
     pub host: String,
     pub security: SiteSecurityState,
     pub tracking_protection_enabled: bool,
+    /// Live engine content blocking state for the active tab, when available (`view_content_blocking_change`).
+    pub content_blocking: Option<TabContentBlocking>,
     pub permissions: Vec<SitePermission>,
     pub data: SiteDataSummary,
     pub bookmarked: bool,
@@ -442,6 +496,7 @@ impl SiteInfo {
             host,
             security,
             tracking_protection_enabled: security.is_web_page(),
+            content_blocking: None,
             permissions: Vec::new(),
             data: SiteDataSummary::default(),
             bookmarked: false,

@@ -200,6 +200,9 @@ impl StubBackend {
             );
         }
         self.publish_attention();
+        if !fullscreen {
+            self.flush_held_web_notifications_if_unheld();
+        }
     }
 
     /// The clipboard changed; offers a copied link of a watched type.

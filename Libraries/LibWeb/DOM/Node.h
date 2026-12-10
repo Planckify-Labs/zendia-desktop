@@ -528,6 +528,17 @@ public:
 
     // Used for dumping the DOM Tree
     void serialize_tree_as_json(JsonObjectSerializer<Utf16StringBuilder>&) const;
+
+    // Zendia: how serialize_tree_as_json writes a child while a filter is set: whole, as usual but with the filter
+    // applied below it, or as a stub ({"id", "name", "stub": true}) standing for a subtree the reader already has.
+    // The embedder uses it to send only what changed to DevTools' inspector.
+    enum class JsonChildSerialization : u8 {
+        Whole,
+        Filtered,
+        Stub,
+    };
+    using JsonChildFilter = Function<JsonChildSerialization(Node const&)>;
+    static void set_json_child_filter(JsonChildFilter const*);
     IterationDecision serialize_child_as_json(JsonArraySerializer<Utf16StringBuilder>& children_array, Node const& child) const;
 
     bool is_shadow_including_descendant_of(Node const&) const;

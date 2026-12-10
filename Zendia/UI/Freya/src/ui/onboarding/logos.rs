@@ -16,7 +16,15 @@ const PAUSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="13" 
 const PLAY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 14 14"><path d="M3.2 2.2L11.6 7L3.2 11.8Z" fill="currentColor"/></svg>"#;
 
 const CHROME_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#FBBC05"/><path d="M12 2A10 10 0 0 1 20.66 7H12a5 5 0 0 0-4.33 2.5L3.34 7A10 10 0 0 1 12 2Z" fill="#EA4335"/><path d="M3.34 7L7.67 14.5A5 5 0 0 0 12 17v5A10 10 0 0 1 3.34 7Z" fill="#34A853"/><circle cx="12" cy="12" r="5" fill="#FFFFFF"/><circle cx="12" cy="12" r="3.8" fill="#4285F4"/></svg>"##;
+const CHROMIUM_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#669DF6"/><path d="M12 2A10 10 0 0 1 20.66 7H12a5 5 0 0 0-4.33 2.5L3.34 7A10 10 0 0 1 12 2Z" fill="#1A73E8"/><path d="M3.34 7L7.67 14.5A5 5 0 0 0 12 17v5A10 10 0 0 1 3.34 7Z" fill="#AECBFA"/><circle cx="12" cy="12" r="5" fill="#FFFFFF"/><circle cx="12" cy="12" r="3.8" fill="#1A73E8"/></svg>"##;
 const FIREFOX_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#592ACB"/><path d="M20.5 11.5C20.5 16.5 16.7 20.5 11.8 20.5C7 20.5 3.5 16.8 3.5 12C3.5 8.5 5.6 5.6 8.5 4.4C7.3 6.2 7.5 8.4 9.1 9.5C9.4 7.7 11.1 6.6 12.8 6.9C11.4 8.1 11.6 10.3 13.3 10.9C15.1 11.5 16.6 10.1 16.3 8.2C18.8 8.9 20.5 10 20.5 11.5Z" fill="#FF7139"/><circle cx="13.2" cy="13.2" r="3.4" fill="#FFD567"/></svg>"##;
+const ZEN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="#F76F53" stroke-width="2.4"/><circle cx="12" cy="12" r="5.6" fill="none" stroke="#F76F53" stroke-width="2.0"/><circle cx="12" cy="12" r="2.2" fill="#F76F53"/></svg>"##;
+const BRAVE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2.4L19.5 6.2L18 16.5L12 21.4L6 16.5L4.5 6.2L12 2.4Z" fill="#FB542B"/><path d="M12 6.5L15.6 8.6L14.8 14.5L12 16.8L9.2 14.5L8.4 8.6L12 6.5Z" fill="#FFFFFF"/><path d="M12 10.2L13.8 12.2L12 14.2L10.2 12.2Z" fill="#FB542B"/></svg>"##;
+const EDGE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#0078D4"/><path d="M12 2.5A9.5 9.5 0 0 1 21.5 12C21.5 15.2 19 16.6 16.2 16.6C13.8 16.6 12.5 15 12.5 13C12.5 10.4 15.2 9.4 17 10.4C16 7.4 13.4 6.2 10.4 6.8C7.1 7.5 4.8 10.7 5.2 14.2C3.5 12 3 9 4.4 6.5C6.1 3.9 8.9 2.5 12 2.5Z" fill="#35C1F1"/><path d="M19.2 18.2C17.4 20.2 14.8 21.5 12 21.5C7.6 21.5 3.9 18.5 2.8 14.4C4.2 16.8 6.8 18.2 10.2 18.2C13.8 18.2 16.6 17.5 19.2 18.2Z" fill="#50E6FF"/></svg>"##;
+const OPERA_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#FF1B2D"/><ellipse cx="12" cy="12" rx="4.2" ry="6.6" fill="#FFFFFF"/></svg>"##;
+const VIVALDI_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="5.2" fill="#EF3939"/><path d="M7.2 7.5L12 16.8L16.8 7.5" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const ARC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#4B5EFF"/><path d="M7.2 17.2L12 6.4L16.8 17.2" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.8 13.8C10.8 12.6 13.2 12.6 15.2 13.8" fill="none" stroke="#FF8AE2" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
+const DIA_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="9.5" fill="#1F2430"/><circle cx="12" cy="12" r="5.2" fill="none" stroke="#7AE0FF" stroke-width="2.4"/><circle cx="12" cy="12" r="1.8" fill="#FFFFFF"/></svg>"##;
 
 const GOOGLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21.6 12.23c0-.71-.06-1.4-.18-2.05H12v3.88h5.39a4.6 4.6 0 0 1-2 3.02v2.5h3.24c1.9-1.75 2.97-4.32 2.97-7.35z" fill="#4285F4"/><path d="M12 22c2.7 0 4.96-.9 6.62-2.42l-3.24-2.5c-.9.6-2.04.95-3.38.95-2.6 0-4.8-1.76-5.59-4.12H3.06v2.58A10 10 0 0 0 12 22z" fill="#34A853"/><path d="M6.41 13.91a6 6 0 0 1 0-3.82V7.51H3.06a10 10 0 0 0 0 8.98l3.35-2.58z" fill="#FBBC05"/><path d="M12 5.97c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 2.99 14.7 2 12 2A10 10 0 0 0 3.06 7.51l3.35 2.58C7.2 7.73 9.4 5.97 12 5.97z" fill="#EA4335"/></svg>"##;
 const BING_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 3.2L9.4 4.6V15.4L15.1 12.1L12.6 10.9L11.2 7.5L19.1 10.3V14.4L9.4 20L5.5 17.8V3.2Z" fill="#008373"/><path d="M9.4 15.4L19.1 10.3V14.4L9.4 20V15.4Z" fill="#258FFA"/></svg>"##;
@@ -65,7 +73,15 @@ pub fn playback_icon(paused: bool, size: f32, color: Color) -> Element {
 pub fn brand_svg_bytes(id: &str) -> (&'static str, &'static [u8]) {
     match id.to_ascii_lowercase().as_str() {
         "chrome" => ("zendia-onb-chrome", CHROME_SVG),
+        "chromium" => ("zendia-onb-chromium", CHROMIUM_SVG),
         "firefox" => ("zendia-onb-firefox", FIREFOX_SVG),
+        "zen" => ("zendia-onb-zen", ZEN_SVG),
+        "brave" => ("zendia-onb-brave", BRAVE_SVG),
+        "chromium-edge" | "edge" => ("zendia-onb-edge", EDGE_SVG),
+        "opera" => ("zendia-onb-opera", OPERA_SVG),
+        "vivaldi" => ("zendia-onb-vivaldi", VIVALDI_SVG),
+        "arc" => ("zendia-onb-arc", ARC_SVG),
+        "dia" => ("zendia-onb-dia", DIA_SVG),
         "google" => ("zendia-onb-google", GOOGLE_SVG),
         "bing" => ("zendia-onb-bing", BING_SVG),
         "duckduckgo" => ("zendia-onb-ddg", DUCKDUCKGO_SVG),
@@ -129,7 +145,15 @@ mod tests {
         }
         for id in [
             "chrome",
+            "chromium",
             "firefox",
+            "zen",
+            "brave",
+            "chromium-edge",
+            "opera",
+            "vivaldi",
+            "arc",
+            "dia",
             "google",
             "bing",
             "duckduckgo",

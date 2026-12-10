@@ -8,10 +8,18 @@
 //! background services, and secondary OS window launcher (`WinitPlatformExt::launch_window`).
 
 pub mod controls;
+pub mod general;
+pub mod languages;
 pub mod look_and_feel;
+pub mod passwords;
+pub mod permissions;
 pub mod plugins_and_extensions;
+pub mod privacy;
+pub mod search;
 pub mod search_results;
+pub mod shortcuts;
 pub mod sidebar;
+pub mod sync;
 pub mod tabs_and_spaces;
 pub mod zendia_groups;
 
@@ -43,6 +51,9 @@ pub(crate) struct SettingsVimJumpContext {
 }
 
 const SETTINGS_GROUP_HINT_KEYS: &[(SettingsGroupId, &str)] = &[
+    (SettingsGroupId::General, "c"),
+    (SettingsGroupId::Privacy, "v"),
+    (SettingsGroupId::Search, "a"),
     (SettingsGroupId::LookAndFeel, "s"),
     (SettingsGroupId::TabManagement, "d"),
     (SettingsGroupId::Spaces, "f"),
@@ -53,6 +64,9 @@ const SETTINGS_GROUP_HINT_KEYS: &[(SettingsGroupId, &str)] = &[
     (SettingsGroupId::Downloads, "o"),
     (SettingsGroupId::Plugins, "w"),
     (SettingsGroupId::Extensions, "e"),
+    (SettingsGroupId::Passwords, "p"),
+    (SettingsGroupId::Permissions, "n"),
+    (SettingsGroupId::Shortcuts, "k"),
 ];
 
 pub(crate) fn settings_vim_hint_for_group(group: SettingsGroupId) -> Option<String> {
@@ -118,7 +132,7 @@ impl SettingsWindowHost {
         let window_id_on_close = Arc::clone(&self.window_id);
         let group_tx_on_close = Arc::clone(&self.group_tx);
 
-        spawn_in_window(async move {
+        spawn_global(async move {
             let app = SettingsOsWindowApp {
                 core,
                 initial_group: target_group,
@@ -287,6 +301,18 @@ impl Component for SettingsView {
 
         let core_keys = core.clone();
         let on_global_key_down = move |e: Event<KeyboardEventData>| {
+            // Keyboard Shortcuts is recording a key: every key belongs to it (Escape cancels the recording).
+            if crate::ui::settings::shortcuts::is_recording() {
+                return;
+            }
+            let modal_open = {
+                let m = core_keys.model().peek();
+                (m.privacy.clear_dialog.open && m.privacy.clear_dialog.opened_from_settings)
+                    || m.privacy.certificates_open
+            };
+            if modal_open {
+                return;
+            }
             if e.modifiers.intersects(Modifiers::CONTROL | Modifiers::META) && e.code == Code::KeyF {
                 e.stop_propagation();
                 e.prevent_default();
@@ -566,6 +592,9 @@ impl Component for SettingsView {
             .into_element()
         } else {
             match current_group {
+                SettingsGroupId::General => crate::ui::settings::general::GeneralGroup.into_element(),
+                SettingsGroupId::Privacy => crate::ui::settings::privacy::PrivacyGroup.into_element(),
+                SettingsGroupId::Search => crate::ui::settings::search::SearchGroup.into_element(),
                 SettingsGroupId::LookAndFeel => LookAndFeelGroup.into_element(),
                 SettingsGroupId::TabManagement => TabManagementGroup.into_element(),
                 SettingsGroupId::Spaces => SpacesGroup.into_element(),
@@ -578,6 +607,10 @@ impl Component for SettingsView {
                 }
                 SettingsGroupId::Plugins => PluginsGroup.into_element(),
                 SettingsGroupId::Extensions => ExtensionsAndServicesGroup.into_element(),
+                SettingsGroupId::Passwords => crate::ui::settings::passwords::PasswordsGroup.into_element(),
+                SettingsGroupId::Permissions => crate::ui::settings::permissions::PermissionsGroup.into_element(),
+                SettingsGroupId::Shortcuts => crate::ui::settings::shortcuts::ShortcutsGroup.into_element(),
+                SettingsGroupId::Sync => crate::ui::settings::sync::SyncGroup.into_element(),
             }
         };
 
@@ -778,6 +811,8 @@ impl Component for SettingsView {
                     ),
             )
             .maybe_child(sl_overlay)
+            .child(crate::ui::privacy::ClearDataDialogOverlay::for_settings())
+            .child(crate::ui::privacy::CertificatesDialogOverlay)
             .maybe_child(glass_window.then(|| crate::ui::liquid_glass::WindowGlass::new(glass_tokens)))
     }
 

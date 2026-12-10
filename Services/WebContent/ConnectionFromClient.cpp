@@ -4178,6 +4178,17 @@ void ConnectionFromClient::exit_fullscreen(Web::PageId page_id)
     }
 }
 
+void ConnectionFromClient::exit_pointer_lock(Web::PageId page_id)
+{
+    if (auto page = this->page(page_id); page.has_value()) {
+        auto document = page->page().local_traversable()->active_document();
+        if (!document)
+            return;
+        Web::HTML::TemporaryExecutionContext context(document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+        document->exit_pointer_lock();
+    }
+}
+
 void ConnectionFromClient::set_has_picture_in_picture_support(Web::PageId page_id, bool has_support)
 {
     if (auto page = this->page(page_id); page.has_value())

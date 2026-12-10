@@ -7,12 +7,17 @@
 //! Phase 3 address bar and command palette surfaces: floating address bar, Actions mode palette,
 //! Site Data Panel, and the window-root [`AddressBarLayer`].
 
+pub mod autofill_prompt;
 pub mod bookmark_panel;
 pub mod clear_data_dialog;
 pub mod floating_bar;
 pub mod identity_popup;
+pub mod password_prompt;
+pub mod permission_prompt;
+pub mod sharing_popover;
 pub mod site_panel;
 pub mod state;
+pub mod translation_panel;
 
 #[allow(unused_imports)]
 pub use floating_bar::{FloatingAddressBarCard, FloatingAddressBarOverlay};
@@ -37,7 +42,12 @@ impl Component for AddressBarLayer {
             .child(FloatingAddressBarOverlay)
             .child(SiteDataPanelOverlay)
             .child(bookmark_panel::BookmarkPanelOverlay)
+            .child(password_prompt::PasswordPromptOverlay)
+            .child(permission_prompt::PermissionPromptOverlay)
+            .child(sharing_popover::SharingPopoverOverlay)
+            .child(autofill_prompt::AutofillPromptOverlay)
             .child(identity_popup::IdentityPopupOverlay)
+            .child(translation_panel::TranslationPanelOverlay)
             .child(clear_data_dialog::ClearSiteDataDialog)
     }
 }

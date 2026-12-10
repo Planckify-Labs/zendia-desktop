@@ -7038,10 +7038,34 @@ GC::Ref<CSS::StylePropertyMapReadOnly> Element::computed_style_map()
     return *computed_style_map_cache;
 }
 
+// https://w3c.github.io/pointerlock/#dom-element-requestpointerlock
 WebIDL::ExceptionOr<void> Element::request_pointer_lock(PointerLockOptions const&)
 {
-    dbgln("FIXME: request_pointer_lock()");
-    return WebIDL::NotSupportedError::create("request_pointer_lock() is not implemented"_utf16);
+    auto& document = this->document();
+    auto fail = [&](auto error) -> WebIDL::ExceptionOr<void> {
+        document.fire_pointer_lock_event(HTML::EventNames::pointerlockerror);
+        return error;
+    };
+
+    // The element must be in a fully active document and connected.
+    if (!is_connected() || !document.is_fully_active() || !document.window())
+        return fail(WebIDL::WrongDocumentError::create(HTML::relevant_realm(*this), "The element is not in an active document"_utf16));
+
+    // The document must not be sandboxed against pointer lock.
+    if (has_flag(document.active_sandboxing_flag_set(), HTML::SandboxingFlagSet::SandboxedPointerLock))
+        return fail(WebIDL::SecurityError::create(HTML::relevant_realm(*this), "Pointer lock is not allowed in a sandboxed document"_utf16));
+
+    // A pointer lock needs the user's activation, unless the document holds the lock already (moving it to another
+    // element).
+    if (!document.pointer_lock_element() && !document.window()->has_transient_activation())
+        return fail(WebIDL::NotAllowedError::create(HTML::relevant_realm(*this), "Pointer lock requires a user gesture"_utf16));
+
+    if (document.pointer_lock_element().ptr() == this)
+        return {};
+
+    document.set_pointer_lock_element(*this);
+    document.fire_pointer_lock_event(HTML::EventNames::pointerlockchange);
+    return {};
 }
 
 // The element to inherit style from.

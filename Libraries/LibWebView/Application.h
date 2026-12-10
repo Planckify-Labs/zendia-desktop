@@ -425,6 +425,10 @@ public:
         u64 storage_bytes { 0 };
     };
     SiteDataUsage clear_site_data(StringView base_domain, bool dry_run = false);
+    // Zendia: cookies imported from another browser's profile (Firefox's migrator copies them), as a JSON array of
+    // {name, value, host, path, expiry, creation, secure, httpOnly, sameSite}; `host` starting with "." is a domain
+    // cookie. Expired ones are skipped. Returns how many were stored.
+    size_t zendia_import_cookies(StringView cookies_json);
 
     // Options every page runs with, which the user can change while browsing.
     void set_preferred_contrast(Web::CSS::PreferredContrast);

@@ -85,6 +85,7 @@ impl Component for VerticalTabRow {
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
         let address_bar_state = try_use_address_bar_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut hovered = use_state(|| false);
         // Where a dragged tab's pointer came to rest over this row, and whether a split dwell is counting.
         let mut dwell_anchor = use_state(|| (f32::NAN, f32::NAN));
@@ -98,6 +99,16 @@ impl Component for VerticalTabRow {
         let focus = use_focus(a11y_id);
 
         let tab_id = self.tab.id;
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            move || {
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.unregister_tab_row(tab_id);
+                }
+            }
+        });
+        let tab_space_id = self.tab.space_id.unwrap_or(zendia_browser_core::model::SpaceId(1));
+        let is_dnd_load_target = drag_ctx.as_ref().is_some_and(|d| d.hovered_tab_load() == Some(tab_id));
         let tab_kind = self.tab.kind;
         let drop_target = self.drop_target;
         let can_rename = !self.collapsed && tab_kind != TabKind::Essential;
@@ -221,6 +232,7 @@ impl Component for VerticalTabRow {
             is_unloaded,
             pinned_drift_origin,
             pinned_close_behavior,
+            tab_sharing,
         ) = {
             let model = core.model().read();
             let base_border = if is_split_merge_target {
@@ -265,6 +277,7 @@ impl Component for VerticalTabRow {
                 unloaded,
                 drift_origin,
                 model.settings.pinned_tab_close_behavior,
+                model.tab_sharing.get(&tab_id).cloned().filter(|s| s.is_any_in_use()),
             )
         };
 
@@ -444,7 +457,25 @@ impl Component for VerticalTabRow {
             }
         };
 
-        let favicon_tile: Element = if self.tab.is_loading {
+        let is_crashed = core
+            .model()
+            .read()
+            .tab_crash_overlays
+            .get(&tab_id)
+            .is_some_and(|o| o.active);
+        let favicon_tile: Element = if is_crashed {
+            rect()
+                .width(Size::px(18.0))
+                .height(Size::px(18.0))
+                .corner_radius(CornerRadius::new_all(4.0))
+                .center()
+                .child(
+                    Icon::new("page-crashed")
+                        .size(IconSize::Regular)
+                        .role(ThemeRole::Danger),
+                )
+                .into_element()
+        } else if self.tab.is_loading {
             rect()
                 .width(Size::px(18.0))
                 .height(Size::px(18.0))
@@ -454,6 +485,34 @@ impl Component for VerticalTabRow {
                 .into_element()
         } else {
             TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone()).into_element()
+        };
+        // A page in the background waiting on a dialog asks for attention, as the old Zendia's tabs did
+        // (`tab.attention`): a dot on its icon until the tab is shown.
+        let wants_attention = !self.active && core.model().read().page_dialogs.contains_key(&tab_id);
+        let favicon_tile: Element = if wants_attention {
+            let [dot] = crate::ui::theme::fill_roles(&core.model().read().theme, theme.scheme, [ThemeRole::Accent]);
+            // NB: Sized like the icon, so the dot's place is measured from the icon and not from the row.
+            rect()
+                .width(Size::px(18.0))
+                .height(Size::px(18.0))
+                .child(favicon_tile)
+                .child(
+                    rect()
+                        .position(Position::new_absolute().top(-2.0).right(-2.0))
+                        .width(Size::px(7.0))
+                        .height(Size::px(7.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .background(dot.to_color())
+                        .border(
+                            Border::new()
+                                .width(1.0)
+                                .alignment(BorderAlignment::Outer)
+                                .fill(palette.tab_selected_border),
+                        ),
+                )
+                .into_element()
+        } else {
+            favicon_tile
         };
 
         // A soft, wide shadow lifts the active pill off the sidebar without the hard edge of a tight one.
@@ -470,14 +529,24 @@ impl Component for VerticalTabRow {
                 .color(Color::from_argb(40, 0, 0, 0)),
         });
 
-        // Keyboard focus, explorer and selection rings win; otherwise the active tab gets its hairline edge.
-        let focus_border = if visually_active && !explorer_border_override.is_visible() {
+        // Drag-to-load ring wins during DnD; then keyboard focus, explorer and selection rings; then active hairline.
+        let focus_border = if is_dnd_load_target {
+            Border::new()
+                .width(1.5)
+                .alignment(BorderAlignment::Inner)
+                .fill(theme.color(ThemeRole::Accent))
+        } else if visually_active && !explorer_border_override.is_visible() {
             Border::new()
                 .width(1.0)
                 .alignment(BorderAlignment::Inner)
                 .fill(palette.tab_selected_border)
         } else {
             explorer_border_override
+        };
+        let bg = if is_dnd_load_target {
+            theme.rgba(ThemeRole::Accent).with_alpha(0.16).to_color()
+        } else {
+            bg
         };
         let (enter_opacity, enter_scale) = {
             let anim = enter_anim.get();
@@ -518,6 +587,21 @@ impl Component for VerticalTabRow {
                         theme.color(ThemeRole::Accent)
                     })
             });
+            let sharing_dot = tab_sharing.as_ref().map(|sharing| {
+                let role = if sharing.is_live_capture() {
+                    ThemeRole::Danger
+                } else if sharing.location && !sharing.is_sharing_devices() {
+                    ThemeRole::Accent
+                } else {
+                    ThemeRole::TextMuted
+                };
+                rect()
+                    .position(Position::new_absolute().top(3.0).left(3.0))
+                    .width(Size::px(7.0))
+                    .height(Size::px(7.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(theme.color(role))
+            });
             let tile = rect()
                 .a11y_id(a11y_id)
                 .a11y_focusable(true)
@@ -532,9 +616,22 @@ impl Component for VerticalTabRow {
                 .scale(row_scale)
                 .center()
                 .cursor(CursorIcon::Pointer)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    if let Some(state) = sidebar_state {
-                        state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
+                .on_sized({
+                    let drag_ctx = drag_ctx.clone();
+                    move |e: Event<SizedEventData>| {
+                        if let Some(state) = sidebar_state {
+                            state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
+                        }
+                        if let Some(ref dnd) = drag_ctx {
+                            dnd.register_tab_row(
+                                tab_id,
+                                crate::ui::dnd::TabRowDropRect {
+                                    bounds: crate::ui::dnd::RectBounds::from_area(e.area),
+                                    space_id: tab_space_id,
+                                    drop_target,
+                                },
+                            );
+                        }
                     }
                 })
                 .on_pointer_over(move |e| {
@@ -554,6 +651,7 @@ impl Component for VerticalTabRow {
                 .on_press(on_press)
                 .on_mouse_down(on_mouse_down)
                 .child(favicon_tile)
+                .maybe_child(sharing_dot)
                 .maybe_child(audio_dot)
                 .maybe_child(explorer_hint_badge);
             let styled_tile = match selected_shadow {
@@ -571,6 +669,34 @@ impl Component for VerticalTabRow {
                 )
                 .into_element();
         }
+
+        // Steady privacy "in use" badge on the tab row (camera / microphone / screen / location; never pulsing).
+        let sharing_badge = (!is_renaming)
+            .then_some(tab_sharing.as_ref())
+            .flatten()
+            .and_then(|sharing| {
+                let icon = sharing.primary_icon()?;
+                let tip = sharing.tooltip();
+                let role = if sharing.is_live_capture() {
+                    ThemeRole::Danger
+                } else if sharing.location && !sharing.is_sharing_devices() {
+                    ThemeRole::Accent
+                } else {
+                    ThemeRole::TextMuted
+                };
+                Some(
+                    KitTooltip::new(tip).child(
+                        rect()
+                            .width(Size::px(18.0))
+                            .height(Size::px(18.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(theme.rgba(role).with_alpha(0.14).to_color())
+                            .center()
+                            .interactive(Interactive::No)
+                            .child(Icon::new(icon).size(IconSize::Small).role(role)),
+                    ),
+                )
+            });
 
         let show_audio = !is_renaming && (self.tab.is_audible || self.tab.is_muted);
         // TAB-02: Close button is shown ONLY on hover (or when multi-selected & active), never permanently on active tab.
@@ -809,10 +935,23 @@ impl Component for VerticalTabRow {
             } else {
                 CursorIcon::Pointer
             })
-            .on_sized(move |e: Event<SizedEventData>| {
-                row_bounds.set_if_modified((e.area.min_y(), e.area.height().max(1.0)));
-                if let Some(state) = sidebar_state {
-                    state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
+            .on_sized({
+                let drag_ctx = drag_ctx.clone();
+                move |e: Event<SizedEventData>| {
+                    row_bounds.set_if_modified((e.area.min_y(), e.area.height().max(1.0)));
+                    if let Some(state) = sidebar_state {
+                        state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
+                    }
+                    if let Some(ref dnd) = drag_ctx {
+                        dnd.register_tab_row(
+                            tab_id,
+                            crate::ui::dnd::TabRowDropRect {
+                                bounds: crate::ui::dnd::RectBounds::from_area(e.area),
+                                space_id: tab_space_id,
+                                drop_target,
+                            },
+                        );
+                    }
                 }
             })
             .on_pointer_over(move |e| {
@@ -913,6 +1052,7 @@ impl Component for VerticalTabRow {
             .child(center_el)
             .maybe_child(agent_badge)
             .maybe_child(glance_badge)
+            .maybe_child(sharing_badge)
             .maybe_child(audio_button)
             .maybe_child(close_button)
             .maybe_child(explorer_hint_badge);
@@ -1593,9 +1733,17 @@ impl Component for NewTabRow {
         let theme = use_theme();
         let palette = ChromePalette::for_scheme(theme.scheme);
         let address_bar_state = try_use_address_bar_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut hovered = use_state(|| false);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
+
+        let (active_space_id, normal_count) = {
+            let model = core.model().read();
+            let sid = model.active_space.unwrap_or(zendia_browser_core::model::SpaceId(1));
+            let count = model.normal_tabs_in_space(sid).len();
+            (sid, count)
+        };
 
         let in_urlbar = address_bar_state.is_some_and(|s| s.is_new_tab_open());
         let bg = if in_urlbar {
@@ -1647,6 +1795,18 @@ impl Component for NewTabRow {
                         .border(focus_border)
                         .center()
                         .cursor(CursorIcon::Pointer)
+                        .on_sized({
+                            let drag_ctx = drag_ctx.clone();
+                            move |e: Event<SizedEventData>| {
+                                if let Some(ref dnd) = drag_ctx {
+                                    dnd.register_new_tab_row(
+                                        crate::ui::dnd::RectBounds::from_area(e.area),
+                                        active_space_id,
+                                        normal_count,
+                                    );
+                                }
+                            }
+                        })
                         .on_pointer_over(move |_| hovered.set_if_modified(true))
                         .on_pointer_out(move |_| hovered.set_if_modified(false))
                         .on_press(on_press)
@@ -1668,6 +1828,18 @@ impl Component for NewTabRow {
                 .background(bg)
                 .border(focus_border)
                 .cursor(CursorIcon::Pointer)
+                .on_sized({
+                    let drag_ctx = drag_ctx.clone();
+                    move |e: Event<SizedEventData>| {
+                        if let Some(ref dnd) = drag_ctx {
+                            dnd.register_new_tab_row(
+                                crate::ui::dnd::RectBounds::from_area(e.area),
+                                active_space_id,
+                                normal_count,
+                            );
+                        }
+                    }
+                })
                 .on_pointer_over(move |_| hovered.set_if_modified(true))
                 .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .on_press(on_press)

@@ -399,6 +399,7 @@ public:
     void handle_external_url(Badge<WebContentPage>, URL::URL, URL::Origin, bool has_transient_activation);
     void did_request_cursor_change(Badge<WebContentPage>, Gfx::Cursor);
     void did_enter_tooltip_area(Badge<WebContentPage>, ByteString title);
+    void did_start_drag(Badge<WebContentPage>, Vector<String> types, Vector<String> values);
     void did_leave_tooltip_area(Badge<WebContentPage>);
     void did_change_picture_in_picture_player_controls_visibility(Badge<WebContentPage>, bool shown);
     bool picture_in_picture_controls_are_shown_for_testing() const { return picture_in_picture_controls_are_shown(); }
@@ -554,6 +555,8 @@ public:
     void run_javascript(String const&);
     void js_console_input(String const&);
     void exit_fullscreen();
+    // Zendia: release the page's pointer lock (the user pressed Escape).
+    void exit_pointer_lock();
     void deny_fullscreen_window();
 
     void set_is_fullscreen(Web::ViewportIsFullscreen is_fullscreen);
@@ -701,6 +704,15 @@ public:
     Function<void(Gfx::Cursor const&)> on_cursor_change;
     Function<void()> on_input_method_state_change;
     Function<void(ByteString const&)> on_enter_tooltip_area;
+    // Zendia: the page's network events while the embedder watches it (set_zendia_network_watch): one JSON object per
+    // event ("start", "response", "finish") and the response bodies' bytes.
+    Function<void(String const&)> on_zendia_network_event;
+    Function<void(u64, ByteBuffer const&)> on_zendia_network_body;
+    void set_zendia_network_watch(bool);
+    // Zendia: the page took or released the pointer lock.
+    Function<void(bool)> on_pointer_lock_change;
+    // Zendia: a drag started in the page (see Page::page_did_start_drag).
+    Function<void(Vector<String> const&, Vector<String> const&)> on_start_drag;
     Function<void()> on_leave_tooltip_area;
     Function<void(ContentBlockingSnapshot const&)> on_content_blocking_change;
     Function<void(Utf16String const& message)> on_request_alert;
@@ -1378,6 +1390,7 @@ protected:
     DevTools::DevToolsDelegate::OnNodePickerEvent m_on_node_picker_event;
 
     bool m_devtools_connected { false };
+    bool m_zendia_network_watch { false };
     bool m_devtools_takes_console_messages { false };
     bool m_devtools_takes_console_errors { false };
 

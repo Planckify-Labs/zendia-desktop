@@ -383,30 +383,39 @@ impl Component for AgentsPanel {
                 .child(
                     rect()
                         .width(Size::flex(1.0))
-                        .overflow(Overflow::Clip)
-                        .spacing(2.0)
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .child(Icon::new("error").size(IconSize::Regular).role(ThemeRole::Danger))
                         .child(
-                            label()
-                                .width(Size::fill())
-                                .text("AgentServer unavailable")
-                                .font_size(11.5)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(theme.color(ThemeRole::Text))
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        )
-                        .child(
-                            label()
-                                .width(Size::fill())
-                                .text(service_reason)
-                                .font_size(10.5)
-                                .color(theme.color(ThemeRole::TextMuted))
-                                .max_lines(2)
-                                .text_overflow(TextOverflow::Ellipsis),
+                            rect()
+                                .width(Size::flex(1.0))
+                                .overflow(Overflow::Clip)
+                                .spacing(2.0)
+                                .child(
+                                    label()
+                                        .width(Size::fill())
+                                        .text("AgentServer is not running")
+                                        .font_size(11.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                )
+                                .child(
+                                    label()
+                                        .width(Size::fill())
+                                        .text(service_reason)
+                                        .font_size(10.5)
+                                        .color(theme.color(ThemeRole::TextMuted))
+                                        .max_lines(2)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
                         ),
                 )
                 .child(RosterPillButton {
-                    label: "Retry".to_string(),
+                    label: "Restart".to_string(),
                     keycap: None,
                     primary: false,
                     on_press: EventHandler::new(move |e: Event<PressEventData>| {

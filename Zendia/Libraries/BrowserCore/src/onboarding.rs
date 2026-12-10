@@ -681,25 +681,9 @@ impl OnboardingProfileRecord {
     }
 }
 
-/// Resolves the onboarding profile file path under `$XDG_CONFIG_HOME/zendia/onboarding.conf` (falling back to
-/// `$HOME/.config/zendia/onboarding.conf`).
+/// Resolves the onboarding profile file path `<profile>/onboarding.conf` for the active profile.
 pub fn onboarding_profile_path() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("zendia").join("onboarding.conf"));
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return Some(
-            PathBuf::from(home)
-                .join(".config")
-                .join("zendia")
-                .join("onboarding.conf"),
-        );
-    }
-    None
+    crate::profiles::active_profile_file("onboarding.conf")
 }
 
 /// Reads an [`OnboardingProfileRecord`] from `path`, returning `None` when the file does not exist (fresh profile).

@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause
 
-"""Builds, runs and checks Zendia.
+"""Builds, runs, packages and checks Zendia.
 
 Zendia runs upstream Ladybird's Hub and engine processes, so `build` and `run` build upstream first with
 Meta/ladybird.py, then build the Zendia/ Cargo workspace. This wrapper exists so that no upstream build file has to
@@ -11,13 +11,25 @@ know about Zendia.
 """
 
 import argparse
+import os
 import subprocess
 import sys
-
 from pathlib import Path
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 ZENDIA_ROOT = SOURCE_ROOT / "Zendia"
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from packaging.linux import (  # noqa: E402
+    LinuxPackager,
+    PackagePaths,
+    normalize_arch,
+    read_zendia_version,
+    resolve_engine_build_dir,
+    resolve_zendia_bin_dir,
+)
 
 
 def run(command: list[str], cwd: Path) -> None:
@@ -63,8 +75,104 @@ def command_check(args: argparse.Namespace) -> None:
     run([str(ZENDIA_ROOT / "Meta" / "fork-surface.sh")], SOURCE_ROOT)
 
 
+def _make_linux_packager(args: argparse.Namespace, *, need_binaries: bool = True) -> LinuxPackager:
+    mascot_data = ZENDIA_ROOT / "UI" / "Freya" / "src" / "ui" / "vim" / "mascot_data.rs"
+    version = args.version or read_zendia_version(ZENDIA_ROOT)
+    arch = normalize_arch()
+    if need_binaries:
+        engine_dir = resolve_engine_build_dir(
+            SOURCE_ROOT, Path(args.engine_build_dir) if args.engine_build_dir else None
+        )
+        bin_dir = resolve_zendia_bin_dir(ZENDIA_ROOT, Path(args.zendia_bin_dir) if args.zendia_bin_dir else None)
+    else:
+        engine_dir = SOURCE_ROOT / "Build" / "release"
+        bin_dir = ZENDIA_ROOT / "target" / "release"
+    paths = PackagePaths(
+        source_root=SOURCE_ROOT,
+        zendia_root=ZENDIA_ROOT,
+        engine_build_dir=engine_dir,
+        zendia_bin_dir=bin_dir,
+        mascot_data_path=mascot_data,
+        version=version,
+        arch=arch,
+    )
+    return LinuxPackager(paths, link_engine=getattr(args, "link_engine", False))
+
+
+def command_package_local(args: argparse.Namespace) -> None:
+    packager = _make_linux_packager(args, need_binaries=True)
+    home = Path.home()
+    prefix = Path(args.prefix) if args.prefix else home / ".local" / "opt" / "zendia"
+    bin_dir = Path(args.bin_dir) if args.bin_dir else home / ".local" / "bin"
+    xdg_data = Path(args.xdg_data_home) if args.xdg_data_home else Path(
+        os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")
+    )
+    xdg_config = Path(args.xdg_config_home) if args.xdg_config_home else Path(
+        os.environ.get("XDG_CONFIG_HOME") or (home / ".config")
+    )
+    result = packager.package_local(
+        prefix=prefix,
+        bin_dir=bin_dir,
+        xdg_data_home=xdg_data,
+        xdg_config_home=xdg_config,
+        register_default=args.register_default,
+    )
+    print(f"Installed Zendia {packager.paths.version} to {result['prefix']}")
+    print(f"  launcher: {result['launcher']}")
+    print(f"  desktop:  {result['desktop']}")
+    print(f"  metainfo: {result['metainfo']}")
+    print(f"  icons:    {result['icons']}")
+
+
+def command_package_tarball(args: argparse.Namespace) -> None:
+    packager = _make_linux_packager(args, need_binaries=True)
+    archive, sidecar = packager.package_tarball(output_dir=Path(args.output))
+    print(f"Built tarball: {archive}")
+    print(f"SHA-256 file:  {sidecar}")
+
+
+def command_package_appimage(args: argparse.Namespace) -> None:
+    packager = _make_linux_packager(args, need_binaries=True)
+    result = packager.package_appimage(output_dir=Path(args.output), pack=not args.no_pack)
+    print(f"Built AppDir:  {result['appdir']}")
+    print(f"  AppRun:      {result['apprun']}")
+    print(f"  desktop:     {result['desktop']}")
+    print(f"  metainfo:    {result['metainfo']}")
+    if result["appimage"] is not None:
+        print(f"Built AppImage: {result['appimage']}")
+        print(f"SHA-256 file:   {result['sha256']}")
+    elif not args.no_pack:
+        print("Note: `appimagetool` is not installed; validated Zendia.AppDir is ready for packing.")
+
+
+def command_package_flatpak(args: argparse.Namespace) -> None:
+    packager = _make_linux_packager(args, need_binaries=False)
+    result = packager.package_flatpak(
+        output_dir=Path(args.output),
+        tarball_url=args.tarball_url,
+        tarball_sha256=args.tarball_sha256,
+        build=args.build,
+    )
+    print(f"Generated Flatpak bundle directory: {result['dir']}")
+    print(f"  manifest: {result['manifest']}")
+    print(f"  desktop:  {result['desktop']}")
+    print(f"  metainfo: {result['metainfo']}")
+    print(f"  policies: {result['policies']}")
+
+
+def _add_common_package_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--version", help="Override package version string (defaults to Cargo.toml version)")
+    p.add_argument("--engine-build-dir", help="Path to read-only Ladybird Build/release directory")
+    p.add_argument("--zendia-bin-dir", help="Path to directory containing built Zendia release binaries")
+    p.add_argument(
+        "--link-engine",
+        action="store_true",
+        help="Hardlink engine binaries/libraries/resources instead of copying (fast, zero extra disk)",
+    )
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Builds, runs and checks Zendia")
+    parser = argparse.ArgumentParser(description="Builds, runs, packages and checks Zendia")
     commands = parser.add_subparsers(dest="command", required=True)
 
     build = commands.add_parser("build", help="Build upstream Ladybird, then the Zendia workspace")
@@ -88,6 +196,41 @@ def main() -> int:
 
     check = commands.add_parser("check", help="Format check, clippy, tests and the fork check")
     check.set_defaults(handler=command_check)
+
+    pkg = commands.add_parser("package", help="Package Zendia for distribution (Linux local, tarball, AppImage, Flatpak)")
+    pkg_sub = pkg.add_subparsers(dest="package_target", required=True)
+
+    pkg_local = pkg_sub.add_parser("local", help="Install Zendia locally with desktop entry and hicolor icons")
+    _add_common_package_args(pkg_local)
+    pkg_local.add_argument("--prefix", help="Installation prefix (default: ~/.local/opt/zendia)")
+    pkg_local.add_argument("--bin-dir", help="Directory for `zendia` launcher symlink (default: ~/.local/bin)")
+    pkg_local.add_argument("--xdg-data-home", help="Target XDG_DATA_HOME for desktop entry, metainfo, and icons")
+    pkg_local.add_argument("--xdg-config-home", help="Target XDG_CONFIG_HOME for optional mimeapps.list update")
+    pkg_local.add_argument(
+        "--register-default",
+        action="store_true",
+        help="Register zendia.desktop as the default http/https/html handler in XDG_CONFIG_HOME/mimeapps.list",
+    )
+    pkg_local.set_defaults(handler=command_package_local)
+
+    pkg_tar = pkg_sub.add_parser("tarball", help="Build a relocatable Linux .tar.gz release archive + .sha256")
+    _add_common_package_args(pkg_tar)
+    pkg_tar.add_argument("--output", required=True, help="Output directory for tarball and .sha256")
+    pkg_tar.set_defaults(handler=command_package_tarball)
+
+    pkg_appimage = pkg_sub.add_parser("appimage", help="Build a validated Zendia.AppDir (and .AppImage if appimagetool is installed)")
+    _add_common_package_args(pkg_appimage)
+    pkg_appimage.add_argument("--output", required=True, help="Output directory for Zendia.AppDir / .AppImage")
+    pkg_appimage.add_argument("--no-pack", action="store_true", help="Build and validate Zendia.AppDir without invoking appimagetool")
+    pkg_appimage.set_defaults(handler=command_package_appimage)
+
+    pkg_flatpak = pkg_sub.add_parser("flatpak", help="Generate and validate a Flatpak manifest, desktop entry, metainfo, and icons")
+    _add_common_package_args(pkg_flatpak)
+    pkg_flatpak.add_argument("--output", required=True, help="Output directory for the flatpak/ bundle")
+    pkg_flatpak.add_argument("--tarball-url", help="Release tarball URL embedded in the Flatpak manifest")
+    pkg_flatpak.add_argument("--tarball-sha256", help="SHA-256 of the release tarball embedded in the Flatpak manifest")
+    pkg_flatpak.add_argument("--build", action="store_true", help="Also run flatpak-builder (requires flatpak-builder on PATH)")
+    pkg_flatpak.set_defaults(handler=command_package_flatpak)
 
     args = parser.parse_args()
     try:

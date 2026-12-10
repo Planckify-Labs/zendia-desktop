@@ -5,7 +5,7 @@
 //! Persistence of bookmarks and bookmark folders in `<profile>/bookmarks.json`.
 
 use crate::model::{Bookmark, BookmarkFolder, BookmarkId, SpaceId, root_bookmark_folders};
-use crate::settings::zendia_profile_dir;
+use crate::profiles::active_profile_file;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
@@ -46,14 +46,9 @@ pub struct StoredBookmark {
     pub created_at_unix: u64,
 }
 
-/// `<profile>/bookmarks.json`, or `$ZENDIA_PROFILE_DIR/bookmarks.json` when that is set.
+/// `<profile>/bookmarks.json` for the active profile.
 pub fn bookmark_store_profile_path() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("ZENDIA_PROFILE_DIR")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir).join("bookmarks.json"));
-    }
-    zendia_profile_dir().map(|dir| dir.join("bookmarks.json"))
+    active_profile_file("bookmarks.json")
 }
 
 pub fn record_from(folders: &[BookmarkFolder], bookmarks: &[Bookmark]) -> BookmarkStoreRecord {

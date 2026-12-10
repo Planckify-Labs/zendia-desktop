@@ -332,6 +332,48 @@ impl SidebarViewState {
         ignore.set_if_modified(false);
     }
 
+    /// Ends a tab drag whose own row is gone: a drag that switched space unmounts the row it started in, and with it
+    /// the handler that drops it. Dropped as a row drops it (`cancel` drops nothing). A drag a row still holds is
+    /// left to the row, which runs first.
+    pub fn finish_orphaned_tab_drag(&self, core: &crate::ui::core_view::CoreView, cancel: bool) {
+        use zendia_browser_core::commands::Command;
+        let finished = {
+            let mut drag = self.drag_state;
+            if drag.peek().as_ref().is_some_and(|d| !d.is_preview) {
+                drag.write().take()
+            } else {
+                None
+            }
+        };
+        let Some(drag) = finished else {
+            return;
+        };
+        let split_target = *self.split_merge_target.peek();
+        let detached = *self.detached_out_of_bounds.peek();
+        self.clear_drag_extras();
+        if cancel {
+            return;
+        }
+        let tab_id = drag.tab_id;
+        if detached {
+            core.invoke_or_log(Command::TabDetachToNewWindow { tab_id });
+        } else if let Some(target_tab_id) = split_target {
+            core.invoke_or_log(Command::SplitDrop {
+                tab_id,
+                target_tab_id,
+                zone: DropZone::Right,
+            });
+        } else if let Some(page_drop) = drag.page_drop {
+            core.invoke_or_log(Command::SplitDrop {
+                tab_id,
+                target_tab_id: page_drop.target_tab,
+                zone: page_drop.zone,
+            });
+        } else if let Some(target) = drag.target {
+            core.invoke_or_log(Command::TabMove { tab_id, target });
+        }
+    }
+
     /// Updates the drag drop target while a live drag is in progress.
     pub fn set_drag_target(&self, target: TabMoveTarget) {
         let mut drag = self.drag_state;

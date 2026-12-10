@@ -219,6 +219,23 @@ pub fn window_backdrop_extra_stops(
     (mid, overlay)
 }
 
+/// Refined obsidian-slate (dark) and cool silver-slate (light) Liquid Glass backdrop for Private Windows.
+/// Deliberately avoids Firefox's purple look while remaining unmistakable at a glance.
+pub fn private_window_backdrop_endpoints(scheme: ResolvedScheme) -> BackdropEndpoints {
+    match scheme {
+        ResolvedScheme::Dark => BackdropEndpoints {
+            start: Rgba::rgb(14, 19, 28),
+            end: Rgba::rgb(22, 30, 44),
+            angle_deg: 140.0,
+        },
+        ResolvedScheme::Light => BackdropEndpoints {
+            start: Rgba::rgb(224, 232, 242),
+            end: Rgba::rgb(212, 222, 236),
+            angle_deg: 140.0,
+        },
+    }
+}
+
 /// Computes the resolved gradient endpoints for `space` in `scheme`, matching Zen's per-space backdrop tint.
 pub fn window_backdrop_endpoints(space: Option<&Space>, scheme: ResolvedScheme) -> BackdropEndpoints {
     let (base_start, base_end, tint_weight, pastel_lift) = match scheme {
@@ -390,7 +407,7 @@ mod tests {
         assert!(single_compact_slots.top_bar_center.is_empty());
         assert_eq!(
             ids(&single_compact_slots.top_bar_end),
-            vec!["zendia.agents", "zendia.chat"]
+            vec!["zendia.agents", "zendia.chat", "builtin.account"]
         );
         assert_eq!(
             ids(&single_compact_slots.sidebar_bottom),
@@ -416,7 +433,7 @@ mod tests {
         assert_eq!(ids(&multi_slots.top_bar_center), vec!["builtin.url_bar"]);
         assert_eq!(
             ids(&multi_slots.top_bar_end),
-            vec!["zendia.agents", "zendia.chat", "zendia.webchat", "builtin.app_menu"]
+            vec!["zendia.agents", "zendia.chat", "zendia.webchat", "builtin.account", "builtin.app_menu"]
         );
         assert!(multi_slots.sidebar_url_bar.is_empty());
         assert_eq!(

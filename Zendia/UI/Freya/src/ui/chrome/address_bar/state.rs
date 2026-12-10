@@ -50,12 +50,24 @@ pub struct AddressBarViewState {
     pub last_new_tab_query: State<Option<(String, Instant)>>,
     pub site_panel_open: State<bool>,
     pub site_panel_anchor: State<AnchorRect>,
+    /// The address bar's key, which the password prompt grows out of.
+    pub password_anchor: State<AnchorRect>,
+    /// The address bar's permission prompt icon, which the permission doorhanger grows out of.
+    pub permission_anchor: State<AnchorRect>,
+    /// The address bar's "in use" device indicator, which the sharing popover grows out of.
+    pub sharing_anchor: State<AnchorRect>,
+    /// Whether the address bar's device-sharing popover is currently open.
+    pub sharing_popover_open: State<bool>,
     /// The bookmark panel under the site button: the bookmark and whether it was just added.
     pub bookmark_panel: State<Option<(zendia_browser_core::model::BookmarkId, bool)>>,
     /// The base domain the "Removing Cookies and Site Data" confirmation is asking about.
     pub clear_data_confirm: State<Option<String>>,
     /// The identity popup's view while it is open.
     pub identity_popup: State<Option<IdentityView>>,
+    /// The address bar's translate button anchor for the full-page translation panel.
+    pub translation_anchor: State<AnchorRect>,
+    /// Currently open full-page translation panel `(tab_id, auto_opened)`, or `None` when closed.
+    pub translation_panel: State<Option<(zendia_browser_core::model::TabId, bool)>>,
 }
 
 /// The identity popup's two views.
@@ -251,6 +263,40 @@ impl AddressBarViewState {
     pub fn close_site_panel(&self) {
         let mut open = self.site_panel_open;
         open.set_if_modified(false);
+        let mut sharing = self.sharing_popover_open;
+        sharing.set_if_modified(false);
+        let mut translation = self.translation_panel;
+        translation.set_if_modified(None);
+    }
+
+    /// Opens the full-page translation panel for `tab_id` (closing other address-bar popups).
+    pub fn open_translation_panel(&self, tab_id: zendia_browser_core::model::TabId, auto_opened: bool) {
+        self.close();
+        self.close_site_panel();
+        self.close_identity_popup();
+        self.close_bookmark_panel();
+        let mut panel = self.translation_panel;
+        panel.set(Some((tab_id, auto_opened)));
+    }
+
+    /// Toggles the full-page translation panel for `tab_id`, updating its anchor when provided.
+    pub fn toggle_translation_panel(&self, tab_id: zendia_browser_core::model::TabId, anchor: Option<AnchorRect>) {
+        if let Some(rect) = anchor {
+            let mut anchor_state = self.translation_anchor;
+            anchor_state.set(rect);
+        }
+        let currently_open = self.translation_panel.peek().is_some();
+        if currently_open {
+            self.close_translation_panel();
+        } else {
+            self.open_translation_panel(tab_id, false);
+        }
+    }
+
+    /// Closes the full-page translation panel if open.
+    pub fn close_translation_panel(&self) {
+        let mut panel = self.translation_panel;
+        panel.set_if_modified(None);
     }
 
     /// Opens the identity popup on its main view, closing the site panel (the fork's security pill).
@@ -284,10 +330,10 @@ impl AddressBarViewState {
         panel.set_if_modified(None);
     }
 
-    /// Returns whether either the floating address bar or the site panel is open.
+    /// Returns whether either the floating address bar, site panel, or translation panel is open.
     #[allow(dead_code)]
     pub fn has_open_overlay(&self) -> bool {
-        *self.open.peek() || *self.site_panel_open.peek()
+        *self.open.peek() || *self.site_panel_open.peek() || self.translation_panel.peek().is_some()
     }
 }
 
@@ -313,6 +359,36 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
         height: 24.0,
     });
 
+    let password_anchor = use_state(|| AnchorRect {
+        x: 152.0,
+        y: 44.0,
+        width: 24.0,
+        height: 24.0,
+    });
+
+    let permission_anchor = use_state(|| AnchorRect {
+        x: 152.0,
+        y: 44.0,
+        width: 24.0,
+        height: 24.0,
+    });
+
+    let sharing_anchor = use_state(|| AnchorRect {
+        x: 152.0,
+        y: 44.0,
+        width: 24.0,
+        height: 24.0,
+    });
+
+    let sharing_popover_open = use_state(|| false);
+    let translation_anchor = use_state(|| AnchorRect {
+        x: 320.0,
+        y: 44.0,
+        width: 28.0,
+        height: 24.0,
+    });
+    let translation_panel = use_state(|| None::<(zendia_browser_core::model::TabId, bool)>);
+
     use_provide_context(|| AddressBarViewState {
         open,
         mode,
@@ -325,9 +401,15 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
         last_new_tab_query,
         site_panel_open,
         site_panel_anchor,
+        password_anchor,
+        permission_anchor,
+        sharing_anchor,
+        sharing_popover_open,
         bookmark_panel,
         clear_data_confirm,
         identity_popup,
+        translation_anchor,
+        translation_panel,
     })
 }
 

@@ -242,6 +242,7 @@ pub const MANAGED_SERVICES: &[ServiceId] = &[
     ServiceId::InputServer,
     ServiceId::PluginHost,
     ServiceId::ExtensionServer,
+    ServiceId::SyncServer,
 ];
 
 /// Canonical wire/command name for a [`ServiceId`].
@@ -252,6 +253,7 @@ pub fn service_id_as_str(service: ServiceId) -> &'static str {
         ServiceId::AgentServer => "agent_server",
         ServiceId::PluginHost => "plugin_host",
         ServiceId::ExtensionServer => "extension_server",
+        ServiceId::SyncServer => "sync_server",
     }
 }
 
@@ -265,6 +267,7 @@ pub fn parse_service_id(raw: &str) -> Option<ServiceId> {
         "extension" | "extensions" | "extension_server" | "extension-server" | "extensionserver" => {
             Some(ServiceId::ExtensionServer)
         }
+        "sync" | "sync_server" | "sync-server" | "syncserver" => Some(ServiceId::SyncServer),
         _ => None,
     }
 }
@@ -277,6 +280,7 @@ pub fn service_label(service: ServiceId) -> &'static str {
         ServiceId::AgentServer => "AgentServer",
         ServiceId::PluginHost => "PluginHost",
         ServiceId::ExtensionServer => "ExtensionServer",
+        ServiceId::SyncServer => "SyncServer",
     }
 }
 
@@ -288,6 +292,7 @@ pub fn service_description(service: ServiceId) -> &'static str {
         ServiceId::AgentServer => "Runs sandboxed AI agent sessions, tool traces, and model API calls.",
         ServiceId::PluginHost => "Runs each installed plugin in an isolated sandbox with declared UI.",
         ServiceId::ExtensionServer => "Hosts Chrome and Firefox WebExtensions through cgx-webext.",
+        ServiceId::SyncServer => "Runs sandboxed Firefox Account sign-in, encrypted Sync 1.5, and Send Tab.",
     }
 }
 
@@ -299,6 +304,7 @@ pub fn service_down_summary(service: ServiceId) -> &'static str {
         ServiceId::AgentServer => "Active agent runs stopped with their traces kept. Tabs stay open.",
         ServiceId::PluginHost => "Plugin panels are stopped. Browser chrome and tabs keep running.",
         ServiceId::ExtensionServer => "Extension buttons are paused and will reload when ExtensionServer restarts.",
+        ServiceId::SyncServer => "Sync is paused while SyncServer is stopped. Browsing and local data keep working.",
     }
 }
 
@@ -310,6 +316,7 @@ pub fn default_stopped_reason(service: ServiceId) -> String {
         ServiceId::AgentServer => "AgentServer exited unexpectedly (code 1)".to_string(),
         ServiceId::PluginHost => "PluginHost sandbox exited unexpectedly".to_string(),
         ServiceId::ExtensionServer => "ExtensionServer paused (process exited)".to_string(),
+        ServiceId::SyncServer => "SyncServer paused (process exited)".to_string(),
     }
 }
 

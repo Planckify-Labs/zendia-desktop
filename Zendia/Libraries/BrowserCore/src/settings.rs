@@ -21,6 +21,9 @@ use crate::webchat::WEBCHAT_PANEL_ID;
 /// Top-level navigation groups in Zendia's native settings window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsGroupId {
+    General,
+    Search,
+    Privacy,
     #[default]
     LookAndFeel,
     TabManagement,
@@ -32,11 +35,22 @@ pub enum SettingsGroupId {
     Downloads,
     Plugins,
     Extensions,
+    Passwords,
+    Permissions,
+    Shortcuts,
+    Sync,
 }
 
 impl SettingsGroupId {
     /// All groups in sidebar display order.
     pub const ALL: &'static [Self] = &[
+        Self::General,
+        Self::Search,
+        Self::Privacy,
+        Self::Passwords,
+        Self::Permissions,
+        Self::Shortcuts,
+        Self::Sync,
         Self::LookAndFeel,
         Self::TabManagement,
         Self::Spaces,
@@ -47,6 +61,17 @@ impl SettingsGroupId {
         Self::Downloads,
         Self::Plugins,
         Self::Extensions,
+    ];
+
+    /// The browser's own groups (the old Zendia's Firefox sections), shown first.
+    pub const BROWSER_GROUPS: &'static [Self] = &[
+        Self::General,
+        Self::Search,
+        Self::Privacy,
+        Self::Passwords,
+        Self::Permissions,
+        Self::Shortcuts,
+        Self::Sync,
     ];
 
     /// Groups matching Zen's settings sidebar (shown above the Zendia divider).
@@ -60,6 +85,9 @@ impl SettingsGroupId {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::General => "general",
+            Self::Search => "search",
+            Self::Privacy => "privacy",
             Self::LookAndFeel => "look-and-feel",
             Self::TabManagement => "tab-management",
             Self::Spaces => "spaces",
@@ -70,27 +98,53 @@ impl SettingsGroupId {
             Self::Downloads => "downloads",
             Self::Plugins => "plugins",
             Self::Extensions => "extensions",
+            Self::Passwords => "passwords",
+            Self::Permissions => "permissions",
+            Self::Shortcuts => "shortcuts",
+            Self::Sync => "sync",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "general" | "startup" | "default-browser" | "default_browser" | "import" | "spellcheck" | "spelling"
+            | "language" | "languages" | "translation" | "translations" => Some(Self::General),
+            "sync" | "account" | "firefox-account" | "mozilla-account" | "fxa" => Some(Self::Sync),
             "look-and-feel" | "look_and_feel" | "looks" | "appearance" | "theme" => Some(Self::LookAndFeel),
             "tab-management" | "tab_management" | "tabs" | "pinned" => Some(Self::TabManagement),
             "spaces" | "workspaces" => Some(Self::Spaces),
             "glance" => Some(Self::Glance),
-            "vim" | "vim-mode" | "keys" | "shortcuts" => Some(Self::Vim),
+            "vim" | "vim-mode" | "keys" => Some(Self::Vim),
+            "shortcuts" | "keyboard-shortcuts" | "keyboard" => Some(Self::Shortcuts),
             "agents" | "agent" | "ai" => Some(Self::Agents),
             "webchat" | "web-chat" | "chat" => Some(Self::WebChat),
             "downloads" | "download" | "download-manager" => Some(Self::Downloads),
             "plugins" | "mods" => Some(Self::Plugins),
             "extensions" | "services" | "extensions-services" => Some(Self::Extensions),
+            "passwords" | "logins" | "autofill" | "passwords-and-autofill" => Some(Self::Passwords),
+            "privacy"
+            | "privacy-and-security"
+            | "security"
+            | "cookies"
+            | "site-data"
+            | "doh"
+            | "dns"
+            | "https-only"
+            | "tracking-protection"
+            | "clear-data"
+            | "clear-history"
+            | "certificates" => Some(Self::Privacy),
+            "permissions" | "notifications" | "site-permissions" => Some(Self::Permissions),
+            "search" | "search-engine" | "search-engines" => Some(Self::Search),
             _ => None,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::General => "General",
+            Self::Search => "Search",
+            Self::Privacy => "Privacy & Security",
             Self::LookAndFeel => "Look and Feel",
             Self::TabManagement => "Tab Management",
             Self::Spaces => "Spaces",
@@ -101,11 +155,18 @@ impl SettingsGroupId {
             Self::Downloads => "Downloads",
             Self::Plugins => "Plugins",
             Self::Extensions => "Extensions & Services",
+            Self::Passwords => "Passwords and Autofill",
+            Self::Permissions => "Permissions",
+            Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Sync => "Sync",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
+            Self::General => "general",
+            Self::Search => "search",
+            Self::Privacy => "privacy",
             Self::LookAndFeel => "appearance",
             Self::TabManagement => "tab",
             Self::Spaces => "spaces",
@@ -116,11 +177,20 @@ impl SettingsGroupId {
             Self::Downloads => "downloads",
             Self::Plugins => "plugin",
             Self::Extensions => "extension",
+            Self::Passwords => "key",
+            Self::Permissions => "permissions",
+            Self::Shortcuts => "keyboard",
+            Self::Sync => "sync",
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
+            Self::General => "Default browser, importing browser data, languages, translations, and spell checking",
+            Self::Search => "Default search engine and search suggestions",
+            Self::Privacy => {
+                "Tracking protection, cookies and site data, history, permissions, HTTPS-Only Mode, DNS over HTTPS, and certificates"
+            }
             Self::LookAndFeel => "Browser layout, vertical tabs, compact mode, window dragging, and theme",
             Self::TabManagement => "Tab cycling, pinned tab behavior, and essentials",
             Self::Spaces => "Workspaces, containers, and space routing",
@@ -132,13 +202,17 @@ impl SettingsGroupId {
                 "Connections, proxy and DNS, network adapter, site rules, logins, and which downloads Zendia takes"
             }
             Self::Plugins => "Sandboxed plugins, declared UI panels, and capabilities",
+            Self::Passwords => "Saved logins, generated passwords, addresses, payment cards and form history",
+            Self::Permissions => "Website notifications, location, camera, microphone, and per-site permissions",
+            Self::Shortcuts => "See and change the keyboard shortcuts of the standard keymap",
+            Self::Sync => "Mozilla account, connected devices, and what syncs across your browsers",
             Self::Extensions => "WebExtensions toolbar items and background service health",
         }
     }
 }
 
 /// Modifier key that opens a link in Glance (`zen.glance.activation-method`, `alt` by default in `glance.yaml`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum GlanceTrigger {
     Ctrl,
     #[default]
@@ -180,7 +254,7 @@ impl GlanceTrigger {
 }
 
 /// Action performed when closing a pinned tab with the close-tab shortcut (`zen.pinned-tab-manager.close-shortcut-behavior`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PinnedTabCloseBehavior {
     ResetUnloadSwitch,
     UnloadSwitch,
@@ -236,8 +310,10 @@ impl PinnedTabCloseBehavior {
     }
 }
 
-/// Additional profile settings not already represented on another specialized field of [`BrowserModel`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Additional profile settings not already represented on another specialized field of [`BrowserModel`]. They are
+/// kept in `<profile>/settings.json` ([`save_browser_settings`]); a setting the file lacks takes its default.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BrowserSettings {
     // Look and Feel
     pub show_new_tab_on_tab_list: bool,
@@ -247,7 +323,27 @@ pub struct BrowserSettings {
     pub compact_animate_sidebar: bool,
     pub compact_show_background_tab_toast: bool,
     pub window_drag_from_content: bool,
+    /// Draw pages and Zendia's own interface at most 60 times a second, instead of as often as the display refreshes.
+    pub limit_frame_rate_60: bool,
     pub grey_out_inactive_windows: bool,
+    /// Hide sidebar and top toolbar in F11 browser fullscreen and reveal them on edge hover (`browser.fullscreen.autohide`).
+    pub fullscreen_autohide: bool,
+    /// Two-finger horizontal swipe on a page navigates back and forward (`browser.gesture.swipe.*`).
+    pub touchpad_swipe_navigation: bool,
+    /// Two-finger pinch on a touchpad zooms the page (`browser.gesture.pinch.*`).
+    pub touchpad_pinch_zoom: bool,
+
+    // Media & Picture-in-Picture (Zen's `zen.mediacontrols.enabled`, Firefox's `media.videocontrols.picture-in-picture.*`)
+    /// Show the sidebar media controls card for background playing tabs (`zen.mediacontrols.enabled`).
+    pub media_controls_enabled: bool,
+    /// Show the floating Picture-in-Picture toggle over videos ≥ 45 s (`media.videocontrols.picture-in-picture.video-toggle.enabled`).
+    pub pip_video_toggle_enabled: bool,
+    /// Keep playing videos in Picture-in-Picture when switching tabs (`media.videocontrols.picture-in-picture.enable-when-switching-tabs.enabled`; off by default).
+    pub pip_enable_when_switching_tabs: bool,
+    /// Respect websites' `disablePictureInPicture` attribute (`media.videocontrols.picture-in-picture.respect-disablePictureInPicture`).
+    pub pip_respect_disable_pip: bool,
+    /// Control media via keyboard, headset, or desktop widget (MPRIS; `media.hardwaremediakeys.enabled`).
+    pub media_hardware_keys_enabled: bool,
 
     // Tab Management & Spaces
     pub sync_only_pinned_tabs: bool,
@@ -261,6 +357,14 @@ pub struct BrowserSettings {
     pub restore_pinned_tabs_on_startup: bool,
     pub separate_essentials_per_container: bool,
     pub pinned_tab_close_behavior: PinnedTabCloseBehavior,
+    /// Close the window when closing its last tab (`browser.tabs.closeWindowWithLastTab`; `false` in old Zendia).
+    pub close_window_with_last_tab: bool,
+    /// Warn before closing a window with multiple loaded tabs (`browser.tabs.warnOnClose`; `false` in old Zendia).
+    pub warn_on_close_tabs: bool,
+    /// Warn before quitting via keyboard shortcut (`browser.warnOnQuitShortcut`; `true` in old Zendia).
+    pub warn_on_quit_shortcut: bool,
+    /// Maximum closed normal windows kept for reopening (`browser.sessionstore.max_windows_undo`; `2` in old Zendia).
+    pub max_windows_undo: usize,
 
     // Glance
     pub glance_enabled: bool,
@@ -285,6 +389,134 @@ pub struct BrowserSettings {
     pub downloads_default_connections: u32,
     pub downloads_preserve_server_mtime: bool,
     pub global_download_speed_limit: Option<u64>,
+
+    // Passwords and autofill (the old Zendia's `signon.*`, `extensions.formautofill.*`, `browser.formfill.enable`)
+    /// Offer to save logins (`signon.rememberSignons`).
+    pub passwords_remember: bool,
+    /// Fill saved logins on page load (`signon.autofillForms`).
+    pub passwords_autofill: bool,
+    /// Offer generated passwords for new-password fields (`signon.generation.enabled`).
+    pub passwords_generate: bool,
+    /// Warn about logins of sites that leaked passwords (`signon.management.page.breach-alerts.enabled`).
+    pub passwords_breach_alerts: bool,
+    /// Fill and save addresses (`extensions.formautofill.addresses.enabled`).
+    pub autofill_addresses: bool,
+    /// Fill and save payment cards (`extensions.formautofill.creditCards.enabled`).
+    pub autofill_cards: bool,
+    /// Suggest what was typed in a field before (`browser.formfill.enable`; off in the old Zendia, on here).
+    pub form_history: bool,
+
+    // Privacy & Security (`preferences.ftl`, `sanitize.ftl`, old Zendia `privatefox/privacy.yaml`)
+    /// Tell websites not to sell or share my data (`privacy.globalprivacycontrol.enabled`; `true` in old Zendia).
+    pub global_privacy_control: bool,
+    /// Delete cookies and site data when Zendia is closed (`network.cookie.lifetimePolicy` / `sitedata-delete-on-close2`).
+    pub delete_cookies_on_close: bool,
+    /// Sites allowed (exempt from clear on close) or blocked for cookies and site data.
+    pub cookie_exceptions: Vec<crate::privacy::CookieException>,
+    /// Remember history / Never remember history / Use custom settings for history.
+    pub history_mode: crate::privacy::HistoryMode,
+    /// Remember browsing and download history (used in `HistoryMode::Custom`).
+    pub remember_browsing_history: bool,
+    /// Clear selected history categories when Zendia closes (`privacy.sanitize.sanitizeOnShutdown`).
+    pub clear_history_on_close: bool,
+    /// Remembered time span in the Clear Recent History dialog (`privacy.sanitize.timeSpan`; default Last hour).
+    pub clear_data_time_span: crate::privacy::ClearTimeSpan,
+    /// Remembered checkboxes for Clear Recent History (`privacy.clearHistory.*`).
+    pub clear_history_selection: crate::privacy::ClearDataSelection,
+    /// Remembered checkboxes for Clear Data (`privacy.clearSiteData.*`).
+    pub clear_site_data_selection: crate::privacy::ClearDataSelection,
+    /// Remembered checkboxes for Clear History When Zendia Closes (`privacy.clearOnShutdown_v2.*`).
+    pub clear_on_shutdown_selection: crate::privacy::ClearDataSelection,
+    /// HTTPS-Only Mode (`dom.security.https_only_mode`, `dom.security.https_only_mode_pbm`).
+    pub https_only_mode: crate::privacy::HttpsOnlyMode,
+    /// Hosts exempt from HTTPS-Only Mode upgrades.
+    pub https_only_exceptions: Vec<String>,
+    /// DNS over HTTPS protection level (`network.trr.mode`: 0, 2, 3, 5).
+    pub doh_mode: crate::privacy::DohMode,
+    /// Selected secure DNS provider (`Cloudflare`, `NextDns`, `Quad9`, `Custom`).
+    pub doh_provider: crate::privacy::DohProvider,
+    /// Custom secure DNS provider URL or host:port (`network.trr.custom_uri`).
+    pub doh_custom_uri: String,
+    /// Transport type when using a custom DNS server in Ladybird (`tls` or `udp`).
+    pub doh_custom_type: crate::privacy::EngineDnsType,
+    /// Validate DNSSEC locally when using a custom DNS server.
+    pub doh_dnssec: bool,
+    /// Domains excluded from DNS over HTTPS (`network.trr.excluded-domains`).
+    pub doh_exceptions: Vec<String>,
+    /// Block pop-ups and third-party redirects (`dom.disable_open_during_load`; `true` in Firefox).
+    pub block_popups: bool,
+
+    // Privacy & Permissions — notifications
+    /// Hold website notifications while a window or video is fullscreen (matches downloads' `hold_notifications_in_fullscreen`).
+    pub notifications_hold_in_fullscreen: bool,
+    /// Do Not Disturb: hold all website notifications until turned off.
+    pub notifications_do_not_disturb: bool,
+    /// Only open the notification permission prompt immediately after user interaction; otherwise wait as an address
+    /// bar icon (`dom.webnotifications.requireuserinteraction`).
+    pub notifications_require_user_interaction: bool,
+    // Search suggestions (`browser.search.suggest.enabled`, `browser.search.suggest.enabled.private`)
+    /// Show search suggestions from the default search engine in the address bar.
+    pub search_suggestions_enabled: bool,
+    /// Allow search suggestions in private tabs/windows (`false` by default, matching Firefox).
+    pub search_suggestions_in_private: bool,
+    /// Keywords set for built-in engines (engine name → keyword; empty: none). Unset ones use `@name`.
+    pub search_keywords: std::collections::BTreeMap<String, String>,
+    /// Engines added in Settings → Search.
+    pub custom_search_engines: Vec<crate::search_engines::CustomSearchEngine>,
+    /// Built-in engines removed in Settings → Search ("Restore Default Search Engines" brings them back).
+    pub hidden_search_engines: Vec<String>,
+
+    // General: Default browser (`browser.shell.*` in Firefox / old Zendia)
+    /// Check whether Zendia is the default browser on startup (`browser.shell.checkDefaultBrowser`, default `true`).
+    pub check_default_browser: bool,
+    /// Skip prompting on the very first run (`browser.shell.skipDefaultBrowserCheckOnFirstRun`, default `true`).
+    pub skip_default_browser_check_on_first_run: bool,
+    /// Recorded once the first-run skip has happened (`browser.shell.didSkipDefaultBrowserCheckOnFirstRun`).
+    pub did_skip_default_browser_check_on_first_run: bool,
+    /// Number of startup default-browser checks performed (`browser.shell.defaultBrowserCheckCount`).
+    pub default_browser_check_count: u32,
+
+    // General: Import (`zen.migration.bookmarks-as-pinned-folders` in old Zendia)
+    /// Also create collapsed pinned folders from imported bookmark folders (up to 250 tabs).
+    pub migration_bookmarks_as_pinned_folders: bool,
+
+    // General: Spell checking (`layout.spellcheckDefault` in Firefox / old Zendia)
+    /// Spell-checking mode (`0` = disabled, `1` = enabled for multi-line fields, `2` = all editable fields; default `1`).
+    pub spellcheck_default: i32,
+    /// Explicitly enabled spell-checking dictionary BCP-47 tags (empty = auto-select first available dictionary).
+    pub spellcheck_languages: Vec<String>,
+
+    // General: Languages & Translations (`browser.translations.*` in Firefox 160 / old Zendia)
+    /// Offer full-page translation (`browser.translations.enable`, default `true`).
+    pub translations_enabled: bool,
+    /// Automatically open the translation popup on foreign-language pages (`browser.translations.automaticallyPopup`, default `true`).
+    pub translations_automatically_popup: bool,
+    /// Prefer higher-quality translation models when available (`translationPrefersHigherQuality`, default `false`).
+    pub translations_prefer_higher_quality: bool,
+    /// Whether the user has ever completed a page translation (switches intro header to standard header).
+    pub translations_has_ever_translated: bool,
+    /// Ordered preferred website languages (`intl.accept_languages` / Hub `languages`, default `["en"]`).
+    pub preferred_languages: Vec<String>,
+
+    // General: Updates (`app.update.auto` & `zen.updates.show-update-notification` in Firefox / old Zendia)
+    /// Automatically download and install updates when available (`app.update.auto`, default `true`).
+    pub updates_auto_install: bool,
+    /// Show the "Update Complete!" sidebar notification after upgrading (`zen.updates.show-update-notification`, default `true`).
+    pub updates_show_notification: bool,
+
+    // Web Chat Ask preferences (`zendia.webchat.*`)
+    /// Start a new chat when asking from a different page (`zendia.webchat.newChatPerPage`; default `true`).
+    pub webchat_new_chat_per_page: bool,
+    /// Show the "Ask <Site>" submenu in page and tab context menus (`zendia.webchat.askMenu`; default `true`).
+    pub webchat_ask_menu: bool,
+    /// Recently used Web Chat Ask language tags, newest first (`zendia.webchat.languages`).
+    pub webchat_recent_languages: Vec<String>,
+    /// Optional custom Web Chat prompt JSON overrides/additions (`zendia.webchat.prompts`).
+    pub webchat_custom_prompts_json: String,
+
+    // Reader View & Read Aloud (`reader.*`, `narrate.*`)
+    /// Typography, colour scheme, custom colours, and Read Aloud voice/rate preferences.
+    pub reader: crate::reader::ReaderSettings,
 }
 
 impl Default for BrowserSettings {
@@ -297,7 +529,17 @@ impl Default for BrowserSettings {
             compact_animate_sidebar: true,
             compact_show_background_tab_toast: true,
             window_drag_from_content: true,
+            limit_frame_rate_60: false,
             grey_out_inactive_windows: true,
+            fullscreen_autohide: true,
+            touchpad_swipe_navigation: true,
+            touchpad_pinch_zoom: true,
+
+            media_controls_enabled: true,
+            pip_video_toggle_enabled: true,
+            pip_enable_when_switching_tabs: false,
+            pip_respect_disable_pip: true,
+            media_hardware_keys_enabled: true,
 
             sync_only_pinned_tabs: false,
             hide_default_container_indicator: true,
@@ -306,10 +548,15 @@ impl Default for BrowserSettings {
             ctrl_tab_ignore_pending_tabs: false,
             ctrl_tab_cycle_by_attribute: false,
             select_recently_used_on_close: true,
-            continue_where_left_off: false,
+            // The old Zendia restored the previous session at every start (`browser.startup.page = 3`).
+            continue_where_left_off: true,
             restore_pinned_tabs_on_startup: false,
             separate_essentials_per_container: true,
             pinned_tab_close_behavior: PinnedTabCloseBehavior::ResetUnloadSwitch,
+            close_window_with_last_tab: false,
+            warn_on_close_tabs: false,
+            warn_on_quit_shortcut: true,
+            max_windows_undo: crate::windows::DEFAULT_MAX_WINDOWS_UNDO,
 
             glance_enabled: true,
             glance_trigger: GlanceTrigger::Alt,
@@ -328,8 +575,98 @@ impl Default for BrowserSettings {
             downloads_default_connections: 8,
             downloads_preserve_server_mtime: true,
             global_download_speed_limit: None,
+
+            passwords_remember: true,
+            passwords_autofill: true,
+            passwords_generate: true,
+            passwords_breach_alerts: true,
+            autofill_addresses: true,
+            autofill_cards: true,
+            form_history: true,
+
+            global_privacy_control: true,
+            delete_cookies_on_close: false,
+            cookie_exceptions: Vec::new(),
+            history_mode: crate::privacy::HistoryMode::Remember,
+            remember_browsing_history: true,
+            clear_history_on_close: false,
+            clear_data_time_span: crate::privacy::ClearTimeSpan::LastHour,
+            clear_history_selection: crate::privacy::ClearDataSelection::clear_history_defaults(),
+            clear_site_data_selection: crate::privacy::ClearDataSelection::clear_site_data_defaults(),
+            clear_on_shutdown_selection: crate::privacy::ClearDataSelection::clear_on_shutdown_defaults(),
+            https_only_mode: crate::privacy::HttpsOnlyMode::Off,
+            https_only_exceptions: Vec::new(),
+            doh_mode: crate::privacy::DohMode::Default,
+            doh_provider: crate::privacy::DohProvider::Cloudflare,
+            doh_custom_uri: String::new(),
+            doh_custom_type: crate::privacy::EngineDnsType::Tls,
+            doh_dnssec: false,
+            doh_exceptions: Vec::new(),
+            block_popups: true,
+
+            notifications_hold_in_fullscreen: true,
+            notifications_do_not_disturb: false,
+            notifications_require_user_interaction: true,
+            search_suggestions_enabled: true,
+            search_suggestions_in_private: false,
+            search_keywords: std::collections::BTreeMap::new(),
+            custom_search_engines: Vec::new(),
+            hidden_search_engines: Vec::new(),
+
+            check_default_browser: true,
+            skip_default_browser_check_on_first_run: true,
+            did_skip_default_browser_check_on_first_run: false,
+            default_browser_check_count: 0,
+
+            migration_bookmarks_as_pinned_folders: crate::import::DEFAULT_BOOKMARKS_AS_PINNED_FOLDERS,
+
+            spellcheck_default: crate::spellcheck::DEFAULT_SPELLCHECK_PREF,
+            spellcheck_languages: Vec::new(),
+
+            translations_enabled: crate::translation::DEFAULT_TRANSLATIONS_ENABLED,
+            translations_automatically_popup: crate::translation::DEFAULT_AUTOMATICALLY_POPUP,
+            translations_prefer_higher_quality: false,
+            translations_has_ever_translated: false,
+            preferred_languages: vec!["en".to_string()],
+
+            updates_auto_install: true,
+            updates_show_notification: true,
+
+            webchat_new_chat_per_page: true,
+            webchat_ask_menu: true,
+            webchat_recent_languages: vec!["en".to_string()],
+            webchat_custom_prompts_json: String::new(),
+
+            reader: crate::reader::ReaderSettings::default(),
         }
     }
+}
+
+/// `<profile>/settings.json` for the active profile.
+pub fn browser_settings_profile_path() -> Option<std::path::PathBuf> {
+    crate::profiles::active_profile_file("settings.json")
+}
+
+/// Reads the settings file; `None` when there is none yet or it can't be read (the defaults apply).
+pub fn load_browser_settings(path: &std::path::Path) -> Option<BrowserSettings> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(settings) => Some(settings),
+        Err(error) => {
+            eprintln!("zendia: settings.json is unreadable, using defaults: {error}");
+            None
+        }
+    }
+}
+
+pub fn save_browser_settings(path: &std::path::Path, settings: &BrowserSettings) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(temporary, path)
 }
 
 /// One selectable option for a choice setting.
@@ -522,6 +859,33 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["drag", "titlebar", "window"]),
         SettingEntry::new(
+            "fullscreen.autohide",
+            SettingsGroupId::LookAndFeel,
+            "Fullscreen",
+            "Auto-hide toolbars in full screen",
+            "Hide the sidebar and toolbar in F11 full screen and reveal them when moving the pointer to the window edge.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["fullscreen", "f11", "autohide", "toolbar"]),
+        SettingEntry::new(
+            "gestures.swipe_navigation",
+            SettingsGroupId::LookAndFeel,
+            "Touchpad Gestures",
+            "Swipe to go back and forward",
+            "Use a two-finger horizontal swipe on a page to navigate back and forward in history.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["swipe", "touchpad", "trackpad", "gesture", "back", "forward", "navigation"]),
+        SettingEntry::new(
+            "gestures.pinch_zoom",
+            SettingsGroupId::LookAndFeel,
+            "Touchpad Gestures",
+            "Pinch to zoom",
+            "Use a two-finger pinch gesture on a touchpad to zoom pages (hold Shift to reset zoom).",
+            SettingControl::Toggle,
+        )
+        .keywords(&["pinch", "zoom", "touchpad", "trackpad", "gesture"]),
+        SettingEntry::new(
             "layout.tab_switch_motion",
             SettingsGroupId::LookAndFeel,
             "Motion",
@@ -531,6 +895,16 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["motion", "animation", "slide", "tab switch"])
         .command("layout.set_tab_switch_motion"),
+        SettingEntry::new(
+            "display.limit_60fps",
+            SettingsGroupId::LookAndFeel,
+            "Motion",
+            "Limit to 60 frames per second",
+            "Zendia scrolls and animates as often as your display refreshes, such as 100 or 144 times a second. Limit \
+             it to 60 to save power.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["fps", "frame rate", "refresh rate", "hz", "smooth", "scrolling", "battery", "power", "60"]),
         SettingEntry::new(
             "theme.scheme",
             SettingsGroupId::LookAndFeel,
@@ -545,6 +919,51 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["dark", "light", "system", "tokyonight", "appearance", "theme"])
         .command("theme.set"),
+        SettingEntry::new(
+            "media.controls_enabled",
+            SettingsGroupId::LookAndFeel,
+            "Media & Picture-in-Picture",
+            "Show media controls in the sidebar",
+            "Show playback controls at the foot of the sidebar when another tab is playing audio or video.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["media", "audio", "video", "sidebar", "controls", "music"]),
+        SettingEntry::new(
+            "media.hardware_keys_enabled",
+            SettingsGroupId::LookAndFeel,
+            "Media & Picture-in-Picture",
+            "Control media via keyboard, headset, or virtual interface",
+            "Expose playing tabs to desktop media widgets and hardware media keys (MPRIS).",
+            SettingControl::Toggle,
+        )
+        .keywords(&["media", "mpris", "keyboard", "headset", "now playing", "keys"]),
+        SettingEntry::new(
+            "pip.video_toggle_enabled",
+            SettingsGroupId::LookAndFeel,
+            "Media & Picture-in-Picture",
+            "Use Picture-in-Picture",
+            "Show the floating Picture-in-Picture toggle over videos 45 seconds or longer.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["pip", "picture-in-picture", "video", "toggle", "floating"]),
+        SettingEntry::new(
+            "pip.enable_when_switching_tabs",
+            SettingsGroupId::LookAndFeel,
+            "Media & Picture-in-Picture",
+            "Keep playing videos in Picture-in-Picture when switching tabs",
+            "Automatically pop an unmuted playing video into Picture-in-Picture when you switch away from its tab.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["pip", "picture-in-picture", "auto", "tab switch", "video"]),
+        SettingEntry::new(
+            "pip.respect_disable_pip",
+            SettingsGroupId::LookAndFeel,
+            "Media & Picture-in-Picture",
+            "Respect sites that disable Picture-in-Picture",
+            "Hide the Picture-in-Picture toggle on videos marked with disablePictureInPicture.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["pip", "picture-in-picture", "disable", "video"]),
         // --- Tab Management ---
         SettingEntry::new(
             "workspaces.sync_only_pinned_tabs",
@@ -609,6 +1028,33 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingControl::Toggle,
         )
         .keywords(&["close", "mru", "recently used", "focus"]),
+        SettingEntry::new(
+            "tabs.close_window_with_last_tab",
+            SettingsGroupId::TabManagement,
+            "Closing Tabs & Windows",
+            "Close window when closing the last tab",
+            "Close the browser window automatically when its final tab is closed.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["close", "last tab", "window"]),
+        SettingEntry::new(
+            "tabs.warn_on_close",
+            SettingsGroupId::TabManagement,
+            "Closing Tabs & Windows",
+            "Confirm before closing multiple tabs",
+            "Ask for confirmation before closing a window with more than one loaded tab.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["warn", "confirm", "close", "multiple tabs"]),
+        SettingEntry::new(
+            "tabs.warn_on_quit_shortcut",
+            SettingsGroupId::TabManagement,
+            "Closing Tabs & Windows",
+            "Confirm before quitting with Ctrl+Q",
+            "Ask for confirmation when quitting Zendia using the keyboard shortcut.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["warn", "confirm", "quit", "shortcut", "ctrl+q"]),
         SettingEntry::new(
             "pinned.restore_url_on_startup",
             SettingsGroupId::TabManagement,
@@ -912,6 +1358,502 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             },
         )
         .keywords(&["downloads", "capture", "intercept", "file types", "alt click"]),
+        // --- Passwords and Autofill ---
+        SettingEntry::new(
+            "passwords.remember",
+            SettingsGroupId::Passwords,
+            "Logins and passwords",
+            "Ask to save passwords",
+            "After you sign in, offer to save the login, or to update it when the password changed.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["passwords", "logins", "save", "remember", "credentials"]),
+        SettingEntry::new(
+            "passwords.autofill",
+            SettingsGroupId::Passwords,
+            "Logins and passwords",
+            "Fill usernames and passwords automatically",
+            "Fill a saved login when a page with one matching login loads. Never on insecure http pages.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["passwords", "logins", "autofill", "fill"]),
+        SettingEntry::new(
+            "passwords.generate",
+            SettingsGroupId::Passwords,
+            "Logins and passwords",
+            "Suggest and generate strong passwords",
+            "Offer a securely generated password in new-password fields.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["passwords", "generate", "strong", "new password"]),
+        SettingEntry::new(
+            "passwords.breach_alerts",
+            SettingsGroupId::Passwords,
+            "Logins and passwords",
+            "Show alerts about passwords for breached websites",
+            "Warn when a site you have a login for leaked passwords after you last changed yours.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["passwords", "breach", "leak", "pwned", "monitor"]),
+        SettingEntry::new(
+            "passwords.manage",
+            SettingsGroupId::Passwords,
+            "Logins and passwords",
+            "Saved passwords",
+            "See, edit, copy, add, import and export your saved logins.",
+            SettingControl::Action {
+                button_label: "Saved Passwords".to_string(),
+            },
+        )
+        .keywords(&["passwords", "logins", "manager", "import", "export", "csv"]),
+        SettingEntry::new(
+            "passwords.exceptions",
+            SettingsGroupId::Passwords,
+            "Logins and passwords",
+            "Exceptions",
+            "Sites set to Never save.",
+            SettingControl::Action {
+                button_label: "Exceptions".to_string(),
+            },
+        )
+        .keywords(&["passwords", "never save", "exceptions", "blocked"]),
+        SettingEntry::new(
+            "passwords.primary_password",
+            SettingsGroupId::Passwords,
+            "Logins and passwords",
+            "Use a primary password",
+            "Lock your saved logins with a password that is asked for before they fill.",
+            SettingControl::Action {
+                button_label: "Primary Password".to_string(),
+            },
+        )
+        .keywords(&["passwords", "primary", "master", "lock"]),
+        SettingEntry::new(
+            "autofill.addresses",
+            SettingsGroupId::Passwords,
+            "Autofill",
+            "Save and fill addresses",
+            "Offer to save an address after you send a form, and fill it from a list under the field.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["autofill", "address", "shipping", "phone", "email"]),
+        SettingEntry::new(
+            "autofill.cards",
+            SettingsGroupId::Passwords,
+            "Autofill",
+            "Save and fill payment methods",
+            "Offer to save a card after a payment, and fill it from a list under the field.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["autofill", "credit card", "payment", "card"]),
+        SettingEntry::new(
+            "privacy.global_privacy_control",
+            SettingsGroupId::Privacy,
+            "Website Privacy Preferences",
+            "Tell websites not to sell or share my data",
+            "Send the Global Privacy Control (GPC) signal to websites.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["gpc", "global privacy control", "sell", "share", "do not track", "privacy"]),
+        SettingEntry::new(
+            "privacy.content_blocker_enabled",
+            SettingsGroupId::Privacy,
+            "Enhanced Tracking Protection",
+            "Built-in content blocker",
+            "Block known trackers and ads in the Ladybird engine.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["tracking protection", "etp", "content blocker", "trackers", "ads", "shield", "ublock"]),
+        SettingEntry::new(
+            "privacy.delete_cookies_on_close",
+            SettingsGroupId::Privacy,
+            "Cookies and Site Data",
+            "Delete cookies and site data when Zendia is closed",
+            "Clear cookies and site data every time you close Zendia, except for allowed exceptions.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["cookies", "site data", "clear on exit", "clear on close", "shutdown", "storage"]),
+        SettingEntry::new(
+            "privacy.history_mode",
+            SettingsGroupId::Privacy,
+            "History",
+            "History",
+            "Choose what you want Zendia to remember when you close the browser.",
+            SettingControl::Choice(
+                crate::privacy::HistoryMode::ALL
+                    .iter()
+                    .map(|mode| SettingOption::new(mode.as_str(), mode.label()))
+                    .collect(),
+            ),
+        )
+        .keywords(&["history", "remember", "clear history", "clear recent history", "browsing data"]),
+        SettingEntry::new(
+            "privacy.clear_history_on_close",
+            SettingsGroupId::Privacy,
+            "History",
+            "Clear history when Zendia closes",
+            "Automatically clear selected browsing data categories when Zendia exits.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["history", "clear on close", "clear on exit", "shutdown", "sanitize"]),
+        SettingEntry::new(
+            "privacy.block_popups",
+            SettingsGroupId::Privacy,
+            "Permissions",
+            "Block pop-ups and third-party redirects",
+            "Prevent websites from opening unsolicited pop-up windows.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["popups", "pop-ups", "redirects", "permissions"]),
+        SettingEntry::new(
+            "privacy.https_only_mode",
+            SettingsGroupId::Privacy,
+            "HTTPS-Only Mode",
+            "HTTPS-Only Mode",
+            "Upgrade browser-initiated HTTP navigations to HTTPS automatically.",
+            SettingControl::Choice(
+                crate::privacy::HttpsOnlyMode::ALL
+                    .iter()
+                    .map(|mode| SettingOption::new(mode.as_str(), mode.label()))
+                    .collect(),
+            ),
+        )
+        .keywords(&["https", "https-only", "secure", "http", "upgrade", "security"]),
+        SettingEntry::new(
+            "privacy.doh_mode",
+            SettingsGroupId::Privacy,
+            "DNS over HTTPS",
+            "DNS over HTTPS",
+            "Send domain name lookups through an encrypted connection.",
+            SettingControl::Choice(
+                crate::privacy::DohMode::ALL
+                    .iter()
+                    .map(|mode| SettingOption::new(mode.as_str(), mode.label()))
+                    .collect(),
+            ),
+        )
+        .keywords(&["dns", "doh", "dot", "dns over https", "dns over tls", "cloudflare", "nextdns", "quad9"]),
+        SettingEntry::new(
+            "privacy.form_history",
+            SettingsGroupId::Passwords,
+            "Autofill",
+            "Remember search and form history",
+            "Fields suggest what you typed in them before.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["form history", "autocomplete", "suggestions", "typed"]),
+        SettingEntry::new(
+            "notifications.hold_in_fullscreen",
+            SettingsGroupId::Permissions,
+            "Notifications",
+            "Hold notifications while in full screen",
+            "Keep website notifications quiet until you leave full screen.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["notifications", "fullscreen", "hold", "quiet", "focus"]),
+        SettingEntry::new(
+            "notifications.do_not_disturb",
+            SettingsGroupId::Permissions,
+            "Notifications",
+            "Do Not Disturb",
+            "Hold all website notifications until you turn Do Not Disturb off.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["notifications", "do not disturb", "dnd", "focus mode", "mute", "quiet"]),
+        SettingEntry::new(
+            "notifications.require_user_interaction",
+            SettingsGroupId::Permissions,
+            "Notifications",
+            "Only show notification prompts after you interact with the page",
+            "Sites that ask on load show a quiet waiting icon in the address bar instead of popping up.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["notifications", "permission", "prompt", "quiet", "post-prompt"]),
+        SettingEntry::new(
+            "permissions.notifications.block_new",
+            SettingsGroupId::Permissions,
+            "Notifications",
+            "Block new requests asking to allow notifications",
+            "Prevent websites not already allowed from asking to send notifications.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["notifications", "block", "requests", "permissions"]),
+        SettingEntry::new(
+            "permissions.location.block_new",
+            SettingsGroupId::Permissions,
+            "Location, Camera & Microphone",
+            "Block new requests asking to access your location",
+            "Prevent websites not already allowed from asking for your location.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["location", "geolocation", "block", "requests", "permissions"]),
+        SettingEntry::new(
+            "permissions.microphone.block_new",
+            SettingsGroupId::Permissions,
+            "Location, Camera & Microphone",
+            "Block new requests asking to access your microphone",
+            "Prevent websites not already allowed from asking to use your microphone.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["microphone", "mic", "audio", "block", "requests", "permissions"]),
+        SettingEntry::new(
+            "search.default_engine",
+            SettingsGroupId::Search,
+            "Search",
+            "Default search engine",
+            "The engine the address bar searches with.",
+            SettingControl::Choice(
+                crate::address_bar::SearchEngine::builtin_engines()
+                    .into_iter()
+                    .map(|engine| SettingOption::new(&engine.name, &engine.name))
+                    .collect(),
+            ),
+        )
+        .keywords(&["search", "engine", "default", "google", "duckduckgo", "bing"]),
+        SettingEntry::new(
+            "search.suggestions_enabled",
+            SettingsGroupId::Search,
+            "Search engine suggestions",
+            "Show search suggestions",
+            "Show suggestions from your default search engine while typing in the address bar.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["search", "suggestions", "address bar", "urlbar", "autocomplete"]),
+        SettingEntry::new(
+            "search.suggestions_in_private",
+            SettingsGroupId::Search,
+            "Search engine suggestions",
+            "Search suggestions in private windows",
+            "Send search queries to your search engine for suggestions in private tabs.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["search", "suggestions", "private", "incognito"]),
+        SettingEntry::new(
+            "default_browser.always_check",
+            SettingsGroupId::General,
+            "Startup",
+            "Always check if Zendia is your default browser",
+            "Ask to make Zendia your default web browser at startup when another browser is set.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["default", "browser", "startup", "xdg", "check"]),
+        SettingEntry::new(
+            "default_browser.set",
+            SettingsGroupId::General,
+            "Startup",
+            "Make Zendia your default browser",
+            "Register Zendia as the default handler for web links and HTML files.",
+            SettingControl::Action {
+                button_label: "Make Default…".to_string(),
+            },
+        )
+        .keywords(&["default", "browser", "startup", "http", "https"]),
+        SettingEntry::new(
+            "migration.open",
+            SettingsGroupId::General,
+            "Import Browser Data",
+            "Import data from another browser",
+            "Import bookmarks, history, passwords, and Zen or Arc spaces from another browser or file.",
+            SettingControl::Action {
+                button_label: "Import Data…".to_string(),
+            },
+        )
+        .keywords(&[
+            "import", "migrate", "bookmarks", "history", "passwords", "chrome", "firefox", "zen", "arc", "brave",
+            "edge",
+        ]),
+        SettingEntry::new(
+            "migration.bookmarks_as_pinned_folders",
+            SettingsGroupId::General,
+            "Import Browser Data",
+            "Import bookmark folders as pinned folders",
+            "Also create collapsed pinned sidebar folders from imported bookmark folders (up to 250 tabs).",
+            SettingControl::Toggle,
+        )
+        .keywords(&["import", "bookmarks", "pinned", "folders", "migration"]),
+        SettingEntry::new(
+            "translations.enabled",
+            SettingsGroupId::General,
+            "Languages and Translations",
+            "Offer full page translation",
+            "Detect pages written in other languages and offer on-device full-page translation.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["translate", "translation", "translations", "language", "languages", "offline"]),
+        SettingEntry::new(
+            "translations.automatically_popup",
+            SettingsGroupId::General,
+            "Languages and Translations",
+            "Always offer to translate",
+            "Automatically open the translation panel once per site when visiting a page in another language.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["translate", "translation", "popup", "offer", "automatic", "language"]),
+        SettingEntry::new(
+            "spellcheck.enabled",
+            SettingsGroupId::General,
+            "Languages and Translations",
+            "Check your spelling as you type",
+            "Underline misspelled words in editable text fields using Hunspell dictionaries.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["spell", "spelling", "spellcheck", "dictionary", "hunspell", "language"]),
+        // --- Sync ---
+        SettingEntry::new(
+            "sync.account",
+            SettingsGroupId::Sync,
+            "Firefox Account",
+            "Sign in to sync",
+            "Sync your bookmarks, history, tabs, passwords, add-ons, settings, and spaces across all your devices.",
+            SettingControl::Action {
+                button_label: "Sign in…".to_string(),
+            },
+        )
+        .keywords(&["sync", "account", "firefox", "fxa", "sign in", "login", "cloud"])
+        .command("account.sign_in"),
+        SettingEntry::new(
+            "sync.now",
+            SettingsGroupId::Sync,
+            "Syncing",
+            "Sync Now",
+            "Run an immediate sync across every enabled collection.",
+            SettingControl::Action {
+                button_label: "Sync Now".to_string(),
+            },
+        )
+        .keywords(&["sync", "now", "refresh", "upload", "download"])
+        .command("sync.now"),
+        SettingEntry::new(
+            "sync.engine.spaces",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Spaces",
+            "Sync your sidebar spaces, essentials, pinned tabs, folders, and split views across devices.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "spaces", "workspaces", "sidebar", "essentials", "pinned", "folders"]),
+        SettingEntry::new(
+            "sync.spaces.normal_tabs",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Include unpinned tabs",
+            "Also sync regular unpinned tabs inside each space.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "spaces", "unpinned", "normal tabs"]),
+        SettingEntry::new(
+            "sync.engine.bookmarks",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Bookmarks",
+            "Sync bookmarks and bookmark folders.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "bookmarks"]),
+        SettingEntry::new(
+            "sync.engine.history",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "History",
+            "Sync browsing history.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "history"]),
+        SettingEntry::new(
+            "sync.engine.tabs",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Open tabs",
+            "Sync open tabs across devices and show remote tabs in Synced Tabs and the address bar.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "open tabs", "synced tabs", "devices"]),
+        SettingEntry::new(
+            "sync.engine.passwords",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Passwords",
+            "Sync saved logins and passwords end-to-end encrypted.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "passwords", "logins"]),
+        SettingEntry::new(
+            "sync.engine.addresses",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Addresses",
+            "Sync saved autofill addresses.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "addresses", "autofill"]),
+        SettingEntry::new(
+            "sync.engine.creditcards",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Payment methods",
+            "Sync saved payment cards.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "payment", "credit cards", "autofill"]),
+        SettingEntry::new(
+            "sync.engine.addons",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Add-ons",
+            "Sync installed extensions.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "addons", "extensions"]),
+        SettingEntry::new(
+            "sync.engine.prefs",
+            SettingsGroupId::Sync,
+            "Choose what to sync",
+            "Settings",
+            "Sync Zendia and Firefox-compatible settings.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["sync", "settings", "preferences"]),
+        SettingEntry::new(
+            "sync.devices",
+            SettingsGroupId::Sync,
+            "Devices",
+            "Connected devices",
+            "Manage devices signed in to your account and Send Tab targets.",
+            SettingControl::Action {
+                button_label: "Manage Devices…".to_string(),
+            },
+        )
+        .keywords(&["sync", "devices", "send tab", "close tab", "phone", "desktop"])
+        .command("sync.manage_devices"),
+        SettingEntry::new(
+            "updates.auto_install",
+            SettingsGroupId::General,
+            "Zendia Updates",
+            "Automatically install updates (recommended)",
+            "Download and stage Zendia updates automatically, or ask before downloading.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["update", "updates", "upgrade", "automatic", "version"]),
+        SettingEntry::new(
+            "updates.show_notification",
+            SettingsGroupId::General,
+            "Zendia Updates",
+            "Show update notification after upgrading",
+            "Display the \"Update Complete!\" sidebar card with release notes after Zendia updates.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["update", "notification", "whats new", "release notes"]),
+        SettingEntry::new(
+            "profiles.open",
+            SettingsGroupId::General,
+            "Profiles",
+            "Manage user profiles",
+            "Create, rename, delete, or launch separate Zendia user profiles.",
+            SettingControl::Action {
+                button_label: "Manage Profiles…".to_string(),
+            },
+        )
+        .keywords(&["profile", "profiles", "user", "account", "about:profiles"]),
     ]
 }
 
@@ -978,6 +1920,15 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "compact.animate_sidebar" => Some(s.compact_animate_sidebar),
         "compact.show_background_tab_toast" => Some(s.compact_show_background_tab_toast),
         "window.drag_from_content" => Some(s.window_drag_from_content),
+        "display.limit_60fps" => Some(s.limit_frame_rate_60),
+        "fullscreen.autohide" => Some(s.fullscreen_autohide),
+        "gestures.swipe_navigation" => Some(s.touchpad_swipe_navigation),
+        "gestures.pinch_zoom" => Some(s.touchpad_pinch_zoom),
+        "media.controls_enabled" => Some(s.media_controls_enabled),
+        "media.hardware_keys_enabled" => Some(s.media_hardware_keys_enabled),
+        "pip.video_toggle_enabled" => Some(s.pip_video_toggle_enabled),
+        "pip.enable_when_switching_tabs" => Some(s.pip_enable_when_switching_tabs),
+        "pip.respect_disable_pip" => Some(s.pip_respect_disable_pip),
         "layout.tab_switch_motion" => Some(model.layout.tab_switch_motion),
         "workspaces.sync_only_pinned_tabs" => Some(s.sync_only_pinned_tabs),
         "workspaces.hide_default_container_indicator" => Some(s.hide_default_container_indicator),
@@ -986,6 +1937,9 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "tabs.ctrl_tab_ignore_pending" => Some(s.ctrl_tab_ignore_pending_tabs),
         "tabs.ctrl_tab_cycle_by_attribute" => Some(s.ctrl_tab_cycle_by_attribute),
         "tabs.select_recently_used_on_close" => Some(s.select_recently_used_on_close),
+        "tabs.close_window_with_last_tab" => Some(s.close_window_with_last_tab),
+        "tabs.warn_on_close" => Some(s.warn_on_close_tabs),
+        "tabs.warn_on_quit_shortcut" => Some(s.warn_on_quit_shortcut),
         "pinned.restore_url_on_startup" => Some(s.restore_pinned_tabs_on_startup),
         "pinned.separate_essentials" => Some(s.separate_essentials_per_container),
         "spaces.continue_where_left_off" => Some(s.continue_where_left_off),
@@ -998,6 +1952,49 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "plugins.auto_update" => Some(s.plugins_auto_update),
         "downloads.resume_on_start" => Some(s.downloads_resume_on_start),
         "downloads.preserve_server_mtime" => Some(s.downloads_preserve_server_mtime),
+        "passwords.remember" => Some(s.passwords_remember),
+        "passwords.autofill" => Some(s.passwords_autofill),
+        "passwords.generate" => Some(s.passwords_generate),
+        "passwords.breach_alerts" => Some(s.passwords_breach_alerts),
+        "autofill.addresses" => Some(s.autofill_addresses),
+        "autofill.cards" => Some(s.autofill_cards),
+        "privacy.global_privacy_control" => Some(model.privacy.global_privacy_control),
+        "privacy.content_blocker_enabled" => Some(model.privacy.content_blocker_enabled),
+        "privacy.delete_cookies_on_close" => Some(s.delete_cookies_on_close),
+        "privacy.remember_browsing_history" => Some(s.remember_browsing_history),
+        "privacy.clear_history_on_close" => Some(s.clear_history_on_close),
+        "privacy.block_popups" => Some(s.block_popups),
+        "privacy.doh_dnssec" => Some(s.doh_dnssec),
+        "privacy.form_history" => Some(s.form_history),
+        "notifications.hold_in_fullscreen" => Some(s.notifications_hold_in_fullscreen),
+        "notifications.do_not_disturb" => Some(s.notifications_do_not_disturb),
+        "notifications.require_user_interaction" => Some(s.notifications_require_user_interaction),
+        "permissions.notifications.block_new" => Some(model.permission_defaults.block_new_notifications),
+        "permissions.location.block_new" => Some(model.permission_defaults.block_new_location),
+        "permissions.microphone.block_new" => Some(model.permission_defaults.block_new_microphone),
+        "permissions.camera.block_new" => Some(model.permission_defaults.block_new_camera),
+        "permissions.autoplay.block_new" => Some(model.permission_defaults.block_new_autoplay),
+        "search.suggestions_enabled" => Some(s.search_suggestions_enabled),
+        "search.suggestions_in_private" => Some(s.search_suggestions_in_private),
+        "default_browser.always_check" => Some(s.check_default_browser),
+        "migration.bookmarks_as_pinned_folders" => Some(s.migration_bookmarks_as_pinned_folders),
+        "spellcheck.enabled" => Some(s.spellcheck_default != 0),
+        "translations.enabled" => Some(s.translations_enabled),
+        "translations.automatically_popup" => Some(s.translations_automatically_popup),
+        "updates.auto_install" => Some(s.updates_auto_install),
+        "updates.show_notification" => Some(s.updates_show_notification),
+        "webchat.new_chat_per_page" => Some(s.webchat_new_chat_per_page),
+        "webchat.ask_menu" => Some(s.webchat_ask_menu),
+        "sync.engine.bookmarks" => Some(model.sync.engines.bookmarks),
+        "sync.engine.history" => Some(model.sync.engines.history),
+        "sync.engine.tabs" => Some(model.sync.engines.tabs),
+        "sync.engine.passwords" => Some(model.sync.engines.passwords),
+        "sync.engine.addresses" => Some(model.sync.engines.addresses),
+        "sync.engine.creditcards" => Some(model.sync.engines.creditcards),
+        "sync.engine.addons" => Some(model.sync.engines.addons),
+        "sync.engine.prefs" => Some(model.sync.engines.prefs),
+        "sync.engine.spaces" => Some(model.sync.engines.spaces),
+        "sync.spaces.normal_tabs" => Some(model.sync.engines.spaces_normal_tabs),
         _ => None,
     }
 }
@@ -1005,6 +2002,11 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
 /// Reads the current string value of a choice setting from `model`.
 pub fn setting_choice_value(model: &BrowserModel, key: &str) -> Option<String> {
     match key {
+        "search.default_engine" => Some(model.search_engine.name.clone()),
+        "privacy.history_mode" => Some(model.settings.history_mode.as_str().to_string()),
+        "privacy.https_only_mode" => Some(model.settings.https_only_mode.as_str().to_string()),
+        "privacy.doh_mode" => Some(model.settings.doh_mode.as_str().to_string()),
+        "privacy.doh_provider" => Some(model.settings.doh_provider.as_str().to_string()),
         "layout.toolbar_layout" => Some(
             match model.layout.toolbar_layout {
                 ToolbarLayout::Single => "single",
@@ -1102,6 +2104,74 @@ fn parse_bool(raw: &str) -> Option<bool> {
 /// exists.
 pub fn command_for_setting_change(key: &str, value: &str) -> Option<Command> {
     match key {
+        "search.default_engine" => {
+            crate::onboarding::resolve_search_engine_by_name(value).map(|engine| Command::SettingsSetSearchEngine {
+                name: engine.name,
+                search_url: engine.search_url,
+            })
+        }
+        "passwords.manage" => Some(Command::PasswordsOpen),
+        "sync.sign_in" => Some(Command::AccountSignIn {
+            entrypoint: Some("settings".to_string()),
+        }),
+        "sync.now" => Some(Command::SyncNow),
+        "sync.open" => Some(Command::SettingsOpen {
+            group: Some(SettingsGroupId::Sync),
+        }),
+        "default_browser.set" => Some(Command::DefaultBrowserSet),
+        "migration.open" => Some(Command::ImportOpen { source_key: None }),
+        "spellcheck.enabled" => Some(Command::SpellCheckSetEnabled {
+            enabled: parse_bool(value)?,
+        }),
+        "translations.enabled" => Some(Command::Translation(
+            crate::translation::TranslationAction::SetEnabled {
+                enabled: parse_bool(value)?,
+            },
+        )),
+        "translations.automatically_popup" => Some(Command::Translation(
+            crate::translation::TranslationAction::SetAutomaticallyPopup {
+                enabled: parse_bool(value)?,
+            },
+        )),
+        "passwords.exceptions" | "passwords.primary_password" => Some(Command::SettingsOpen {
+            group: Some(SettingsGroupId::Passwords),
+        }),
+        "permissions.notifications.block_new" => Some(Command::SitePermissionPolicySet {
+            permission: crate::site_info::SitePermissionKind::Notifications,
+            block_new: parse_bool(value)?,
+        }),
+        "permissions.location.block_new" => Some(Command::SitePermissionPolicySet {
+            permission: crate::site_info::SitePermissionKind::Location,
+            block_new: parse_bool(value)?,
+        }),
+        "permissions.microphone.block_new" => Some(Command::SitePermissionPolicySet {
+            permission: crate::site_info::SitePermissionKind::Microphone,
+            block_new: parse_bool(value)?,
+        }),
+        "permissions.camera.block_new" => Some(Command::SitePermissionPolicySet {
+            permission: crate::site_info::SitePermissionKind::Camera,
+            block_new: parse_bool(value)?,
+        }),
+        "permissions.autoplay.block_new" => Some(Command::SitePermissionPolicySet {
+            permission: crate::site_info::SitePermissionKind::Autoplay,
+            block_new: parse_bool(value)?,
+        }),
+        "privacy.global_privacy_control" => Some(Command::PrivacySetGlobalPrivacyControl {
+            enabled: parse_bool(value)?,
+        }),
+        "privacy.content_blocker_enabled" => Some(Command::PrivacySetContentBlockerEnabled {
+            enabled: parse_bool(value)?,
+        }),
+        "privacy.https_only_mode" => Some(Command::PrivacySetHttpsOnly {
+            mode: crate::privacy::HttpsOnlyMode::parse(value)?,
+        }),
+        "privacy.doh_mode" => Some(Command::PrivacySetDoh {
+            mode: Some(crate::privacy::DohMode::parse(value)?),
+            provider: None,
+            custom_uri: None,
+            custom_type: None,
+            dnssec: None,
+        }),
         "downloads.proxy"
         | "downloads.dns"
         | "downloads.adapter"
@@ -1202,6 +2272,15 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         "compact.animate_sidebar" => settings.compact_animate_sidebar = bool_val(value)?,
         "compact.show_background_tab_toast" => settings.compact_show_background_tab_toast = bool_val(value)?,
         "window.drag_from_content" => settings.window_drag_from_content = bool_val(value)?,
+        "display.limit_60fps" => settings.limit_frame_rate_60 = bool_val(value)?,
+        "fullscreen.autohide" => settings.fullscreen_autohide = bool_val(value)?,
+        "gestures.swipe_navigation" => settings.touchpad_swipe_navigation = bool_val(value)?,
+        "gestures.pinch_zoom" => settings.touchpad_pinch_zoom = bool_val(value)?,
+        "media.controls_enabled" => settings.media_controls_enabled = bool_val(value)?,
+        "media.hardware_keys_enabled" => settings.media_hardware_keys_enabled = bool_val(value)?,
+        "pip.video_toggle_enabled" => settings.pip_video_toggle_enabled = bool_val(value)?,
+        "pip.enable_when_switching_tabs" => settings.pip_enable_when_switching_tabs = bool_val(value)?,
+        "pip.respect_disable_pip" => settings.pip_respect_disable_pip = bool_val(value)?,
         "workspaces.sync_only_pinned_tabs" => settings.sync_only_pinned_tabs = bool_val(value)?,
         "workspaces.hide_default_container_indicator" => settings.hide_default_container_indicator = bool_val(value)?,
         "workspaces.force_container_workspace" => settings.force_container_workspace = bool_val(value)?,
@@ -1209,6 +2288,16 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         "tabs.ctrl_tab_ignore_pending" => settings.ctrl_tab_ignore_pending_tabs = bool_val(value)?,
         "tabs.ctrl_tab_cycle_by_attribute" => settings.ctrl_tab_cycle_by_attribute = bool_val(value)?,
         "tabs.select_recently_used_on_close" => settings.select_recently_used_on_close = bool_val(value)?,
+        "tabs.close_window_with_last_tab" => settings.close_window_with_last_tab = bool_val(value)?,
+        "tabs.warn_on_close" => settings.warn_on_close_tabs = bool_val(value)?,
+        "tabs.warn_on_quit_shortcut" => settings.warn_on_quit_shortcut = bool_val(value)?,
+        "session.max_windows_undo" => {
+            let n: usize = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected non-negative integer for `{key}`, got `{value}`"))?;
+            settings.max_windows_undo = n.min(20);
+        }
         "spaces.continue_where_left_off" => settings.continue_where_left_off = bool_val(value)?,
         "pinned.restore_url_on_startup" => settings.restore_pinned_tabs_on_startup = bool_val(value)?,
         "pinned.separate_essentials" => settings.separate_essentials_per_container = bool_val(value)?,
@@ -1217,6 +2306,53 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
                 .ok_or_else(|| format!("unknown pinned tab close behavior `{value}`"))?;
         }
         "glance.enabled" => settings.glance_enabled = bool_val(value)?,
+        "passwords.remember" => settings.passwords_remember = bool_val(value)?,
+        "passwords.autofill" => settings.passwords_autofill = bool_val(value)?,
+        "passwords.generate" => settings.passwords_generate = bool_val(value)?,
+        "passwords.breach_alerts" => settings.passwords_breach_alerts = bool_val(value)?,
+        "autofill.addresses" => settings.autofill_addresses = bool_val(value)?,
+        "autofill.cards" => settings.autofill_cards = bool_val(value)?,
+        "privacy.global_privacy_control" => settings.global_privacy_control = bool_val(value)?,
+        "privacy.delete_cookies_on_close" => settings.delete_cookies_on_close = bool_val(value)?,
+        "privacy.remember_browsing_history" => settings.remember_browsing_history = bool_val(value)?,
+        "privacy.clear_history_on_close" => settings.clear_history_on_close = bool_val(value)?,
+        "privacy.block_popups" => settings.block_popups = bool_val(value)?,
+        "privacy.doh_dnssec" => settings.doh_dnssec = bool_val(value)?,
+        "privacy.history_mode" => {
+            settings.history_mode =
+                crate::privacy::HistoryMode::parse(value).ok_or_else(|| format!("unknown history mode `{value}`"))?;
+        }
+        "privacy.https_only_mode" => {
+            settings.https_only_mode = crate::privacy::HttpsOnlyMode::parse(value)
+                .ok_or_else(|| format!("unknown HTTPS-Only mode `{value}`"))?;
+        }
+        "privacy.doh_mode" => {
+            settings.doh_mode = crate::privacy::DohMode::parse(value)
+                .ok_or_else(|| format!("unknown DNS over HTTPS mode `{value}`"))?;
+        }
+        "privacy.doh_provider" => {
+            settings.doh_provider = crate::privacy::DohProvider::parse(value)
+                .ok_or_else(|| format!("unknown DNS over HTTPS provider `{value}`"))?;
+        }
+        "privacy.doh_custom_uri" => settings.doh_custom_uri = value.trim().to_string(),
+        "privacy.doh_custom_type" => {
+            settings.doh_custom_type =
+                crate::privacy::EngineDnsType::parse(value).ok_or_else(|| format!("unknown DNS type `{value}`"))?;
+        }
+        "privacy.form_history" => settings.form_history = bool_val(value)?,
+        "notifications.hold_in_fullscreen" => settings.notifications_hold_in_fullscreen = bool_val(value)?,
+        "notifications.do_not_disturb" => settings.notifications_do_not_disturb = bool_val(value)?,
+        "notifications.require_user_interaction" => settings.notifications_require_user_interaction = bool_val(value)?,
+        "search.suggestions_enabled" => settings.search_suggestions_enabled = bool_val(value)?,
+        "search.suggestions_in_private" => settings.search_suggestions_in_private = bool_val(value)?,
+        "default_browser.always_check" => settings.check_default_browser = bool_val(value)?,
+        "migration.bookmarks_as_pinned_folders" => settings.migration_bookmarks_as_pinned_folders = bool_val(value)?,
+        "spellcheck.enabled" => settings.spellcheck_default = if bool_val(value)? { 1 } else { 0 },
+        "translations.enabled" => settings.translations_enabled = bool_val(value)?,
+        "translations.automatically_popup" => settings.translations_automatically_popup = bool_val(value)?,
+        "translations.prefer_higher_quality" => settings.translations_prefer_higher_quality = bool_val(value)?,
+        "updates.auto_install" => settings.updates_auto_install = bool_val(value)?,
+        "updates.show_notification" => settings.updates_show_notification = bool_val(value)?,
         "glance.trigger" => {
             settings.glance_trigger =
                 GlanceTrigger::parse(value).ok_or_else(|| format!("unknown Glance trigger `{value}`"))?;
@@ -1277,6 +2413,79 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
                 settings.global_download_speed_limit = (bps > 0).then_some(bps);
             }
         }
+        "webchat.new_chat_per_page" => {
+            settings.webchat_new_chat_per_page =
+                parse_bool(value).ok_or_else(|| format!("expected boolean for `{key}`, got `{value}`"))?;
+        }
+        "webchat.ask_menu" => {
+            settings.webchat_ask_menu =
+                parse_bool(value).ok_or_else(|| format!("expected boolean for `{key}`, got `{value}`"))?;
+        }
+        "webchat.prompts" => {
+            settings.webchat_custom_prompts_json = value.to_string();
+        }
+        "reader.font_size" => {
+            let n: u8 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected integer 1..=15 for `{key}`, got `{value}`"))?;
+            settings.reader.font_size = n.clamp(crate::reader::FONT_SIZE_MIN, crate::reader::FONT_SIZE_MAX);
+        }
+        "reader.font_type" => {
+            settings.reader.font_type = crate::reader::ReaderFontType::parse(value)
+                .ok_or_else(|| format!("invalid font type `{value}` for `{key}`"))?;
+        }
+        "reader.font_weight" => {
+            settings.reader.font_weight = crate::reader::ReaderFontWeight::parse(value)
+                .ok_or_else(|| format!("invalid font weight `{value}` for `{key}`"))?;
+        }
+        "reader.content_width" => {
+            let n: u8 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected integer 1..=9 for `{key}`, got `{value}`"))?;
+            settings.reader.content_width = n.clamp(crate::reader::SLIDER_MIN, crate::reader::SLIDER_MAX);
+        }
+        "reader.line_height" => {
+            let n: u8 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected integer 1..=9 for `{key}`, got `{value}`"))?;
+            settings.reader.line_height = n.clamp(crate::reader::SLIDER_MIN, crate::reader::SLIDER_MAX);
+        }
+        "reader.character_spacing" => {
+            let n: u8 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected integer 1..=9 for `{key}`, got `{value}`"))?;
+            settings.reader.character_spacing = n.clamp(crate::reader::SLIDER_MIN, crate::reader::SLIDER_MAX);
+        }
+        "reader.word_spacing" => {
+            let n: u8 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected integer 1..=9 for `{key}`, got `{value}`"))?;
+            settings.reader.word_spacing = n.clamp(crate::reader::SLIDER_MIN, crate::reader::SLIDER_MAX);
+        }
+        "reader.text_alignment" => {
+            settings.reader.text_alignment = crate::reader::ReaderTextAlignment::parse(value)
+                .ok_or_else(|| format!("invalid alignment `{value}` for `{key}`"))?;
+        }
+        "reader.color_scheme" => {
+            let scheme = crate::reader::ReaderColorScheme::parse(value)
+                .ok_or_else(|| format!("invalid color scheme `{value}` for `{key}`"))?;
+            settings.reader.color_scheme = scheme;
+            if scheme != crate::reader::ReaderColorScheme::Custom {
+                settings.reader.last_preset_scheme = scheme;
+            }
+        }
+        "narrate.rate" => {
+            let n: i32 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("expected integer -100..=100 for `{key}`, got `{value}`"))?;
+            settings.reader.narrate_rate = n.clamp(crate::reader::NARRATE_RATE_MIN, crate::reader::NARRATE_RATE_MAX);
+        }
         _ => return Err(format!("unknown setting key `{key}`")),
     }
     Ok(())
@@ -1286,6 +2495,18 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
 pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: SettingsGroupId) {
     let defaults = BrowserSettings::default();
     match group {
+        SettingsGroupId::General => {
+            settings.check_default_browser = defaults.check_default_browser;
+            settings.migration_bookmarks_as_pinned_folders = defaults.migration_bookmarks_as_pinned_folders;
+            settings.spellcheck_default = defaults.spellcheck_default;
+            settings.spellcheck_languages = defaults.spellcheck_languages;
+            settings.translations_enabled = defaults.translations_enabled;
+            settings.translations_automatically_popup = defaults.translations_automatically_popup;
+            settings.translations_prefer_higher_quality = defaults.translations_prefer_higher_quality;
+            settings.preferred_languages = defaults.preferred_languages;
+            settings.updates_auto_install = defaults.updates_auto_install;
+            settings.updates_show_notification = defaults.updates_show_notification;
+        }
         SettingsGroupId::LookAndFeel => {
             settings.show_new_tab_on_tab_list = defaults.show_new_tab_on_tab_list;
             settings.new_tab_button_top = defaults.new_tab_button_top;
@@ -1294,12 +2515,25 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.compact_animate_sidebar = defaults.compact_animate_sidebar;
             settings.compact_show_background_tab_toast = defaults.compact_show_background_tab_toast;
             settings.window_drag_from_content = defaults.window_drag_from_content;
+            settings.limit_frame_rate_60 = defaults.limit_frame_rate_60;
+            settings.fullscreen_autohide = defaults.fullscreen_autohide;
+            settings.touchpad_swipe_navigation = defaults.touchpad_swipe_navigation;
+            settings.touchpad_pinch_zoom = defaults.touchpad_pinch_zoom;
+            settings.media_controls_enabled = defaults.media_controls_enabled;
+            settings.media_hardware_keys_enabled = defaults.media_hardware_keys_enabled;
+            settings.pip_video_toggle_enabled = defaults.pip_video_toggle_enabled;
+            settings.pip_enable_when_switching_tabs = defaults.pip_enable_when_switching_tabs;
+            settings.pip_respect_disable_pip = defaults.pip_respect_disable_pip;
         }
         SettingsGroupId::TabManagement => {
             settings.sync_only_pinned_tabs = defaults.sync_only_pinned_tabs;
             settings.hide_default_container_indicator = defaults.hide_default_container_indicator;
             settings.force_container_workspace = defaults.force_container_workspace;
             settings.close_on_back_with_no_history = defaults.close_on_back_with_no_history;
+            settings.close_window_with_last_tab = defaults.close_window_with_last_tab;
+            settings.warn_on_close_tabs = defaults.warn_on_close_tabs;
+            settings.warn_on_quit_shortcut = defaults.warn_on_quit_shortcut;
+            settings.max_windows_undo = defaults.max_windows_undo;
             settings.ctrl_tab_ignore_pending_tabs = defaults.ctrl_tab_ignore_pending_tabs;
             settings.ctrl_tab_cycle_by_attribute = defaults.ctrl_tab_cycle_by_attribute;
             settings.select_recently_used_on_close = defaults.select_recently_used_on_close;
@@ -1333,7 +2567,53 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.downloads_preserve_server_mtime = defaults.downloads_preserve_server_mtime;
             settings.downloads_default_connections = defaults.downloads_default_connections;
         }
-        SettingsGroupId::WebChat | SettingsGroupId::Extensions => {}
+        SettingsGroupId::Passwords => {
+            settings.passwords_remember = defaults.passwords_remember;
+            settings.passwords_autofill = defaults.passwords_autofill;
+            settings.passwords_generate = defaults.passwords_generate;
+            settings.passwords_breach_alerts = defaults.passwords_breach_alerts;
+            settings.autofill_addresses = defaults.autofill_addresses;
+            settings.autofill_cards = defaults.autofill_cards;
+            settings.form_history = defaults.form_history;
+        }
+        SettingsGroupId::Privacy => {
+            settings.global_privacy_control = defaults.global_privacy_control;
+            settings.delete_cookies_on_close = defaults.delete_cookies_on_close;
+            settings.cookie_exceptions = defaults.cookie_exceptions;
+            settings.history_mode = defaults.history_mode;
+            settings.remember_browsing_history = defaults.remember_browsing_history;
+            settings.clear_history_on_close = defaults.clear_history_on_close;
+            settings.clear_data_time_span = defaults.clear_data_time_span;
+            settings.clear_history_selection = defaults.clear_history_selection;
+            settings.clear_site_data_selection = defaults.clear_site_data_selection;
+            settings.clear_on_shutdown_selection = defaults.clear_on_shutdown_selection;
+            settings.https_only_mode = defaults.https_only_mode;
+            settings.https_only_exceptions = defaults.https_only_exceptions;
+            settings.doh_mode = defaults.doh_mode;
+            settings.doh_provider = defaults.doh_provider;
+            settings.doh_custom_uri = defaults.doh_custom_uri;
+            settings.doh_custom_type = defaults.doh_custom_type;
+            settings.doh_dnssec = defaults.doh_dnssec;
+            settings.doh_exceptions = defaults.doh_exceptions;
+            settings.block_popups = defaults.block_popups;
+        }
+        SettingsGroupId::Permissions => {
+            settings.notifications_hold_in_fullscreen = defaults.notifications_hold_in_fullscreen;
+            settings.notifications_do_not_disturb = defaults.notifications_do_not_disturb;
+            settings.notifications_require_user_interaction = defaults.notifications_require_user_interaction;
+        }
+        SettingsGroupId::Search => {
+            settings.search_suggestions_enabled = defaults.search_suggestions_enabled;
+            settings.search_suggestions_in_private = defaults.search_suggestions_in_private;
+        }
+        SettingsGroupId::WebChat => {
+            settings.webchat_new_chat_per_page = defaults.webchat_new_chat_per_page;
+            settings.webchat_ask_menu = defaults.webchat_ask_menu;
+            settings.webchat_recent_languages = defaults.webchat_recent_languages;
+            settings.webchat_custom_prompts_json = defaults.webchat_custom_prompts_json;
+        }
+        // Shortcuts have their own "Restore defaults" (`shortcuts.restore_all`).
+        SettingsGroupId::Extensions | SettingsGroupId::Shortcuts | SettingsGroupId::Sync => {}
     }
 }
 
@@ -1372,17 +2652,9 @@ impl Default for VimConfigRecord {
     }
 }
 
-/// Returns the profile directory (`$XDG_CONFIG_HOME/zendia` or `$HOME/.config/zendia`).
+/// Returns the active Zendia profile directory (delegating to [`crate::profiles::active_profile_dir`]).
 pub fn zendia_profile_dir() -> Option<std::path::PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(std::path::PathBuf::from(xdg).join("zendia"));
-    }
-    std::env::var("HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .map(|home| std::path::PathBuf::from(home).join(".config").join("zendia"))
+    crate::profiles::active_profile_dir()
 }
 
 /// Returns the path to `<profile>/vim.conf`.

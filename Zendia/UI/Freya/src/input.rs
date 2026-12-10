@@ -6,11 +6,11 @@
 
 //! Freya's input events, as the input events of a page.
 
-use freya::prelude::{Code, Key, Modifiers, MouseButton, NamedKey, WheelSource};
+use freya::prelude::{Code, Key, Modifiers, MouseButton, NamedKey, TouchPhase, WheelSource};
 use hub_protocol::{
-    Web_DevicePixelPoint, Web_KeyEvent, Web_KeyEvent_Type, Web_MouseEvent, Web_MouseEvent_Type, Web_PointerInputData,
-    Web_ScrollGesturePhase, Web_UIEvents_KeyCode as KeyCode, Web_UIEvents_KeyModifier as KeyModifier,
-    Web_UIEvents_MouseButton as WebMouseButton, Web_WheelDeltaPrecision,
+    Web_DevicePixelPoint, Web_KeyEvent, Web_KeyEvent_Type, Web_MouseEvent, Web_MouseEvent_Type, Web_PinchEvent,
+    Web_PointerInputData, Web_ScrollGesturePhase, Web_UIEvents_KeyCode as KeyCode,
+    Web_UIEvents_KeyModifier as KeyModifier, Web_UIEvents_MouseButton as WebMouseButton, Web_WheelDeltaPrecision,
 };
 use std::time::{Duration, Instant};
 use zendia_keymap::{KeyCode as MapKeyCode, KeyModifiers as MapModifiers, KeyStroke};
@@ -46,7 +46,8 @@ pub fn key_stroke_from_event(key: &Key, code: Code, modifiers: Modifiers) -> Opt
     }
 
     // On X11/XKB, Ctrl+M/J/I/H/[ produce ASCII control characters that winit maps to NamedKey::Enter/Tab/Backspace/
-    // Escape. Recover the underlying character key from the physical `Code` while preserving real Ctrl+Enter/Tab/etc.
+    // Escape, and Ctrl/Cmd+Shift+] produces '}' or ASCII GS ('\x1d'). Recover the underlying character key from the
+    // physical `Code` while preserving real Ctrl+Enter/Tab/etc.
     if map_modifiers.contains(MapModifiers::CTRL) {
         let recovered = match (key, code) {
             (Key::Named(NamedKey::Enter), Code::KeyM) => Some('m'),
@@ -54,11 +55,14 @@ pub fn key_stroke_from_event(key: &Key, code: Code, modifiers: Modifiers) -> Opt
             (Key::Named(NamedKey::Tab), Code::KeyI) => Some('i'),
             (Key::Named(NamedKey::Backspace), Code::KeyH) => Some('h'),
             (Key::Named(NamedKey::Escape), Code::BracketLeft) => Some('['),
+            (_, Code::BracketRight) => Some(']'),
             _ => None,
         };
         if let Some(ch) = recovered {
             return Some(KeyStroke::new(map_modifiers, MapKeyCode::Char(ch)));
         }
+    } else if map_modifiers.contains(MapModifiers::SUPER) && code == Code::BracketRight {
+        return Some(KeyStroke::new(map_modifiers, MapKeyCode::Char(']')));
     }
 
     let map_key = match key {
@@ -431,6 +435,38 @@ pub fn mouse_button(button: MouseButton) -> WebMouseButton {
     }
 }
 
+/// Translates Freya's wheel source and touch phase into Ladybird's [`Web_ScrollGesturePhase`].
+///
+/// Discrete line-stepped mouse wheels carry no gesture phase (`None`). Pixel-precision touchpad scrolls report
+/// `Ongoing` while fingers are down (`Started`/`Moved`) and `Ended` when fingers lift (`Ended`/`Cancelled`).
+pub fn scroll_gesture_phase(source: WheelSource, phase: TouchPhase) -> Web_ScrollGesturePhase {
+    if matches!(source, WheelSource::Line) {
+        return Web_ScrollGesturePhase::None;
+    }
+    match phase {
+        TouchPhase::Started | TouchPhase::Moved => Web_ScrollGesturePhase::Ongoing,
+        TouchPhase::Ended | TouchPhase::Cancelled => Web_ScrollGesturePhase::Ended,
+    }
+}
+
+/// Builds a Ladybird [`Web_PinchEvent`] from a touchpad pinch step at device-pixel `position`.
+pub fn pinch_event(
+    position: Web_DevicePixelPoint,
+    modifiers: KeyModifier,
+    scale_delta: f64,
+    continues_gesture: bool,
+) -> Web_PinchEvent {
+    Web_PinchEvent {
+        position,
+        modifiers,
+        scale_delta,
+        async_zoom_performed_default_action: false,
+        wheel_event_was_dispatched: false,
+        continues_gesture,
+        id: 0,
+    }
+}
+
 /// How long and how far apart two presses may be to make one double or triple click.
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const MULTI_CLICK_DISTANCE: i32 = 4;
@@ -526,6 +562,7 @@ impl MouseState {
 
     /// A turn of the wheel or a swipe on a touchpad, as Freya reports it, in logical pixels. Freya counts a line as
     /// 53 pixels and doubles a touchpad's pixels, and its deltas are positive towards the top and left of the page.
+    #[allow(clippy::too_many_arguments)]
     pub fn wheel(
         &self,
         position: Web_DevicePixelPoint,
@@ -533,6 +570,7 @@ impl MouseState {
         delta_x: f64,
         delta_y: f64,
         source: WheelSource,
+        phase: Web_ScrollGesturePhase,
         device_pixel_ratio: f64,
     ) -> Web_MouseEvent {
         const FREYA_PIXELS_PER_LINE: f64 = 53.0;
@@ -547,6 +585,7 @@ impl MouseState {
             screen_position,
             WebMouseButton::None,
         );
+        event.scroll_gesture_phase = phase;
         match source {
             WheelSource::Line => {
                 let notches_x = -delta_x / FREYA_PIXELS_PER_LINE;
@@ -566,5 +605,85 @@ impl MouseState {
             }
         }
         event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_gesture_phase_maps_wheel_sources_and_phases() {
+        assert_eq!(
+            scroll_gesture_phase(WheelSource::Line, TouchPhase::Started),
+            Web_ScrollGesturePhase::None
+        );
+        assert_eq!(
+            scroll_gesture_phase(WheelSource::Line, TouchPhase::Ended),
+            Web_ScrollGesturePhase::None
+        );
+        assert_eq!(
+            scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Started),
+            Web_ScrollGesturePhase::Ongoing
+        );
+        assert_eq!(
+            scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Moved),
+            Web_ScrollGesturePhase::Ongoing
+        );
+        assert_eq!(
+            scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Ended),
+            Web_ScrollGesturePhase::Ended
+        );
+        assert_eq!(
+            scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Cancelled),
+            Web_ScrollGesturePhase::Ended
+        );
+    }
+
+    #[test]
+    fn mouse_wheel_populates_gesture_phase_and_precision() {
+        let mouse = MouseState::default();
+        let pt = Web_DevicePixelPoint { x: 100, y: 200 };
+
+        let discrete = mouse.wheel(
+            pt.clone(),
+            pt.clone(),
+            0.0,
+            -53.0,
+            WheelSource::Line,
+            scroll_gesture_phase(WheelSource::Line, TouchPhase::Moved),
+            1.0,
+        );
+        assert_eq!(discrete.wheel_delta_precision, Web_WheelDeltaPrecision::Discrete);
+        assert_eq!(discrete.scroll_gesture_phase, Web_ScrollGesturePhase::None);
+
+        let touchpad = mouse.wheel(
+            pt.clone(),
+            pt,
+            24.0,
+            0.0,
+            WheelSource::Pixel,
+            scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Moved),
+            2.0,
+        );
+        assert_eq!(touchpad.wheel_delta_precision, Web_WheelDeltaPrecision::Precise);
+        assert_eq!(touchpad.scroll_gesture_phase, Web_ScrollGesturePhase::Ongoing);
+        // Positive Freya delta_x (fingers right) produces negative wheel_delta_x (scroll toward x = 0).
+        assert_eq!(touchpad.wheel_delta_x, -24.0);
+    }
+
+    #[test]
+    fn pinch_event_preserves_position_modifiers_and_continuation() {
+        let ev = pinch_event(
+            Web_DevicePixelPoint { x: 320, y: 240 },
+            KeyModifier::Mod_Ctrl,
+            0.12,
+            true,
+        );
+        assert_eq!(ev.position.x, 320);
+        assert_eq!(ev.position.y, 240);
+        assert_eq!(ev.modifiers, KeyModifier::Mod_Ctrl);
+        assert!((ev.scale_delta - 0.12).abs() < 1e-9);
+        assert!(ev.continues_gesture);
     }
 }

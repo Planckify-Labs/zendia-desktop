@@ -283,6 +283,25 @@ const MAX_CACHED_THUMBS: usize = 64;
 static THUMB_CACHE: LazyLock<Mutex<HashMap<ThumbCacheKey, Option<ImageHandle>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Draws an SVG (an image dragged out of a page is often one) at its own proportions, its longer side `side` px.
+fn rasterize_svg(raw: &[u8], side: u32) -> Option<SkImage> {
+    let mut dom = freya::engine::prelude::svg::Dom::from_bytes(raw, freya::engine::prelude::FontMgr::empty()).ok()?;
+    let intrinsic = dom.root().intrinsic_size();
+    let (w, h) = if intrinsic.width > 0.0 && intrinsic.height > 0.0 {
+        (intrinsic.width, intrinsic.height)
+    } else {
+        (1.0, 1.0)
+    };
+    let scale = side as f32 / w.max(h);
+    let (out_w, out_h) = ((w * scale).round().max(1.0) as i32, (h * scale).round().max(1.0) as i32);
+    let mut surface = raster_n32_premul((out_w, out_h))?;
+    dom.set_container_size((w, h));
+    let canvas = surface.canvas();
+    canvas.scale((scale, scale));
+    dom.render(canvas);
+    Some(surface.image_snapshot())
+}
+
 /// Decodes a local image file into a crisp, center-cropped (`object-fit: cover`) square [`ImageHandle`] at `target_px`.
 ///
 /// Unlike Freya's default `ImageViewer` `DecodeMode::FromLayout` (which downsamples using `.min()` and then upscales
@@ -292,7 +311,10 @@ static THUMB_CACHE: LazyLock<Mutex<HashMap<ThumbCacheKey, Option<ImageHandle>>>>
 pub fn decode_cover_thumbnail(path: &Path, target_px: u32) -> Option<ImageHandle> {
     let raw = fs::read(path).ok()?;
     let data = SkData::new_copy(&raw);
-    let decoded = SkImage::from_encoded(data)?;
+    let decoded = match SkImage::from_encoded(data) {
+        Some(image) => image,
+        None => rasterize_svg(&raw, target_px.max(1) * 2)?,
+    };
     let decoded = decoded.make_raster_image(None, None).unwrap_or(decoded);
     let nw = decoded.width();
     let nh = decoded.height();
@@ -456,6 +478,23 @@ impl Component for AttachmentImagePreview {
 mod tests {
     use super::*;
     use freya::engine::prelude::{Color4f, EncodedImageFormat};
+
+    #[test]
+    fn decode_cover_thumbnail_draws_svg_images() {
+        let dir = std::env::temp_dir().join(format!("zendia-thumb-svg-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pic.svg");
+        fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90"><rect width="120" height="90" fill="green"/></svg>"#,
+        )
+        .unwrap();
+        assert!(decode_cover_thumbnail(&path, 64).is_some());
+        fs::write(&path, "not an image").unwrap();
+        assert!(decode_cover_thumbnail(&path, 64).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn decode_cover_thumbnail_crops_tall_and_wide_images_crisply() {

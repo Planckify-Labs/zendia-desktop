@@ -147,6 +147,17 @@ pub trait TabSource: Send + Sync {
         None
     }
     /// Removes the cookies and web storage of `base_domain` and its subdomains.
+    /// Hands cookies imported from another browser to the engine (`zendia_import_cookies`, a JSON array of
+    /// [`crate::import::ImportedCookie`]); returns how many it stored.
+    /// Releases the pointer lock of the tab's page (Escape, or the window lost focus).
+    fn exit_pointer_lock_for_tab(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+
+    fn import_cookies(&self, _cookies_json: &str) -> Result<usize, CommandError> {
+        Ok(0)
+    }
+
     fn clear_site_data(&self, _base_domain: &str) -> CommandResult {
         Ok(())
     }
@@ -216,8 +227,247 @@ pub trait TabSource: Send + Sync {
     fn zoom_reset(&self, _tab_id: TabId) -> CommandResult {
         Err(CommandError::BackendUnavailable("zoom_reset".to_string()))
     }
+    /// The registrable domain of `host` by the public suffix list (`news.bbc.co.uk` → `bbc.co.uk`), when known.
+    fn base_domain(&self, _host: &str) -> Option<String> {
+        None
+    }
+    /// Sends the page the user's answer to `dialog` (`page_dialog.rs`).
+    fn answer_page_dialog(
+        &self,
+        _dialog: &crate::page_dialog::PageDialog,
+        _answer: &crate::page_dialog::PageDialogAnswer,
+    ) -> CommandResult {
+        Ok(())
+    }
+    /// Tells the page the open colour picker's colour is now `rgba`.
+    fn update_color_picker(&self, _tab_id: TabId, _rgba: [u8; 4]) -> CommandResult {
+        Ok(())
+    }
     fn open_url_in_new_tab(&self, tab_id: TabId, url: &str, activate: bool) -> CommandResult {
         self.new_tab(Some(url), Some(tab_id), activate)
+    }
+    /// Reports to the engine that web notification `id` is now shown on screen.
+    fn notification_shown(&self, _id: u64) {}
+    /// Reports to the engine that web notification `id` could not be displayed.
+    fn notification_failed(&self, _id: u64) {}
+    /// Reports to the engine that the user clicked web notification `id`.
+    fn notification_clicked(&self, _id: u64) {}
+    /// Reports to the engine that web notification `id` closed (`by_user` = user dismissed it).
+    fn notification_closed(&self, _id: u64, _by_user: bool) {}
+    /// Sends the user's answer to a pending permission prompt (`ViewAnswerPermissionRequest`).
+    fn answer_permission_prompt(
+        &self,
+        _view_id: u64,
+        _answer_id: u64,
+        _outcome: crate::permissions::PermissionAnswerOutcome,
+    ) {
+    }
+    /// Reports to the engine that a pending permission prompt was displayed on screen (`ViewDidShowPermissionPrompt`).
+    fn did_show_permission_prompt(&self, _view_id: u64, _answer_id: u64) {}
+    /// Updates the engine's global policy ("block" vs "ask") for new requests of `permission`.
+    fn set_permission_policy(
+        &self,
+        _permission: crate::site_info::SitePermissionKind,
+        _block_new: bool,
+    ) -> CommandResult {
+        Ok(())
+    }
+    /// Stops active device capture or location watching on `tab_id` (for the sharing card / address bar stop button).
+    fn stop_tab_device_sharing(&self, _tab_id: TabId) {}
+
+    // Developer tools, Task Manager, debug switches, page behaviour overrides, undo/redo, crash reports, and suggestions.
+    fn toggle_devtools_enabled(&self) -> CommandResult {
+        Ok(())
+    }
+    fn launch_devtools_client(&self, _active_tab_id: Option<TabId>) -> CommandResult {
+        Ok(())
+    }
+    fn request_process_snapshots(&self) -> CommandResult {
+        Ok(())
+    }
+    fn terminate_process(&self, _pid: i64) -> CommandResult {
+        Ok(())
+    }
+    fn set_shows_line_box_borders(&self, _enabled: bool) -> CommandResult {
+        Ok(())
+    }
+    fn set_shows_caret_hit_test_debug_overlay(&self, _enabled: bool) -> CommandResult {
+        Ok(())
+    }
+    fn set_shows_compositor_layers(&self, _enabled: bool) -> CommandResult {
+        Ok(())
+    }
+    fn set_shows_tab_performance_monitor(&self, _enabled: bool) -> CommandResult {
+        Ok(())
+    }
+    fn compositor_layer_set_hidden(&self, _tab_id: TabId, _layer_id: u64, _hidden: bool) -> CommandResult {
+        Ok(())
+    }
+    fn compositor_layer_set_selected(&self, _tab_id: TabId, _layer_ids: &[u64]) -> CommandResult {
+        Ok(())
+    }
+    fn compositor_layer_set_hovered(&self, _tab_id: TabId, _layer_id: Option<u64>) -> CommandResult {
+        Ok(())
+    }
+    fn compositor_layer_show_only(&self, _tab_id: TabId, _layer_ids: &[u64]) -> CommandResult {
+        Ok(())
+    }
+    fn compositor_layer_show_all(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn compositor_layer_reset_raster_counts(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn debug_dump(&self, _tab_id: Option<TabId>, _kind: crate::devtools::DebugDumpKind) -> CommandResult {
+        Ok(())
+    }
+    fn debug_collect_garbage(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn debug_report_leaked_documents(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn debug_crash_current_page(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn debug_crash_compositor(&self) -> CommandResult {
+        Ok(())
+    }
+    fn set_user_agent(&self, _user_agent: &str) -> CommandResult {
+        Ok(())
+    }
+    fn set_navigator_compatibility_mode(&self, _mode: crate::devtools::NavigatorCompatMode) -> CommandResult {
+        Ok(())
+    }
+    fn set_scripting_enabled(&self, _enabled: bool) -> CommandResult {
+        Ok(())
+    }
+    fn set_blocks_pop_ups(&self, _enabled: bool) -> CommandResult {
+        Ok(())
+    }
+    fn set_preferred_contrast(&self, _contrast: crate::devtools::PreferredContrast) -> CommandResult {
+        Ok(())
+    }
+    fn set_preferred_motion(&self, _motion: crate::devtools::PreferredMotion) -> CommandResult {
+        Ok(())
+    }
+    fn undo(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn redo(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn request_search_suggestions(&self, _engine_name: &str, _query: &str) -> Option<u64> {
+        None
+    }
+    fn cancel_search_suggestions(&self, _request_id: u64) -> CommandResult {
+        Ok(())
+    }
+    fn sync_search_engine_settings(
+        &self,
+        _engine: &crate::address_bar::SearchEngine,
+        _custom_engines: &[crate::address_bar::SearchEngine],
+        _suggestions_enabled: bool,
+    ) -> CommandResult {
+        Ok(())
+    }
+    fn submit_crash_report(
+        &self,
+        _tab_id: Option<TabId>,
+        _file_path: &std::path::Path,
+        _description: &str,
+        _website: Option<&str>,
+    ) -> CommandResult {
+        Ok(())
+    }
+    fn cancel_report_submission(&self, _tab_id: Option<TabId>) -> CommandResult {
+        Ok(())
+    }
+    fn request_website_issue_report(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
+    fn submit_webcompat_report(
+        &self,
+        _tab_id: TabId,
+        _website: &str,
+        _description: &str,
+        _diagnostics: &str,
+    ) -> CommandResult {
+        Ok(())
+    }
+    /// Dispatches a media session control (`play/pause`, `seek`, `previous`, `next`, `dismiss`, `mute`, `pip`)
+    /// to `tab_id` via Hub `media_session_action` (when it owns the global session) or the Automation World.
+    fn media_session_control(&self, _tab_id: TabId, _control: crate::media::MediaControl) -> CommandResult {
+        Ok(())
+    }
+    /// Enters or exits Picture-in-Picture on `tab_id` (optionally targeting `video_ref`).
+    fn pip_toggle_for_tab(&self, _tab_id: TabId, _video_ref: Option<u64>, _auto_pip: bool) -> CommandResult {
+        Ok(())
+    }
+    /// Tells the Hub that the Picture-in-Picture window closed.
+    fn pip_close(&self, _pip_view_id: u64, _video_keeps_playing: bool) -> CommandResult {
+        Ok(())
+    }
+    /// Opens a new tab targeted at a specific browser window (normal, blank, or private).
+    fn new_tab_in_window(
+        &self,
+        _window_id: crate::model::WindowId,
+        url: Option<&str>,
+        after: Option<TabId>,
+        activate: bool,
+        _is_private: bool,
+    ) -> CommandResult {
+        self.new_tab(url, after, activate)
+    }
+    /// Immediately closes a tab's backing view without prompting `beforeunload` (used after window/quit preflight passed).
+    fn close_tab_immediately(&self, tab_id: TabId) -> CommandResult {
+        self.close_tab(tab_id, true)
+    }
+    /// Starts an async `beforeunload` close preflight on `tab_id` for `request_id`; returns `false` if the tab has no
+    /// live view and may close immediately.
+    fn request_close_preflight(&self, _tab_id: TabId, _request_id: u64) -> bool {
+        false
+    }
+    /// Resets the engine's private browsing session (cookies, storage, cache) when the last private window closes.
+    fn reset_private_browsing_session(&self) {}
+    /// Synchronously captures a hex-encoded `WebView::SessionHistorySnapshot` for `tab_id`, if backed by a live view.
+    fn session_history_snapshot_hex(&self, _tab_id: TabId) -> Option<String> {
+        None
+    }
+    /// Registers a persisted hex-encoded `WebView::SessionHistorySnapshot` to be restored when `tab_id` next loads.
+    fn set_restored_session_history_hex(&self, _tab_id: TabId, _snapshot_hex: String) {}
+    /// Applies a Picture-in-Picture player control (`play/pause`, `seek`, `volume`, `speed`, `subtitles`) to the source video.
+    fn pip_control(
+        &self,
+        _owner_tab_id: TabId,
+        _pip_view_id: u64,
+        _action: crate::pip::PipControlAction,
+    ) -> CommandResult {
+        Ok(())
+    }
+    /// Tells the engine whether `view_id`'s viewport is now fullscreen (`view_set_is_fullscreen`).
+    fn set_view_is_fullscreen(&self, _view_id: u64, _is_fullscreen: bool) {}
+    /// Tells the engine to exit DOM fullscreen for `view_id` (`view_exit_fullscreen`).
+    fn exit_view_fullscreen(&self, _view_id: u64) {}
+    /// Denies a page's fullscreen request for `view_id` (`view_deny_fullscreen_window`).
+    fn deny_view_fullscreen_window(&self, _view_id: u64) {}
+    /// Reads the engine's current settings JSON synchronously (`zendia_engine_settings`).
+    fn read_engine_settings(&self) -> Option<String> {
+        None
+    }
+    /// Updates one engine setting (`dnsSettings`, `globalPrivacyControl`, `contentBlockerEnabled`,
+    /// `contentBlockerEnabledForSite`) via `zendia_set_engine_setting`.
+    fn set_engine_setting(&self, _name: &str, _value_json: &str) -> CommandResult {
+        Ok(())
+    }
+    /// Requests browsing data disk usage estimate since `since_ms` (`<= 0` for everything) via
+    /// `zendia_estimate_browsing_data`.
+    fn estimate_browsing_data(&self, _request_id: u64, _since_ms: i64) -> CommandResult {
+        Ok(())
+    }
+    /// Requests engine browsing data clearing via `zendia_clear_browsing_data`.
+    fn clear_browsing_data(&self, _request_id: u64, _options_json: &str) -> CommandResult {
+        Ok(())
     }
 }
 
@@ -229,6 +479,9 @@ pub struct TabUpdate {
     pub is_loading: Option<bool>,
     pub can_navigate_back: Option<bool>,
     pub can_navigate_forward: Option<bool>,
+    pub can_undo: Option<bool>,
+    pub can_redo: Option<bool>,
+    pub is_node_picker_active: Option<bool>,
     pub is_audible: Option<bool>,
     pub is_muted: Option<bool>,
     pub closing: Option<bool>,

@@ -11,8 +11,8 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{KitSlider, focus_ring_border, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsCheckboxRow, SettingsChoiceRow, section_heading, section_heading_with_action,
-    settings_group_section, subsection_heading,
+    SettingsButton, SettingsCheckboxRow, SettingsChoiceRow, SettingsToggleRow, section_heading,
+    section_heading_with_action, settings_group_section, subsection_heading,
 };
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -49,7 +49,16 @@ impl Component for LookAndFeelGroup {
         let core_hover = core.clone();
         let core_animate = core.clone();
         let core_toast = core.clone();
+        let core_fs_autohide = core.clone();
+        let core_swipe_nav = core.clone();
+        let core_pinch_zoom = core.clone();
         let core_drag = core.clone();
+        let core_fps = core.clone();
+        let core_media_controls = core.clone();
+        let core_media_hw_keys = core.clone();
+        let core_pip_toggle = core.clone();
+        let core_pip_auto = core.clone();
+        let core_pip_respect = core.clone();
         let core_motion = core.clone();
         let core_scheme = core.clone();
         let core_opacity = core.clone();
@@ -188,6 +197,22 @@ impl Component for LookAndFeelGroup {
                     },
                 )
                 .key("tab-motion")
+                .into_element(),
+                SettingsCheckboxRow::new(
+                    "Limit to 60 frames per second",
+                    browser_settings.limit_frame_rate_60,
+                    move |next: bool| {
+                        core_fps.invoke_or_log(Command::SettingsSet {
+                            key: "display.limit_60fps".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .description(
+                    "Scrolling and animations follow your display's refresh rate, such as 100 or 144 Hz. Limit them \
+                     to 60 to save power.",
+                )
+                .key("limit-60fps")
                 .into_element(),
             ]))
             .child(section_heading("Theme Settings", None))
@@ -359,6 +384,50 @@ impl Component for LookAndFeelGroup {
                 .indent(true)
                 .key("compact-toast")
                 .into_element(),
+                SettingsCheckboxRow::new(
+                    "Hide toolbars in full screen",
+                    browser_settings.fullscreen_autohide,
+                    move |next: bool| {
+                        core_fs_autohide.invoke_or_log(Command::SettingsSet {
+                            key: "fullscreen.autohide".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .key("fullscreen-autohide")
+                .into_element(),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading(
+                    "Touchpad Gestures",
+                    Some("Navigate history and zoom pages directly from your touchpad."),
+                ),
+                SettingsToggleRow::new(
+                    "Swipe to go back and forward",
+                    browser_settings.touchpad_swipe_navigation,
+                    move |next: bool| {
+                        core_swipe_nav.invoke_or_log(Command::SettingsSet {
+                            key: "gestures.swipe_navigation".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .description("Swipe horizontally with two fingers when the page is at its scroll edge.")
+                .key("gestures-swipe-nav")
+                .into_element(),
+                SettingsToggleRow::new(
+                    "Pinch to zoom",
+                    browser_settings.touchpad_pinch_zoom,
+                    move |next: bool| {
+                        core_pinch_zoom.invoke_or_log(Command::SettingsSet {
+                            key: "gestures.pinch_zoom".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .description("Pinch with two fingers to zoom pages smoothly; hold Shift while pinching to reset zoom.")
+                .key("gestures-pinch-zoom")
+                .into_element(),
             ]))
             .child(settings_group_section(vec![
                 subsection_heading(
@@ -376,6 +445,77 @@ impl Component for LookAndFeelGroup {
                     },
                 )
                 .key("window-drag")
+                .into_element(),
+            ]))
+            .child(section_heading("Media & Picture-in-Picture", None))
+            .child(settings_group_section(vec![
+                subsection_heading(
+                    "Media Controls",
+                    Some("Control background audio and video playback from the sidebar and system media keys."),
+                ),
+                SettingsCheckboxRow::new(
+                    "Show media controls in the sidebar",
+                    browser_settings.media_controls_enabled,
+                    move |next: bool| {
+                        core_media_controls.invoke_or_log(Command::SettingsSet {
+                            key: "media.controls_enabled".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .key("media-controls-enabled")
+                .into_element(),
+                SettingsCheckboxRow::new(
+                    "Control media via keyboard, headset, or virtual interface",
+                    browser_settings.media_hardware_keys_enabled,
+                    move |next: bool| {
+                        core_media_hw_keys.invoke_or_log(Command::SettingsSet {
+                            key: "media.hardware_keys_enabled".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .key("media-hardware-keys-enabled")
+                .into_element(),
+                subsection_heading(
+                    "Picture-in-Picture",
+                    Some("Pop videos out into an always-on-top floating window while browsing other tabs."),
+                ),
+                SettingsCheckboxRow::new(
+                    "Enable Picture-in-Picture video controls",
+                    browser_settings.pip_video_toggle_enabled,
+                    move |next: bool| {
+                        core_pip_toggle.invoke_or_log(Command::SettingsSet {
+                            key: "pip.video_toggle_enabled".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .key("pip-video-toggle-enabled")
+                .into_element(),
+                SettingsCheckboxRow::new(
+                    "Enable Picture-in-Picture automatically when switching tabs",
+                    browser_settings.pip_enable_when_switching_tabs,
+                    move |next: bool| {
+                        core_pip_auto.invoke_or_log(Command::SettingsSet {
+                            key: "pip.enable_when_switching_tabs".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .key("pip-auto-tab-switch")
+                .into_element(),
+                SettingsCheckboxRow::new(
+                    "Respect sites' disablePictureInPicture attribute",
+                    browser_settings.pip_respect_disable_pip,
+                    move |next: bool| {
+                        core_pip_respect.invoke_or_log(Command::SettingsSet {
+                            key: "pip.respect_disable_pip".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .key("pip-respect-disable-pip")
                 .into_element(),
             ]))
     }

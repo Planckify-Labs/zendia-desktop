@@ -6,7 +6,7 @@
 
 use crate::downloads::current_unix_seconds;
 use crate::model::{Download, DownloadOwner, DownloadStatus};
-use crate::settings::zendia_profile_dir;
+use crate::profiles::active_profile_dir;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
@@ -41,14 +41,9 @@ impl Default for DownloadsStoreRecord {
     }
 }
 
-/// Returns the default `<profile>/downloads/downloads.json` path.
+/// Returns `<profile>/downloads/downloads.json` for the active profile.
 pub fn downloads_store_profile_path() -> Option<PathBuf> {
-    if let Ok(override_dir) = std::env::var("ZENDIA_PROFILE_DIR")
-        && !override_dir.is_empty()
-    {
-        return Some(PathBuf::from(override_dir).join("downloads").join("downloads.json"));
-    }
-    zendia_profile_dir().map(|dir| dir.join("downloads").join("downloads.json"))
+    active_profile_dir().map(|dir| dir.join("downloads").join("downloads.json"))
 }
 
 /// Returns the default destination directory for user downloads (`$ZENDIA_DOWNLOAD_DIR` or `$HOME/Downloads`).

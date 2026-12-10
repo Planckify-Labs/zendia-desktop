@@ -18,13 +18,51 @@ use freya::elements::image::ImageHandle;
 use freya::prelude::*;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::{
-    Gfx_Color, Gfx_IntSize, Gfx_SharedImage, Web_DevicePixelPoint, Web_DevicePixelSize, Web_HTML_VisibilityState,
-    Web_KeyEvent, Web_MouseEvent, Web_UIEvents_KeyModifier as KeyModifier, Web_UIEvents_MouseButton as WebMouseButton,
+    Gfx_Color, Gfx_IntSize, Gfx_SharedImage, Web_DevicePixelPoint, Web_DevicePixelSize, Web_DragEvent,
+    Web_DragEvent_Type, Web_HTML_SelectedFile, Web_HTML_SelectedFileContents, Web_HTML_VisibilityState, Web_KeyEvent,
+    Web_KeyEvent_Type, Web_MouseEvent, Web_MouseEvent_Type, Web_PinchEvent, Web_ScrollGesturePhase,
+    Web_UIEvents_KeyModifier as KeyModifier, Web_UIEvents_MouseButton as WebMouseButton,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+
+type PageInteractionHook = Arc<dyn Fn(u64) + Send + Sync>;
+
+static PAGE_INTERACTION_HOOK: Mutex<Option<PageInteractionHook>> = Mutex::new(None);
+
+/// Process-wide count of how many open OS windows currently display each Hub `view_id`, so closing or switching away
+/// from a shared pinned/essential tab in one window never hides it while another window still displays it.
+fn global_view_mounts() -> &'static Mutex<HashMap<u64, usize>> {
+    static MOUNTS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
+    MOUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drops any tracked process-wide mount count for a destroyed Hub `view_id`.
+pub fn clear_global_view_mounts(view_id: u64) {
+    global_view_mounts()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&view_id);
+}
+
+/// Installs a process-wide callback invoked whenever the user presses a mouse button or key inside a live Hub web view.
+/// Used to track transient user interaction per tab for notification permission prompt timing.
+pub fn set_page_interaction_hook(hook: impl Fn(u64) + Send + Sync + 'static) {
+    *PAGE_INTERACTION_HOOK.lock().unwrap_or_else(|error| error.into_inner()) = Some(Arc::new(hook));
+}
+
+fn notify_page_interaction(view_id: u64) {
+    let hook = PAGE_INTERACTION_HOOK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook(view_id);
+    }
+}
 
 /// Measured layout rectangle of a [`PageSurface`](crate::ui::page::PageSurface) in logical window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +103,20 @@ pub struct PageSurfaceData {
     pub background: (u8, u8, u8),
     pub cursor: CursorIcon,
     pub hovered_link: Option<String>,
+    /// The `title` of what the pointer is over, shown as a tooltip once the pointer rests (`view_enter_tooltip_area`).
+    pub tooltip: Option<String>,
+    /// A form field's "Please fill out this field." bubble, until the user acts on the page again.
+    pub validation: Option<ValidationBubble>,
+}
+
+/// A form validation message at its field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidationBubble {
+    /// The field's bottom left in the page, in device pixels.
+    pub position: (i32, i32),
+    pub message: String,
+    /// Grows with every message, so the same text shown again still animates in.
+    pub seq: u64,
 }
 
 impl Default for PageSurfaceData {
@@ -77,6 +129,8 @@ impl Default for PageSurfaceData {
             background: (255, 255, 255),
             cursor: CursorIcon::Default,
             hovered_link: None,
+            tooltip: None,
+            validation: None,
         }
     }
 }
@@ -93,8 +147,15 @@ pub trait PageHubSink {
     fn set_visible(&self, view_id: u64, visible: bool);
     fn set_focused(&self, view_id: u64, focused: bool);
     fn set_active_view(&self, view_id: Option<u64>);
-    fn enqueue_mouse_event(&self, view_id: u64, event: Web_MouseEvent);
+    fn enqueue_mouse_event(&self, view_id: u64, input_id: u64, event: Web_MouseEvent);
     fn enqueue_key_event(&self, view_id: u64, event: Web_KeyEvent);
+    fn enqueue_drag_event(&self, _view_id: u64, _input_id: u64, _event: Web_DragEvent) {}
+    fn enqueue_pinch_event(&self, _view_id: u64, _event: Web_PinchEvent) {}
+    fn node_picker_hover(&self, _view_id: u64, _position: Web_DevicePixelPoint) {}
+    fn node_picker_pick(&self, _view_id: u64, _position: Web_DevicePixelPoint) {}
+    fn node_picker_preview(&self, _view_id: u64, _position: Web_DevicePixelPoint) {}
+    fn node_picker_cancel(&self, _view_id: u64) {}
+    fn node_picker_clear(&self, _view_id: u64) {}
 }
 
 /// Production [`PageHubSink`] backed by the live Hub IPC connection.
@@ -113,6 +174,26 @@ impl PageHubSink for LiveHubSink {
     }
 
     fn set_visible(&self, view_id: u64, visible: bool) {
+        let should_send = {
+            let mut mounts = global_view_mounts().lock().unwrap_or_else(|error| error.into_inner());
+            if visible {
+                *mounts.entry(view_id).or_insert(0) += 1;
+                true
+            } else if let Some(count) = mounts.get_mut(&view_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    mounts.remove(&view_id);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
+        };
+        if !should_send {
+            return;
+        }
         let hub = hub::connection();
         hub.post_or_log(server::ViewSetSystemVisibilityState {
             view_id,
@@ -139,24 +220,77 @@ impl PageHubSink for LiveHubSink {
         hub::connection().post_or_log(server::ActiveViewChanged { view_id });
     }
 
-    fn enqueue_mouse_event(&self, view_id: u64, event: Web_MouseEvent) {
+    fn enqueue_mouse_event(&self, view_id: u64, input_id: u64, event: Web_MouseEvent) {
+        if event.r#type == Web_MouseEvent_Type::MouseDown {
+            notify_page_interaction(view_id);
+        }
         hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
             view_id,
-            input_id: 0,
+            input_id,
             event,
         });
     }
 
     fn enqueue_key_event(&self, view_id: u64, event: Web_KeyEvent) {
+        if event.r#type == Web_KeyEvent_Type::KeyDown {
+            notify_page_interaction(view_id);
+        }
         hub::connection().post_or_log(server::ViewEnqueueKeyEvent {
             view_id,
             input_id: 0,
             event,
         });
     }
+
+    fn enqueue_drag_event(&self, view_id: u64, input_id: u64, event: Web_DragEvent) {
+        if event.r#type == Web_DragEvent_Type::Drop {
+            notify_page_interaction(view_id);
+        }
+        hub::connection().post_or_log(server::ViewEnqueueDragEvent {
+            view_id,
+            input_id,
+            event,
+        });
+    }
+
+    fn enqueue_pinch_event(&self, view_id: u64, event: Web_PinchEvent) {
+        hub::connection().post_or_log(server::ViewEnqueuePinchEvent { view_id, event });
+    }
+
+    fn node_picker_hover(&self, view_id: u64, position: Web_DevicePixelPoint) {
+        hub::connection().post_or_log(server::ViewNodePickerHover { view_id, position });
+    }
+
+    fn node_picker_pick(&self, view_id: u64, position: Web_DevicePixelPoint) {
+        hub::connection().post_or_log(server::ViewNodePickerPick { view_id, position });
+    }
+
+    fn node_picker_preview(&self, view_id: u64, position: Web_DevicePixelPoint) {
+        hub::connection().post_or_log(server::ViewNodePickerPreview { view_id, position });
+    }
+
+    fn node_picker_cancel(&self, view_id: u64) {
+        hub::connection().post_or_log(server::ViewNodePickerCancel { view_id });
+    }
+
+    fn node_picker_clear(&self, view_id: u64) {
+        hub::connection().post_or_log(server::ViewClearNodePicker { view_id });
+    }
 }
 
-/// Tracks per-view backing stores, measured rects, mount counts (visibility), focus, and mouse states.
+struct ActivePageDrag {
+    view_id: u64,
+    paths: Vec<PathBuf>,
+    last_position: Web_DevicePixelPoint,
+    last_screen_position: Web_DevicePixelPoint,
+}
+
+struct PendingPageDrop {
+    view_id: u64,
+    paths: Vec<PathBuf>,
+}
+
+/// Tracks per-view backing stores, measured rects, mount counts (visibility), focus, mouse states, and page drags.
 pub struct PageSurfaceTracker {
     sink: Rc<dyn PageHubSink>,
     backing_stores: HashMap<u64, PageBackingStores>,
@@ -166,9 +300,80 @@ pub struct PageSurfaceTracker {
     rects: HashMap<u64, SurfaceRect>,
     sent_viewports: HashMap<u64, ((i32, i32), f64)>,
     focused_view: Option<u64>,
+    next_drag_input_id: u64,
+    active_drag: Option<ActivePageDrag>,
+    pending_drops: HashMap<u64, PendingPageDrop>,
+    /// The last pointer move sent to a page: (view, position in the page, position in the window), device pixels.
+    last_move: Option<(u64, Web_DevicePixelPoint, Web_DevicePixelPoint)>,
+    pointer_lock: Option<PointerLockState>,
+}
+
+/// A page holds the pointer lock: its mouse events keep the position where the lock began (so `clientX`/`clientY` stay
+/// put and the locked element stays the target), with a virtual window position that follows the pointer's real
+/// motion, from which the engine computes `movementX`/`movementY`.
+#[derive(Clone, Debug)]
+struct PointerLockState {
+    view_id: u64,
+    anchor: Web_DevicePixelPoint,
+    anchor_screen: (i32, i32),
+    virtual_screen: (i32, i32),
+    last_real_screen: (i32, i32),
 }
 
 impl PageSurfaceTracker {
+    /// The view's page took the pointer lock, where the pointer last was over it.
+    pub fn lock_pointer(&mut self, view_id: u64) {
+        let (anchor, screen) = match &self.last_move {
+            Some((view, position, screen)) if *view == view_id => (position.clone(), (screen.x, screen.y)),
+            _ => (Web_DevicePixelPoint { x: 0, y: 0 }, (0, 0)),
+        };
+        self.pointer_lock = Some(PointerLockState {
+            view_id,
+            anchor,
+            anchor_screen: screen,
+            virtual_screen: screen,
+            last_real_screen: screen,
+        });
+    }
+
+    pub fn unlock_pointer(&mut self) {
+        self.pointer_lock = None;
+    }
+
+    /// The pointer's window position (device pixels) to warp it back to, while `view_id` holds the lock.
+    pub fn pointer_lock_anchor(&self, view_id: u64) -> Option<(i32, i32)> {
+        self.pointer_lock
+            .as_ref()
+            .filter(|lock| lock.view_id == view_id)
+            .map(|lock| lock.anchor_screen)
+    }
+
+    /// The real pointer was warped to `screen` (device pixels): motion counts from there.
+    pub fn rebase_pointer_lock(&mut self, screen: (i32, i32)) {
+        if let Some(lock) = self.pointer_lock.as_mut() {
+            lock.last_real_screen = screen;
+        }
+    }
+
+    /// The position and window position to send while `view_id` holds the lock, after a real move to `screen`.
+    fn locked_positions(
+        &mut self,
+        view_id: u64,
+        screen: &Web_DevicePixelPoint,
+    ) -> Option<(Web_DevicePixelPoint, Web_DevicePixelPoint)> {
+        let lock = self.pointer_lock.as_mut().filter(|lock| lock.view_id == view_id)?;
+        lock.virtual_screen.0 += screen.x - lock.last_real_screen.0;
+        lock.virtual_screen.1 += screen.y - lock.last_real_screen.1;
+        lock.last_real_screen = (screen.x, screen.y);
+        Some((
+            lock.anchor.clone(),
+            Web_DevicePixelPoint {
+                x: lock.virtual_screen.0,
+                y: lock.virtual_screen.1,
+            },
+        ))
+    }
+
     pub fn new(sink: Rc<dyn PageHubSink>) -> Self {
         Self {
             sink,
@@ -179,6 +384,11 @@ impl PageSurfaceTracker {
             rects: HashMap::new(),
             sent_viewports: HashMap::new(),
             focused_view: None,
+            last_move: None,
+            pointer_lock: None,
+            next_drag_input_id: 1,
+            active_drag: None,
+            pending_drops: HashMap::new(),
         }
     }
 
@@ -282,6 +492,10 @@ impl PageSurfaceTracker {
         if self.focused_view == Some(view_id) {
             self.focused_view = None;
         }
+        if self.active_drag.as_ref().is_some_and(|d| d.view_id == view_id) {
+            self.active_drag = None;
+        }
+        self.pending_drops.retain(|_, p| p.view_id != view_id);
     }
 
     pub fn set_modifiers(&mut self, modifiers: KeyModifier) {
@@ -291,11 +505,35 @@ impl PageSurfaceTracker {
         }
     }
 
+    pub fn has_ctrl_or_meta(&self) -> bool {
+        self.modifiers.contains(KeyModifier::Mod_Ctrl) || self.modifiers.contains(KeyModifier::Mod_Super)
+    }
+
     fn mouse_for(&mut self, view_id: u64) -> &mut MouseState {
         let modifiers = self.modifiers;
         let mouse = self.mouse_states.entry(view_id).or_default();
         mouse.modifiers = modifiers;
         mouse
+    }
+
+    pub fn send_node_picker_hover(&self, view_id: u64, position: Web_DevicePixelPoint) {
+        self.sink.node_picker_hover(view_id, position);
+    }
+
+    pub fn send_node_picker_pick(&self, view_id: u64, position: Web_DevicePixelPoint) {
+        self.sink.node_picker_pick(view_id, position);
+    }
+
+    pub fn send_node_picker_preview(&self, view_id: u64, position: Web_DevicePixelPoint) {
+        self.sink.node_picker_preview(view_id, position);
+    }
+
+    pub fn send_node_picker_cancel(&self, view_id: u64) {
+        self.sink.node_picker_cancel(view_id);
+    }
+
+    pub fn send_node_picker_clear(&self, view_id: u64) {
+        self.sink.node_picker_clear(view_id);
     }
 
     pub fn send_mouse_down(
@@ -305,8 +543,11 @@ impl PageSurfaceTracker {
         screen_position: Web_DevicePixelPoint,
         button: WebMouseButton,
     ) {
+        let (position, screen_position) = self
+            .locked_positions(view_id, &screen_position)
+            .unwrap_or((position, screen_position));
         let event = self.mouse_for(view_id).down(position, screen_position, button);
-        self.sink.enqueue_mouse_event(view_id, event);
+        self.sink.enqueue_mouse_event(view_id, 0, event);
     }
 
     pub fn send_mouse_up(
@@ -316,8 +557,11 @@ impl PageSurfaceTracker {
         screen_position: Web_DevicePixelPoint,
         button: WebMouseButton,
     ) {
+        let (position, screen_position) = self
+            .locked_positions(view_id, &screen_position)
+            .unwrap_or((position, screen_position));
         let event = self.mouse_for(view_id).up(position, screen_position, button);
-        self.sink.enqueue_mouse_event(view_id, event);
+        self.sink.enqueue_mouse_event(view_id, 0, event);
     }
 
     pub fn send_mouse_move(
@@ -326,15 +570,20 @@ impl PageSurfaceTracker {
         position: Web_DevicePixelPoint,
         screen_position: Web_DevicePixelPoint,
     ) {
+        self.last_move = Some((view_id, position.clone(), screen_position.clone()));
+        let (position, screen_position) = self
+            .locked_positions(view_id, &screen_position)
+            .unwrap_or((position, screen_position));
         let event = self.mouse_for(view_id).moved(position, screen_position);
-        self.sink.enqueue_mouse_event(view_id, event);
+        self.sink.enqueue_mouse_event(view_id, 0, event);
     }
 
     pub fn send_mouse_leave(&mut self, view_id: u64) {
         let event = self.mouse_for(view_id).left();
-        self.sink.enqueue_mouse_event(view_id, event);
+        self.sink.enqueue_mouse_event(view_id, 0, event);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn send_wheel(
         &mut self,
         view_id: u64,
@@ -342,12 +591,236 @@ impl PageSurfaceTracker {
         screen_position: Web_DevicePixelPoint,
         delta: (f64, f64),
         source: WheelSource,
+        phase: Web_ScrollGesturePhase,
+        input_id: u64,
         device_pixel_ratio: f64,
     ) {
-        let event =
-            self.mouse_for(view_id)
-                .wheel(position, screen_position, delta.0, delta.1, source, device_pixel_ratio);
-        self.sink.enqueue_mouse_event(view_id, event);
+        let event = self.mouse_for(view_id).wheel(
+            position,
+            screen_position,
+            delta.0,
+            delta.1,
+            source,
+            phase,
+            device_pixel_ratio,
+        );
+        self.sink.enqueue_mouse_event(view_id, input_id, event);
+    }
+
+    fn alloc_drag_input_id(&mut self) -> u64 {
+        let id = self.next_drag_input_id;
+        self.next_drag_input_id = self.next_drag_input_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn build_selected_files(paths: &[PathBuf]) -> Vec<Web_HTML_SelectedFile> {
+        use libipc_rust::wire::{File as WireFile, Utf16String};
+        paths
+            .iter()
+            .filter(|path| path.is_file())
+            .filter_map(|path| {
+                let file = std::fs::File::open(path).ok()?;
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                Some(Web_HTML_SelectedFile {
+                    name: Utf16String::from(name.as_str()),
+                    contents: Web_HTML_SelectedFileContents::File(WireFile(file.into())),
+                })
+            })
+            .collect()
+    }
+
+    fn make_drag_event(
+        &self,
+        r#type: Web_DragEvent_Type,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        files: Vec<Web_HTML_SelectedFile>,
+    ) -> Web_DragEvent {
+        Web_DragEvent {
+            r#type,
+            position,
+            screen_position,
+            button: WebMouseButton(0),
+            buttons: WebMouseButton(0),
+            modifiers: self.modifiers,
+            files,
+            id: 0,
+        }
+    }
+
+    /// Sends live file-drag enter/move feedback (`DragStart` + `DragMove`) to `view_id` so the page receives
+    /// `dragenter` and `dragover` events while hovering. Switches views cleanly by sending `DragEnd` to any
+    /// previously hovered view.
+    pub fn send_drag_hover(
+        &mut self,
+        view_id: u64,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        paths: &[PathBuf],
+    ) -> bool {
+        if self.active_drag.as_ref().is_some_and(|d| d.view_id != view_id) {
+            self.send_drag_leave();
+        }
+
+        if let Some(active) = self.active_drag.as_mut() {
+            active.last_position = position.clone();
+            active.last_screen_position = screen_position.clone();
+            if !paths.is_empty() {
+                active.paths = paths.to_vec();
+            }
+            let input_id = self.alloc_drag_input_id();
+            let ev = self.make_drag_event(Web_DragEvent_Type::DragMove, position, screen_position, Vec::new());
+            self.sink.enqueue_drag_event(view_id, input_id, ev);
+            return true;
+        }
+
+        let files = Self::build_selected_files(paths);
+        if files.is_empty() {
+            return false;
+        }
+        let start_id = self.alloc_drag_input_id();
+        let start_ev = self.make_drag_event(
+            Web_DragEvent_Type::DragStart,
+            position.clone(),
+            screen_position.clone(),
+            files,
+        );
+        self.sink.enqueue_drag_event(view_id, start_id, start_ev);
+
+        let move_id = self.alloc_drag_input_id();
+        let move_ev = self.make_drag_event(
+            Web_DragEvent_Type::DragMove,
+            position.clone(),
+            screen_position.clone(),
+            Vec::new(),
+        );
+        self.sink.enqueue_drag_event(view_id, move_id, move_ev);
+
+        self.active_drag = Some(ActivePageDrag {
+            view_id,
+            paths: paths.to_vec(),
+            last_position: position,
+            last_screen_position: screen_position,
+        });
+        true
+    }
+
+    /// Ends any active hover session on a web view by sending `DragEnd` (`dragleave` in DOM).
+    pub fn send_drag_leave(&mut self) {
+        let Some(active) = self.active_drag.take() else {
+            return;
+        };
+        let input_id = self.alloc_drag_input_id();
+        let ev = self.make_drag_event(
+            Web_DragEvent_Type::DragEnd,
+            active.last_position,
+            active.last_screen_position,
+            Vec::new(),
+        );
+        self.sink.enqueue_drag_event(active.view_id, input_id, ev);
+    }
+
+    /// Completes a file drop onto `view_id`. Reuses an active hover session if already started on `view_id`,
+    /// otherwise sends `DragStart` + `DragMove` before `Drop` (e.g. Wayland drops where paths arrive at drop time).
+    pub fn send_drag_drop(
+        &mut self,
+        view_id: u64,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        paths: &[PathBuf],
+    ) -> bool {
+        if self.active_drag.as_ref().is_some_and(|d| d.view_id != view_id) {
+            self.send_drag_leave();
+        }
+
+        let effective_paths: Vec<PathBuf> = if let Some(active) = self.active_drag.take() {
+            if paths.is_empty() { active.paths } else { paths.to_vec() }
+        } else {
+            let files = Self::build_selected_files(paths);
+            if files.is_empty() {
+                return false;
+            }
+            let start_id = self.alloc_drag_input_id();
+            let start_ev = self.make_drag_event(
+                Web_DragEvent_Type::DragStart,
+                position.clone(),
+                screen_position.clone(),
+                files,
+            );
+            self.sink.enqueue_drag_event(view_id, start_id, start_ev);
+
+            let move_id = self.alloc_drag_input_id();
+            let move_ev = self.make_drag_event(
+                Web_DragEvent_Type::DragMove,
+                position.clone(),
+                screen_position.clone(),
+                Vec::new(),
+            );
+            self.sink.enqueue_drag_event(view_id, move_id, move_ev);
+            paths.to_vec()
+        };
+
+        let drop_id = self.alloc_drag_input_id();
+        if self.pending_drops.len() >= 16 {
+            self.pending_drops.clear();
+        }
+        self.pending_drops.insert(
+            drop_id,
+            PendingPageDrop {
+                view_id,
+                paths: effective_paths,
+            },
+        );
+        let drop_ev = self.make_drag_event(Web_DragEvent_Type::Drop, position, screen_position, Vec::new());
+        self.sink.enqueue_drag_event(view_id, drop_id, drop_ev);
+        true
+    }
+
+    /// Handles `view_finish_handling_drag_event` from the Hub (sent when the engine did not consume the drag event).
+    /// Returns the dropped local paths when a `Drop` went unhandled so the browser can fall back to opening them.
+    pub fn on_drag_event_finished(
+        &mut self,
+        view_id: u64,
+        input_id: u64,
+        event_type: Web_DragEvent_Type,
+    ) -> Option<Vec<PathBuf>> {
+        if event_type != Web_DragEvent_Type::Drop {
+            return None;
+        }
+        if let Some(pending) = self.pending_drops.remove(&input_id)
+            && pending.view_id == view_id
+        {
+            return Some(pending.paths);
+        }
+        let fallback_key = self
+            .pending_drops
+            .iter()
+            .find(|(_, p)| p.view_id == view_id)
+            .map(|(&k, _)| k);
+        fallback_key
+            .and_then(|k| self.pending_drops.remove(&k))
+            .map(|p| p.paths)
+    }
+
+    /// Returns the view currently receiving an active file drag hover, if any.
+    pub fn active_drag_view(&self) -> Option<u64> {
+        self.active_drag.as_ref().map(|d| d.view_id)
+    }
+
+    /// Files dropped from another application onto the page without an active hover session.
+    #[allow(dead_code)]
+    pub fn send_file_drop(
+        &mut self,
+        view_id: u64,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        paths: &[PathBuf],
+    ) {
+        let _ = self.send_drag_drop(view_id, position, screen_position, paths);
+    }
+
+    pub fn send_pinch(&self, view_id: u64, event: Web_PinchEvent) {
+        self.sink.enqueue_pinch_event(view_id, event);
     }
 
     pub fn send_key(&self, view_id: u64, event: Web_KeyEvent) {
@@ -411,6 +884,10 @@ struct SurfaceFocusCoordinator<Id: Copy + PartialEq = AccessibilityId> {
     preferred_view: Rc<RefCell<Option<u64>>>,
     pending_focus_view: Rc<RefCell<Option<u64>>>,
     core: Rc<RefCell<Option<Arc<dyn zendia_browser_core::BrowserCore>>>>,
+    window_id: Rc<RefCell<Option<zendia_browser_core::model::WindowId>>>,
+    os_window_id: Rc<RefCell<Option<freya::winit::window::WindowId>>>,
+    ime_states: Rc<RefCell<HashMap<u64, zendia_browser_core::ime::PageImeState>>>,
+    a11y_trees: Rc<RefCell<HashMap<u64, zendia_browser_core::accessibility::PageAccessibilityTree>>>,
 }
 
 impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
@@ -421,11 +898,19 @@ impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
             preferred_view: Rc::new(RefCell::new(None)),
             pending_focus_view: Rc::new(RefCell::new(None)),
             core: Rc::new(RefCell::new(None)),
+            window_id: Rc::new(RefCell::new(None)),
+            os_window_id: Rc::new(RefCell::new(None)),
+            ime_states: Rc::new(RefCell::new(HashMap::new())),
+            a11y_trees: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
     fn set_core(&self, core: Arc<dyn zendia_browser_core::BrowserCore>) {
         *self.core.borrow_mut() = Some(core);
+    }
+
+    fn set_window_id(&self, window_id: zendia_browser_core::model::WindowId) {
+        *self.window_id.borrow_mut() = Some(window_id);
     }
 
     fn record_focused_surface(&self, view_id: u64) {
@@ -468,7 +953,11 @@ impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
 
     fn active_model_view_id(&self) -> Option<u64> {
         let core = self.core.borrow().clone()?;
-        let model = core.model();
+        let raw_model = core.model();
+        let model = match *self.window_id.borrow() {
+            Some(wid) => raw_model.project_for_window(wid),
+            None => raw_model,
+        };
         let tid = model.effective_keyed_tab()?;
         Some(model.tab(tid).and_then(|t| t.view_id).unwrap_or(tid.0))
     }
@@ -523,6 +1012,155 @@ impl PageSurfaceContext {
         self.focus_coord.set_core(core);
     }
 
+    pub fn set_window_id(&self, window_id: zendia_browser_core::model::WindowId) {
+        self.focus_coord.set_window_id(window_id);
+    }
+
+    /// Associates this surface context with the OS [`winit::window::WindowId`] so page IME overrides and
+    /// spliced AccessKit page trees target the right OS window.
+    pub fn set_os_window_id(&self, os_window_id: freya::winit::window::WindowId) {
+        *self.focus_coord.os_window_id.borrow_mut() = Some(os_window_id);
+        self.sync_window_page_ime();
+    }
+
+    /// Pushes the active focused page's IME allow-state and candidate-window caret rect to `freya-winit`.
+    /// When no `PageSurface` owns focus, clears the override (`None`) so Freya native inputs keep working.
+    pub fn sync_window_page_ime(&self) {
+        let Some(os_wid) = *self.focus_coord.os_window_id.borrow() else {
+            return;
+        };
+        let focused_view = self.focus_coord.tracker.borrow().focused_view();
+        let override_state = match focused_view {
+            Some(view_id) => {
+                let ime = self.focus_coord.ime_states.borrow().get(&view_id).cloned();
+                let rect = self.focus_coord.tracker.borrow().surface_rect(view_id);
+                match ime {
+                    Some(st) if st.is_enabled => {
+                        let (origin, size, dpr) = match rect {
+                            Some(r) => (
+                                (f64::from(r.x), f64::from(r.y)),
+                                (f64::from(r.width), f64::from(r.height)),
+                                r.device_pixel_ratio,
+                            ),
+                            None => ((0.0, 0.0), (1280.0, 800.0), 1.0),
+                        };
+                        let area = zendia_browser_core::ime::compute_candidate_rect(origin, size, st.caret_rect, dpr);
+                        Some(freya_winit::page_ime::PageImeOverride {
+                            enabled: true,
+                            cursor_x: area.x,
+                            cursor_y: area.y,
+                            cursor_width: area.width,
+                            cursor_height: area.height,
+                        })
+                    }
+                    _ => Some(freya_winit::page_ime::PageImeOverride {
+                        enabled: false,
+                        cursor_x: 0.0,
+                        cursor_y: 0.0,
+                        cursor_width: 1.0,
+                        cursor_height: 1.0,
+                    }),
+                }
+            }
+            None => None,
+        };
+        Platform::get().set_page_ime(os_wid, override_state);
+    }
+
+    /// Records an updated [`PageImeState`] from Hub for `view_id` and immediately updates the OS window IME state
+    /// when `view_id` currently owns focus.
+    pub fn set_view_ime_state(&self, view_id: u64, state: zendia_browser_core::ime::PageImeState) {
+        self.focus_coord.ime_states.borrow_mut().insert(view_id, state);
+        if self.focus_coord.tracker.borrow().focused_view() == Some(view_id) {
+            self.sync_window_page_ime();
+        }
+    }
+
+    /// Rebuilds and splices the AccessKit subtree for `view_id` into its mounted `PageSurface` host node.
+    pub fn sync_view_page_a11y(&self, view_id: u64) {
+        let Some(os_wid) = *self.focus_coord.os_window_id.borrow() else {
+            return;
+        };
+        let Some(host_a11y_id) = self.focus_coord.surface_a11y.borrow().get(&view_id).copied() else {
+            return;
+        };
+        let tree_opt = self.focus_coord.a11y_trees.borrow().get(&view_id).cloned();
+        let rect = self.focus_coord.tracker.borrow().surface_rect(view_id);
+        let zoom = self
+            .focus_coord
+            .core
+            .borrow()
+            .as_ref()
+            .map(|c| {
+                let model = c.model();
+                model
+                    .tab_by_view_id(view_id)
+                    .and_then(|t| model.tab_zoom.get(&t.id).copied())
+                    .unwrap_or(model.zoom_level)
+            })
+            .unwrap_or(1.0);
+        let subtree = tree_opt
+            .and_then(|tree| crate::page_a11y::build_accesskit_subtree(&tree, view_id, host_a11y_id, rect, zoom));
+        Platform::get().set_page_accessibility_tree(os_wid, host_a11y_id, subtree);
+    }
+
+    /// Records a new or cleared web-page accessibility tree for `view_id` and splices it if mounted.
+    pub fn set_view_a11y_tree(
+        &self,
+        view_id: u64,
+        tree: Option<zendia_browser_core::accessibility::PageAccessibilityTree>,
+    ) {
+        {
+            let mut map = self.focus_coord.a11y_trees.borrow_mut();
+            match tree {
+                Some(t) => {
+                    map.insert(view_id, t);
+                }
+                None => {
+                    map.remove(&view_id);
+                }
+            }
+        }
+        self.sync_view_page_a11y(view_id);
+    }
+
+    /// Updates AccessKit focus inside `view_id`'s spliced page subtree when DOM focus moves.
+    pub fn set_view_a11y_focus(&self, view_id: u64, focused_engine_id: Option<i64>) {
+        let Some(os_wid) = *self.focus_coord.os_window_id.borrow() else {
+            return;
+        };
+        let Some(host_a11y_id) = self.focus_coord.surface_a11y.borrow().get(&view_id).copied() else {
+            return;
+        };
+        let ak_id = focused_engine_id.map(|id| freya_winit::page_a11y::encode_page_node_id(view_id, id));
+        Platform::get().set_page_accessibility_focus(os_wid, host_a11y_id, ak_id);
+    }
+
+    /// Called when screen reader status changes in this window: pushes all cached mounted trees or requests fresh ones.
+    pub fn on_a11y_lifecycle_changed(&self, active: bool) {
+        if !active {
+            return;
+        }
+        let mounted: Vec<u64> = self.focus_coord.surface_a11y.borrow().keys().copied().collect();
+        for view_id in mounted {
+            if self.focus_coord.a11y_trees.borrow().contains_key(&view_id) {
+                self.sync_view_page_a11y(view_id);
+            } else {
+                hub::connection().post_or_log(server::ViewRequestAccessibilityTree { view_id });
+            }
+        }
+    }
+
+    /// Refreshes IME candidate rect and AccessKit node bounds after a `PageSurface` layout resize/move.
+    pub fn on_surface_rect_updated(&self, view_id: u64) {
+        if self.focus_coord.tracker.borrow().focused_view() == Some(view_id) {
+            self.sync_window_page_ime();
+        }
+        if crate::page_a11y::is_screen_reader_active() && self.focus_coord.a11y_trees.borrow().contains_key(&view_id) {
+            self.sync_view_page_a11y(view_id);
+        }
+    }
+
     pub fn surfaces(&self) -> State<HashMap<u64, PageSurfaceData>> {
         self.surfaces
     }
@@ -535,10 +1173,12 @@ impl PageSurfaceContext {
         let mut last = self.last_focused_a11y;
         last.set_if_modified(Some(a11y_id));
         self.focus_coord.record_focused_surface(view_id);
+        self.sync_window_page_ime();
     }
 
     pub fn clear_focused_view_if(&self, view_id: u64) {
         self.focus_coord.tracker.borrow_mut().clear_focused_view_if(view_id);
+        self.sync_window_page_ime();
     }
 
     /// Registers a mounted [`PageSurface`]'s `a11y_id` for `view_id`, granting focus immediately if `view_id` was
@@ -549,11 +1189,21 @@ impl PageSurfaceContext {
             a11y_id.request_focus();
             let mut last = self.last_focused_a11y;
             last.set_if_modified(Some(a11y_id));
+            self.sync_window_page_ime();
+        }
+        if self.focus_coord.a11y_trees.borrow().contains_key(&view_id) {
+            self.sync_view_page_a11y(view_id);
+        } else if crate::page_a11y::is_screen_reader_active() {
+            hub::connection().post_or_log(server::ViewRequestAccessibilityTree { view_id });
         }
     }
 
     pub fn unregister_view_surface(&self, view_id: u64, a11y_id: AccessibilityId) {
+        if let Some(os_wid) = *self.focus_coord.os_window_id.borrow() {
+            Platform::get().set_page_accessibility_tree(os_wid, a11y_id, None);
+        }
         self.focus_coord.unregister_view_surface(view_id, a11y_id);
+        self.sync_window_page_ime();
     }
 
     /// Moves keyboard focus to `view_id`'s [`PageSurface`] (or queues it if the surface mounts on the next render).
@@ -600,7 +1250,10 @@ impl PageSurfaceContext {
     }
 
     pub fn remove_closed_view(&self, view_id: u64) {
+        self.focus_coord.ime_states.borrow_mut().remove(&view_id);
+        self.focus_coord.a11y_trees.borrow_mut().remove(&view_id);
         self.focus_coord.remove_closed_view(view_id);
+        self.sync_window_page_ime();
         let mut surfaces = self.surfaces;
         surfaces.write().remove(&view_id);
     }
@@ -658,7 +1311,7 @@ mod tests {
             self.calls.borrow_mut().push(format!("active:{view_id:?}"));
         }
 
-        fn enqueue_mouse_event(&self, view_id: u64, event: Web_MouseEvent) {
+        fn enqueue_mouse_event(&self, view_id: u64, _input_id: u64, event: Web_MouseEvent) {
             self.calls
                 .borrow_mut()
                 .push(format!("mouse:{view_id}:{},{}", event.position.x, event.position.y));
@@ -666,6 +1319,18 @@ mod tests {
 
         fn enqueue_key_event(&self, view_id: u64, _event: Web_KeyEvent) {
             self.calls.borrow_mut().push(format!("key:{view_id}"));
+        }
+
+        fn enqueue_drag_event(&self, view_id: u64, input_id: u64, event: Web_DragEvent) {
+            let kind = match event.r#type {
+                Web_DragEvent_Type::DragStart => "start",
+                Web_DragEvent_Type::DragMove => "move",
+                Web_DragEvent_Type::DragEnd => "end",
+                Web_DragEvent_Type::Drop => "drop",
+            };
+            self.calls
+                .borrow_mut()
+                .push(format!("drag:{view_id}:{input_id}:{kind}:files={}", event.files.len()));
         }
     }
 
@@ -785,5 +1450,49 @@ mod tests {
         assert_eq!(coord.request_focus_active_surface(), Some((active_vid, a11y_active)));
         coord.remove_closed_view(active_vid);
         assert_eq!(*coord.preferred_view.borrow(), None);
+    }
+
+    #[test]
+    fn drag_hover_leave_drop_and_finish_fallback_lifecycle() {
+        let tmp = std::env::temp_dir().join(format!("zendia-surface-dnd-{}.txt", std::process::id()));
+        std::fs::write(&tmp, b"drag payload").expect("write temp file");
+
+        let sink = Rc::new(MockHubSink::default());
+        let mut tracker = PageSurfaceTracker::new(Rc::clone(&sink) as Rc<dyn PageHubSink>);
+        let pt = Web_DevicePixelPoint { x: 100, y: 120 };
+        let screen = Web_DevicePixelPoint { x: 300, y: 200 };
+
+        // Hover starts a drag session with DragStart + DragMove, then sends DragMove on update.
+        assert!(tracker.send_drag_hover(7, pt.clone(), screen.clone(), std::slice::from_ref(&tmp)));
+        assert_eq!(tracker.active_drag_view(), Some(7));
+        assert!(tracker.send_drag_hover(7, pt.clone(), screen.clone(), std::slice::from_ref(&tmp)));
+        assert_eq!(
+            sink.take_calls(),
+            vec![
+                "drag:7:1:start:files=1",
+                "drag:7:2:move:files=0",
+                "drag:7:3:move:files=0"
+            ]
+        );
+
+        // Leaving sends DragEnd and clears active view.
+        tracker.send_drag_leave();
+        assert_eq!(tracker.active_drag_view(), None);
+        assert_eq!(sink.take_calls(), vec!["drag:7:4:end:files=0"]);
+
+        // Dropping after a fresh hover sends only Drop (reusing the active session), and records fallback paths.
+        assert!(tracker.send_drag_hover(7, pt.clone(), screen.clone(), std::slice::from_ref(&tmp)));
+        let _ = sink.take_calls();
+        assert!(tracker.send_drag_drop(7, pt, screen, std::slice::from_ref(&tmp)));
+        let calls = sink.take_calls();
+        assert_eq!(calls, vec!["drag:7:7:drop:files=0"]);
+        assert_eq!(
+            tracker.on_drag_event_finished(7, 7, Web_DragEvent_Type::Drop),
+            Some(vec![tmp.clone()])
+        );
+        // Second finish notification for the same drop does not trigger a duplicate fallback.
+        assert_eq!(tracker.on_drag_event_finished(7, 7, Web_DragEvent_Type::Drop), None);
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

@@ -11,19 +11,26 @@ use crate::gallery::registry::GalleryCore;
 use crate::ui::chrome::WindowShell;
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
+use crate::ui::dnd::{
+    ActiveDragSession, DragSourceOrigin, RectBounds, ResolvedDropHit, WebChatDropHint, try_use_drag_context,
+};
 use crate::ui::kit::{KitChip, Pill};
 use crate::ui::page::{PageArea, PaneMode};
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
+use std::path::PathBuf;
 use std::sync::Arc;
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::agent::SidePanelPrefs;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
+use zendia_browser_core::dnd::{DragPayload, DropTarget, WebChatAttachHintKind};
 use zendia_browser_core::menus::build_tab_context_menu;
 use zendia_browser_core::model::{BrowserModel, ChatSiteId};
-use zendia_browser_core::webchat::{WEBCHAT_DEFAULT_WIDTH, WEBCHAT_PANEL_ID};
+use zendia_browser_core::webchat::{
+    WEBCHAT_DEFAULT_WIDTH, WEBCHAT_PANEL_ID, WebChatPutBackTarget, WebChatSiteStatus, drop_hint_files, drop_hint_image,
+};
 use zendia_module_api::ui::UiTone;
 
 /// Gallery section showcasing all Phase 8 Web chat states.
@@ -58,10 +65,46 @@ impl WebChatSection {
 
 fn build_fixture_model(state_id: &str) -> BrowserModel {
     let mut model = super::gallery_sample_model();
-    model.active_chat_site_id = Some(ChatSiteId::new("chatgpt"));
+    model.active_chat_site_id = Some(ChatSiteId::new(if state_id == "drop-image" {
+        "claude"
+    } else {
+        "chatgpt"
+    }));
     model.webchat_dictating = state_id == "dictation";
     if state_id == "dictation" {
         model.webchat_pending_prompt = Some((ChatSiteId::new("chatgpt"), "Summarize this page in English".to_string()));
+    }
+    if state_id == "replying-put-back" {
+        model.webchat_site_status.insert(
+            ChatSiteId::new("chatgpt"),
+            WebChatSiteStatus {
+                replying: true,
+                unseen: false,
+            },
+        );
+        model.webchat_site_status.insert(
+            ChatSiteId::new("claude"),
+            WebChatSiteStatus {
+                replying: false,
+                unseen: true,
+            },
+        );
+        if let Some(tab_id) = model.active_tab {
+            model.webchat_put_back = Some(WebChatPutBackTarget {
+                tab_id,
+                site_id: ChatSiteId::new("chatgpt"),
+                ready: true,
+            });
+        }
+    } else if state_id == "unseen-toolbar" {
+        model.layout.toolbar_layout = zendia_browser_core::model::ToolbarLayout::Multiple;
+        model.webchat_site_status.insert(
+            ChatSiteId::new("claude"),
+            WebChatSiteStatus {
+                replying: false,
+                unseen: true,
+            },
+        );
     }
 
     let prefs = SidePanelPrefs {
@@ -84,9 +127,26 @@ impl Component for WebChatSection {
         let theme = use_theme();
         let dock_state = try_use_dock_state();
         let menu_state = try_use_menu_state();
+        let drag_ctx = try_use_drag_context();
         let location = use_state(|| "https://zendia.local/docs".to_string());
         let location_a11y_id = use_hook(AccessibilityId::new_unique);
         let mut applied_state = use_state(String::new);
+        let mut shell_bounds = use_state(|| RectBounds {
+            x: 268.0,
+            y: 120.0,
+            width: 960.0,
+            height: 672.0,
+        });
+
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            move || {
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.set_gallery_preview(None);
+                    dnd.set_gallery_webchat_hint(None);
+                }
+            }
+        });
 
         if *applied_state.peek() != self.state_id {
             applied_state.set(self.state_id.clone());
@@ -98,7 +158,7 @@ impl Component for WebChatSection {
 
             if let Some(mut ds) = dock_state {
                 let webchat_id = SidePanelId::new(WEBCHAT_PANEL_ID);
-                if self.state_id == "ask-submenu" {
+                if self.state_id == "ask-submenu" || self.state_id == "unseen-toolbar" {
                     ds.open_panels.set(Vec::new());
                     ds.focused_panel.set(None);
                 } else {
@@ -125,6 +185,105 @@ impl Component for WebChatSection {
                     ms.close_all();
                 }
             }
+
+            if let Some(ref dnd) = drag_ctx
+                && self.state_id != "drop-files"
+                && self.state_id != "drop-image"
+            {
+                dnd.set_gallery_preview(None);
+                dnd.set_gallery_webchat_hint(None);
+            }
+        }
+
+        // Pin deterministic drag-drop overlay and ghost pill for Web Chat drop states.
+        if let Some(ref dnd) = drag_ctx
+            && (self.state_id == "drop-files" || self.state_id == "drop-image")
+        {
+            let stage = *shell_bounds.read();
+            // Gallery's sample model docks the 240px sidebar on the right; compute settled float panel rect directly
+            // so the ghost pill never captures a mid-slide coordinate on the first layout frame.
+            let panel_x = stage.x + (stage.width - 256.0 - WEBCHAT_DEFAULT_WIDTH).max(0.0);
+            let measured_stage = RectBounds {
+                x: panel_x,
+                y: stage.y + 104.0,
+                width: WEBCHAT_DEFAULT_WIDTH,
+                height: (stage.height - 116.0).max(200.0),
+            };
+            let (hint, preview) = if self.state_id == "drop-files" {
+                let site_id = ChatSiteId::new("chatgpt");
+                let site_name = "ChatGPT".to_string();
+                let hint = WebChatDropHint {
+                    kind: WebChatAttachHintKind::Files,
+                    site_name: site_name.clone(),
+                };
+                let preview = ActiveDragSession {
+                    source: DragSourceOrigin::External,
+                    payload: DragPayload::Files {
+                        paths: vec![
+                            PathBuf::from("/home/demo/Documents/architecture-notes.pdf"),
+                            PathBuf::from("/home/demo/Pictures/diagram.png"),
+                        ],
+                    },
+                    extra_urls: Vec::new(),
+                    is_pending_external: false,
+                    pointer_x: measured_stage.x + 28.0,
+                    pointer_y: measured_stage.y + 34.0,
+                    hovered: Some(ResolvedDropHit {
+                        target: DropTarget::WebChat { site_id: Some(site_id) },
+                        highlight_rect: measured_stage,
+                        insertion_line_y: None,
+                        page_view_id: None,
+                        hint: drop_hint_files(&site_name),
+                    }),
+                    external_target_accepted: false,
+                    outside_source_window: false,
+                    is_gallery_preview: true,
+                    source_view_id: None,
+                    inside_by_compositor: false,
+                };
+                (hint, preview)
+            } else {
+                let site_id = ChatSiteId::new("claude");
+                let site_name = "Claude".to_string();
+                let hint = WebChatDropHint {
+                    kind: WebChatAttachHintKind::Image,
+                    site_name: site_name.clone(),
+                };
+                let preview = ActiveDragSession {
+                    source: DragSourceOrigin::Internal,
+                    payload: DragPayload::Image {
+                        url: Some("https://cdn.zendia.dev/hero-diagram.png".to_string()),
+                        path: None,
+                        title: Some("hero-diagram.png".to_string()),
+                        source_tab_id: None,
+                        bytes: None,
+                        mime: Some("image/png".to_string()),
+                    },
+                    extra_urls: Vec::new(),
+                    is_pending_external: false,
+                    pointer_x: measured_stage.x + 28.0,
+                    pointer_y: measured_stage.y + 34.0,
+                    hovered: Some(ResolvedDropHit {
+                        target: DropTarget::WebChat { site_id: Some(site_id) },
+                        highlight_rect: measured_stage,
+                        insertion_line_y: None,
+                        page_view_id: None,
+                        hint: drop_hint_image(&site_name),
+                    }),
+                    external_target_accepted: false,
+                    outside_source_window: false,
+                    is_gallery_preview: true,
+                    source_view_id: None,
+                    inside_by_compositor: false,
+                };
+                (hint, preview)
+            };
+            if dnd.webchat_drop_hint_peek().as_ref() != Some(&hint) {
+                dnd.set_gallery_webchat_hint(Some(hint));
+            }
+            if dnd.session.peek().as_ref() != Some(&preview) {
+                dnd.set_gallery_preview(Some(preview));
+            }
         }
 
         let core_toggle = core.clone();
@@ -138,6 +297,10 @@ impl Component for WebChatSection {
             "add-site" => "Add custom site · inline URL input",
             "ask-submenu" => "Tab context menu · Ask ChatGPT submenu",
             "dictation" => "Voice dictation · listening indicator",
+            "replying-put-back" => "Replying pulse · unseen badge · put-back ready",
+            "unseen-toolbar" => "Closed panel · unseen Claude reply dot on toolbar",
+            "drop-files" => "Drop files · site-tinted frame + Liquid Glass attach hint",
+            "drop-image" => "Drop image · image icon + attach-to-Claude Liquid Glass hint",
             _ => "Float layout · 8-site strip + waiting emblem",
         };
 
@@ -187,6 +350,12 @@ impl Component for WebChatSection {
                     .alignment(BorderAlignment::Inner)
                     .fill(theme.color(ThemeRole::BorderSubtle)),
             )
+            .on_sized(move |e: Event<SizedEventData>| {
+                let next = RectBounds::from_area(e.area);
+                if *shell_bounds.peek() != next && next.width > 100.0 && next.height > 100.0 {
+                    shell_bounds.set(next);
+                }
+            })
             .child(
                 WindowShell::new(location, location_a11y_id, PageArea::new(PaneMode::Placeholder))
                     .interactive_window_controls(false),

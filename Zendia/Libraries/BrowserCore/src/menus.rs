@@ -42,6 +42,72 @@ pub struct AboutLink {
     pub url: &'static str,
 }
 
+/// Sentinel URL for the About dialog's inline Licenses viewer (`About → Licenses`).
+pub const ABOUT_LICENSES_ACTION_URL: &str = "zendia:licenses";
+
+/// License attribution entry displayed in the About → Licenses view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThirdPartyLicense {
+    pub name: &'static str,
+    pub license: &'static str,
+    pub copyright: &'static str,
+    pub url: &'static str,
+    pub notice: &'static str,
+}
+
+/// Software licenses and third-party notices bundled with Zendia (shown in About → Licenses).
+pub const THIRD_PARTY_LICENSES: &[ThirdPartyLicense] = &[
+    ThirdPartyLicense {
+        name: "Zendia",
+        license: "BSD-2-Clause",
+        copyright: "Copyright (c) 2026-present, the Zendia developers.",
+        url: "https://github.com/Planckify-Labs/zendia/blob/master/Zendia/LICENSE",
+        notice: "Redistribution and use in source and binary forms, with or without modification, are permitted under the 2-Clause BSD License.",
+    },
+    ThirdPartyLicense {
+        name: "Mozilla Readability (Readability.js, Readability-readerable.js)",
+        license: "Apache-2.0",
+        copyright: "Copyright (c) 2010 Arc90 Inc; Mozilla Foundation and contributors.",
+        url: "https://github.com/mozilla/readability",
+        notice: "Vendored unmodified in Zendia/Vendor/readability/ and licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Based on Arc90's readability.js (1.7.1).",
+    },
+    ThirdPartyLicense {
+        name: "Ladybird",
+        license: "BSD-2-Clause",
+        copyright: "Copyright (c) the Ladybird developers.",
+        url: "https://ladybird.org",
+        notice: "Web browser engine and supporting libraries licensed under the 2-Clause BSD License.",
+    },
+    ThirdPartyLicense {
+        name: "glisse",
+        license: "MIT",
+        copyright: "Copyright (c) Kelvin Zhang.",
+        url: "https://github.com/0kzh/glisse",
+        notice: "Liquid Glass shader and motion reference ported to Freya under the MIT License.",
+    },
+    ThirdPartyLicense {
+        name: "flag-icons",
+        license: "MIT",
+        copyright: "Copyright (c) Panayiotis Lipiridis.",
+        url: "https://github.com/lipis/flag-icons",
+        notice: "Country flag SVGs (v7.6.0) bundled in Zendia/Base/res/flags/ under the MIT License.",
+    },
+    ThirdPartyLicense {
+        name: "Geist Font",
+        license: "SIL OFL 1.1",
+        copyright: "Copyright (c) Vercel Inc.",
+        url: "https://vercel.com/font",
+        notice: "Typeface licensed under the SIL Open Font License, Version 1.1.",
+    },
+    ThirdPartyLicense {
+        name: "RustCrypto (aes, aes-gcm, cbc, hkdf, hmac, p256, sha2)",
+        license: "MIT OR Apache-2.0",
+        copyright: "Copyright (c) RustCrypto Developers.",
+        url: "https://github.com/RustCrypto",
+        notice: "Pure-Rust cryptographic primitives used by zendia-sync-server for Firefox Accounts JWE, Sync 1.5 BSO encryption, Hawk, and Web Push Send Tab encryption.",
+    },
+];
+
 /// Current update-check status rendered in the About Zendia dialog (`#zen-about-update`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AboutUpdateStatus {
@@ -166,8 +232,8 @@ const ABOUT_PRIMARY_LINKS: &[AboutLink] = &[
 
 const ABOUT_LEGAL_LINKS: &[AboutLink] = &[
     AboutLink {
-        label: "License",
-        url: "https://github.com/Planckify-Labs/zendia/blob/master/Zendia/LICENSE",
+        label: "Licenses",
+        url: ABOUT_LICENSES_ACTION_URL,
     },
     AboutLink {
         label: "Your rights",
@@ -553,13 +619,21 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
         // Group: new
         MenuEntry {
             shortcut_hint: Some("Ctrl+T".to_string()),
-            ..menu_entry("zendia.app.new_tab", loc, "New Tab", None, "tab.new", "new", 10)
+            ..menu_entry(
+                "zendia.app.new_tab",
+                loc,
+                "New Tab",
+                Some("new-tab"),
+                "tab.new",
+                "new",
+                10,
+            )
         },
         menu_entry(
             "zendia.app.new_window",
             loc,
             "New Window",
-            None,
+            Some("new-window"),
             "window.new",
             "new",
             20,
@@ -568,7 +642,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.new_blank_window",
             loc,
             "New Blank Window",
-            None,
+            Some("window"),
             "window.new_blank",
             "new",
             30,
@@ -577,7 +651,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.new_private_window",
             loc,
             "New Private Window",
-            None,
+            Some("private-window"),
             "window.new_private",
             "new",
             40,
@@ -623,17 +697,33 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             50,
         ),
         // Group: page
-        menu_entry("zendia.app.print", loc, "Print...", None, "page.print", "page", 10),
+        menu_entry(
+            "zendia.app.print",
+            loc,
+            "Print...",
+            Some("print"),
+            "page.print",
+            "page",
+            10,
+        ),
         menu_entry(
             "zendia.app.save_page",
             loc,
             "Save Page As...",
-            None,
+            Some("save"),
             "page.save",
             "page",
             20,
         ),
-        menu_entry("zendia.app.find", loc, "Find in Page...", None, "page.find", "page", 30),
+        menu_entry(
+            "zendia.app.find",
+            loc,
+            "Find in Page...",
+            Some("find-in-page"),
+            "page.find",
+            "page",
+            30,
+        ),
         // Group: zoom
         MenuEntry {
             kind: MenuEntryKind::Widget {
@@ -668,23 +758,64 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "tools",
             20,
         ),
-        submenu_entry("zendia.app.more_tools", loc, "More Tools", None, "tools", 30),
-        submenu_entry("zendia.app.help", loc, "Help and Report", None, "tools", 40),
+        submenu_entry("zendia.app.more_tools", loc, "More Tools", Some("tool"), "tools", 30),
+        submenu_entry("zendia.app.help", loc, "Help and Report", Some("help"), "tools", 40),
         // Group: quit
-        menu_entry("zendia.app.quit", loc, "Quit", None, "app.quit", "quit", 10),
+        menu_entry("zendia.app.quit", loc, "Quit", Some("quit"), "app.quit", "quit", 10),
     ];
 
-    // History submenu sample items
+    // History submenu items
     entries.extend([
         child_entry(
             "zendia.app.history.recently_closed",
             "zendia.app.history",
             loc,
             "Reopen Closed Tab",
-            None,
+            Some("put-back"),
             "tab.reopen_closed",
             "actions",
             10,
+        ),
+        MenuEntry {
+            parent: Some(ContributionId::new("zendia.app.history")),
+            ..submenu_entry(
+                "zendia.app.history.recently_closed_windows",
+                loc,
+                "Recently Closed Windows",
+                Some("window"),
+                "actions",
+                12,
+            )
+        },
+        child_entry(
+            "zendia.app.history.restore_session",
+            "zendia.app.history",
+            loc,
+            "Restore Previous Session",
+            Some("restore"),
+            "session.restore",
+            "actions",
+            15,
+        ),
+        child_entry(
+            "zendia.app.synced_tabs",
+            "zendia.app.history",
+            loc,
+            "Synced Tabs",
+            Some("synced-tabs"),
+            "synced_tabs.open",
+            "manage",
+            25,
+        ),
+        child_entry(
+            "zendia.app.history.clear",
+            "zendia.app.history",
+            loc,
+            "Clear Recent History\u{2026}",
+            None,
+            "privacy.clear_history.open",
+            "clear",
+            20,
         ),
         MenuEntry {
             command_args: vec![("section".to_string(), "history".to_string())],
@@ -693,22 +824,12 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
                 "zendia.app.history",
                 loc,
                 "Show All History",
-                None,
+                Some("library"),
                 "library.open",
-                "actions",
-                20,
+                "manage",
+                30,
             )
         },
-        child_entry(
-            "zendia.app.history.clear",
-            "zendia.app.history",
-            loc,
-            "Clear Recent History...",
-            None,
-            "history.clear",
-            "danger",
-            30,
-        ),
     ]);
 
     // Bookmarks submenu sample items
@@ -738,8 +859,23 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
         },
     ]);
 
-    // More Tools submenu sample items
+    // More Tools submenu items. Page tools and Developer live here so the main menu keeps its height (Vim mode and
+    // Settings stay in view, no scrolling).
     entries.extend([
+        child_entry(
+            "zendia.app.translate_page",
+            "zendia.app.more_tools",
+            loc,
+            "Translate Page…",
+            None,
+            "translation.panel.open",
+            "page",
+            5,
+        ),
+        MenuEntry {
+            parent: Some(ContributionId::new("zendia.app.more_tools")),
+            ..submenu_entry("zendia.app.developer", loc, "Developer", None, "dev", 50)
+        },
         child_entry(
             "zendia.app.more_tools.devtools",
             "zendia.app.more_tools",
@@ -781,6 +917,375 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             40,
         ),
     ]);
+
+    // Developer submenu items (Ladybird upstream Inspect + Debug menus)
+    entries.extend([
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: false },
+            ..child_entry(
+                "zendia.app.developer.devtools",
+                "zendia.app.developer",
+                loc,
+                "Enable DevTools",
+                None,
+                "devtools.toggle",
+                "1_tools",
+                10,
+            )
+        },
+        child_entry(
+            "zendia.app.developer.launch_client",
+            "zendia.app.developer",
+            loc,
+            "Launch DevTools Client",
+            None,
+            "devtools.launch_client",
+            "1_tools",
+            15,
+        ),
+        child_entry(
+            "zendia.app.developer.task_manager",
+            "zendia.app.developer",
+            loc,
+            "Task Manager",
+            None,
+            "task_manager.open",
+            "1_tools",
+            20,
+        ),
+        child_entry(
+            "zendia.app.developer.compositor_layers_win",
+            "zendia.app.developer",
+            loc,
+            "Compositor Layers…",
+            None,
+            "devtools.compositor_layers.open",
+            "1_tools",
+            25,
+        ),
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: false },
+            keeps_menu_open: true,
+            ..child_entry(
+                "zendia.app.developer.perf_monitor",
+                "zendia.app.developer",
+                loc,
+                "Tab Performance Monitor",
+                None,
+                "devtools.performance_monitor.toggle",
+                "1_tools",
+                30,
+            )
+        },
+        child_entry(
+            "zendia.app.developer.crash_reports",
+            "zendia.app.developer",
+            loc,
+            "Crash Reports…",
+            None,
+            "crash_reports.open",
+            "1_tools",
+            35,
+        ),
+        // Group: dumps
+        MenuEntry {
+            parent: Some(ContributionId::new("zendia.app.developer")),
+            ..submenu_entry("zendia.app.developer.dump", loc, "Dump", None, "3_dumps", 10)
+        },
+        // Group: debug
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: false },
+            keeps_menu_open: true,
+            ..child_entry(
+                "zendia.app.developer.line_box_borders",
+                "zendia.app.developer",
+                loc,
+                "Show Line Box Borders",
+                None,
+                "devtools.line_box_borders.toggle",
+                "2_debug",
+                10,
+            )
+        },
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: false },
+            keeps_menu_open: true,
+            ..child_entry(
+                "zendia.app.developer.caret_hit_test",
+                "zendia.app.developer",
+                loc,
+                "Show Caret Hit Test Debug Overlay",
+                None,
+                "devtools.caret_hit_test.toggle",
+                "2_debug",
+                20,
+            )
+        },
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: false },
+            keeps_menu_open: true,
+            ..child_entry(
+                "zendia.app.developer.compositor_layers",
+                "zendia.app.developer",
+                loc,
+                "Show Compositor Layers",
+                None,
+                "devtools.compositor_layers.toggle",
+                "2_debug",
+                30,
+            )
+        },
+        child_entry(
+            "zendia.app.developer.collect_gc",
+            "zendia.app.developer",
+            loc,
+            "Collect Garbage",
+            None,
+            "devtools.collect_garbage",
+            "2_debug",
+            40,
+        ),
+        child_entry(
+            "zendia.app.developer.leaked_docs",
+            "zendia.app.developer",
+            loc,
+            "Report Leaked Documents",
+            None,
+            "devtools.report_leaked_documents",
+            "2_debug",
+            50,
+        ),
+        // Group: crash
+        child_entry(
+            "zendia.app.developer.crash_page",
+            "zendia.app.developer",
+            loc,
+            "Crash Current Page",
+            None,
+            "devtools.crash_page",
+            "5_crash",
+            10,
+        ),
+        child_entry(
+            "zendia.app.developer.crash_compositor",
+            "zendia.app.developer",
+            loc,
+            "Crash Compositor Process",
+            None,
+            "devtools.crash_compositor",
+            "5_crash",
+            20,
+        ),
+        // Group: page overrides
+        MenuEntry {
+            parent: Some(ContributionId::new("zendia.app.developer")),
+            ..submenu_entry(
+                "zendia.app.developer.user_agent",
+                loc,
+                "Spoof User Agent",
+                None,
+                "4_page",
+                10,
+            )
+        },
+        MenuEntry {
+            parent: Some(ContributionId::new("zendia.app.developer")),
+            ..submenu_entry(
+                "zendia.app.developer.compat_mode",
+                loc,
+                "Navigator Compatibility Mode",
+                None,
+                "4_page",
+                20,
+            )
+        },
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: true },
+            keeps_menu_open: true,
+            ..child_entry(
+                "zendia.app.developer.scripting",
+                "zendia.app.developer",
+                loc,
+                "Enable Scripting",
+                None,
+                "devtools.scripting.toggle",
+                "4_page",
+                30,
+            )
+        },
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: true },
+            keeps_menu_open: true,
+            ..child_entry(
+                "zendia.app.developer.block_popups",
+                "zendia.app.developer",
+                loc,
+                "Block Pop-ups",
+                None,
+                "devtools.block_popups.toggle",
+                "4_page",
+                40,
+            )
+        },
+        MenuEntry {
+            parent: Some(ContributionId::new("zendia.app.developer")),
+            ..submenu_entry(
+                "zendia.app.developer.contrast",
+                loc,
+                "Preferred Contrast",
+                None,
+                "4_page",
+                50,
+            )
+        },
+        MenuEntry {
+            parent: Some(ContributionId::new("zendia.app.developer")),
+            ..submenu_entry(
+                "zendia.app.developer.motion",
+                loc,
+                "Preferred Motion",
+                None,
+                "4_page",
+                60,
+            )
+        },
+    ]);
+
+    // Developer -> Dump children
+    for (idx, kind) in crate::devtools::DebugDumpKind::ALL.iter().enumerate() {
+        entries.push(MenuEntry {
+            command_args: vec![("kind".to_string(), kind.as_str().to_string())],
+            ..child_entry(
+                &format!("zendia.app.developer.dump.{}", kind.as_str()),
+                "zendia.app.developer.dump",
+                loc,
+                kind.label(),
+                None,
+                "devtools.dump",
+                "dumps",
+                (idx as i32 + 1) * 10,
+            )
+        });
+    }
+
+    // Developer -> Spoof User Agent children
+    entries.push(MenuEntry {
+        command_args: vec![("preset".to_string(), "Disabled".to_string())],
+        kind: MenuEntryKind::Checkable { checked: true },
+        keeps_menu_open: true,
+        ..child_entry(
+            "zendia.app.developer.user_agent.disabled",
+            "zendia.app.developer.user_agent",
+            loc,
+            "Disabled",
+            None,
+            "devtools.set_user_agent",
+            "ua",
+            10,
+        )
+    });
+    for (idx, &(preset_name, _)) in crate::devtools::USER_AGENT_PRESETS.iter().enumerate() {
+        entries.push(MenuEntry {
+            command_args: vec![("preset".to_string(), preset_name.to_string())],
+            kind: MenuEntryKind::Checkable { checked: false },
+            keeps_menu_open: true,
+            ..child_entry(
+                &format!("zendia.app.developer.user_agent.{idx}"),
+                "zendia.app.developer.user_agent",
+                loc,
+                preset_name,
+                None,
+                "devtools.set_user_agent",
+                "ua",
+                (idx as i32 + 2) * 10,
+            )
+        });
+    }
+
+    // Developer -> Navigator Compatibility Mode children
+    for (idx, mode) in [
+        crate::devtools::NavigatorCompatMode::Chrome,
+        crate::devtools::NavigatorCompatMode::Gecko,
+        crate::devtools::NavigatorCompatMode::WebKit,
+    ]
+    .iter()
+    .enumerate()
+    {
+        entries.push(MenuEntry {
+            command_args: vec![("mode".to_string(), mode.as_str().to_string())],
+            kind: MenuEntryKind::Checkable {
+                checked: *mode == crate::devtools::NavigatorCompatMode::Chrome,
+            },
+            keeps_menu_open: true,
+            ..child_entry(
+                &format!("zendia.app.developer.compat_mode.{}", mode.as_str()),
+                "zendia.app.developer.compat_mode",
+                loc,
+                mode.label(),
+                None,
+                "devtools.set_compat_mode",
+                "compat",
+                (idx as i32 + 1) * 10,
+            )
+        });
+    }
+
+    // Developer -> Preferred Contrast children
+    for (idx, contrast) in [
+        crate::devtools::PreferredContrast::Auto,
+        crate::devtools::PreferredContrast::Less,
+        crate::devtools::PreferredContrast::More,
+        crate::devtools::PreferredContrast::NoPreference,
+    ]
+    .iter()
+    .enumerate()
+    {
+        entries.push(MenuEntry {
+            command_args: vec![("contrast".to_string(), contrast.as_str().to_string())],
+            kind: MenuEntryKind::Checkable {
+                checked: *contrast == crate::devtools::PreferredContrast::Auto,
+            },
+            keeps_menu_open: true,
+            ..child_entry(
+                &format!("zendia.app.developer.contrast.{}", contrast.as_str()),
+                "zendia.app.developer.contrast",
+                loc,
+                contrast.label(),
+                None,
+                "devtools.set_contrast",
+                "contrast",
+                (idx as i32 + 1) * 10,
+            )
+        });
+    }
+
+    // Developer -> Preferred Motion children (Auto, Reduce, No Preference)
+    for (idx, motion) in [
+        crate::devtools::PreferredMotion::Auto,
+        crate::devtools::PreferredMotion::Reduce,
+        crate::devtools::PreferredMotion::NoPreference,
+    ]
+    .iter()
+    .enumerate()
+    {
+        entries.push(MenuEntry {
+            command_args: vec![("motion".to_string(), motion.as_str().to_string())],
+            kind: MenuEntryKind::Checkable {
+                checked: *motion == crate::devtools::PreferredMotion::Auto,
+            },
+            keeps_menu_open: true,
+            ..child_entry(
+                &format!("zendia.app.developer.motion.{}", motion.as_str()),
+                "zendia.app.developer.motion",
+                loc,
+                motion.label(),
+                None,
+                "devtools.set_motion",
+                "motion",
+                (idx as i32 + 1) * 10,
+            )
+        });
+    }
 
     // Help and Report submenu items
     entries.extend([
@@ -827,6 +1332,245 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
     ]);
 
     entries
+}
+
+/// Resolves the application menu from `model`, adapting Undo/Redo enabled states and live Developer submenu
+/// checkmarks, labels, and badges.
+pub fn build_app_menu(model: &BrowserModel, key_table: Option<&KeyTable>) -> Vec<ResolvedMenuItem> {
+    let mut items = resolve_contributed_menu(
+        &model.contributions.menu_entries,
+        MenuLocation::AppMenu,
+        key_table,
+        APP_MENU_GROUPS,
+    );
+    let can_translate = model.translation.enabled
+        && model
+            .active_tab()
+            .is_some_and(|t| crate::translation::translatable_site_origin(&t.url).is_some());
+    let active_ua_preset =
+        crate::devtools::active_user_agent_preset_name(&model.devtools.user_agent, &model.devtools.default_user_agent);
+    let pending_crashes = model.pending_crash_reports.len();
+    let site_info = model.active_site_info();
+
+    for item in &mut items {
+        match item.id.as_str() {
+            "zendia.app.history" => {
+                sync_history_submenu(item, &model.closed_windows);
+            }
+            "zendia.app.more_tools" => {
+                // Reader View is offered here while the page can be read (the address bar button is its main control).
+                if site_info.reader_mode_available || site_info.reader_mode_active {
+                    let reader_label = if site_info.reader_mode_active {
+                        "Close Reader View"
+                    } else {
+                        "Enter Reader View"
+                    };
+                    let reader_shortcut = key_table
+                        .and_then(|t| shortcut_hint_from_table(t, "site.reader_mode.toggle", &[]))
+                        .or_else(|| Some("F9".to_string()));
+                    let at = item
+                        .children
+                        .iter()
+                        .position(|c| c.id.as_str() == "zendia.app.translate_page")
+                        .map_or(0, |i| i + 1);
+                    item.children.insert(
+                        at,
+                        ResolvedMenuItem::action(
+                            "zendia.app.simplify_page",
+                            "Save Simplified Page…",
+                            "reader.simplify_page",
+                        ),
+                    );
+                    item.children.insert(
+                        at,
+                        ResolvedMenuItem::action("zendia.app.reader_view", reader_label, "site.reader_mode.toggle")
+                            .with_shortcut(reader_shortcut),
+                    );
+                }
+                for child in &mut item.children {
+                    match child.id.as_str() {
+                        "zendia.app.translate_page" => child.enabled = can_translate,
+                        "zendia.app.developer" => {
+                            sync_developer_submenu(child, &model.devtools, active_ua_preset, pending_crashes);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // One account row beside Settings: the toolbar's account button is the main way in, and the single toolbar layout
+    // has no room for it.
+    let (account_label, account_badge) = match model.sync.status {
+        crate::sync::SyncAccountStatus::NotConfigured | crate::sync::SyncAccountStatus::SignedOut => {
+            ("Sign In to Sync".to_string(), None)
+        }
+        crate::sync::SyncAccountStatus::SignedIn => (
+            model.sync.account_label().unwrap_or("Account").to_string(),
+            if model.sync.syncing {
+                Some("Syncing".to_string())
+            } else if model.sync.sync_enabled {
+                None
+            } else {
+                Some("Sync Off".to_string())
+            },
+        ),
+        crate::sync::SyncAccountStatus::NotVerified => (
+            model.sync.account_label().unwrap_or("Account").to_string(),
+            Some("Verify".to_string()),
+        ),
+        crate::sync::SyncAccountStatus::LoginFailed => (
+            model.sync.account_label().unwrap_or("Account").to_string(),
+            Some("Reconnect".to_string()),
+        ),
+    };
+    let mut account_item = ResolvedMenuItem::action("zendia.app.account", account_label, "account.open_menu");
+    account_item.icon = Some("account".to_string());
+    account_item.badge = account_badge;
+    let at = items
+        .iter()
+        .position(|item| item.id.as_str() == "zendia.app.settings")
+        .map_or(items.len(), |i| i + 1);
+    items.insert(at, account_item);
+    items
+}
+
+fn sync_history_submenu(history_menu: &mut ResolvedMenuItem, closed_windows: &[crate::windows::ClosedWindowEntry]) {
+    for child in &mut history_menu.children {
+        if child.id.as_str() == "zendia.app.history.recently_closed_windows" {
+            child.children.clear();
+            if closed_windows.is_empty() {
+                child.enabled = false;
+                child.children.push(
+                    ResolvedMenuItem::action(
+                        "zendia.app.history.closed_windows.empty",
+                        "No recently closed windows",
+                        "",
+                    )
+                    .with_enabled(false),
+                );
+            } else {
+                child.enabled = true;
+                for (idx, entry) in closed_windows.iter().enumerate() {
+                    let mut item = ResolvedMenuItem::action(
+                        format!("zendia.app.history.closed_windows.{idx}"),
+                        entry.menu_label(),
+                        "window.reopen_closed",
+                    )
+                    .with_arg("index", idx.to_string());
+                    item.icon = Some("window".to_string());
+                    child.children.push(item);
+                }
+                child
+                    .children
+                    .push(ResolvedMenuItem::separator("zendia.app.history.closed_windows.sep"));
+                child.children.push(ResolvedMenuItem::action(
+                    "zendia.app.history.closed_windows.reopen_all",
+                    "Reopen All Windows",
+                    "window.reopen_all_closed",
+                ));
+            }
+        }
+    }
+}
+
+fn sync_developer_submenu(
+    dev_menu: &mut ResolvedMenuItem,
+    devtools: &crate::devtools::DevToolsState,
+    active_ua_preset: &str,
+    pending_crashes: usize,
+) {
+    for child in &mut dev_menu.children {
+        match child.id.as_str() {
+            "zendia.app.developer.devtools" => {
+                child.label = if devtools.enabled {
+                    match devtools.port {
+                        Some(port) => format!("Disable DevTools (port {port})"),
+                        None => "Disable DevTools".to_string(),
+                    }
+                } else {
+                    "Enable DevTools".to_string()
+                };
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.enabled,
+                };
+            }
+            "zendia.app.developer.launch_client" => {
+                child.enabled = devtools.enabled;
+            }
+            "zendia.app.developer.perf_monitor" => {
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.shows_tab_performance_monitor,
+                };
+            }
+            "zendia.app.developer.crash_reports" => {
+                child.badge = (pending_crashes > 0).then(|| pending_crashes.to_string());
+            }
+            "zendia.app.developer.line_box_borders" => {
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.shows_line_box_borders,
+                };
+            }
+            "zendia.app.developer.caret_hit_test" => {
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.shows_caret_hit_test_debug_overlay,
+                };
+            }
+            "zendia.app.developer.compositor_layers" => {
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.shows_compositor_layers,
+                };
+            }
+            "zendia.app.developer.scripting" => {
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.scripting_enabled,
+                };
+            }
+            "zendia.app.developer.block_popups" => {
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.blocks_pop_ups,
+                };
+            }
+            "zendia.app.developer.user_agent" => {
+                for ua_item in &mut child.children {
+                    if let Some((_, preset)) = ua_item.command_args.iter().find(|(k, _)| k == "preset") {
+                        ua_item.kind = MenuEntryKind::Checkable {
+                            checked: preset == active_ua_preset,
+                        };
+                    }
+                }
+            }
+            "zendia.app.developer.compat_mode" => {
+                let active = devtools.navigator_compatibility_mode.as_str();
+                for compat in &mut child.children {
+                    if let Some((_, mode)) = compat.command_args.iter().find(|(k, _)| k == "mode") {
+                        compat.kind = MenuEntryKind::Checkable {
+                            checked: mode == active,
+                        };
+                    }
+                }
+            }
+            "zendia.app.developer.contrast" => {
+                let active = devtools.preferred_contrast.as_str();
+                for c in &mut child.children {
+                    if let Some((_, val)) = c.command_args.iter().find(|(k, _)| k == "contrast") {
+                        c.kind = MenuEntryKind::Checkable { checked: val == active };
+                    }
+                }
+            }
+            "zendia.app.developer.motion" => {
+                let active = devtools.preferred_motion.as_str();
+                for m in &mut child.children {
+                    if let Some((_, val)) = m.command_args.iter().find(|(k, _)| k == "motion") {
+                        m.kind = MenuEntryKind::Checkable { checked: val == active };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Id of the tab context menu's Ask submenu.
@@ -947,12 +1691,28 @@ pub fn ask_language_pick(item: &ResolvedMenuItem) -> Option<&str> {
 }
 
 fn set_site_id_recursive(items: &mut [ResolvedMenuItem], site_id: &str) {
+    let is_all = site_id == ASK_ALL_SITE_ID;
     for child in items {
-        if child.command == "webchat.ask" {
+        if child.command == "webchat.ask" || child.command == "webchat.ask_region" {
+            let mut found_site = false;
+            let mut found_all = false;
             for (key, value) in &mut child.command_args {
                 if key == "site_id" {
                     *value = site_id.to_string();
+                    found_site = true;
+                } else if key == "all" {
+                    *value = if is_all { "true" } else { "false" }.to_string();
+                    found_all = true;
                 }
+            }
+            if !found_site {
+                child.command_args.push(("site_id".to_string(), site_id.to_string()));
+            }
+            if child.command == "webchat.ask_region" && !found_all && is_all {
+                child.command_args.push(("all".to_string(), "true".to_string()));
+            }
+            if child.command_args.iter().any(|(k, v)| k == "prompt_id" && v == "ask") {
+                child.enabled = !is_all;
             }
         }
         set_site_id_recursive(&mut child.children, site_id);
@@ -1002,6 +1762,7 @@ pub fn retarget_ask_menu_all(items: &mut [ResolvedMenuItem]) {
 
 /// Relabels all language-aware Ask prompts and updates the `"Language: <lang>"` radio submenu in place (`AM-05`).
 pub fn relabel_ask_language(items: &mut [ResolvedMenuItem], lang_name: &str) {
+    let lang_code = crate::webchat::language_code_from_label_or_code(lang_name);
     for item in items {
         if item.id.as_str() == ASK_LANGUAGE_MENU_ID {
             item.label = format!("Language: {lang_name}");
@@ -1027,6 +1788,18 @@ pub fn relabel_ask_language(items: &mut [ResolvedMenuItem], lang_name: &str) {
                 if k == "prompt" {
                     *v = prompt_template.replace("{{lang}}", lang_name);
                 }
+            }
+        }
+        if item.command == "webchat.ask" || item.command == "webchat.ask_all" {
+            let mut updated_lang = false;
+            for (k, v) in &mut item.command_args {
+                if k == "lang" {
+                    *v = lang_code.clone();
+                    updated_lang = true;
+                }
+            }
+            if !updated_lang {
+                item.command_args.push(("lang".to_string(), lang_code.clone()));
             }
         }
         relabel_ask_language(&mut item.children, lang_name);
@@ -1056,7 +1829,9 @@ pub fn builtin_tab_context_entries_for_site(
         MenuEntry {
             command_args: vec![
                 ("site_id".to_string(), chat_site_id.to_string()),
-                ("prompt".to_string(), "Summarize this page in English".to_string()),
+                ("prompt_id".to_string(), "summarize-page".to_string()),
+                ("kind".to_string(), "page".to_string()),
+                ("lang".to_string(), "en".to_string()),
             ],
             ..child_entry(
                 "zendia.tab.ask.summarize",
@@ -1072,10 +1847,9 @@ pub fn builtin_tab_context_entries_for_site(
         MenuEntry {
             command_args: vec![
                 ("site_id".to_string(), chat_site_id.to_string()),
-                (
-                    "prompt".to_string(),
-                    "List the key points and action items in English".to_string(),
-                ),
+                ("prompt_id".to_string(), "key-points".to_string()),
+                ("kind".to_string(), "page".to_string()),
+                ("lang".to_string(), "en".to_string()),
             ],
             ..child_entry(
                 "zendia.tab.ask.key_points",
@@ -1091,7 +1865,9 @@ pub fn builtin_tab_context_entries_for_site(
         MenuEntry {
             command_args: vec![
                 ("site_id".to_string(), chat_site_id.to_string()),
-                ("prompt".to_string(), "Translate this page to English".to_string()),
+                ("prompt_id".to_string(), "translate-page".to_string()),
+                ("kind".to_string(), "page".to_string()),
+                ("lang".to_string(), "en".to_string()),
             ],
             ..child_entry(
                 "zendia.tab.ask.translate",
@@ -1107,7 +1883,9 @@ pub fn builtin_tab_context_entries_for_site(
         MenuEntry {
             command_args: vec![
                 ("site_id".to_string(), chat_site_id.to_string()),
-                ("prompt".to_string(), "Ask about this tab".to_string()),
+                ("prompt_id".to_string(), "ask".to_string()),
+                ("kind".to_string(), "page".to_string()),
+                ("send".to_string(), "false".to_string()),
             ],
             ..child_entry(
                 "zendia.tab.ask.custom",
@@ -1122,8 +1900,9 @@ pub fn builtin_tab_context_entries_for_site(
         },
         MenuEntry {
             command_args: vec![
-                ("site_id".to_string(), chat_site_id.to_string()),
-                ("prompt".to_string(), "Summarize this page on every site".to_string()),
+                ("prompt_id".to_string(), "summarize-page".to_string()),
+                ("kind".to_string(), "page".to_string()),
+                ("lang".to_string(), "en".to_string()),
             ],
             ..child_entry(
                 "zendia.tab.ask.every_site",
@@ -1131,7 +1910,7 @@ pub fn builtin_tab_context_entries_for_site(
                 loc,
                 "Summarize Page in English: Every Site",
                 None,
-                "webchat.ask",
+                "webchat.ask_all",
                 "all_sites",
                 100,
             )
@@ -1229,6 +2008,14 @@ pub fn builtin_tab_context_entries_for_site(
             10,
         ),
         submenu_entry("zendia.tab.move", loc, "Move Tab", None, "manage", 20),
+        submenu_entry(
+            "zendia.tab.send_to_device",
+            loc,
+            "Send Tab to Device",
+            Some("send-to-device"),
+            "manage",
+            25,
+        ),
         child_entry(
             "zendia.tab.move.start",
             "zendia.tab.move",
@@ -1480,7 +2267,7 @@ pub fn builtin_folder_context_entries() -> Vec<MenuEntry> {
             "zendia.folder.share",
             loc,
             "Share Folder…",
-            None,
+            Some("share"),
             "share.open",
             "organize",
             20,
@@ -1542,7 +2329,7 @@ pub fn builtin_space_context_entries() -> Vec<MenuEntry> {
             "zendia.space.clear_tabs",
             loc,
             "Clear Unpinned Tabs",
-            None,
+            Some("close"),
             "space.clear_tabs",
             "tabs",
             20,
@@ -1630,53 +2417,96 @@ pub fn build_tab_context_menu_for_tabs(
         key_table,
         TAB_CONTEXT_GROUPS,
     );
-    if tab_ids.len() > 1 {
-        let site_id = model.active_chat_site().map(|s| s.id.0.as_str()).unwrap_or("chatgpt");
-        let site_name = model.active_chat_site().map(|s| s.name.as_str()).unwrap_or("ChatGPT");
-        if let Some(ask) = items.iter_mut().find(|item| item.id.as_str() == TAB_ASK_MENU_ID) {
-            ask.label = multi_tab_ask_label(site_name, tab_ids.len());
-            let site_row: Vec<ResolvedMenuItem> = ask
-                .children
-                .iter()
-                .take_while(|child| ask_site_pick(child).is_some())
-                .cloned()
-                .collect();
-            let mut next_children = Vec::new();
-            if !site_row.is_empty() {
-                next_children.extend(site_row);
-                next_children.push(ResolvedMenuItem::separator("zendia.tab.ask.sites.sep"));
-            }
-            next_children.push(
-                ResolvedMenuItem::action(
-                    "zendia.tab.ask.summarize_each",
-                    "Summarize Each in English",
-                    "webchat.ask",
-                )
-                .with_arg("site_id", site_id)
-                .with_arg("prompt", "Summarize each of these pages in English"),
-            );
-            next_children.push(
-                ResolvedMenuItem::action("zendia.tab.ask.compare", "Compare in English", "webchat.ask")
-                    .with_arg("site_id", site_id)
-                    .with_arg("prompt", "Compare these pages in English"),
-            );
-            next_children.push(
-                ResolvedMenuItem::action("zendia.tab.ask.custom_multi", "Ask…", "webchat.ask")
-                    .with_arg("site_id", site_id)
-                    .with_arg("prompt", "Ask about these tabs"),
-            );
-            if model.chat_sites.len() > 1 {
-                next_children.push(ResolvedMenuItem::separator("zendia.tab.ask.every.sep"));
+    if !model.settings.webchat_ask_menu {
+        items.retain(|item| item.id.as_str() != TAB_ASK_MENU_ID);
+    } else {
+        let lang_code = model
+            .webchat_recent_languages
+            .first()
+            .map(String::as_str)
+            .unwrap_or("en");
+        let lang_name = crate::webchat::language_name(lang_code);
+        if tab_ids.len() > 1 {
+            let site_id = model.active_chat_site().map(|s| s.id.0.as_str()).unwrap_or("chatgpt");
+            let site_name = model.active_chat_site().map(|s| s.name.as_str()).unwrap_or("ChatGPT");
+            let tab_ids_csv: String = tab_ids.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(",");
+            if let Some(ask) = items.iter_mut().find(|item| item.id.as_str() == TAB_ASK_MENU_ID) {
+                ask.label = multi_tab_ask_label(site_name, tab_ids.len());
+                let site_row: Vec<ResolvedMenuItem> = ask
+                    .children
+                    .iter()
+                    .take_while(|child| ask_site_pick(child).is_some())
+                    .cloned()
+                    .collect();
+                let mut next_children = Vec::new();
+                if !site_row.is_empty() {
+                    next_children.extend(site_row);
+                    next_children.push(ResolvedMenuItem::separator("zendia.tab.ask.sites.sep"));
+                }
                 next_children.push(
                     ResolvedMenuItem::action(
-                        "zendia.tab.ask.summarize_each.every",
-                        "Summarize Each in English: Every Site",
-                        "webchat.ask_all",
+                        "zendia.tab.ask.summarize_each",
+                        format!("Summarize Each in {lang_name}"),
+                        "webchat.ask",
                     )
-                    .with_arg("prompt", "Summarize each of these pages in English"),
+                    .with_arg("site_id", site_id)
+                    .with_arg("prompt_id", "summarize-tabs")
+                    .with_arg("kind", "tabs")
+                    .with_arg("lang", lang_code)
+                    .with_arg("tab_ids", &tab_ids_csv),
                 );
+                next_children.push(
+                    ResolvedMenuItem::action(
+                        "zendia.tab.ask.compare",
+                        format!("Compare in {lang_name}"),
+                        "webchat.ask",
+                    )
+                    .with_arg("site_id", site_id)
+                    .with_arg("prompt_id", "compare-tabs")
+                    .with_arg("kind", "tabs")
+                    .with_arg("lang", lang_code)
+                    .with_arg("tab_ids", &tab_ids_csv),
+                );
+                next_children.push(
+                    ResolvedMenuItem::action("zendia.tab.ask.custom_multi", "Ask…", "webchat.ask")
+                        .with_arg("site_id", site_id)
+                        .with_arg("prompt_id", "ask")
+                        .with_arg("kind", "tabs")
+                        .with_arg("send", "false")
+                        .with_arg("tab_ids", &tab_ids_csv),
+                );
+                if model.chat_sites.len() > 1 {
+                    next_children.push(ResolvedMenuItem::separator("zendia.tab.ask.every.sep"));
+                    next_children.push(
+                        ResolvedMenuItem::action(
+                            "zendia.tab.ask.summarize_each.every",
+                            format!("Summarize Each in {lang_name}: Every Site"),
+                            "webchat.ask_all",
+                        )
+                        .with_arg("prompt_id", "summarize-tabs")
+                        .with_arg("kind", "tabs")
+                        .with_arg("lang", lang_code)
+                        .with_arg("tab_ids", &tab_ids_csv),
+                    );
+                }
+                ask.children = next_children;
             }
-            ask.children = next_children;
+        } else if let Some(ask) = items.iter_mut().find(|item| item.id.as_str() == TAB_ASK_MENU_ID) {
+            for child in &mut ask.children {
+                if child.command == "webchat.ask" || child.command == "webchat.ask_all" {
+                    if !child.command_args.iter().any(|(k, _)| k == "tab_id") {
+                        child.command_args.push(("tab_id".to_string(), tab_id.0.to_string()));
+                    }
+                    for (k, v) in &mut child.command_args {
+                        if k == "lang" {
+                            *v = lang_code.to_string();
+                        }
+                    }
+                    if child.label.contains("English") && lang_name != "English" {
+                        child.label = child.label.replace("English", &lang_name);
+                    }
+                }
+            }
         }
     }
     let tab = model.tab(tab_id);
@@ -1797,9 +2627,45 @@ pub fn build_tab_context_menu_for_tabs(
                 item.enabled = !children.is_empty();
                 item.children = children;
             }
+            "zendia.tab.send_to_device" => {
+                let url = tab.map(|t| t.url.as_str()).unwrap_or_default();
+                let title = tab.map(crate::model::Tab::display_title).unwrap_or_default();
+                let is_private = model.private_tabs.contains(&tab_id);
+                if is_private || !is_sendable_sync_url(url) {
+                    item.enabled = false;
+                    item.children.clear();
+                } else {
+                    item.children = build_send_to_device_children(
+                        "zendia.tab.send",
+                        url,
+                        &title,
+                        model.sync.status == crate::sync::SyncAccountStatus::SignedIn,
+                        &model
+                            .sync
+                            .send_tab_targets()
+                            .into_iter()
+                            .map(|d| {
+                                (
+                                    d.id.clone(),
+                                    d.name.clone(),
+                                    device_icon_name(d.device_type).to_string(),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
             _ => {}
         }
     }
+    items.retain(|item| {
+        if item.id.as_str() == "zendia.tab.send_to_device" {
+            let url = tab.map(|t| t.url.as_str()).unwrap_or_default();
+            !model.private_tabs.contains(&tab_id) && is_sendable_sync_url(url)
+        } else {
+            true
+        }
+    });
 
     inject_arg_recursive(&mut items, "tab_id", &tab_id.0.to_string());
     items
@@ -1953,12 +2819,23 @@ pub struct PageContextMenuRequest {
     pub kind: PageContextMenuKind,
     pub position: (i32, i32),
     pub is_editable: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
     pub selected_text: Option<String>,
     pub has_dictionary_lookup: bool,
     pub dictionary_lookup_text: Option<String>,
     pub misspelled_word: Option<String>,
     pub spelling_guesses: Vec<String>,
+    /// Whether the Hunspell spell-check backend is active for editable fields.
+    pub spell_check_available: bool,
+    /// Current `layout.spellcheckDefault != 0` state for the editable "Check Spelling" checkbox.
+    pub spell_check_enabled: bool,
+    /// Installed dictionary `(bcp47_code, display_name)` pairs for the "Languages" submenu.
+    pub spell_check_languages: Vec<(String, String)>,
+    /// Active dictionary BCP-47 language codes checked in the "Languages" submenu.
+    pub active_spell_check_languages: Vec<String>,
     pub makes_link_to_highlight: bool,
+    pub has_link_to_highlight: bool,
     pub can_inspect_element: bool,
     pub link_url: Option<String>,
     pub has_link_navigation: bool,
@@ -1974,6 +2851,81 @@ pub struct PageContextMenuRequest {
     pub is_private: bool,
     pub supports_private_browsing_windows: bool,
     pub search_engine_name: Option<String>,
+    /// Optional explicit put-back availability (`Some(true/false)` from live model; `None` defaults to `is_editable`).
+    pub can_put_back: Option<bool>,
+    /// Hide the "Ask <Site>" submenu when `settings.webchat_ask_menu` is disabled.
+    pub webchat_ask_menu_hidden: bool,
+    /// Preferred Web Chat Ask language tag (`"en"`, `"ja"`, …); defaults to `"en"`.
+    pub webchat_active_language: Option<String>,
+    /// Optional link anchor text captured when right-clicking a link.
+    pub link_text: Option<String>,
+    /// Whether the user is signed in to a Firefox account (for Send to Device submenus).
+    pub sync_signed_in: bool,
+    /// Send-Tab-capable remote devices `(device_id, device_name, icon_name)`.
+    pub sync_devices: Vec<(String, String, String)>,
+}
+
+fn is_sendable_sync_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn device_icon_name(kind: crate::sync::SyncDeviceType) -> &'static str {
+    match kind {
+        crate::sync::SyncDeviceType::Mobile => "device-phone",
+        crate::sync::SyncDeviceType::Tablet => "device-tablet",
+        _ => "device-desktop",
+    }
+}
+
+fn build_send_to_device_children(
+    prefix: &str,
+    url: &str,
+    title: &str,
+    signed_in: bool,
+    devices: &[(String, String, String)],
+) -> Vec<ResolvedMenuItem> {
+    if !signed_in {
+        return vec![
+            ResolvedMenuItem::action(format!("{prefix}.signin"), "Sign in to Send Tabs…", "account.sign_in")
+                .with_arg("entrypoint", "send-tab-menu"),
+        ];
+    }
+    let mut children = Vec::new();
+    if devices.is_empty() {
+        children
+            .push(ResolvedMenuItem::action(format!("{prefix}.none"), "No Devices Connected", "").with_enabled(false));
+        children.push(ResolvedMenuItem::separator(format!("{prefix}.sep")));
+        children.push(ResolvedMenuItem::action(
+            format!("{prefix}.connect"),
+            "Connect Another Device…",
+            "sync.manage_devices",
+        ));
+        return children;
+    }
+    for (id, name, icon) in devices {
+        let mut item = ResolvedMenuItem::action(format!("{prefix}.dev.{id}"), name.clone(), "tab.send_to_device")
+            .with_arg("device_id", id.clone())
+            .with_arg("url", url)
+            .with_arg("title", title);
+        item.icon = Some(icon.clone());
+        children.push(item);
+    }
+    if devices.len() > 1 {
+        children.push(ResolvedMenuItem::separator(format!("{prefix}.all_sep")));
+        let mut all = ResolvedMenuItem::action(format!("{prefix}.all"), "Send to All Devices", "tab.send_to_device")
+            .with_arg("url", url)
+            .with_arg("title", title);
+        all.icon = Some("send-to-device".to_string());
+        children.push(all);
+    }
+    children.push(ResolvedMenuItem::separator(format!("{prefix}.manage_sep")));
+    children.push(ResolvedMenuItem::action(
+        format!("{prefix}.manage"),
+        "Manage Devices…",
+        "sync.manage_devices",
+    ));
+    children
 }
 
 fn with_optional_tab(mut item: ResolvedMenuItem, tab_id: Option<TabId>) -> ResolvedMenuItem {
@@ -2109,10 +3061,39 @@ fn add_link_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenu
         ResolvedMenuItem::action("ctx.link.save_as", "Save Link As…", "page.save_link_as").with_arg("url", url),
         request.tab_id,
     ));
+    if !request.is_private && is_sendable_sync_url(url) {
+        let title = request.link_text.as_deref().unwrap_or(url);
+        let mut send_sub = ResolvedMenuItem::action("ctx.link.send_to_device", "Send Link to Device", "")
+            .with_kind(MenuEntryKind::Submenu);
+        send_sub.keeps_menu_open = true;
+        send_sub.children = build_send_to_device_children(
+            "ctx.link.send",
+            url,
+            title,
+            request.sync_signed_in,
+            &request.sync_devices,
+        );
+        items.push(send_sub);
+    }
 }
 
 fn add_text_edit_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenuRequest, has_selected_text: bool) {
     if request.is_editable {
+        items.push(
+            with_optional_tab(
+                ResolvedMenuItem::action("ctx.edit.undo", "Undo", "page.undo").with_enabled(request.can_undo),
+                request.tab_id,
+            )
+            .with_shortcut(Some("Ctrl+Z".to_string())),
+        );
+        items.push(
+            with_optional_tab(
+                ResolvedMenuItem::action("ctx.edit.redo", "Redo", "page.redo").with_enabled(request.can_redo),
+                request.tab_id,
+            )
+            .with_shortcut(Some("Ctrl+Shift+Z".to_string())),
+        );
+        items.push(ResolvedMenuItem::separator("ctx.edit.undo_sep"));
         items.push(
             with_optional_tab(
                 ResolvedMenuItem::action("ctx.edit.cut", "Cut", "page.cut"),
@@ -2221,10 +3202,48 @@ fn add_spelling_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContext
         request.tab_id,
     ));
     items.push(with_optional_tab(
-        ResolvedMenuItem::action("ctx.spelling.learn", "Learn Spelling", "page.learn_misspelling")
+        ResolvedMenuItem::action("ctx.spelling.learn", "Add to Dictionary", "page.learn_misspelling")
             .with_arg("word", word),
         request.tab_id,
     ));
+}
+
+fn add_spell_check_toggle_and_languages(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenuRequest) {
+    if !request.is_editable || (!request.spell_check_available && request.spell_check_languages.is_empty()) {
+        return;
+    }
+    items.push(ResolvedMenuItem::separator("ctx.spellcheck.sep"));
+    let toggle_next = if request.spell_check_enabled { "false" } else { "true" };
+    items.push(
+        ResolvedMenuItem::action("ctx.spellcheck.toggle", "Check Spelling", "spellcheck.set_enabled")
+            .with_arg("enabled", toggle_next)
+            .with_kind(MenuEntryKind::Checkable {
+                checked: request.spell_check_enabled,
+            }),
+    );
+    if request.spell_check_enabled && !request.spell_check_languages.is_empty() {
+        let children: Vec<ResolvedMenuItem> = request
+            .spell_check_languages
+            .iter()
+            .map(|(code, name)| {
+                let checked = request
+                    .active_spell_check_languages
+                    .iter()
+                    .any(|active| active.eq_ignore_ascii_case(code));
+                ResolvedMenuItem::action(
+                    format!("ctx.spellcheck.lang.{code}"),
+                    name.clone(),
+                    "spellcheck.toggle_language",
+                )
+                .with_arg("language", code)
+                .with_kind(MenuEntryKind::Checkable { checked })
+            })
+            .collect();
+        let mut submenu =
+            ResolvedMenuItem::action("ctx.spellcheck.languages", "Languages", "").with_kind(MenuEntryKind::Submenu);
+        submenu.children = children;
+        items.push(submenu);
+    }
 }
 
 fn add_copy_link_to_highlight_action(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenuRequest) {
@@ -2234,7 +3253,8 @@ fn add_copy_link_to_highlight_action(items: &mut Vec<ResolvedMenuItem>, request:
                 "ctx.copy_link_to_highlight",
                 "Copy Link to Highlight",
                 "page.copy_link_to_highlight",
-            ),
+            )
+            .with_enabled(request.has_link_to_highlight),
             request.tab_id,
         ));
     }
@@ -2332,86 +3352,135 @@ fn ask_kinds_for_request(request: &PageContextMenuRequest) -> Vec<AskTargetKind>
     kinds
 }
 
-fn ask_prompt_item(
-    id: impl Into<String>,
-    label_template: &str,
-    prompt_template: &str,
-    site_id: &str,
-    lang: &str,
-) -> ResolvedMenuItem {
-    let mut item = ResolvedMenuItem::action(id, label_template.replace("{{lang}}", lang), "webchat.ask")
-        .with_arg("site_id", site_id)
-        .with_arg("prompt", prompt_template.replace("{{lang}}", lang));
-    if label_template.contains("{{lang}}") {
-        item = item
-            .with_arg("label_template", label_template)
-            .with_arg("prompt_template", prompt_template);
+struct AskItemCtx<'a> {
+    kind: AskTargetKind,
+    site_id: &'a str,
+    lang_code: &'a str,
+    lang_name: &'a str,
+    request: &'a PageContextMenuRequest,
+}
+
+impl AskItemCtx<'_> {
+    fn item(
+        &self,
+        id: impl Into<String>,
+        prompt_id: &str,
+        label_template: &str,
+        prompt_template: &str,
+        send: bool,
+    ) -> ResolvedMenuItem {
+        let mut item = ResolvedMenuItem::action(id, label_template.replace("{{lang}}", self.lang_name), "webchat.ask")
+            .with_arg("site_id", self.site_id)
+            .with_arg("prompt_id", prompt_id)
+            .with_arg("kind", self.kind.slug())
+            .with_arg("lang", self.lang_code)
+            .with_arg("send", if send { "true" } else { "false" })
+            .with_arg("prompt", prompt_template.replace("{{lang}}", self.lang_name));
+        if let Some(tab_id) = self.request.tab_id {
+            item = item.with_arg("tab_id", tab_id.0.to_string());
+        }
+        if self.kind == AskTargetKind::Link {
+            if let Some(url) = &self.request.link_url {
+                item = item.with_arg("link_url", url);
+            }
+            if let Some(text) = &self.request.link_text {
+                item = item.with_arg("link_text", text);
+            }
+        }
+        if matches!(self.kind, AskTargetKind::Image | AskTargetKind::Video) {
+            if let Some(url) = self
+                .request
+                .media
+                .as_ref()
+                .and_then(|m| m.media_url.as_deref())
+                .or(self.request.navigation_url.as_deref())
+            {
+                item = item.with_arg("media_url", url);
+            }
+            item = item
+                .with_arg("click_x", self.request.position.0.to_string())
+                .with_arg("click_y", self.request.position.1.to_string());
+        }
+        if label_template.contains("{{lang}}") {
+            item = item
+                .with_arg("label_template", label_template)
+                .with_arg("prompt_template", prompt_template);
+        }
+        item
     }
-    item
 }
 
 fn build_ask_kind_items(
     prefix: &str,
     kind: AskTargetKind,
     site_id: &str,
-    selected_text: Option<&str>,
-    lang: &str,
+    request: &PageContextMenuRequest,
+    lang_code: &str,
+    lang_name: &str,
 ) -> Vec<ResolvedMenuItem> {
+    let ctx = AskItemCtx {
+        kind,
+        site_id,
+        lang_code,
+        lang_name,
+        request,
+    };
+    let selected_text = request.selected_text.as_deref();
     let mut out = Vec::new();
     match kind {
         AskTargetKind::Editable => {
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.explain"),
+                "explain",
                 "Explain in {{lang}}",
                 "Explain this in plain words in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.translate"),
+                "translate",
                 "Translate to {{lang}}",
                 "Translate this into {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.rewrite"),
+                "rewrite",
                 "Rewrite",
                 "Rewrite this so it reads better",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.grammar"),
+                "grammar",
                 "Fix Spelling and Grammar",
                 "Fix the spelling and grammar of this",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.shorter"),
+                "shorter",
                 "Make Shorter",
                 "Make this shorter without losing anything that matters",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.longer"),
+                "longer",
                 "Make Longer",
                 "Expand this with a little more detail",
-                site_id,
-                lang,
+                true,
             ));
             let tones: Vec<ResolvedMenuItem> = ["Formal", "Friendly", "Confident", "Casual"]
                 .iter()
                 .map(|tone| {
                     let lower = tone.to_ascii_lowercase();
-                    ask_prompt_item(
+                    ctx.item(
                         format!("{prefix}.tone.{lower}"),
+                        &format!("tone-{lower}"),
                         tone,
                         &format!("Rewrite this in a {lower} tone"),
-                        site_id,
-                        lang,
+                        true,
                     )
                 })
                 .collect();
@@ -2422,120 +3491,120 @@ fn build_ask_kind_items(
         }
         AskTargetKind::Selection => {
             let word_count = selected_text.map(|t| t.split_whitespace().count()).unwrap_or(0);
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.explain"),
+                "explain",
                 "Explain in {{lang}}",
                 "Explain this in plain words in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.summarize"),
+                "summarize",
                 "Summarize in {{lang}}",
                 "Summarize this in a few short bullet points in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.translate"),
+                "translate",
                 "Translate to {{lang}}",
                 "Translate this into {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
             if word_count > 0 && word_count <= 4 {
-                out.push(ask_prompt_item(
+                out.push(ctx.item(
                     format!("{prefix}.define"),
+                    "define",
                     "Define in {{lang}}",
                     "Define this in two or three sentences in {{lang}}",
-                    site_id,
-                    lang,
+                    true,
                 ));
             }
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.factcheck"),
+                "factcheck",
                 "Fact-Check in {{lang}}",
                 "Fact-check this with sources in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.reply"),
+                "reply",
                 "Draft a Reply",
                 "Draft a short, plain reply to this message",
-                site_id,
-                lang,
+                true,
             ));
         }
         AskTargetKind::Image | AskTargetKind::Video => {
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.describe"),
+                "describe",
                 "Describe in {{lang}}",
                 "Describe what this shows in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.ocr"),
+                "ocr",
                 "Extract Text",
                 "Write out all the text in this image",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.translate_image"),
+                "translate-image",
                 "Translate Text in Image to {{lang}}",
                 "Translate the text in this image into {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.explain_image"),
+                "explain-image",
                 "Explain in {{lang}}",
                 "Explain what this is and what it means in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
         }
         AskTargetKind::Link => {
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.summarize_link"),
+                "summarize-link",
                 "Summarize Linked Page in {{lang}}",
                 "Summarize this linked page in a few short bullet points in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
         }
         AskTargetKind::Page => {
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.summarize_page"),
+                "summarize-page",
                 "Summarize Page in {{lang}}",
                 "Summarize this page in a few short bullet points in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.key_points"),
+                "key-points",
                 "Key Points and Action Items in {{lang}}",
                 "List the key points and action items of this page in {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
-            out.push(ask_prompt_item(
+            out.push(ctx.item(
                 format!("{prefix}.translate_page"),
+                "translate-page",
                 "Translate Page to {{lang}}",
                 "Translate this page into {{lang}}",
-                site_id,
-                lang,
+                true,
             ));
         }
     }
-    out.push(ask_prompt_item(
+    out.push(ctx.item(
         format!("{prefix}.custom"),
+        "ask",
         "Ask…",
         &format!("Ask about this {}", kind.slug()),
-        site_id,
-        lang,
+        false,
     ));
     out
 }
@@ -2575,11 +3644,16 @@ fn contextualize_page_ask_submenu(ask: &mut ResolvedMenuItem, request: &PageCont
         .find(|child| matches!(child.kind, MenuEntryKind::Checkable { checked: true }))
         .and_then(ask_site_pick)
         .map(|id| id.0)
-        .or_else(|| ask.icon.clone())
+        .or_else(|| {
+            ask.icon
+                .as_deref()
+                .map(|i| i.strip_prefix("chat-site:").unwrap_or(i).to_string())
+        })
         .unwrap_or_else(|| "chatgpt".to_string());
 
     let kinds = ask_kinds_for_request(request);
-    let lang = "English";
+    let lang_code = request.webchat_active_language.as_deref().unwrap_or("en");
+    let lang_name = crate::webchat::language_name(lang_code);
     let mut children = Vec::new();
     if !site_row.is_empty() {
         children.extend(site_row);
@@ -2591,8 +3665,9 @@ fn contextualize_page_ask_submenu(ask: &mut ResolvedMenuItem, request: &PageCont
             &format!("zendia.page.ask.{}", first.slug()),
             first,
             &active_site_id,
-            request.selected_text.as_deref(),
-            lang,
+            request,
+            lang_code,
+            &lang_name,
         ));
         if !rest.is_empty() {
             children.push(ResolvedMenuItem::separator("zendia.page.ask.secondary.sep"));
@@ -2607,8 +3682,9 @@ fn contextualize_page_ask_submenu(ask: &mut ResolvedMenuItem, request: &PageCont
                     &format!("zendia.page.ask.kind.{}", kind.slug()),
                     kind,
                     &active_site_id,
-                    request.selected_text.as_deref(),
-                    lang,
+                    request,
+                    lang_code,
+                    &lang_name,
                 );
                 children.push(sub);
             }
@@ -2616,10 +3692,19 @@ fn contextualize_page_ask_submenu(ask: &mut ResolvedMenuItem, request: &PageCont
     }
 
     children.push(ResolvedMenuItem::separator("zendia.page.ask.footer.sep"));
-    children.push(build_ask_language_submenu(lang));
-    let mut screen = ResolvedMenuItem::action("zendia.page.ask.region", "Ask About Part of the Screen…", "webchat.ask")
-        .with_arg("site_id", &active_site_id)
-        .with_arg("prompt", "Describe this part of the screen");
+    children.push(build_ask_language_submenu(&lang_name));
+    let mut screen = with_optional_tab(
+        ResolvedMenuItem::action(
+            "zendia.page.ask.region",
+            "Ask About Part of the Screen…",
+            "webchat.ask_region",
+        )
+        .with_arg("site_id", &active_site_id),
+        request.tab_id,
+    );
+    if active_site_id == ASK_ALL_SITE_ID {
+        screen = screen.with_arg("all", "true");
+    }
     screen.icon = Some("screenshot".to_string());
     children.push(screen);
     children.push(
@@ -2649,6 +3734,9 @@ fn add_contributed_page_entries(
     if !glanceable {
         contributed.retain(|item| item.command != "glance.open");
     }
+    if request.webchat_ask_menu_hidden {
+        contributed.retain(|item| item.id.as_str() != PAGE_ASK_MENU_ID);
+    }
     let mut ask_idx = None;
     for (idx, item) in contributed.iter_mut().enumerate() {
         if item.id.as_str() == PAGE_ASK_MENU_ID {
@@ -2673,25 +3761,25 @@ fn add_contributed_page_entries(
             item.command_args.push(("tab_id".to_string(), tab_id.0.to_string()));
         }
     }
-    if request.is_editable
-        && let Some(idx) = ask_idx
-    {
-        contributed.insert(
-            idx + 1,
-            with_optional_tab(
-                ResolvedMenuItem::action("zendia.page.put_back", "Put the Chat's Reply Here", "webchat.open"),
-                request.tab_id,
-            ),
+    if request.is_editable && request.can_put_back.unwrap_or(true) {
+        let put_back_item = with_optional_tab(
+            ResolvedMenuItem::action("zendia.page.put_back", "Put the Chat's Reply Here", "webchat.put_reply"),
+            request.tab_id,
         );
+        if let Some(idx) = ask_idx {
+            contributed.insert(idx + 1, put_back_item);
+        } else {
+            contributed.push(put_back_item);
+        }
     }
     items.push(ResolvedMenuItem::separator("ctx.contributions.sep"));
     items.extend(contributed);
 }
 
 fn add_inspect_element_action(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenuRequest) {
-    if !request.can_inspect_element {
-        return;
-    }
+    // Always offer Inspect Element on page context menus even before DevTools is active: invoking it enables
+    // DevTools, launches the client, and inspects the target element.
+    let _ = request.can_inspect_element;
     items.push(ResolvedMenuItem::separator("ctx.inspect.sep"));
     items.push(with_optional_tab(
         ResolvedMenuItem::action("ctx.inspect", "Inspect Element", "page.inspect_element"),
@@ -2719,8 +3807,9 @@ pub fn build_page_context_menu(
                 items.push(ResolvedMenuItem::separator("ctx.selected_link.sep1"));
                 add_text_edit_actions(&mut items, request, true);
                 items.push(ResolvedMenuItem::separator("ctx.selected_link.sep2"));
-                add_search_action(&mut items, request);
                 add_copy_link_to_highlight_action(&mut items, request);
+                items.push(ResolvedMenuItem::separator("ctx.selected_link.sep_highlights"));
+                add_search_action(&mut items, request);
                 add_contributed_page_entries(&mut items, request, contributions, key_table);
                 add_inspect_element_action(&mut items, request);
                 return collapse_separators(items);
@@ -2772,7 +3861,9 @@ pub fn build_page_context_menu(
                     )
                     .with_arg("url", url_text_to_copy(image_url)),
                 );
-                if is_engine_downloadable_url(image_url) {
+                // The download manager's group (`add_zendia_download_group`) has "Download Image" too; this one is only
+                // for where that group is not shown (private windows, editable fields), so the menu never has two.
+                if is_engine_downloadable_url(image_url) && (request.is_private || request.is_editable) {
                     items.push(with_optional_tab(
                         ResolvedMenuItem::action("ctx.image.download", "Download Image", "page.download_image")
                             .with_arg("url", image_url),
@@ -3037,9 +4128,12 @@ fn build_plain_page_items(
     }
     items.push(ResolvedMenuItem::separator("ctx.page.sep2"));
     add_text_edit_actions(items, request, request.selected_text.is_some());
+    add_spell_check_toggle_and_languages(items, request);
     items.push(ResolvedMenuItem::separator("ctx.page.sep3"));
-    add_search_action(items, request);
+    // Firefox's order: the highlight group (context-sep-selectall .. context-sep-highlights) comes before Search.
     add_copy_link_to_highlight_action(items, request);
+    items.push(ResolvedMenuItem::separator("ctx.page.sep_highlights"));
+    add_search_action(items, request);
     items.push(ResolvedMenuItem::separator("ctx.page.sep4"));
     if is_about_page {
         items.push(with_optional_tab(
@@ -3059,6 +4153,17 @@ fn build_plain_page_items(
             ResolvedMenuItem::action("ctx.page.screenshot", "Take Screenshot...", "page.take_screenshot"),
             request.tab_id,
         ));
+        if !request.is_private
+            && let Some(url) = request.page_url.as_deref()
+            && is_sendable_sync_url(url)
+        {
+            let mut send_sub = ResolvedMenuItem::action("ctx.page.send_to_device", "Send Page to Device", "")
+                .with_kind(MenuEntryKind::Submenu);
+            send_sub.keeps_menu_open = true;
+            send_sub.children =
+                build_send_to_device_children("ctx.page.send", url, url, request.sync_signed_in, &request.sync_devices);
+            items.push(send_sub);
+        }
     }
     add_contributed_page_entries(items, request, contributions, key_table);
     add_inspect_element_action(items, request);
@@ -3331,9 +4436,11 @@ mod tests {
 
         let more_tools = resolved.iter().find(|i| i.label == "More Tools").unwrap();
         let child_labels = labels(&more_tools.children);
-        assert_eq!(child_labels[0], "Developer Tools");
-        assert_eq!(child_labels[1], "JSON Inspector");
-        assert_eq!(child_labels[2], "View Page Source");
+        assert_eq!(child_labels[0], "Translate Page…");
+        assert_eq!(child_labels[1], "---");
+        assert_eq!(child_labels[2], "Developer Tools");
+        assert_eq!(child_labels[3], "JSON Inspector");
+        assert_eq!(child_labels[4], "View Page Source");
 
         // Ensure no duplicate consecutive separators exist anywhere.
         for pair in resolved.windows(2) {
@@ -3409,7 +4516,10 @@ mod tests {
                 "browsed",
                 "---",
                 "Ignore Spelling",
-                "Learn Spelling",
+                "Add to Dictionary",
+                "---",
+                "Undo",
+                "Redo",
                 "---",
                 "Cut",
                 "Copy",
@@ -3447,6 +4557,35 @@ mod tests {
     }
 
     #[test]
+    fn builds_editable_menu_with_check_spelling_toggle_and_languages_submenu() {
+        let req = PageContextMenuRequest {
+            tab_id: Some(TabId(2)),
+            kind: PageContextMenuKind::Page,
+            is_editable: true,
+            spell_check_available: true,
+            spell_check_enabled: true,
+            spell_check_languages: vec![
+                ("en-US".to_string(), "English (United States)".to_string()),
+                ("es-ES".to_string(), "Spanish (Spain)".to_string()),
+            ],
+            active_spell_check_languages: vec!["en-US".to_string()],
+            ..PageContextMenuRequest::default()
+        };
+        let items = build_page_context_menu(&req, &[], None);
+        let check_item = items.iter().find(|i| i.label == "Check Spelling").unwrap();
+        assert_eq!(check_item.command, "spellcheck.set_enabled");
+        assert_eq!(check_item.kind, MenuEntryKind::Checkable { checked: true });
+
+        let langs = items.iter().find(|i| i.label == "Languages").unwrap();
+        assert!(langs.is_submenu());
+        assert_eq!(langs.children.len(), 2);
+        assert_eq!(langs.children[0].label, "English (United States)");
+        assert_eq!(langs.children[0].kind, MenuEntryKind::Checkable { checked: true });
+        assert_eq!(langs.children[1].label, "Spanish (Spain)");
+        assert_eq!(langs.children[1].kind, MenuEntryKind::Checkable { checked: false });
+    }
+
+    #[test]
     fn builds_selected_text_and_selected_url_menus() {
         let text_req = PageContextMenuRequest {
             kind: PageContextMenuKind::Page,
@@ -3467,8 +4606,9 @@ mod tests {
                 "---",
                 "Copy",
                 "---",
-                "Search Google for \"Ladybird engine\"",
                 "Copy Link to Highlight",
+                "---",
+                "Search Google for \"Ladybird engine\"",
                 "---",
                 "Report Website Issue…",
                 "---",
@@ -3709,5 +4849,25 @@ mod tests {
             looks_like_file("https://example.org/files/a.zip") && !looks_like_file("https://example.org/watch?v=1")
         );
         assert!(!looks_like_file("https://example.org/a/story.html") && !looks_like_file("https://example.org/"));
+    }
+
+    #[test]
+    fn image_menu_has_one_download_image_entry() {
+        let count = |is_private: bool| {
+            let req = PageContextMenuRequest {
+                kind: PageContextMenuKind::Image,
+                navigation_url: Some("https://x.test/a.png".to_string()),
+                has_navigation: true,
+                is_private,
+                ..PageContextMenuRequest::default()
+            };
+            build_page_context_menu(&req, &[], None)
+                .iter()
+                .filter(|item| item.label == "Download Image")
+                .count()
+        };
+        // The download manager's group has it in normal windows; the image group keeps it where that group is hidden.
+        assert_eq!(count(false), 1);
+        assert_eq!(count(true), 1);
     }
 }

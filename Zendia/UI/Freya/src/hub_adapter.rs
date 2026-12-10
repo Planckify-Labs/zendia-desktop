@@ -6,17 +6,27 @@
 
 //! Thin adapter bridging Ladybird's Hub messages and the browser core's tab model and commands.
 
+mod devtools;
+mod media;
+mod notifications_geo;
+mod page_requests;
+mod platform_extras;
+mod translation;
+
+pub use page_requests::{date_kind, rgba_of};
+
 use crate::hub::{self, startup};
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::address_bar::SearchEngine;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult, MediaAction};
-use zendia_browser_core::model::{FaviconImage, Tab, TabId, TabKind};
+use zendia_browser_core::model::{FaviconImage, Tab, TabId, TabKind, WindowId};
+use zendia_browser_core::session_store::RestoredSession;
 use zendia_browser_core::stub::StubBackend;
 use zendia_browser_core::tab_source::{PointerEventKind, PointerStep, TabSource, TabUpdate, TouchStage};
 use zendia_browser_core::vim_keys::{FieldEdit, VimCommand};
@@ -28,6 +38,14 @@ struct QueuedPointerAction {
     view_id: u64,
     step: PointerStep,
     scale: f64,
+}
+
+/// How often pages draw, in millihertz: the display's refresh rate, or 60 under Settings' limit.
+static PAGE_FRAME_RATE_MILLIHERTZ: AtomicU32 = AtomicU32::new(60_000);
+
+/// How often pages draw, in frames per second.
+pub fn page_frame_rate() -> f64 {
+    PAGE_FRAME_RATE_MILLIHERTZ.load(Ordering::Relaxed) as f64 / 1000.0
 }
 
 /// Per-view capability flags cached from `Hub::ViewState` for building context menus.
@@ -125,6 +143,7 @@ struct ViewportState {
 
 type PermissionPromptsObserver = Box<dyn Fn(Vec<PendingPermissionPrompt>) + Send + Sync>;
 type DictationTextSink = Box<dyn Fn(u64, String) + Send + Sync>;
+type WebChannelMessageSink = Arc<dyn Fn(u64, String, String, String, Option<String>, String, bool) + Send + Sync>;
 
 /// Bridges the Hub IPC connection to [`StubBackend`]: forwards core tab/navigation commands to the Hub and translates
 /// Hub view events into core tab updates.
@@ -135,6 +154,7 @@ pub struct HubTabAdapter {
     view_media: Mutex<HashMap<u64, ViewMediaState>>,
     view_to_tab: Mutex<HashMap<u64, TabId>>,
     discarded_tabs: Mutex<HashMap<TabId, (Option<u64>, String)>>,
+    restored_session_histories: Mutex<HashMap<TabId, String>>,
     auxiliary_views: Mutex<HashSet<u64>>,
     dictation_views: Mutex<HashSet<u64>>,
     auxiliary_loading: Mutex<HashMap<u64, bool>>,
@@ -156,15 +176,54 @@ pub struct HubTabAdapter {
     permission_prompts_observer: Mutex<Option<PermissionPromptsObserver>>,
     /// Sink receiving unsolicited `AutomationResponse::DictationText` pushes from hidden dictation views.
     dictation_text_sink: Mutex<Option<DictationTextSink>>,
+    /// Sink receiving verified FxA `AutomationResponse::WebChannelToChrome` messages.
+    webchannel_sink: Mutex<Option<WebChannelMessageSink>>,
+    /// Configured FxA origin allowed to receive and send WebChannel messages.
+    webchannel_origin: String,
     pointer_worker: Mutex<Option<std::sync::mpsc::Sender<QueuedPointerAction>>>,
+    /// Maps WebContent `page_id` (from `ViewInstallBackingStores`) to its Hub `view_id` for web notification routing.
+    page_to_view: Mutex<HashMap<u64, u64>>,
+    /// Platform geolocation backend (`org.freedesktop.GeoClue2` on Linux).
+    geolocation: Mutex<Option<Arc<dyn zendia_browser_core::geolocation::GeolocationBackend>>>,
+    devtools: Mutex<devtools::DevToolsBridgeState>,
+    media_state: Mutex<media::MediaAdapterState>,
 }
 
 impl HubTabAdapter {
     pub fn new(core: Arc<StubBackend>, device_pixel_ratio: f64) -> Self {
         // Seed the browser core with the search engine Ladybird's settings configured so result providers and
         // address_bar.submit use the user's real default engine.
-        let engine = SearchEngine::from_url(&startup().settings.search_url);
+        let s = startup();
+        let custom_engines: Vec<SearchEngine> = s
+            .settings
+            .custom_search_engines
+            .iter()
+            .map(|(name, url, sug)| SearchEngine::new(name, url).with_suggestions_url(sug.clone()))
+            .collect();
+        core.feed_custom_search_engines(custom_engines);
+        let engine = match s.settings.search_engine_name.as_deref() {
+            Some(name) => {
+                let mut eng = SearchEngine::new(name, &s.settings.search_url);
+                if s.settings.search_suggestions_url.is_some() {
+                    eng = eng.with_suggestions_url(s.settings.search_suggestions_url.clone());
+                }
+                eng
+            }
+            None => SearchEngine::from_url(&s.settings.search_url),
+        };
         core.set_search_engine(engine);
+        core.feed_devtools_initial_state(
+            s.devtools_enabled,
+            s.devtools_port,
+            s.user_agent.clone(),
+            s.navigator_compatibility_mode,
+            s.scripting_enabled,
+            s.blocks_pop_ups,
+            s.settings.show_tab_performance_monitor,
+        );
+        if !s.crash_report_directory.as_os_str().is_empty() {
+            core.feed_crash_report_directory(s.crash_report_directory.clone());
+        }
         Self {
             core,
             viewport: Mutex::new(ViewportState {
@@ -175,6 +234,7 @@ impl HubTabAdapter {
             view_media: Mutex::new(HashMap::new()),
             view_to_tab: Mutex::new(HashMap::new()),
             discarded_tabs: Mutex::new(HashMap::new()),
+            restored_session_histories: Mutex::new(HashMap::new()),
             auxiliary_views: Mutex::new(HashSet::new()),
             dictation_views: Mutex::new(HashSet::new()),
             auxiliary_loading: Mutex::new(HashMap::new()),
@@ -188,7 +248,13 @@ impl HubTabAdapter {
             element_box: Arc::new(Mutex::new((0, None))),
             permission_prompts_observer: Mutex::new(None),
             dictation_text_sink: Mutex::new(None),
+            webchannel_sink: Mutex::new(None),
+            webchannel_origin: zendia_sync_protocol::SyncEndpoints::from_env().webchannel_origin(),
             pointer_worker: Mutex::new(None),
+            page_to_view: Mutex::new(HashMap::new()),
+            geolocation: Mutex::new(None),
+            devtools: Mutex::new(devtools::DevToolsBridgeState::default()),
+            media_state: Mutex::new(media::MediaAdapterState::default()),
         }
     }
 
@@ -228,6 +294,19 @@ impl HubTabAdapter {
                 can_report_website_issue: false,
                 zoom_level: 1.0,
             })
+    }
+
+    /// Re-applies the search engine configured in Hub's `Settings.json` (including custom engines and
+    /// `suggestionsUrl`) so onboarding's default engine cannot clobber an explicit Hub configuration.
+    pub fn sync_startup_search_engine(&self) {
+        let s = startup();
+        if let Some(name) = s.settings.search_engine_name.as_deref() {
+            let mut eng = SearchEngine::new(name, &s.settings.search_url);
+            if s.settings.search_suggestions_url.is_some() {
+                eng = eng.with_suggestions_url(s.settings.search_suggestions_url.clone());
+            }
+            self.core.set_search_engine(eng);
+        }
     }
 
     pub fn search_engine_name(&self) -> Option<String> {
@@ -312,8 +391,13 @@ impl HubTabAdapter {
             })
             .collect();
             self.core.feed_engine_site_permissions(&media_url, &rows);
-            self.core
-                .feed_tab_microphone_in_use(self.tab_id_for_view(view_id), state.is_capturing_audio);
+            self.core.feed_tab_device_usage(
+                self.tab_id_for_view(view_id),
+                None,
+                Some(state.is_capturing_audio || state.uses_microphone_indicator_visible),
+                None,
+                Some(state.uses_location_indicator_visible),
+            );
         }
         self.core
             .feed_zoom_level_for_tab(self.tab_id_for_view(view_id), caps.zoom_level);
@@ -326,11 +410,18 @@ impl HubTabAdapter {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .contains(&view_id)
+            || self.has_pip_view(view_id)
     }
 
     /// Takes an Automation World reply from the Hub's embedder channel. A document that has no runtime yet gets the
-    /// request again with it; replies for synchronous waiters go straight to the waiter; any other answer goes to core.
-    pub fn on_embedder_reply(&self, view_id: u64, request_id: u64, result_json: &str) {
+    /// request again with it; replies for synchronous waiters go straight to the waiter; horizontal scrollability
+    /// probes return `Some((probe_id, can_scroll))` for the UI's gesture pipeline; any other answer goes to core.
+    pub fn on_embedder_reply(
+        self: &Arc<Self>,
+        view_id: u64,
+        request_id: u64,
+        result_json: &str,
+    ) -> Option<(u64, bool)> {
         let request = self
             .automation_requests
             .lock()
@@ -345,18 +436,21 @@ impl HubTabAdapter {
             Ok(response) => response,
             Err(error) => {
                 eprintln!("zendia: unreadable automation reply: {error}");
-                return;
+                return None;
             }
         };
         if response == AutomationResponse::NeedRuntime {
             if let Some((view_id, request)) = request {
                 self.post_automation_with_waiter(view_id, request, true, waiter);
             }
-            return;
+            return None;
         }
         if let Some(tx) = waiter {
             let _ = tx.send(response);
-            return;
+            return None;
+        }
+        if let AutomationResponse::HorizontalScrollability { probe_id, can_scroll } = response {
+            return Some((probe_id, can_scroll));
         }
         if let AutomationResponse::DictationText { text } = response {
             if let Some(sink) = self
@@ -367,7 +461,27 @@ impl HubTabAdapter {
             {
                 sink(view_id, text);
             }
-            return;
+            return None;
+        }
+        if let AutomationResponse::WebChannelToChrome {
+            origin,
+            channel_id,
+            command,
+            message_id,
+            data_json,
+        } = response
+        {
+            let tab_id = self.tab_id_for_view(view_id);
+            let is_private = self.core.model().private_tabs.contains(&tab_id);
+            if let Some(sink) = self
+                .webchannel_sink
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+            {
+                sink(tab_id.0, origin, channel_id, command, message_id, data_json, is_private);
+            }
+            return None;
         }
         if matches!(response, AutomationResponse::EditableFocus { .. }) {
             self.embedder_focus_reported
@@ -375,8 +489,30 @@ impl HubTabAdapter {
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(view_id);
         }
-        self.core
-            .feed_automation_response(self.tab_id_for_view(view_id), response);
+        let tab_id = self.tab_id_for_view(view_id);
+        self.core.feed_automation_response(tab_id, response.clone());
+        self.on_media_automation_event(view_id, &response);
+        None
+    }
+
+    /// Asynchronously asks `view_id`'s Automation World whether the element chain at `(x, y)` CSS pixels can scroll
+    /// horizontally in the swipe direction (`delta_x > 0` = Back / scroll left, `delta_x < 0` = Forward / scroll right).
+    pub fn probe_horizontal_scrollability(&self, view_id: u64, probe_id: u64, x: f64, y: f64, delta_x: f64) -> bool {
+        if !self.has_view(view_id) {
+            return false;
+        }
+        self.post_automation_with_waiter(
+            view_id,
+            AutomationRequest::CanHorizontalScroll {
+                probe_id,
+                x,
+                y,
+                delta_x,
+            },
+            false,
+            None,
+        )
+        .is_some()
     }
 
     /// Resets per-document state when `view_id` begins loading a new document (`MD-02`, `MD-03`).
@@ -385,8 +521,11 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
-        self.core.feed_tab_load_started(self.tab_id_for_view(view_id));
-        self.core.on_tab_navigated(self.tab_id_for_view(view_id), None);
+        let tab_id = self.tab_id_for_view(view_id);
+        self.clear_view_media_tracking(view_id, tab_id);
+        self.core.feed_tab_media_stopped(tab_id, false);
+        self.core.feed_tab_load_started(tab_id);
+        self.core.on_tab_navigated(tab_id, None);
     }
 
     /// Eagerly installs the Automation World runtime once `view_id` finishes loading so focus, scroll, resize, and
@@ -394,6 +533,10 @@ impl HubTabAdapter {
     /// the `window.zendia` bridge on sandboxed agent `ui_show` auxiliary views.
     pub fn on_load_finish(&self, view_id: u64) {
         self.core.feed_tab_load_finished(self.tab_id_for_view(view_id));
+        self.on_load_finish_translation(view_id);
+        if crate::page_a11y::is_screen_reader_active() && self.has_view(view_id) && !self.has_pip_view(view_id) {
+            hub::connection().post_or_log(server::ViewRequestAccessibilityTree { view_id });
+        }
         if let Some((conversation_id, page_id)) = self
             .agent_ui_views
             .lock()
@@ -420,13 +563,78 @@ impl HubTabAdapter {
             // Hidden dictation views run only dictation probes/actions, never vim or CAPTCHA page watchers.
             return;
         }
-        if self.has_view(view_id) {
+        if self.has_view(view_id) && !self.has_pip_view(view_id) {
             self.post_automation(view_id, AutomationRequest::Init { watch_mutations: false }, true);
             self.post_automation(view_id, self.glance_config(), true);
             self.post_automation(view_id, self.download_keys_config(), true);
+            self.post_automation(view_id, self.pip_config(), true);
             // The site panel shows its reader button only on pages that can be read in reader view.
             self.post_automation(view_id, AutomationRequest::ReaderableCheck, true);
+            // The password manager watches the page's login forms: it fills, offers and saves logins.
+            if !self.is_auxiliary_view(view_id) {
+                self.post_automation(view_id, AutomationRequest::LoginWatch, true);
+                self.post_automation(view_id, AutomationRequest::MediaSnapshot, true);
+                let url_now = self
+                    .view_media
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&view_id)
+                    .map(|m| m.url.clone())
+                    .unwrap_or_default();
+                self.maybe_install_webchannel(view_id, &url_now);
+            }
         }
+    }
+
+    /// Registers the handler receiving verified FxA `WebChannelToChrome` messages from the Automation World.
+    pub fn set_webchannel_sink(&self, sink: WebChannelMessageSink) {
+        *self.webchannel_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+    }
+
+    /// Sends a Chrome -> Content FxA WebChannel reply to `tab_id` (only when origin still matches).
+    pub fn post_webchannel_to_content(
+        &self,
+        tab_id: u64,
+        allowed_origin: String,
+        channel_id: String,
+        message_json: String,
+    ) {
+        if let Some(view_id) = self.view_id_for_tab_opt(TabId(tab_id)) {
+            self.post_automation(
+                view_id,
+                AutomationRequest::WebChannelToContent {
+                    allowed_origin,
+                    channel_id,
+                    message_json,
+                },
+                true,
+            );
+        }
+    }
+
+    fn maybe_install_webchannel(&self, view_id: u64, url: &str) {
+        if self.is_auxiliary_view(view_id) {
+            return;
+        }
+        let tab_id = self.tab_id_for_view(view_id);
+        if self.core.model().private_tabs.contains(&tab_id) {
+            return;
+        }
+        let Ok(parsed) = url::Url::parse(url) else {
+            return;
+        };
+        let origin = parsed.origin().ascii_serialization();
+        if origin != self.webchannel_origin {
+            return;
+        }
+        self.post_automation(
+            view_id,
+            AutomationRequest::InstallWebChannel {
+                allowed_origin: origin,
+                channel_id: zendia_sync_protocol::FXA_WEBCHANNEL_ID.to_string(),
+            },
+            true,
+        );
     }
 
     /// The key a page's links open in Glance with, or none while Glance is off.
@@ -574,6 +782,23 @@ impl HubTabAdapter {
         let settings = crate::settings::Settings::from_json(json);
         self.core
             .feed_engine_site_settings(settings.content_blocker_disabled_sites, settings.autoplay_site_filters);
+        self.core.feed_engine_permission_defaults(settings.permission_defaults);
+        self.core.feed_engine_privacy_snapshot(settings.privacy_snapshot);
+        let custom_engines: Vec<SearchEngine> = settings
+            .custom_search_engines
+            .iter()
+            .map(|(name, url, sug)| SearchEngine::new(name, url).with_suggestions_url(sug.clone()))
+            .collect();
+        self.core.feed_custom_search_engines(custom_engines);
+        if let Some(name) = settings.search_engine_name.as_deref() {
+            let mut eng = SearchEngine::new(name, &settings.search_url);
+            if settings.search_suggestions_url.is_some() {
+                eng = eng.with_suggestions_url(settings.search_suggestions_url.clone());
+            }
+            self.core.set_search_engine(eng);
+        }
+        self.core
+            .feed_performance_monitor_setting(settings.show_tab_performance_monitor);
     }
 
     fn post_settings_change(&self, changes: serde_json::Value) {
@@ -612,8 +837,19 @@ impl HubTabAdapter {
         }
     }
 
-    /// Records a `ViewRequestPermission` prompt from Hub and notifies the UI overlay.
+    /// Records a `ViewRequestPermission` prompt from Hub and notifies the core and UI overlay.
     pub fn on_request_permission(&self, view_id: u64, answer_id: u64, request: WebView_PermissionPromptRequest) {
+        let is_dictation = self.is_dictation_view(view_id);
+        let tab_id = (!self.is_auxiliary_view(view_id)).then(|| self.tab_id_for_view(view_id));
+        let is_private = tab_id.is_some_and(|tid| self.core.model().private_tabs.contains(&tid));
+        let core_prompt = notifications_geo::build_core_permission_prompt(
+            view_id,
+            answer_id,
+            &request,
+            tab_id,
+            is_private,
+            is_dictation,
+        );
         let snapshot = {
             let mut list = self
                 .pending_permission_prompts
@@ -628,11 +864,19 @@ impl HubTabAdapter {
             });
             list.clone()
         };
+        self.core.feed_permission_prompt(core_prompt);
         self.notify_permission_prompts_with(snapshot);
     }
 
     /// Removes a cancelled permission prompt (`ViewCancelPermissionPrompt`) from Hub.
     pub fn on_cancel_permission_prompt(&self, view_id: u64, request: &WebView_PermissionPromptRequest) {
+        let kind = notifications_geo::prompt_kind_from_hub(request.name);
+        let origin = notifications_geo::serialize_hub_origin(&request.top_level_origin);
+        self.core.feed_permission_prompt_cancelled(
+            view_id,
+            Some(kind),
+            (!origin.is_empty()).then_some(origin.as_str()),
+        );
         let snapshot = {
             let mut list = self
                 .pending_permission_prompts
@@ -725,6 +969,7 @@ impl HubTabAdapter {
 
     /// Dismisses/cancels any pending permission prompts belonging to `view_id`.
     pub fn dismiss_permission_prompts_for_view(&self, view_id: u64) {
+        self.core.feed_permission_prompt_cancelled(view_id, None, None);
         let (removed, snapshot) = {
             let mut list = self
                 .pending_permission_prompts
@@ -765,9 +1010,26 @@ impl HubTabAdapter {
 
     /// Updates cached tab indicator state when Hub sends `ViewTabIndicatorChange`.
     pub fn on_tab_indicator_change(&self, view_id: u64, indicator: WebView_TabIndicator, visible: bool) {
-        if indicator == WebView_TabIndicator::UsingMicrophone {
-            let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
-            media.entry(view_id).or_default().uses_microphone_indicator = visible;
+        match indicator {
+            WebView_TabIndicator::UsingMicrophone => {
+                {
+                    let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+                    media.entry(view_id).or_default().uses_microphone_indicator = visible;
+                }
+                if !self.is_auxiliary_view(view_id) {
+                    self.core
+                        .feed_tab_device_usage(self.tab_id_for_view(view_id), None, Some(visible), None, None);
+                }
+            }
+            WebView_TabIndicator::UsingLocation => {
+                if !self.is_auxiliary_view(view_id) {
+                    self.core
+                        .feed_tab_device_usage(self.tab_id_for_view(view_id), None, None, None, Some(visible));
+                }
+            }
+            WebView_TabIndicator::PlayingAudio => {
+                self.on_audio_indicator_changed(view_id, visible);
+            }
         }
     }
 
@@ -780,7 +1042,16 @@ impl HubTabAdapter {
             entry.is_capturing_audio = false;
             entry.uses_microphone_indicator = false;
         }
-        self.core.feed_tab_load_crashed(self.tab_id_for_view(view_id));
+        let tab_id = self.tab_id_for_view(view_id);
+        self.core
+            .feed_tab_device_usage(tab_id, Some(false), Some(false), Some(false), Some(false));
+        self.core.feed_permission_prompt_cancelled(view_id, None, None);
+        self.clear_view_media_tracking(view_id, tab_id);
+        self.core.feed_tab_media_stopped(tab_id, false);
+        self.core.feed_engine_wake_lock(view_id, false);
+        self.core.feed_tab_load_crashed(tab_id);
+        // NB: Whatever the crashed page asked has nobody left to answer.
+        self.core.feed_page_dialogs_dropped(tab_id);
     }
 
     /// Returns a snapshot of cached media/capture/URL state for `view_id`.
@@ -791,6 +1062,48 @@ impl HubTabAdapter {
             .get(&view_id)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Sets how often pages draw, in frames per second, and tells every open view (new views start at it).
+    pub fn set_page_frame_rate(&self, frames_per_second: f64) {
+        if !frames_per_second.is_finite() || frames_per_second < 1.0 {
+            return;
+        }
+        let millihertz = (frames_per_second * 1000.0).round() as u32;
+        if PAGE_FRAME_RATE_MILLIHERTZ.swap(millihertz, Ordering::Relaxed) == millihertz {
+            return;
+        }
+        let mut views: HashSet<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
+        views.extend(
+            self.auxiliary_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied(),
+        );
+        views.extend(
+            self.dictation_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied(),
+        );
+        views.extend(
+            self.agent_ui_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .copied(),
+        );
+        let hub = hub::connection();
+        for view_id in views {
+            hub.post_or_log(server::ViewSetDisplayMetadata {
+                view_id,
+                display_id: None,
+                maximum_frames_per_second: frames_per_second,
+                screen_shows_high_dynamic_range: false,
+            });
+        }
     }
 
     /// Creates a hidden auxiliary Hub view for speech-to-text dictation (`440×620`, matching `.zendia-dictation-browser`).
@@ -806,7 +1119,7 @@ impl HubTabAdapter {
             request: Hub_NewViewRequest {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio: dpr,
-                maximum_frames_per_second: 60.0,
+                maximum_frames_per_second: page_frame_rate(),
                 display_id: None,
                 screen_shows_high_dynamic_range: false,
                 system_theme: crate::page_style::system_theme(),
@@ -835,7 +1148,7 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(view_id, true);
-        self.set_up_view(view_id);
+        self.set_up_view(view_id, false);
         // Set exact 440x620 viewport (about the web chat panel's size) so sites lay out as they do there.
         hub.post_or_log(server::ViewSetViewport {
             view_id,
@@ -962,6 +1275,23 @@ impl HubTabAdapter {
         }
     }
 
+    /// Returns the Hub `view_id` currently backing `tab_id`, if any.
+    pub fn view_id_for_tab_opt(&self, tab_id: TabId) -> Option<u64> {
+        self.view_id_for_tab(tab_id, "lookup").ok()
+    }
+
+    /// Reads the `Cookie` HTTP header value Hub stores for `url` (scoped to `view_id`'s cookie jar when provided).
+    pub fn cookies_for_url(&self, view_id: Option<u64>, url: &str) -> Option<String> {
+        let reply = hub::connection()
+            .send_sync(server::ZendiaCookiesForUrl {
+                view_id,
+                url: URL_URL::from_serialization(url.to_string()),
+            })
+            .ok()?;
+        let header = reply.cookie_header.as_str().ok()?.trim().to_string();
+        (!header.is_empty()).then_some(header)
+    }
+
     /// Sends a real trusted Hub key press (`KeyDown` + `KeyUp`) to `tab_id`'s WebContent view so user-activation-gated
     /// APIs (such as `HTMLMediaElement::play()` via YouTube's `k`/`Space` shortcuts) succeed.
     pub fn send_trusted_key(
@@ -974,6 +1304,23 @@ impl HubTabAdapter {
         meta: bool,
     ) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "agent.press")?;
+        self.send_trusted_key_to_view(view_id, key_name, shift, ctrl, alt, meta);
+        Ok(())
+    }
+
+    /// Sends a real trusted Hub key press (`KeyDown` + `KeyUp`) directly to `view_id` (tab or auxiliary view).
+    pub fn send_trusted_key_to_view(
+        &self,
+        view_id: u64,
+        key_name: &str,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        meta: bool,
+    ) {
+        if !self.has_view(view_id) {
+            return;
+        }
         let mut modifiers = Web_UIEvents_KeyModifier::Mod_None;
         if shift {
             modifiers = modifiers | Web_UIEvents_KeyModifier::Mod_Shift;
@@ -1083,7 +1430,6 @@ impl HubTabAdapter {
                 },
             });
         }
-        Ok(())
     }
 
     /// Creates an auxiliary Hub view for a sandboxed agent `ui_show` HTML page, registering `(conversation_id, page_id)`
@@ -1122,6 +1468,26 @@ impl HubTabAdapter {
         with_runtime: bool,
         waiter: Option<std::sync::mpsc::Sender<AutomationResponse>>,
     ) -> Option<u64> {
+        self.post_automation_in_world(
+            view_id,
+            request,
+            with_runtime,
+            waiter,
+            zendia_automation::AUTOMATION_WORLD_NAME,
+        )
+    }
+
+    /// Posts an automation request to the named world: [`zendia_automation::AUTOMATION_WORLD_NAME`], or
+    /// [`zendia_automation::AUTOMATION_ACTIVATION_WORLD_NAME`] for a request the user made through Zendia's own UI that
+    /// needs user activation in the page.
+    fn post_automation_in_world(
+        &self,
+        view_id: u64,
+        request: AutomationRequest,
+        with_runtime: bool,
+        waiter: Option<std::sync::mpsc::Sender<AutomationResponse>>,
+        world: &str,
+    ) -> Option<u64> {
         let script = match zendia_automation::build_eval_script(&request, with_runtime) {
             Ok(script) => script,
             Err(error) => {
@@ -1145,7 +1511,7 @@ impl HubTabAdapter {
         hub::connection().post_or_log(server::ViewEmbedderMessage {
             view_id,
             request_id,
-            world: libipc_rust::wire::Utf8String::from(zendia_automation::AUTOMATION_WORLD_NAME),
+            world: libipc_rust::wire::Utf8String::from(world),
             script: libipc_rust::wire::Utf8String::from(script),
         });
         Some(request_id)
@@ -1161,7 +1527,7 @@ impl HubTabAdapter {
             request: Hub_NewViewRequest {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio,
-                maximum_frames_per_second: 60.0,
+                maximum_frames_per_second: page_frame_rate(),
                 display_id: None,
                 screen_shows_high_dynamic_range: false,
                 system_theme: crate::page_style::system_theme(),
@@ -1187,7 +1553,7 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(view_id, true);
-        self.set_up_view(view_id);
+        self.set_up_view(view_id, false);
         self.record_capabilities(view_id, &created.state);
         let _ = self.core.invoke(Command::Vim(VimCommand::RegisterAuxiliaryPage {
             tab_id: TabId(view_id),
@@ -1207,7 +1573,7 @@ impl HubTabAdapter {
             request: Hub_NewViewRequest {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio,
-                maximum_frames_per_second: 60.0,
+                maximum_frames_per_second: page_frame_rate(),
                 display_id: None,
                 screen_shows_high_dynamic_range: false,
                 system_theme: Core_AnonymousBuffer::default(),
@@ -1233,7 +1599,7 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(view_id, true);
-        self.set_up_view(view_id);
+        self.set_up_view(view_id, false);
         self.record_capabilities(view_id, &created.state);
         let _ = self.core.invoke(Command::Vim(VimCommand::RegisterAuxiliaryPage {
             tab_id: TabId(view_id),
@@ -1263,6 +1629,7 @@ impl HubTabAdapter {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
         self.dismiss_permission_prompts_for_view(view_id);
+        self.core.feed_page_dialogs_dropped(TabId(view_id));
         self.agent_ui_views
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1353,12 +1720,58 @@ impl HubTabAdapter {
     }
 
     /// Opens the initial tabs passed from the Hub at startup and notifies the Hub that the UI started.
-    pub fn open_initial_tabs(&self) {
+    /// The tabs the window starts with: each restored window's front tab (when there was a saved session), then the
+    /// addresses the browser was started with, or a new tab when there is nothing else.
+    pub fn open_initial_tabs(&self, restored: Option<RestoredSession>) {
+        let restored_any = restored.is_some();
+        if let Some(restored) = restored {
+            // Activate secondary windows first, then primary window last so Window 1 stays active in front.
+            let mut ordered: Vec<(WindowId, Option<TabId>)> = Vec::with_capacity(restored.windows.len());
+            if restored.windows.len() > 1 {
+                ordered.extend_from_slice(&restored.windows[1..]);
+            }
+            if let Some(first) = restored.windows.first() {
+                ordered.push(*first);
+            }
+            for (window_id, active_tab) in ordered {
+                let target_tab = active_tab.or_else(|| {
+                    let model = self.core.model().project_for_window(window_id);
+                    model
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.space_id == model.active_space)
+                        .or(model.tabs.first())
+                        .map(|tab| tab.id)
+                });
+                if let Some(tab_id) = target_tab {
+                    let _ = self.core.invoke_in(window_id, Command::TabActivate { tab_id });
+                }
+            }
+        } else {
+            let front = {
+                let model = self.core.model();
+                model
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.space_id == model.active_space)
+                    .or(model.tabs.first())
+                    .map(|tab| tab.id)
+            };
+            if let Some(tab_id) = front {
+                let _ = self.activate_tab(tab_id);
+            }
+        }
         let urls = startup().initial_urls.clone();
-        if urls.is_empty() {
+        if urls.is_empty() && self.core.model().tabs.is_empty() {
             let _ = self.open_url_tab(None, None, true);
         }
         for url in urls {
+            // NB: On a fresh or temporary Hub profile where `first_run_complete` is false, Hub injects
+            //     `about:welcome` into `initial_urls` even when no CLI URL was given; do not cover a restored
+            //     multi-window session with an extra Welcome tab.
+            if restored_any && url.as_str() == "about:welcome" {
+                continue;
+            }
             let _ = self.open_url_tab(Some(url), None, true);
         }
         // Only downloads were asked for: the window still gets a tab.
@@ -1368,7 +1781,7 @@ impl HubTabAdapter {
         hub::connection().post_or_log(server::UiDidStart);
     }
 
-    fn set_up_view(&self, view_id: u64) {
+    fn set_up_view(&self, view_id: u64, reports_session_history: bool) {
         let (viewport, device_pixel_ratio) = self.viewport();
         let hub = hub::connection();
         hub.post_or_log(server::ViewSetPresentsFromCpuMemory {
@@ -1378,6 +1791,10 @@ impl HubTabAdapter {
         hub.post_or_log(server::ViewSetHostsRemoteLayer {
             view_id,
             hosts_remote_layer: false,
+        });
+        hub.post_or_log(server::ViewSetReportsSessionHistory {
+            view_id,
+            reports_session_history,
         });
         hub.post_or_log(server::ViewSetUserStyle {
             view_id,
@@ -1416,8 +1833,16 @@ impl HubTabAdapter {
         self.core.feed_tab_activated(Some(tab_id));
     }
 
-    /// Adopts an existing Hub view into the core's tab list, placed after `after` when given.
-    pub fn adopt_view(&self, view_id: u64, state: &Hub_ViewState, after: Option<TabId>, activate_tab: bool) {
+    /// Adopts an existing Hub view into `window_id`'s tab list, placed after `after` when given.
+    pub fn adopt_view_in_window(
+        &self,
+        window_id: WindowId,
+        view_id: u64,
+        state: &Hub_ViewState,
+        after: Option<TabId>,
+        activate_tab: bool,
+        is_private: bool,
+    ) {
         if self.has_view(view_id) {
             return;
         }
@@ -1425,9 +1850,14 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(view_id, TabId(view_id));
-        self.set_up_view(view_id);
+        self.set_up_view(view_id, !is_private);
         self.record_capabilities(view_id, state);
-        let should_activate = activate_tab || self.core.model().active_tab.is_none();
+        let should_activate = activate_tab
+            || self
+                .core
+                .model()
+                .window(window_id)
+                .is_none_or(|w| w.active_tab.is_none());
         let tab = Tab {
             id: TabId(view_id),
             view_id: Some(view_id),
@@ -1443,14 +1873,30 @@ impl HubTabAdapter {
             is_loading: state.is_loading,
             can_navigate_back: state.can_navigate_back,
             can_navigate_forward: state.can_navigate_forward,
-            is_audible: false,
-            is_muted: false,
+            can_undo: state.can_undo,
+            can_redo: state.can_redo,
+            is_node_picker_active: state.is_node_picker_active,
+            is_audible: state.plays_audio_indicator_visible,
+            is_muted: state.page_mute_state == Web_HTML_MuteState::Muted,
             closing: false,
         };
-        self.core.feed_tab_opened(tab, after, false);
+        self.core.feed_tab_opened_in_window(window_id, tab, after, false);
+        self.sync_view_state_devtools(view_id, state);
         if should_activate {
             self.activate_view_for_tab(view_id, TabId(view_id));
         }
+    }
+
+    /// Adopts an existing Hub view into the appropriate window's tab list, placed after `after` when given.
+    pub fn adopt_view(&self, view_id: u64, state: &Hub_ViewState, after: Option<TabId>, activate_tab: bool) {
+        let model = self.core.model();
+        let window_id = after
+            .and_then(|after_id| model.window_for_tab(after_id))
+            .unwrap_or_else(|| self.core.invoking_or_focused_window());
+        let is_private = after.is_some_and(|after_id| model.private_tabs.contains(&after_id))
+            || model.window(window_id).is_some_and(|w| w.is_private);
+        drop(model);
+        self.adopt_view_in_window(window_id, view_id, state, after, activate_tab, is_private);
     }
 
     /// Adopts a view a page opened (`target=_blank`, `window.open`). One a pinned tab or an Essential opened stays in
@@ -1465,22 +1911,27 @@ impl HubTabAdapter {
         }
     }
 
-    /// Creates a new Hub view, adopts it as a tab, and loads `url` (or the configured new tab page), returning its
-    /// [`TabId`].
-    pub fn open_url_tab_returning_id(
+    /// Creates a new Hub view inside `window_id` (private when `is_private` is true), adopts it, and loads `url`.
+    pub fn create_and_adopt_tab_in_window(
         &self,
+        window_id: WindowId,
         url: Option<URL_URL>,
         after: Option<TabId>,
         activate_tab: bool,
+        is_private: bool,
     ) -> Result<TabId, CommandError> {
         let (_, device_pixel_ratio) = self.viewport();
         let hub = hub::connection();
         let created = hub
             .send_sync(server::CreateView {
                 request: Hub_NewViewRequest {
-                    is_private: WebView_IsPrivate::No,
+                    is_private: if is_private {
+                        WebView_IsPrivate::Yes
+                    } else {
+                        WebView_IsPrivate::No
+                    },
                     device_pixel_ratio,
-                    maximum_frames_per_second: 60.0,
+                    maximum_frames_per_second: page_frame_rate(),
                     display_id: None,
                     screen_shows_high_dynamic_range: false,
                     system_theme: crate::page_style::system_theme(),
@@ -1495,10 +1946,62 @@ impl HubTabAdapter {
                 CommandError::Failed(format!("unable to create Hub view: {error}"))
             })?;
 
-        self.adopt_view(created.view_id, &created.state, after, activate_tab);
-        let url = url.unwrap_or_else(|| URL_URL::from_serialization(startup().settings.new_tab_page_url.clone()));
+        self.adopt_view_in_window(
+            window_id,
+            created.view_id,
+            &created.state,
+            after,
+            activate_tab,
+            is_private,
+        );
+        let url = url.unwrap_or_else(|| {
+            if is_private {
+                URL_URL::from_serialization("about:blank".to_string())
+            } else {
+                URL_URL::from_serialization(startup().settings.new_tab_page_url.clone())
+            }
+        });
+        let upgraded = self.core.apply_https_only_upgrade(url.as_str(), is_private);
+        let url = if upgraded != url.as_str() {
+            URL_URL::from_serialization(upgraded)
+        } else {
+            url
+        };
         load_in_hub(created.view_id, url);
         Ok(TabId(created.view_id))
+    }
+
+    /// Creates a new Hub view, adopts it as a tab, and loads `url` (or the configured new tab page), returning its
+    /// [`TabId`].
+    pub fn open_url_tab_returning_id(
+        &self,
+        url: Option<URL_URL>,
+        after: Option<TabId>,
+        activate_tab: bool,
+    ) -> Result<TabId, CommandError> {
+        let model = self.core.model();
+        let window_id = after
+            .and_then(|after_id| model.window_for_tab(after_id))
+            .unwrap_or_else(|| self.core.invoking_or_focused_window());
+        let is_private = model.window(window_id).is_some_and(|w| w.is_private);
+        drop(model);
+        self.create_and_adopt_tab_in_window(window_id, url, after, activate_tab, is_private)
+    }
+
+    /// Records an updated session-history snapshot pushed by Hub for a non-private view.
+    pub fn on_session_history_changed(&self, view_id: u64, snapshot: &WebView_SessionHistorySnapshot) {
+        let tab_id = self.tab_id_for_view(view_id);
+        if self.core.model().private_tabs.contains(&tab_id) {
+            return;
+        }
+        if let Ok(hex) = hub_protocol::encode_session_history_snapshot_hex(snapshot) {
+            self.core.feed_tab_session_history(tab_id, hex);
+        }
+    }
+
+    /// Feeds Hub's `beforeunload` close-preflight completion back into the core's window/quit state machine.
+    pub fn on_close_preflight_finished(&self, _view_id: u64, request_id: u64, may_close: bool) {
+        self.core.feed_close_preflight_finished(request_id, may_close);
     }
 
     /// Creates a new Hub view, adopts it as a tab, and loads `url` (or the configured new tab page).
@@ -1529,6 +2032,10 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&tab_id);
+        self.restored_session_histories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&tab_id);
         self.capabilities
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1537,6 +2044,9 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.clear_view_media_tracking(view_id, tab_id);
+        self.core.feed_engine_wake_lock(view_id, false);
+        crate::ui::page::surface_store::clear_global_view_mounts(view_id);
         hub::connection().post_or_log(server::DestroyView { view_id });
         if let Some(next) = self.core.feed_tab_closed(tab_id) {
             let _ = self.activate_tab(next);
@@ -1554,9 +2064,17 @@ impl HubTabAdapter {
                 is_loading: Some(state.is_loading),
                 can_navigate_back: Some(state.can_navigate_back),
                 can_navigate_forward: Some(state.can_navigate_forward),
+                can_undo: Some(state.can_undo),
+                can_redo: Some(state.can_redo),
+                is_node_picker_active: Some(state.is_node_picker_active),
+                is_audible: Some(state.plays_audio_indicator_visible),
+                is_muted: Some(state.page_mute_state == Web_HTML_MuteState::Muted),
                 ..TabUpdate::default()
             },
         );
+        self.sync_view_state_devtools(view_id, state);
+        self.sync_view_audio_and_mute(view_id, state);
+        self.on_view_state_translation(view_id, state);
         // Once WebContent reports editable focus directly over the embedder channel (`INS-01`), do not overwrite
         // non-IME editable elements (`email`, `number`, `date`, `<select>`) with `input_method_state.is_enabled`.
         let has_embedder_focus = self
@@ -1600,6 +2118,7 @@ impl HubTabAdapter {
             let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
             media.entry(view_id).or_default().url = url.clone();
         }
+        let url_for_wc = url.clone();
         self.core.feed_tab_updated(
             self.tab_id_for_view(view_id),
             TabUpdate {
@@ -1607,6 +2126,7 @@ impl HubTabAdapter {
                 ..TabUpdate::default()
             },
         );
+        self.maybe_install_webchannel(view_id, &url_for_wc);
     }
 
     pub fn on_loading_state_changed(&self, view_id: u64, is_loading: bool) {
@@ -1651,6 +2171,21 @@ fn load_in_hub(view_id: u64, url: URL_URL) {
 }
 
 /// A press of the primary button at `position`, as a user's click would make it (`modifiers` holds Ctrl for capital hints, `JMP-03`).
+/// Cancels the pointer press in a view's page (`MouseCancel`): a drag the page started ends there with `dragend`, and
+/// the page takes input again. Used when a page's drag ends over Zendia's UI or outside the window.
+pub fn cancel_page_pointer(view_id: u64) {
+    hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
+        view_id,
+        input_id: 0,
+        event: click_event(
+            Web_MouseEvent_Type::MouseCancel,
+            Web_DevicePixelPoint { x: 0, y: 0 },
+            false,
+            Web_UIEvents_KeyModifier::Mod_None,
+        ),
+    });
+}
+
 fn click_event(
     r#type: Web_MouseEvent_Type,
     position: Web_DevicePixelPoint,
@@ -1713,6 +2248,24 @@ fn editing_key_event(
 }
 
 impl TabSource for HubTabAdapter {
+    fn answer_page_dialog(
+        &self,
+        dialog: &zendia_browser_core::page_dialog::PageDialog,
+        answer: &zendia_browser_core::page_dialog::PageDialogAnswer,
+    ) -> CommandResult {
+        self.send_dialog_answer(dialog, answer);
+        Ok(())
+    }
+
+    fn update_color_picker(&self, tab_id: TabId, rgba: [u8; 4]) -> CommandResult {
+        self.send_color_update(tab_id, rgba);
+        Ok(())
+    }
+
+    fn base_domain(&self, host: &str) -> Option<String> {
+        self.engine_base_domain(host)
+    }
+
     fn click_at(&self, tab_id: TabId, x: f64, y: f64) -> CommandResult {
         self.click_at_with_modifiers(tab_id, x, y, false)
     }
@@ -1880,42 +2433,55 @@ impl TabSource for HubTabAdapter {
         permission: zendia_browser_core::site_info::SitePermissionKind,
         state: zendia_browser_core::site_info::PermissionState,
     ) -> CommandResult {
-        let name = match permission {
-            zendia_browser_core::site_info::SitePermissionKind::Microphone => {
-                Web_Permissions_PermissionName::Microphone
-            }
-            zendia_browser_core::site_info::SitePermissionKind::Location => Web_Permissions_PermissionName::Geolocation,
-            zendia_browser_core::site_info::SitePermissionKind::Notifications => {
-                Web_Permissions_PermissionName::Notifications
-            }
-            _ => return Ok(()),
-        };
-        let decision = match state {
-            zendia_browser_core::site_info::PermissionState::Allow => Some(WebView_PermissionDecision::Allow),
-            zendia_browser_core::site_info::PermissionState::Block => Some(WebView_PermissionDecision::Block),
-            // The engine's three kinds take only allow, block or ask.
-            _ => None,
-        };
-        let target = {
-            let media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
-            media.iter().find_map(|(&vid, info)| {
-                let origin = info.permission_origin.as_ref()?;
-                if origin_matches_url_string(origin, origin_str) {
-                    Some((vid, origin.clone()))
-                } else {
-                    None
-                }
-            })
-        };
-        if let Some((view_id, origin)) = target {
-            hub::connection().post_or_log(server::ViewSetSitePermission {
-                view_id,
-                origin,
-                name,
-                decision,
-            });
-        }
+        self.set_site_permission_via_hub(origin_str, permission, state);
         Ok(())
+    }
+
+    fn notification_shown(&self, id: u64) {
+        hub::connection().post_or_log(server::NotificationShown { id });
+    }
+
+    fn notification_failed(&self, id: u64) {
+        hub::connection().post_or_log(server::NotificationFailed { id });
+    }
+
+    fn notification_clicked(&self, id: u64) {
+        hub::connection().post_or_log(server::NotificationClicked { id });
+    }
+
+    fn notification_closed(&self, id: u64, by_user: bool) {
+        hub::connection().post_or_log(server::NotificationClosed { id, by_user });
+    }
+
+    fn answer_permission_prompt(
+        &self,
+        view_id: u64,
+        answer_id: u64,
+        outcome: zendia_browser_core::permissions::PermissionAnswerOutcome,
+    ) {
+        HubTabAdapter::answer_permission_prompt(
+            self,
+            view_id,
+            answer_id,
+            notifications_geo::to_hub_permission_outcome(outcome),
+        );
+    }
+
+    fn did_show_permission_prompt(&self, view_id: u64, answer_id: u64) {
+        HubTabAdapter::mark_permission_prompt_shown(self, view_id, answer_id);
+    }
+
+    fn set_permission_policy(
+        &self,
+        permission: zendia_browser_core::site_info::SitePermissionKind,
+        block_new: bool,
+    ) -> CommandResult {
+        self.set_permission_policy_via_hub(permission, block_new);
+        Ok(())
+    }
+
+    fn stop_tab_device_sharing(&self, tab_id: TabId) {
+        self.stop_tab_device_sharing_via_hub(tab_id);
     }
 
     fn site_data_info(&self, url: &str) -> Option<zendia_browser_core::site_info::SiteDataUsage> {
@@ -1932,9 +2498,50 @@ impl TabSource for HubTabAdapter {
         })
     }
 
+    fn exit_pointer_lock_for_tab(&self, tab_id: TabId) -> CommandResult {
+        let view_id = self.view_id_for_tab(tab_id, "pointer_lock.exit")?;
+        hub::connection().post_or_log(server::ViewExitPointerLock { view_id });
+        Ok(())
+    }
+
+    fn import_cookies(&self, cookies_json: &str) -> Result<usize, CommandError> {
+        hub::connection()
+            .send_sync(server::ZendiaImportCookies {
+                cookies_json: libipc_rust::wire::Utf8String::from(cookies_json),
+            })
+            .map(|reply| reply.imported as usize)
+            .map_err(|error| CommandError::Failed(format!("import_cookies failed: {error}")))
+    }
+
     fn clear_site_data(&self, base_domain: &str) -> CommandResult {
         hub::connection().post_or_log(server::ZendiaClearSiteData {
             base_domain: libipc_rust::wire::Utf8String::from(base_domain),
+        });
+        Ok(())
+    }
+
+    fn read_engine_settings(&self) -> Option<String> {
+        let reply = hub::connection().send_sync(server::ZendiaEngineSettings).ok()?;
+        reply.settings_json.as_str().ok().map(str::to_string)
+    }
+
+    fn set_engine_setting(&self, name: &str, value_json: &str) -> CommandResult {
+        hub::connection().post_or_log(server::ZendiaSetEngineSetting {
+            name: libipc_rust::wire::Utf8String::from(name),
+            value_json: libipc_rust::wire::Utf8String::from(value_json),
+        });
+        Ok(())
+    }
+
+    fn estimate_browsing_data(&self, request_id: u64, since_ms: i64) -> CommandResult {
+        hub::connection().post_or_log(server::ZendiaEstimateBrowsingData { request_id, since_ms });
+        Ok(())
+    }
+
+    fn clear_browsing_data(&self, request_id: u64, options_json: &str) -> CommandResult {
+        hub::connection().post_or_log(server::ZendiaClearBrowsingData {
+            request_id,
+            options_json: libipc_rust::wire::Utf8String::from(options_json),
         });
         Ok(())
     }
@@ -2000,6 +2607,103 @@ impl TabSource for HubTabAdapter {
         self.open_url_tab(parsed, after, activate)
     }
 
+    fn new_tab_in_window(
+        &self,
+        window_id: WindowId,
+        url: Option<&str>,
+        after: Option<TabId>,
+        activate: bool,
+        is_private: bool,
+    ) -> CommandResult {
+        let parsed = url.and_then(|input| location::url_for_location(input, &startup().settings.search_url));
+        if let Some(u) = parsed.as_ref()
+            && let s = u.as_str()
+            && s.starts_with(zendia_browser_core::stub::HANDOVER_SCHEME)
+            && self.core.take_handover(s)
+        {
+            return Ok(());
+        }
+        self.create_and_adopt_tab_in_window(window_id, parsed, after, activate, is_private)
+            .map(|_| ())
+    }
+
+    fn close_tab_immediately(&self, tab_id: TabId) -> CommandResult {
+        let view_id = self.core.model().tab(tab_id).and_then(|t| t.view_id).or_else(|| {
+            self.view_to_tab
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .find(|(_, tid)| **tid == tab_id)
+                .map(|(vid, _)| *vid)
+        });
+        self.discarded_tabs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&tab_id);
+        self.restored_session_histories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&tab_id);
+        let Some(view_id) = view_id else {
+            return Ok(());
+        };
+        self.view_to_tab
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        self.capabilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        self.embedder_focus_reported
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        self.clear_view_media_tracking(view_id, tab_id);
+        self.core.feed_engine_wake_lock(view_id, false);
+        crate::ui::page::surface_store::clear_global_view_mounts(view_id);
+        let hub = hub::connection();
+        hub.post_or_log(server::ViewPrepareForImmediateClose { view_id });
+        hub.post_or_log(server::DestroyView { view_id });
+        Ok(())
+    }
+
+    fn request_close_preflight(&self, tab_id: TabId, request_id: u64) -> bool {
+        let Some(view_id) = self.core.model().tab(tab_id).and_then(|t| t.view_id) else {
+            return false;
+        };
+        hub::connection().post_or_log(server::ViewRequestClosePreflight { view_id, request_id });
+        true
+    }
+
+    fn reset_private_browsing_session(&self) {
+        hub::connection().post_or_log(server::ResetPrivateBrowsingSession);
+    }
+
+    fn session_history_snapshot_hex(&self, tab_id: TabId) -> Option<String> {
+        let model = self.core.model();
+        if model.private_tabs.contains(&tab_id) {
+            return None;
+        }
+        let view_id = model.tab(tab_id).and_then(|t| t.view_id)?;
+        drop(model);
+        let reply = hub::connection()
+            .send_sync(server::ViewSessionHistorySnapshot { view_id })
+            .ok()?;
+        let snapshot = reply.snapshot?;
+        hub_protocol::encode_session_history_snapshot_hex(&snapshot).ok()
+    }
+
+    fn set_restored_session_history_hex(&self, tab_id: TabId, snapshot_hex: String) {
+        if snapshot_hex.is_empty() {
+            return;
+        }
+        self.restored_session_histories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(tab_id, snapshot_hex);
+    }
+
     fn close_tab(&self, tab_id: TabId, force: bool) -> CommandResult {
         let model = self.core.model();
         let Some(tab) = model.tab(tab_id) else {
@@ -2033,13 +2737,18 @@ impl TabSource for HubTabAdapter {
                 },
             );
             // NB: The page may ask the user whether to leave first. Once it may close, the Hub tells us to close the tab.
+            // Its script dialogs go meanwhile, as upstream's tabs do while closing.
+            self.core.feed_page_dialogs_suppressed(tab_id, true);
             hub::connection().post_or_log(server::ViewRequestClose { view_id });
         }
         Ok(())
     }
 
     fn activate_tab(&self, tab_id: TabId) -> CommandResult {
-        let existing_tab = self.core.model().tab(tab_id).cloned();
+        let (existing_tab, is_private) = {
+            let model = self.core.model();
+            (model.tab(tab_id).cloned(), model.private_tabs.contains(&tab_id))
+        };
         if let Some(tab) = existing_tab
             && tab.view_id.is_none()
         {
@@ -2048,14 +2757,23 @@ impl TabSource for HubTabAdapter {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .remove(&tab_id);
+            let restored_history_hex = self
+                .restored_session_histories
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&tab_id);
             let (_, device_pixel_ratio) = self.viewport();
             let hub = hub::connection();
             let created = hub
                 .send_sync(server::CreateView {
                     request: Hub_NewViewRequest {
-                        is_private: WebView_IsPrivate::No,
+                        is_private: if is_private {
+                            WebView_IsPrivate::Yes
+                        } else {
+                            WebView_IsPrivate::No
+                        },
                         device_pixel_ratio,
-                        maximum_frames_per_second: 60.0,
+                        maximum_frames_per_second: page_frame_rate(),
                         display_id: None,
                         screen_shows_high_dynamic_range: false,
                         system_theme: crate::page_style::system_theme(),
@@ -2072,22 +2790,34 @@ impl TabSource for HubTabAdapter {
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(new_view_id, tab_id);
             self.core.set_tab_view_id(tab_id, Some(new_view_id));
-            self.set_up_view(new_view_id);
+            self.set_up_view(new_view_id, !is_private);
             self.record_capabilities(new_view_id, &created.state);
-            match discarded {
-                Some((Some(discarded_tab_state_id), _)) => {
-                    hub.post_or_log(server::ViewRestoreStateOfDiscardedTab {
-                        view_id: new_view_id,
-                        discarded_tab_state_id,
-                    });
+            let mut restored_from_snapshot = false;
+            if let Some(hex) = restored_history_hex
+                && let Ok(snapshot) = hub_protocol::decode_session_history_snapshot_hex(&hex)
+                && let Ok(reply) = hub.send_sync(server::ViewRestoreSessionHistoryFromSnapshot {
+                    view_id: new_view_id,
+                    snapshot,
+                })
+            {
+                restored_from_snapshot = reply.restored;
+            }
+            if !restored_from_snapshot {
+                match discarded {
+                    Some((Some(discarded_tab_state_id), _)) => {
+                        hub.post_or_log(server::ViewRestoreStateOfDiscardedTab {
+                            view_id: new_view_id,
+                            discarded_tab_state_id,
+                        });
+                    }
+                    Some((None, saved_url)) if !saved_url.is_empty() => {
+                        load_in_hub(new_view_id, URL_URL::from_serialization(saved_url));
+                    }
+                    _ if !tab.url.is_empty() => {
+                        load_in_hub(new_view_id, URL_URL::from_serialization(tab.url));
+                    }
+                    _ => {}
                 }
-                Some((None, saved_url)) if !saved_url.is_empty() => {
-                    load_in_hub(new_view_id, URL_URL::from_serialization(saved_url));
-                }
-                _ if !tab.url.is_empty() => {
-                    load_in_hub(new_view_id, URL_URL::from_serialization(tab.url));
-                }
-                _ => {}
             }
             self.activate_view_for_tab(new_view_id, tab_id);
             return Ok(());
@@ -2153,6 +2883,8 @@ impl TabSource for HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.clear_view_media_tracking(view_id, tab_id);
+        self.core.feed_engine_wake_lock(view_id, false);
         self.core.set_tab_view_id(tab_id, None);
         hub.post_or_log(server::DestroyView { view_id });
         Ok(())
@@ -2184,6 +2916,13 @@ impl TabSource for HubTabAdapter {
                 command: "navigation.load_url".to_string(),
                 message: "location input is empty".to_string(),
             });
+        };
+        let is_private = self.core.model().private_tabs.contains(&tab_id);
+        let upgraded = self.core.apply_https_only_upgrade(url.as_str(), is_private);
+        let url = if upgraded != url.as_str() {
+            URL_URL::from_serialization(upgraded)
+        } else {
+            url
         };
         load_in_hub(view_id, url);
         Ok(())
@@ -2278,6 +3017,27 @@ impl TabSource for HubTabAdapter {
         Ok(())
     }
 
+    fn media_session_control(&self, tab_id: TabId, control: zendia_browser_core::media::MediaControl) -> CommandResult {
+        self.send_media_session_control(tab_id, control)
+    }
+
+    fn pip_toggle_for_tab(&self, tab_id: TabId, video_ref: Option<u64>, auto_pip: bool) -> CommandResult {
+        self.request_pip_toggle_for_tab(tab_id, video_ref, auto_pip)
+    }
+
+    fn pip_close(&self, pip_view_id: u64, video_keeps_playing: bool) -> CommandResult {
+        self.send_pip_close(pip_view_id, video_keeps_playing)
+    }
+
+    fn pip_control(
+        &self,
+        owner_tab_id: TabId,
+        pip_view_id: u64,
+        action: zendia_browser_core::pip::PipControlAction,
+    ) -> CommandResult {
+        self.send_pip_control(owner_tab_id, pip_view_id, action)
+    }
+
     fn select_dropdown_choose(&self, tab_id: TabId, item_id: Option<u32>) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "page.select_dropdown_choose")?;
         hub::connection().post_or_log(server::ViewSelectDropdownClosed {
@@ -2323,5 +3083,147 @@ impl TabSource for HubTabAdapter {
             },
         });
         Ok(())
+    }
+
+    fn toggle_devtools_enabled(&self) -> CommandResult {
+        self.do_toggle_devtools_enabled()
+    }
+    fn launch_devtools_client(&self, active_tab_id: Option<TabId>) -> CommandResult {
+        self.do_launch_devtools_client(active_tab_id)
+    }
+    fn request_process_snapshots(&self) -> CommandResult {
+        self.do_request_process_snapshots()
+    }
+    fn terminate_process(&self, pid: i64) -> CommandResult {
+        self.do_terminate_process(pid)
+    }
+    fn set_shows_line_box_borders(&self, enabled: bool) -> CommandResult {
+        self.do_set_shows_line_box_borders(enabled)
+    }
+    fn set_shows_caret_hit_test_debug_overlay(&self, enabled: bool) -> CommandResult {
+        self.do_set_shows_caret_hit_test_debug_overlay(enabled)
+    }
+    fn set_shows_compositor_layers(&self, enabled: bool) -> CommandResult {
+        self.do_set_shows_compositor_layers(enabled)
+    }
+    fn set_shows_tab_performance_monitor(&self, enabled: bool) -> CommandResult {
+        self.do_set_shows_tab_performance_monitor(enabled)
+    }
+    fn compositor_layer_set_hidden(&self, tab_id: TabId, layer_id: u64, hidden: bool) -> CommandResult {
+        self.do_compositor_layer_set_hidden(tab_id, layer_id, hidden)
+    }
+    fn compositor_layer_set_selected(&self, tab_id: TabId, layer_ids: &[u64]) -> CommandResult {
+        self.do_compositor_layer_set_selected(tab_id, layer_ids)
+    }
+    fn compositor_layer_set_hovered(&self, tab_id: TabId, layer_id: Option<u64>) -> CommandResult {
+        self.do_compositor_layer_set_hovered(tab_id, layer_id)
+    }
+    fn compositor_layer_show_only(&self, tab_id: TabId, layer_ids: &[u64]) -> CommandResult {
+        self.do_compositor_layer_show_only(tab_id, layer_ids)
+    }
+    fn compositor_layer_show_all(&self, tab_id: TabId) -> CommandResult {
+        self.do_compositor_layer_show_all(tab_id)
+    }
+    fn compositor_layer_reset_raster_counts(&self, tab_id: TabId) -> CommandResult {
+        self.do_compositor_layer_reset_raster_counts(tab_id)
+    }
+    fn debug_dump(&self, tab_id: Option<TabId>, kind: zendia_browser_core::devtools::DebugDumpKind) -> CommandResult {
+        self.do_debug_dump(tab_id, kind)
+    }
+    fn debug_collect_garbage(&self, tab_id: TabId) -> CommandResult {
+        self.do_debug_collect_garbage(tab_id)
+    }
+    fn debug_report_leaked_documents(&self, tab_id: TabId) -> CommandResult {
+        self.do_debug_report_leaked_documents(tab_id)
+    }
+    fn debug_crash_current_page(&self, tab_id: TabId) -> CommandResult {
+        self.do_debug_crash_current_page(tab_id)
+    }
+    fn debug_crash_compositor(&self) -> CommandResult {
+        self.do_debug_crash_compositor()
+    }
+    fn set_user_agent(&self, user_agent: &str) -> CommandResult {
+        self.do_set_user_agent(user_agent)
+    }
+    fn set_navigator_compatibility_mode(
+        &self,
+        mode: zendia_browser_core::devtools::NavigatorCompatMode,
+    ) -> CommandResult {
+        self.do_set_navigator_compatibility_mode(mode)
+    }
+    fn set_scripting_enabled(&self, enabled: bool) -> CommandResult {
+        self.do_set_scripting_enabled(enabled)
+    }
+    fn set_blocks_pop_ups(&self, enabled: bool) -> CommandResult {
+        self.do_set_blocks_pop_ups(enabled)
+    }
+    fn set_preferred_contrast(&self, contrast: zendia_browser_core::devtools::PreferredContrast) -> CommandResult {
+        self.do_set_preferred_contrast(contrast)
+    }
+    fn set_preferred_motion(&self, motion: zendia_browser_core::devtools::PreferredMotion) -> CommandResult {
+        self.do_set_preferred_motion(motion)
+    }
+    fn undo(&self, tab_id: TabId) -> CommandResult {
+        self.do_undo(tab_id)
+    }
+    fn redo(&self, tab_id: TabId) -> CommandResult {
+        self.do_redo(tab_id)
+    }
+    fn request_search_suggestions(&self, engine_name: &str, query: &str) -> Option<u64> {
+        self.do_request_search_suggestions(engine_name, query)
+    }
+    fn cancel_search_suggestions(&self, request_id: u64) -> CommandResult {
+        self.do_cancel_search_suggestions(request_id)
+    }
+    fn sync_search_engine_settings(
+        &self,
+        engine: &SearchEngine,
+        custom_engines: &[SearchEngine],
+        suggestions_enabled: bool,
+    ) -> CommandResult {
+        self.do_sync_search_engine_settings(engine, custom_engines, suggestions_enabled)
+    }
+    fn submit_crash_report(
+        &self,
+        tab_id: Option<TabId>,
+        file_path: &std::path::Path,
+        description: &str,
+        website: Option<&str>,
+    ) -> CommandResult {
+        self.do_submit_crash_report(tab_id, file_path, description, website)
+    }
+    fn cancel_report_submission(&self, tab_id: Option<TabId>) -> CommandResult {
+        self.do_cancel_report_submission(tab_id)
+    }
+    fn request_website_issue_report(&self, tab_id: TabId) -> CommandResult {
+        self.do_request_website_issue_report(tab_id)
+    }
+    fn submit_webcompat_report(
+        &self,
+        tab_id: TabId,
+        website: &str,
+        description: &str,
+        diagnostics: &str,
+    ) -> CommandResult {
+        self.do_submit_webcompat_report(tab_id, website, description, diagnostics)
+    }
+
+    fn set_view_is_fullscreen(&self, view_id: u64, is_fullscreen: bool) {
+        hub::connection().post_or_log(server::ViewSetIsFullscreen {
+            view_id,
+            is_fullscreen: if is_fullscreen {
+                Web_ViewportIsFullscreen::Yes
+            } else {
+                Web_ViewportIsFullscreen::No
+            },
+        });
+    }
+
+    fn exit_view_fullscreen(&self, view_id: u64) {
+        hub::connection().post_or_log(server::ViewExitFullscreen { view_id });
+    }
+
+    fn deny_view_fullscreen_window(&self, view_id: u64) {
+        hub::connection().post_or_log(server::ViewDenyFullscreenWindow { view_id });
     }
 }

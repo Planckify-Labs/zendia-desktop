@@ -173,7 +173,7 @@ pub fn build_sidebar_context_menu(model: &BrowserModel, key_table: Option<&KeyTa
         items.push(ResolvedMenuItem {
             id: ContributionId::new("zendia.sidebar_ctx.compact_menu"),
             label: "Compact Mode".to_string(),
-            // Its group ("Tabs on Right" is a toggle) has no icons: a group has icons for every item or none.
+            // Its group (with "Move Tabs to …") has no icons: a group has icons for every item or none.
             icon: None,
             command: String::new(),
             command_args: Vec::new(),
@@ -192,14 +192,16 @@ pub fn build_sidebar_context_menu(model: &BrowserModel, key_table: Option<&KeyTa
         });
     }
 
-    let mut right_side = ResolvedMenuItem::action(
+    // It moves the tabs, so it says where to: the other side from where they are.
+    let right_side = ResolvedMenuItem::action(
         "zendia.sidebar_ctx.tabs_on_right",
-        "Tabs on Right",
+        if layout.sidebar_side == SidebarSide::Right {
+            "Move Tabs to Left"
+        } else {
+            "Move Tabs to Right"
+        },
         "sidebar.toggle_side",
     );
-    right_side.kind = MenuEntryKind::Toggle {
-        checked: layout.sidebar_side == SidebarSide::Right,
-    };
     items.push(right_side);
 
     items.push(ResolvedMenuItem::separator("zendia.sidebar_ctx.sep_actions"));
@@ -237,17 +239,9 @@ pub struct ShellLayoutRecord {
     pub user_customized_compact: bool,
 }
 
-/// Returns the default config file path (`$XDG_CONFIG_HOME/zendia/layout.conf`).
+/// Returns `<profile>/layout.conf` for the active profile.
 pub fn shell_layout_profile_path() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("zendia").join("layout.conf"));
-    }
-    std::env::var("HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .map(|home| PathBuf::from(home).join(".config").join("zendia").join("layout.conf"))
+    crate::profiles::active_profile_file("layout.conf")
 }
 
 fn parse_panel_layout(raw: &str) -> Option<SidePanelLayout> {

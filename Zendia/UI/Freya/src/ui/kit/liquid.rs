@@ -323,6 +323,53 @@ pub fn use_glass_linger(open: bool) -> bool {
     open || *lingering.read()
 }
 
+/// [`use_glass_linger`] for a list of popups (a stack of toasts): an item that leaves stays in the list, flagged
+/// `false`, at the place it had, while its glass (given `.shown(flag)`) dematerializes. Items keep their order.
+pub fn use_glass_linger_list<T, K>(items: &[T], key: impl Fn(&T) -> K) -> Vec<(T, bool)>
+where
+    T: Clone + PartialEq + 'static,
+    K: Clone + PartialEq + 'static,
+{
+    let mut leaving = use_state(Vec::<(K, T, usize)>::new);
+    let mut last = use_state(Vec::<T>::new);
+    if last.peek().as_slice() != items {
+        let now: Vec<K> = items.iter().map(&key).collect();
+        let gone: Vec<(K, T, usize)> = last
+            .peek()
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, old)| {
+                let k = key(old);
+                (!now.contains(&k)).then(|| (k, old.clone(), pos))
+            })
+            .collect();
+        let returned = leaving.peek().iter().any(|(k, _, _)| now.contains(k));
+        if !gone.is_empty() || returned {
+            let gone_keys: Vec<K> = gone.iter().map(|(k, _, _)| k.clone()).collect();
+            {
+                let mut list = leaving.write();
+                list.retain(|(k, _, _)| !now.contains(k));
+                list.extend(gone);
+            }
+            if !gone_keys.is_empty() {
+                // Glass dematerializes over 0.26s; slowed with glass's motion when it is.
+                let wait = std::time::Duration::from_secs_f32(0.32 / crate::ui::liquid_glass::motion::time_scale());
+                spawn(async move {
+                    timer(wait).await;
+                    leaving.write().retain(|(k, _, _)| !gone_keys.contains(k));
+                });
+            }
+        }
+        last.set(items.to_vec());
+    }
+    let mut out: Vec<(T, bool)> = items.iter().cloned().map(|item| (item, true)).collect();
+    for (_, item, pos) in leaving.read().iter() {
+        let at = (*pos).min(out.len());
+        out.insert(at, (item.clone(), false));
+    }
+    out
+}
+
 /// The press lift as a wrapper around a control of any size: it measures itself (an auto-sized row included, which
 /// [`PressLift`] can't), takes the press as it bubbles up from anything inside (so buttons inside a row keep
 /// working), and draws the glass under the control, sized to it.

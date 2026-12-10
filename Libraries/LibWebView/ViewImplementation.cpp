@@ -2373,6 +2373,11 @@ void ViewImplementation::find_in_page_end()
 
 void ViewImplementation::deliver_embedder_message(u64 request_id, String world, String script)
 {
+    // Zendia: the embedder runs a script with user activation ("#activation" world, see PageClient) when the user acted
+    // through its own UI. The UI process records that activation too, as it does for input it delivers, so what the
+    // page then asks for (a Picture-in-Picture window, a popup) passes the UI process's own check.
+    if (world.ends_with_bytes("#activation"sv))
+        page().give_user_activation();
     page().async_deliver_embedder_message(request_id, move(world), move(script));
 }
 
@@ -2724,6 +2729,12 @@ void ViewImplementation::did_request_cursor_change(Badge<WebContentPage>, Gfx::C
 {
     m_page_cursor = move(cursor);
     apply_cursor();
+}
+
+void ViewImplementation::did_start_drag(Badge<WebContentPage>, Vector<String> types, Vector<String> values)
+{
+    if (on_start_drag)
+        on_start_drag(types, values);
 }
 
 void ViewImplementation::did_enter_tooltip_area(Badge<WebContentPage>, ByteString title)
@@ -3211,6 +3222,14 @@ void ViewImplementation::set_listen_for_dom_mutations(bool listen_for_dom_mutati
     page().async_set_listen_for_dom_mutations(listen_for_dom_mutations);
 }
 
+// Zendia: the page reports its network events (and response bodies) to the embedder, as it does for a DevTools client,
+// so Zendia's agent can see them without the DevTools server.
+void ViewImplementation::set_zendia_network_watch(bool watch)
+{
+    m_zendia_network_watch = watch;
+    page().async_set_has_devtools_client(m_devtools_connected || m_zendia_network_watch);
+}
+
 void ViewImplementation::did_connect_devtools_client()
 {
     m_devtools_connected = true;
@@ -3229,7 +3248,7 @@ void ViewImplementation::did_disconnect_devtools_client()
     m_devtools_connected = false;
     m_devtools_takes_console_messages = false;
     m_devtools_takes_console_errors = false;
-    page().async_set_has_devtools_client(false);
+    page().async_set_has_devtools_client(m_zendia_network_watch);
 }
 
 void ViewImplementation::get_dom_node_inner_html(Web::UniqueNodeID node_id)
@@ -3394,6 +3413,11 @@ void ViewImplementation::js_console_input(String const& js_source)
 void ViewImplementation::exit_fullscreen()
 {
     page().async_exit_fullscreen();
+}
+
+void ViewImplementation::exit_pointer_lock()
+{
+    page().async_exit_pointer_lock();
 }
 
 // NB: Only the page whose fullscreen request is waiting acts on the refusal. The tab's other pages ignore it.
@@ -4416,7 +4440,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
 
     // DevTools inspects the page that displays the tab, and no other. A client that took the console's messages or
     // errors takes those of this page too.
-    page.async_set_has_devtools_client(m_devtools_connected);
+    page.async_set_has_devtools_client(m_devtools_connected || m_zendia_network_watch);
     if (m_devtools_takes_console_messages || m_devtools_takes_console_errors)
         page.async_start_sending_console_output(m_devtools_takes_console_messages, m_devtools_takes_console_errors);
     handle_resize();

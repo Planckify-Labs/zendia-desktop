@@ -70,6 +70,9 @@ editable-element focus (`email`, `number`, `date`, `select`, `textarea`, `conten
 rendering update that moved focus; and `PageClient`'s isolated embedder worlds expose unsolicited event posting,
 closed-shadow-root inspection, user-triggered selection copying, and same- and cross-process child-frame evaluation over the
 generic embedder channel.
+A world name ending in `#activation` runs the script in that world right after the document, and the UI process's
+record of the page, get user activation: Zendia's own controls (the Picture-in-Picture button) start what the web
+reserves for user gestures without a synthetic click into the page. Only the embedder sends these messages.
 
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
@@ -143,6 +146,114 @@ what a site stores (cookies, and how many bytes of web storage). Upstream clears
 - `Services/Hub/ConnectionFromUI.cpp`
 - `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubServer.ipc`
+
+### Importing cookies (seam)
+
+`zendia_import_cookies` and `Application::zendia_import_cookies`: the cookies of a Firefox-family profile that Zendia
+imports (Firefox's own profile migrator copies them) go into the engine's cookie jar, so the user stays signed in.
+
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubServer.ipc`
+
+### Engine settings and browsing data for Zendia's settings window (seam)
+
+`zendia_engine_settings`, `zendia_set_engine_setting` (DNS over HTTPS/TLS, Global Privacy Control, the content blocker
+and its per-site switch), `zendia_estimate_browsing_data` and `zendia_clear_browsing_data` with their answers: Zendia's
+native settings use the engine settings and the clearing that Ladybird's `about:settings` uses, with the same JSON.
+
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `UI/Qt/HubConnection.h`
+
+### Pointer lock
+
+Ladybird had `requestPointerLock()` and `exitPointerLock()` as stubs. Now they follow the Pointer Lock spec for one
+document (a user gesture to take it, `pointerLockElement`, `pointerlockchange`/`pointerlockerror`, the lock released
+when its document unloads), the page tells the UI (`view_pointer_lock_changed`), and the UI releases it on Escape
+(`view_exit_pointer_lock`). Zendia hides and holds the pointer and sends the page its motion, from which
+`movementX`/`movementY` come.
+
+- `Libraries/LibWeb/DOM/Document.cpp`
+- `Libraries/LibWeb/DOM/Document.h`
+- `Libraries/LibWeb/DOM/Document.idl`
+- `Libraries/LibWeb/DOM/Element.cpp`
+- `Libraries/LibWeb/HTML/EventNames.h`
+- `Libraries/LibWeb/Page/Page.h`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Libraries/LibWebView/WebContentPage.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `Services/Hub/View.cpp`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/ConnectionFromClient.h`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/PageClient.h`
+- `Services/WebContent/WebContentClient.ipc`
+- `Services/WebContent/WebContentServer.ipc`
+- `Tests/LibWeb/Text/expected/DOM/Element-requestPointerLock.txt` (a disconnected element now rejects with the spec's
+  `WrongDocumentError`, not the stub's `NotSupportedError`)
+- `UI/Qt/HubConnection.h`
+
+### Network events for Zendia's agent (seam)
+
+`zendia_watch_network(view_id, enabled)` makes a view's page report its network events (request with headers and a
+text body, response headers, body bytes, finish) to the UI as `zendia_network_event` / `zendia_network_body`, the way it
+does for a DevTools client but without the DevTools server (an unauthenticated local port the user may keep off).
+`ViewImplementation` keeps the page reporting while either is watching.
+
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `UI/Qt/HubConnection.h`
+
+### Drags out of pages (seam)
+
+Ladybird runs a drag that starts in a page (a link, an image, a draggable element) inside that page only. Once its
+`dragstart` is not cancelled, the page now reports the drag data store's text items, with two hints (what was dragged,
+a link's text), as `view_did_start_drag`, so Zendia carries the drag onto its own UI (the tab list, the web chat panel,
+…) or out of the window to other applications; it ends the page's drag with a `MouseCancel` when the drop happens
+elsewhere.
+
+- `Libraries/LibWeb/Page/DragAndDropEventHandler.cpp`
+- `Libraries/LibWeb/Page/Page.h`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Libraries/LibWebView/WebContentPage.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/View.cpp`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/PageClient.h`
+- `Services/WebContent/WebContentClient.ipc`
+- `UI/Qt/HubConnection.h`
+
+### DevTools inspector mutations (seam)
+
+With the Inspector attached, every DOM mutation made WebContent serialize the mutated node's whole subtree, and the
+DevTools server re-index its whole copy of the document: a page changing a big container every frame got slow. Now
+WebContent sends a layout update's mutations together, serializes each changed node once, and writes the unchanged
+children as stubs (`Node::set_json_child_filter`); the walker fills stubs from the subtrees it holds, re-indexes only
+the replaced subtree, and reads the whole tree again if a stub names a node it never had.
+
+- `Libraries/LibDevTools/Actors/WalkerActor.cpp`
+- `Libraries/LibDevTools/Actors/WalkerActor.h`
+- `Libraries/LibWeb/DOM/Node.cpp`
+- `Libraries/LibWeb/DOM/Node.h`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/PageClient.h`
 
 ### Web compatibility data
 

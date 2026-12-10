@@ -11,7 +11,12 @@ use freya::prelude::*;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use libipc_rust::wire::Utf8String;
+use std::path::PathBuf;
 use zendia::{browser, hub, settings};
+use zendia_browser_core::profiles::{
+    ActiveProfile, CliProfileFlags, StartupProfileDecision, default_registry_roots, hub_profile_id,
+    resolve_startup_profile, set_active_profile,
+};
 
 fn system_locale() -> String {
     std::env::var("LANG")
@@ -22,23 +27,25 @@ fn system_locale() -> String {
 }
 
 fn ui_info(locale: &str) -> Hub_UIInfo {
+    let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
+    let location_authorization = has_location_source.then_some(Core_GeolocationAuthorization::Authorized);
     Hub_UIInfo {
         ui_font_family: None,
         system_font_family: None,
         interface_color_scheme: Web_CSS_PreferredColorScheme::Auto,
-        supports_picture_in_picture: false,
-        has_location_source: false,
-        has_translator: false,
-        has_spell_checker: false,
-        spell_checker_learns_for_every_tag: false,
+        supports_picture_in_picture: true,
+        has_location_source,
+        has_translator: true,
+        has_spell_checker: true,
+        spell_checker_learns_for_every_tag: true,
         spell_checker_can_suggest: false,
         microphone_authorization: None,
-        location_authorization: None,
+        location_authorization,
         supports_selection_clipboard: false,
         scrollbars_always_shown: !cfg!(target_os = "macos"),
         supports_system_menu_bar: false,
         supports_vertical_tabs: false,
-        supports_private_browsing_windows: false,
+        supports_private_browsing_windows: true,
         supports_client_side_window_decorations: false,
         reports_scroll_momentum: false,
         scrolls_elastically: false,
@@ -51,63 +58,158 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
     }
 }
 
-struct ExtensionCliArgs {
+struct ParsedCliArgs {
     load_extensions: Vec<String>,
     auto_accept_extension_prompts: bool,
+    profile_flags: CliProfileFlags,
+    /// Non-profile CLI arguments forwarded to Hub (URLs, `--private-window`, etc.).
     hub_arguments: Vec<String>,
+    /// Original non-profile arguments forwarded when the startup Profile Picker re-execs Zendia.
+    picker_passthrough_args: Vec<String>,
 }
 
-fn parse_cli_args() -> ExtensionCliArgs {
+fn looks_like_url_or_flag(arg: &str) -> bool {
+    arg.starts_with('-') || arg.contains("://") || arg.starts_with("about:") || arg.starts_with("file:")
+}
+
+fn parse_cli_args() -> ParsedCliArgs {
     let mut load_extensions = Vec::new();
     let mut auto_accept_extension_prompts = false;
+    let mut profile_flags = CliProfileFlags::default();
     let mut hub_arguments = Vec::new();
+    let mut picker_passthrough_args = Vec::new();
 
     // `--download <url>` (any number) with `--folder D`, `--queue Q` or `--later`: handed to the running Zendia (or
     // this one) as download addresses it takes instead of opening tabs.
     let mut downloads: Vec<String> = Vec::new();
     let (mut folder, mut queue, mut later) = (None::<String>, None::<String>, false);
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--download" {
-            if let Some(url) = args.next() {
-                downloads.push(url);
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut idx = 0;
+    while idx < raw_args.len() {
+        let arg = &raw_args[idx];
+        idx += 1;
+
+        if arg == "--ProfileManager" || arg == "--profile-manager" || arg == "-ProfileManager" {
+            profile_flags.open_profile_manager = true;
+            continue;
+        }
+        if arg == "-P" {
+            if let Some(next) = raw_args.get(idx)
+                && !looks_like_url_or_flag(next)
+            {
+                profile_flags.profile_name = Some(next.clone());
+                idx += 1;
+            } else {
+                profile_flags.open_profile_manager = true;
             }
             continue;
-        } else if let Some(url) = arg.strip_prefix("--download=") {
+        }
+        if arg == "--profile" {
+            if let Some(next) = raw_args.get(idx) {
+                profile_flags.profile_name = Some(next.clone());
+                idx += 1;
+            }
+            continue;
+        }
+        if let Some(name) = arg.strip_prefix("--profile=") {
+            if !name.is_empty() {
+                profile_flags.profile_name = Some(name.to_string());
+            }
+            continue;
+        }
+        if arg == "--profile-path" || arg == "-profile" {
+            if let Some(next) = raw_args.get(idx) {
+                profile_flags.profile_path = Some(PathBuf::from(next));
+                idx += 1;
+            }
+            continue;
+        }
+        if let Some(path) = arg.strip_prefix("--profile-path=") {
+            if !path.is_empty() {
+                profile_flags.profile_path = Some(PathBuf::from(path));
+            }
+            continue;
+        }
+        if arg == "--temporary-profile" {
+            profile_flags.temporary_profile = true;
+            continue;
+        }
+        if arg == "--skip-profile-picker" {
+            profile_flags.skip_profile_picker = true;
+            continue;
+        }
+
+        if arg == "--download" {
+            if let Some(url) = raw_args.get(idx) {
+                downloads.push(url.clone());
+                picker_passthrough_args.push(arg.clone());
+                picker_passthrough_args.push(url.clone());
+                idx += 1;
+            }
+            continue;
+        }
+        if let Some(url) = arg.strip_prefix("--download=") {
             downloads.push(url.to_string());
+            picker_passthrough_args.push(arg.clone());
             continue;
-        } else if arg == "--folder" {
-            folder = args.next();
+        }
+        if arg == "--folder" {
+            if let Some(val) = raw_args.get(idx) {
+                folder = Some(val.clone());
+                picker_passthrough_args.push(arg.clone());
+                picker_passthrough_args.push(val.clone());
+                idx += 1;
+            }
             continue;
-        } else if arg == "--queue" {
-            queue = args.next();
+        }
+        if arg == "--queue" {
+            if let Some(val) = raw_args.get(idx) {
+                queue = Some(val.clone());
+                picker_passthrough_args.push(arg.clone());
+                picker_passthrough_args.push(val.clone());
+                idx += 1;
+            }
             continue;
-        } else if arg == "--later" {
+        }
+        if arg == "--later" {
             later = true;
+            picker_passthrough_args.push(arg.clone());
             continue;
-        } else if arg == "--start" {
+        }
+        if arg == "--start" {
             continue;
         }
         if arg == "--load-extension" {
-            if let Some(path) = args.next()
-                && !path.is_empty()
-            {
-                load_extensions.push(path);
+            if let Some(path) = raw_args.get(idx) {
+                if !path.is_empty() {
+                    load_extensions.push(path.clone());
+                    picker_passthrough_args.push(arg.clone());
+                    picker_passthrough_args.push(path.clone());
+                }
+                idx += 1;
             }
-        } else if let Some(path) = arg.strip_prefix("--load-extension=") {
+            continue;
+        }
+        if let Some(path) = arg.strip_prefix("--load-extension=") {
             if !path.is_empty() {
                 load_extensions.push(path.to_string());
+                picker_passthrough_args.push(arg.clone());
             }
-        } else if arg == "--auto-accept-extension-prompts" {
-            auto_accept_extension_prompts = true;
-        } else {
-            hub_arguments.push(arg);
+            continue;
         }
+        if arg == "--auto-accept-extension-prompts" {
+            auto_accept_extension_prompts = true;
+            picker_passthrough_args.push(arg.clone());
+            continue;
+        }
+
+        hub_arguments.push(arg.clone());
+        picker_passthrough_args.push(arg.clone());
     }
 
     let folder = folder.map(|f| {
         // A relative folder is the shell's, not the running browser's.
-        let p = std::path::PathBuf::from(&f);
+        let p = PathBuf::from(&f);
         if p.is_absolute() {
             f
         } else {
@@ -125,19 +227,102 @@ fn parse_cli_args() -> ExtensionCliArgs {
         ));
     }
 
-    ExtensionCliArgs {
+    ParsedCliArgs {
         load_extensions,
         auto_accept_extension_prompts,
+        profile_flags,
         hub_arguments,
+        picker_passthrough_args,
     }
 }
 
-fn connect_to_hub() -> Result<Option<std::process::Child>, Box<dyn std::error::Error>> {
+fn build_relaunch_args(profile_args: &[String], cli: &ParsedCliArgs) -> Vec<String> {
+    let mut args = Vec::from(profile_args);
+    args.push("--skip-profile-picker".to_string());
+    for ext in &cli.load_extensions {
+        args.push("--load-extension".to_string());
+        args.push(ext.clone());
+    }
+    if cli.auto_accept_extension_prompts {
+        args.push("--auto-accept-extension-prompts".to_string());
+    }
+    args
+}
+
+fn reexec_with_profile(profile_path: &std::path::Path, passthrough: &[String]) -> ! {
+    use std::os::unix::process::CommandExt;
+
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(err) => {
+            eprintln!("zendia: unable to determine current executable for profile launch: {err}");
+            std::process::exit(1);
+        }
+    };
+    let err = std::process::Command::new(&exe)
+        .arg("--profile-path")
+        .arg(profile_path)
+        .arg("--skip-profile-picker")
+        .args(passthrough)
+        .exec();
+    eprintln!("zendia: failed to exec {}: {err}", exe.display());
+    std::process::exit(1);
+}
+
+fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Box<dyn std::error::Error>> {
+    let env_profile_dir = std::env::var_os("ZENDIA_PROFILE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let (config_root, data_root) = default_registry_roots().ok_or("unable to determine user profile directory")?;
+    let decision = resolve_startup_profile(&cli.profile_flags, &config_root, &data_root, env_profile_dir.as_deref())
+        .map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
+
+    let mut hub_arguments = cli.hub_arguments.clone();
+    let mut hub_extra_env: Vec<(&str, PathBuf)> = Vec::new();
+    let mut temporary_zendia_override: Option<Option<PathBuf>> = None;
+
+    match decision {
+        StartupProfileDecision::ShowPicker => {
+            // `winit` allows only one `EventLoop` per process, so the standalone picker runs first and re-execs
+            // Zendia directly into the selected profile (or exits 0 on Exit/Cancel).
+            if let Some(chosen) = zendia::ui::profiles::run_startup_profile_picker(config_root, data_root) {
+                reexec_with_profile(&chosen.path, &cli.picker_passthrough_args);
+            }
+            return Ok(None);
+        }
+        StartupProfileDecision::LaunchProfile(active) => {
+            let root_dir = active.root_dir.clone();
+            let root_str = root_dir.to_string_lossy().into_owned();
+            let hub_id = hub_profile_id(&root_dir);
+            let engine_root = root_dir.join("engine");
+            let engine_cfg = engine_root.join("config");
+            let engine_data = engine_root.join("data");
+            let engine_cache = engine_root.join("cache");
+            let _ = std::fs::create_dir_all(&engine_cfg);
+            let _ = std::fs::create_dir_all(&engine_data);
+            let _ = std::fs::create_dir_all(&engine_cache);
+
+            set_active_profile(active);
+            // Pass `--profile <short-id>` + per-profile XDG_{CONFIG,DATA,CACHE}_HOME to Hub so all engine state lives
+            // under `<profile_root>/engine/` while Hub's Unix socket stays in short `$XDG_RUNTIME_DIR/Ladybird/Profiles/<id>`.
+            hub_arguments.push("--profile".to_string());
+            hub_arguments.push(hub_id);
+            hub_extra_env.push(("XDG_CONFIG_HOME", engine_cfg));
+            hub_extra_env.push(("XDG_DATA_HOME", engine_data));
+            hub_extra_env.push(("XDG_CACHE_HOME", engine_cache));
+            zendia::updater::set_relaunch_args(build_relaunch_args(&["--profile-path".to_string(), root_str], cli));
+        }
+        StartupProfileDecision::LaunchTemporary { zendia_dir_override } => {
+            temporary_zendia_override = Some(zendia_dir_override);
+            hub_arguments.push("--temporary-profile".to_string());
+            zendia::updater::set_relaunch_args(build_relaunch_args(&["--temporary-profile".to_string()], cli));
+        }
+    }
+
     let hub_path = find_hub_executable()?;
-    let cli = parse_cli_args();
     let locale = system_locale();
     // NB: The Hub takes the same arguments as the Qt UI does, such as the URLs to open and the profile to use.
-    let (mut child, socket) = spawn_hub(&hub_path, &cli.hub_arguments, ui_info(&locale))?;
+    let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, ui_info(&locale), &hub_extra_env)?;
 
     let (sender, receiver) = async_channel::unbounded();
     let connection = HubConnection::new(socket, move |incoming| {
@@ -157,8 +342,34 @@ fn connect_to_hub() -> Result<Option<std::process::Child>, Box<dyn std::error::E
         }
     };
 
-    let data_directory = std::path::PathBuf::from(String::from_utf8_lossy(&state.data_directory.0).into_owned());
+    let data_directory = PathBuf::from(String::from_utf8_lossy(&state.data_directory.0).into_owned());
+    let config_directory = PathBuf::from(String::from_utf8_lossy(&state.config_directory.0).into_owned());
+    let crash_report_directory = PathBuf::from(String::from_utf8_lossy(&state.crash_report_directory.0).into_owned());
+
+    if let Some(override_dir) = temporary_zendia_override {
+        let root_dir = config_directory.parent().unwrap_or(&config_directory).to_path_buf();
+        // A temporary profile keeps the engine's data in a throwaway place, and Zendia's own files in
+        // `$ZENDIA_PROFILE_DIR` or else the pre-profiles `$XDG_CONFIG_HOME/zendia`, which no profile uses any more (it
+        // only seeds the first one): scripts and tests prepare their settings there, and real profiles stay untouched.
+        let zendia_dir = override_dir
+            .or_else(zendia_browser_core::profiles::legacy_config_dir)
+            .unwrap_or_else(|| config_directory.join("zendia"));
+        let _ = std::fs::create_dir_all(&zendia_dir);
+        set_active_profile(ActiveProfile {
+            id: "temporary".to_string(),
+            name: "Temporary".to_string(),
+            root_dir,
+            zendia_dir,
+            temporary: true,
+        });
+    }
+
     let user_agent = state.user_agent.as_str().unwrap_or_default().to_string();
+    let navigator_compatibility_mode = match state.navigator_compatibility_mode {
+        Web_NavigatorCompatibilityMode::Chrome => zendia_browser_core::devtools::NavigatorCompatMode::Chrome,
+        Web_NavigatorCompatibilityMode::Gecko => zendia_browser_core::devtools::NavigatorCompatMode::Gecko,
+        Web_NavigatorCompatibilityMode::WebKit => zendia_browser_core::devtools::NavigatorCompatMode::WebKit,
+    };
     hub::set_startup(hub::Startup {
         connection,
         incoming: receiver,
@@ -167,15 +378,23 @@ fn connect_to_hub() -> Result<Option<std::process::Child>, Box<dyn std::error::E
         initial_downloads: state.downloads,
         user_agent,
         data_directory,
+        config_directory,
+        crash_report_directory,
+        devtools_enabled: state.devtools_enabled,
+        devtools_port: state.devtools_port,
+        navigator_compatibility_mode,
+        scripting_enabled: state.scripting_enabled,
+        blocks_pop_ups: state.blocks_pop_ups,
         locale,
-        load_extensions: cli.load_extensions,
+        load_extensions: cli.load_extensions.clone(),
         auto_accept_extension_prompts: cli.auto_accept_extension_prompts,
     });
     Ok(Some(child))
 }
 
 fn main() {
-    let mut hub_process = match connect_to_hub() {
+    let cli = parse_cli_args();
+    let mut hub_process = match connect_to_hub(&cli) {
         Ok(Some(process)) => process,
         Ok(None) => return,
         Err(error) => {
@@ -185,16 +404,60 @@ fn main() {
     };
 
     launch(
-        LaunchConfig::new().with_window(
-            WindowConfig::new(browser::app)
-                .with_title("Ladybird")
-                .with_size(1280., 860.)
-                // See-through, so the window is glass over the desktop (`ui::liquid_glass::window`).
-                .with_transparency(zendia::ui::chrome::window_glass_enabled())
-                .with_background(Color::TRANSPARENT),
-        ),
+        LaunchConfig::new()
+            .with_pinch_handler(|delta, phase, cursor, modifiers| {
+                zendia::ui::page::gestures::emit_pinch_gesture(zendia::ui::page::gestures::RawPinchGesture {
+                    delta,
+                    phase,
+                    cursor,
+                    modifiers,
+                });
+            })
+            .with_external_dnd_handler(|event| {
+                zendia::ui::dnd::emit_external_dnd(event);
+            })
+            .with_outgoing_drag_status_handler(|status| {
+                zendia::ui::dnd::emit_outgoing_drag_status(status);
+            })
+            .with_ime_handler(|event| {
+                zendia::page_a11y::emit_ime_event(event);
+            })
+            .with_accessibility_lifecycle_handler(|window_id, active| {
+                zendia::page_a11y::emit_a11y_lifecycle(window_id, active);
+            })
+            .with_page_accessibility_action_handler(|event| {
+                zendia::page_a11y::emit_page_a11y_action(event);
+            })
+            .with_window(browser::primary_window_config()),
     );
 
-    // NB: The Hub ends by itself once its connection to the UI closes.
-    let _ = hub_process.wait();
+    // Cleanly flush profile state and stop background services now that every OS window has closed.
+    browser::shutdown_runtime();
+
+    // NB: The Hub ends by itself once its connection to the UI closes, but that connection lives in a static for as
+    //     long as this process does: close it, then wait. A Hub that is still there after 5 s is stopped.
+    hub::connection().shutdown();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(hub_process.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if matches!(hub_process.try_wait(), Ok(None)) {
+        eprintln!("zendia: the Hub did not exit after its connection closed; stopping it");
+        let _ = hub_process.kill();
+        let _ = hub_process.wait();
+    }
+
+    if let Some(relaunch) = zendia::updater::take_pending_relaunch() {
+        use std::os::unix::process::CommandExt;
+
+        let err = std::process::Command::new(&relaunch.executable)
+            .args(&relaunch.args)
+            .env("ZENDIA_RESTORE_SESSION_ONCE", "1")
+            .exec();
+        eprintln!(
+            "zendia: failed to relaunch updated binary {}: {err}",
+            relaunch.executable.display()
+        );
+        std::process::exit(1);
+    }
 }

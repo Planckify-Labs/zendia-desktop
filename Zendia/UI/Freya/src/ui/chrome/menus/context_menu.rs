@@ -116,7 +116,7 @@ fn menu_needs_gutter(items: &[ResolvedMenuItem]) -> bool {
 }
 
 /// The icon a context menu item shows: its own, or the set's icon for what its command means (IconGuide.md,
-/// section 5). The generic edit commands (cut, copy, paste, select all) have none: their shortcuts identify them.
+/// section 5). Every item at a menu's top level has one; a submenu's groups have one on every item or on none.
 fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
     if let Some(icon) = &item.icon {
         return Some(icon.clone());
@@ -138,11 +138,32 @@ fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
         } else {
             "add-to-essentials"
         }),
+        "folder.toggle_collapsed" => Some(if item.label.starts_with("Expand") {
+            "chevron-down"
+        } else {
+            "chevron-up"
+        }),
+        "media.toggle_play" => Some(if item.label.starts_with("Pause") {
+            "pause"
+        } else {
+            "play"
+        }),
+        "media.toggle_mute" => Some(if item.label.starts_with("Unmute") {
+            "sound"
+        } else {
+            "sound-off"
+        }),
         _ => match item.id.as_str() {
             "zendia.tab.move_to_folder" => Some("folder"),
             "zendia.tab.move_to_space" => Some("spaces"),
             "zendia.tab.move" => Some("move"),
             "zendia.tab.close_multiple" => Some("close"),
+            "ctx.link.send_to_device" | "ctx.page.send_to_device" => Some("send-to-device"),
+            "ctx.image.open" => Some("image"),
+            "ctx.media.open" => Some("video"),
+            "ctx.image.copy_address" => Some("copy"),
+            id if id.ends_with(".ask.language") => Some("languages"),
+            id if id.ends_with(".ask.hint") => Some("info"),
             _ => None,
         },
     };
@@ -183,6 +204,24 @@ fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
         "media.toggle_fullscreen" => "fullscreen",
         "media.toggle_pip" => "picture-in-picture",
         "zendia.page.ask.translate" | "zendia.tab.ask.translate" => "translate",
+        "page.report_issue" => "report",
+        "page.inspect_element" => "inspect",
+        "folder.start_rename" => "edit",
+        "folder.unpack" => "extract",
+        "folder.delete" => "delete",
+        "space.switch" => "spaces",
+        "space.previous" => "chevron-left",
+        "space.next" => "chevron-right",
+        "media.toggle_controls" => "sliders",
+        "page.open_media_in_new_tab" => "new-tab",
+        "page.copy_media_address" | "page.copy" => "copy",
+        "page.search_selected_text" => "search",
+        "page.undo" => "undo",
+        "page.redo" => "redo",
+        "page.cut" => "cut",
+        "page.paste" | "page.paste_and_match_style" => "paste",
+        "page.select_all" => "check",
+        "webchat.put_reply" => "put-back",
         _ => return None,
     };
     Some(icon.to_string())
@@ -338,6 +377,7 @@ impl Component for ContextMenuOverlay {
                     }),
             )
             .child({
+                let core_for_site = core.clone();
                 let mut card = ContextMenuCard::new(open.items)
                     .origin(origin)
                     .window_size(window_size)
@@ -352,7 +392,7 @@ impl Component for ContextMenuOverlay {
                             }
                             return;
                         }
-                        let site = core
+                        let site = core_for_site
                             .model()
                             .peek()
                             .chat_sites
@@ -370,6 +410,8 @@ impl Component for ContextMenuOverlay {
                         if let Some(open) = context_menu.write().as_mut() {
                             relabel_ask_language(&mut open.items, &lang_name);
                         }
+                        let code = zendia_browser_core::webchat::language_code_from_label_or_code(&lang_name);
+                        core.invoke_or_log(zendia_browser_core::commands::Command::WebChatSetLanguage { code });
                     });
                 if let Some(submenu) = open.open_submenu {
                     card = card.initial_open_submenu(submenu);
@@ -480,6 +522,7 @@ impl Component for ContextMenuCard {
             }
         });
         let mut typeahead = use_state(TypeaheadState::default);
+        let mut shift_held = use_state(|| false);
 
         let items_for_keys = self.items.clone();
         let core_for_keys = core.clone();
@@ -488,9 +531,18 @@ impl Component for ContextMenuCard {
         let on_lang_keys = self.on_pick_language.clone();
         let capture = self.capture_global_keys;
 
+        let handle_key_up = move |e: Event<KeyboardEventData>| {
+            if matches!(e.key, Key::Named(NamedKey::Shift)) || !e.modifiers.contains(Modifiers::SHIFT) {
+                shift_held.set_if_modified(false);
+            }
+        };
+
         let handle_key = move |e: Event<KeyboardEventData>| {
             if !capture {
                 return;
+            }
+            if matches!(e.key, Key::Named(NamedKey::Shift)) || e.modifiers.contains(Modifiers::SHIFT) {
+                shift_held.set_if_modified(true);
             }
             let vim_enabled = core_for_keys.model().peek().vim_mode_enabled;
             let Some(action) = classify_list_key(&e, ListNavConfig::menu().with_vim_keys(vim_enabled)) else {
@@ -584,7 +636,14 @@ impl Component for ContextMenuCard {
                             stack[depth] = Some(idx);
                             stack.push(first);
                         } else {
-                            invoke_menu_command(&core_for_keys, &item.command, &item.command_args);
+                            let mut effective_args = item.command_args.clone();
+                            if (e.modifiers.contains(Modifiers::SHIFT) || *shift_held.peek())
+                                && (item.command == "webchat.ask" || item.command == "webchat.ask_all")
+                            {
+                                effective_args.retain(|(k, _)| k != "send");
+                                effective_args.push(("send".to_string(), "false".to_string()));
+                            }
+                            invoke_menu_command(&core_for_keys, &item.command, &effective_args);
                             if !item.keeps_menu_open
                                 && let Some(close) = &on_close_keys
                             {
@@ -675,6 +734,7 @@ impl Component for ContextMenuCard {
                             max_height: max_h,
                             submenu_path,
                             active_stack,
+                            shift_held,
                             on_close: self.on_close.clone(),
                             on_pick_site: self.on_pick_site.clone(),
                             on_pick_language: self.on_pick_language.clone(),
@@ -685,6 +745,7 @@ impl Component for ContextMenuCard {
 
             rect()
                 .on_global_key_down(handle_key)
+                .on_global_key_up(handle_key_up)
                 .children(positioned)
                 .into_element()
         } else {
@@ -702,6 +763,7 @@ impl Component for ContextMenuCard {
                         max_height: max_h,
                         submenu_path,
                         active_stack,
+                        shift_held,
                         on_close: self.on_close.clone(),
                         on_pick_site: self.on_pick_site.clone(),
                         on_pick_language: self.on_pick_language.clone(),
@@ -723,6 +785,7 @@ impl Component for ContextMenuCard {
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::Start)
                 .on_global_key_down(handle_key)
+                .on_global_key_up(handle_key_up)
                 .children(inline_cards)
                 .into_element()
         }
@@ -744,6 +807,7 @@ struct ContextMenuLevelCard {
     max_height: f32,
     submenu_path: State<Vec<usize>>,
     active_stack: State<Vec<Option<usize>>>,
+    shift_held: State<bool>,
     on_close: Option<EventHandler<()>>,
     on_pick_site: Option<EventHandler<ChatSiteId>>,
     on_pick_language: Option<EventHandler<String>>,
@@ -824,6 +888,7 @@ impl Component for ContextMenuLevelCard {
                 let core_press = core.clone();
                 let on_close_press = self.on_close.clone();
                 let on_lang_press = self.on_pick_language.clone();
+                let shift_for_press = self.shift_held;
 
                 context_menu_row(
                     &theme,
@@ -870,7 +935,12 @@ impl Component for ContextMenuLevelCard {
                                 pick_lang.call(lang.clone());
                             }
                         } else {
-                            invoke_menu_command(&core_press, &item_cmd, &item_args);
+                            let mut effective_args = item_args.clone();
+                            if *shift_for_press.peek() && (item_cmd == "webchat.ask" || item_cmd == "webchat.ask_all") {
+                                effective_args.retain(|(k, _)| k != "send");
+                                effective_args.push(("send".to_string(), "false".to_string()));
+                            }
+                            invoke_menu_command(&core_press, &item_cmd, &effective_args);
                             if !keeps_open && let Some(close) = &on_close_press {
                                 close.call(());
                             }
@@ -1191,6 +1261,158 @@ fn context_menu_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IconGuide.md §5: within a group between dividers, every item has an icon or none does, so labels line up.
+    /// Returns the groups that break it, as "menu: icon-less items (beside items with icons)".
+    fn mixed_icon_groups(
+        menu: &str,
+        items: &[ResolvedMenuItem],
+        has_icon: &dyn Fn(&ResolvedMenuItem) -> bool,
+    ) -> Vec<String> {
+        // A menu's own top level: every item. Its submenus: every item of a group, or none.
+        let top = !menu.contains(" > ");
+        let mut out = Vec::new();
+        let mut group: Vec<&ResolvedMenuItem> = Vec::new();
+        let flush = |group: &mut Vec<&ResolvedMenuItem>, out: &mut Vec<String>| {
+            // Checkable items show their check in the icon's place.
+            let shown: Vec<&&ResolvedMenuItem> = group
+                .iter()
+                .filter(|item| {
+                    !matches!(
+                        item.kind,
+                        MenuEntryKind::Widget { .. } | MenuEntryKind::Checkable { .. }
+                    )
+                })
+                .collect();
+            let with = shown.iter().filter(|item| has_icon(item)).count();
+            if with < shown.len() && (top || with > 0) {
+                let missing: Vec<String> = shown
+                    .iter()
+                    .filter(|item| !has_icon(item))
+                    .map(|item| item.label.clone())
+                    .collect();
+                out.push(format!("{menu}: {missing:?}"));
+            }
+            group.clear();
+        };
+        for item in items {
+            if item.is_separator() {
+                flush(&mut group, &mut out);
+            } else {
+                group.push(item);
+            }
+        }
+        flush(&mut group, &mut out);
+        for item in items {
+            if !item.children.is_empty() {
+                out.extend(mixed_icon_groups(
+                    &format!("{menu} > {}", item.label),
+                    &item.children,
+                    has_icon,
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_menu_item_has_an_icon() {
+        use zendia_browser_core::BrowserCore;
+        use zendia_browser_core::menus::{
+            PageContextMenuKind, PageContextMenuRequest, build_app_menu, build_folder_context_menu,
+            build_page_context_menu, build_space_context_menu, build_tab_context_menu,
+        };
+        let core = zendia_browser_core::stub::StubBackend::new();
+        let model = core.model();
+        // The Ask site row shows each site's logo, and "All" as text in the logo's place.
+        let context = |item: &ResolvedMenuItem| menu_item_icon(item).is_some() || ask_site_pick(item).is_some();
+        let app = |item: &ResolvedMenuItem| item.icon.is_some();
+        let mut problems = mixed_icon_groups("app menu", &build_app_menu(&model, None), &app);
+        let tab = model.active_tab.or_else(|| model.tabs.first().map(|t| t.id)).unwrap();
+        problems.extend(mixed_icon_groups(
+            "tab menu",
+            &build_tab_context_menu(&model, tab, None),
+            &context,
+        ));
+        if let Some(folder) = model.folders.first() {
+            problems.extend(mixed_icon_groups(
+                "folder menu",
+                &build_folder_context_menu(&model, folder.id, None),
+                &context,
+            ));
+        }
+        let space = model.spaces.first().unwrap().id;
+        problems.extend(mixed_icon_groups(
+            "space menu",
+            &build_space_context_menu(&model, space, None),
+            &context,
+        ));
+        let base = PageContextMenuRequest {
+            tab_id: Some(tab),
+            page_url: Some("https://example.org/".into()),
+            can_navigate_back: true,
+            can_view_source: true,
+            can_report_website_issue: true,
+            can_inspect_element: true,
+            has_navigation: true,
+            supports_private_browsing_windows: true,
+            search_engine_name: Some("Google".into()),
+            sync_signed_in: true,
+            sync_devices: vec![("d1".into(), "Phone".into(), "device-phone".into())],
+            ..Default::default()
+        };
+        let link = PageContextMenuRequest {
+            kind: PageContextMenuKind::Link,
+            link_url: Some("https://example.org/a".into()),
+            has_link_navigation: true,
+            link_text: Some("A link".into()),
+            ..base.clone()
+        };
+        let image = PageContextMenuRequest {
+            kind: PageContextMenuKind::Image,
+            navigation_url: Some("https://example.org/a.png".into()),
+            has_image_bitmap: true,
+            image_mime_type: Some("image/png".into()),
+            ..base.clone()
+        };
+        let video = PageContextMenuRequest {
+            kind: PageContextMenuKind::Media,
+            media: Some(zendia_browser_core::menus::MediaMenuContext {
+                media_url: Some("https://example.org/v.mp4".into()),
+                is_video: true,
+                has_user_agent_controls: true,
+                can_enter_picture_in_picture: true,
+                ..Default::default()
+            }),
+            ..base.clone()
+        };
+        let selection = PageContextMenuRequest {
+            selected_text: Some("some words".into()),
+            ..base.clone()
+        };
+        let editable = PageContextMenuRequest {
+            is_editable: true,
+            can_undo: true,
+            spell_check_available: true,
+            ..base.clone()
+        };
+        for (name, request) in [
+            ("page menu", &base),
+            ("link menu", &link),
+            ("image menu", &image),
+            ("video menu", &video),
+            ("selection menu", &selection),
+            ("editable menu", &editable),
+        ] {
+            let items = build_page_context_menu(request, &model.contributions.menu_entries, None);
+            problems.extend(mixed_icon_groups(name, &items, &context));
+        }
+        assert!(
+            problems.is_empty(),
+            "menu items without an icon:\n{}",
+            problems.join("\n")
+        );
+    }
 
     #[test]
     fn items_at_depth_traverses_nested_submenus() {

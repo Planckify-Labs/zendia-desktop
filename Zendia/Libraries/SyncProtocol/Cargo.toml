@@ -1,0 +1,14 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-sync-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wire protocol and shared state types between BrowserCore and SyncServer"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

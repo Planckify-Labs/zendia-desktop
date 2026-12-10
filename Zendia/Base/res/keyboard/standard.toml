@@ -112,6 +112,11 @@ command = "window.new_private"
 description = "New private window"
 
 [[bindings]]
+keys = ["<C-S-w>", "<D-S-w>"]
+command = "window.close"
+description = "Close window"
+
+[[bindings]]
 keys = ["<C-s>", "<D-s>"]
 command = "layout.toggle_compact_mode"
 description = "Toggle compact mode"
@@ -127,9 +132,32 @@ command = "split.new_empty"
 description = "New split view"
 
 [[bindings]]
+# NB: Zen's own key (`zen-copy-url`), which the old Zendia kept over Firefox's Inspect key.
 keys = ["<C-S-c>", "<D-S-c>"]
 command = "address_bar.copy_current_url"
 description = "Copy current URL"
+
+# Developer tools, source view, and Task Manager.
+[[bindings]]
+keys = ["<F12>", "<C-S-i>", "<D-A-i>", "<D-S-i>"]
+command = "devtools.toggle"
+description = "Toggle Developer Tools"
+
+[[bindings]]
+keys = ["<C-S-j>", "<D-S-j>"]
+command = "devtools.console"
+description = "Developer Console"
+
+[[bindings]]
+keys = ["<C-u>", "<D-u>"]
+command = "page.view_source"
+description = "View Page Source"
+
+[[bindings]]
+# Firefox's about:processes key (`key_aboutProcesses`).
+keys = ["<S-Esc>"]
+command = "task_manager.open"
+description = "Open Task Manager"
 
 [[bindings]]
 keys = ["<C-S-y>", "<D-S-y>"]
@@ -144,9 +172,20 @@ description = "Manage bookmarks"
 args = { section = "bookmarks" }
 
 [[bindings]]
+# Firefox's Clear Recent History shortcut (`key_sanitize`: Ctrl+Shift+Delete).
+keys = ["<C-S-Del>", "<D-S-Del>"]
+command = "privacy.clear_history.open"
+description = "Clear Recent History"
+
+[[bindings]]
 keys = ["<F11>"]
 command = "window.toggle_fullscreen"
 description = "Full screen"
+
+[[bindings]]
+keys = ["<C-S-]>", "<C-S-}>", "<D-S-]>", "<D-S-}>"]
+command = "pip.toggle"
+description = "Toggle Picture-in-Picture"
 
 [[bindings]]
 keys = ["<C-S-l>", "<D-S-l>"]
@@ -176,6 +215,7 @@ description = "Find in page"
 [[bindings]]
 keys = ["<C-q>", "<D-q>"]
 command = "app.quit"
+args = { from_shortcut = true }
 description = "Quit Zendia"
 
 [[bindings]]
@@ -273,6 +313,12 @@ keys = ["<C-A-a>", "<D-A-a>"]
 command = "picker.open"
 description = "Open agents picker"
 args = { name = "agents" }
+
+# Reader View: F9, as in Firefox / old Zendia `key_toggleReaderMode`. Their Ctrl+Alt+R stays Zendia's region pick.
+[[bindings]]
+keys = ["<F9>"]
+command = "site.reader_mode.toggle"
+description = "Toggle Reader View"
 
 [[bindings]]
 keys = ["<C-A-r>", "<D-A-r>"]

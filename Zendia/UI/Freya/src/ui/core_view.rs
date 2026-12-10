@@ -34,6 +34,11 @@ impl CoreView {
         &self.model
     }
 
+    /// The core window id this view is bound to, if any.
+    pub fn window_id(&self) -> Option<WindowId> {
+        self.window
+    }
+
     /// Invokes a named, typed command through the browser core on behalf of this window.
     #[allow(dead_code)]
     pub fn invoke(&self, command: Command) -> CommandResult {
@@ -53,6 +58,24 @@ impl CoreView {
                 false
             }
         }
+    }
+
+    /// Invokes a potentially blocking command (such as browser profile import or `xdg-settings`) on a worker thread.
+    pub fn invoke_in_background(&self, command: Command) {
+        let core = Arc::clone(&self.core);
+        let window = self.window;
+        let _ = std::thread::Builder::new()
+            .name(format!("zendia-cmd-{}", command.name()))
+            .spawn(move || {
+                let name = command.name().to_string();
+                let res = match window {
+                    Some(w) => core.invoke_in(w, command),
+                    None => core.invoke(command),
+                };
+                if let Err(error) = res {
+                    eprintln!("zendia: background command `{name}` failed: {error}");
+                }
+            });
     }
 
     /// The extension's button menu items and site access on the active page (asks the extension over IPC).
@@ -123,6 +146,64 @@ pub fn use_provide_core_with_observer(
     });
 
     use_provide_context(|| CoreView { core, model, window })
+}
+
+/// Installs [`CoreView`] for a specific top-level browser `window_id`, projecting the core's global model into that
+/// window's spaces, tabs, active space, and active tab.
+pub fn use_provide_core_for_window(
+    core: Arc<dyn BrowserCore>,
+    window_id: WindowId,
+    mut on_event: impl FnMut(&Event) + 'static,
+) -> CoreView {
+    let mut model = use_state(|| core.model().project_for_window(window_id));
+
+    use_hook({
+        let core = Arc::clone(&core);
+        move || {
+            let subscription = core.subscribe();
+            spawn_in_window(async move {
+                while let Ok(event) = subscription.recv().await {
+                    match &event {
+                        Event::ViewRequested { window: target, .. } => {
+                            if !core.model().view_request_is_for(*target, window_id) {
+                                continue;
+                            }
+                        }
+                        Event::ModelReplaced
+                        | Event::WindowOpened { .. }
+                        | Event::WindowClosed { .. }
+                        | Event::WindowsChanged { .. }
+                        | Event::TabOpened { .. }
+                        | Event::TabClosed { .. }
+                        | Event::TabActivated { .. }
+                        | Event::TabsReordered { .. }
+                        | Event::SpaceSwitched { .. }
+                        | Event::SpacesUpdated { .. }
+                        | Event::PinnedTabsChanged { .. }
+                        | Event::EssentialsChanged { .. }
+                        | Event::FolderCreated { .. }
+                        | Event::FolderUpdated { .. }
+                        | Event::FolderDeleted { .. }
+                        | Event::FolderHierarchyChanged { .. }
+                        | Event::ClosedWindowsChanged { .. }
+                        | Event::CloseWarningChanged { .. } => {
+                            model.set(core.model().project_for_window(window_id));
+                        }
+                        _ => {
+                            model.write().apply_event(&event);
+                        }
+                    }
+                    on_event(&event);
+                }
+            });
+        }
+    });
+
+    use_provide_context(|| CoreView {
+        core,
+        model,
+        window: Some(window_id),
+    })
 }
 
 /// Accesses the window's [`CoreView`] from any descendant component.

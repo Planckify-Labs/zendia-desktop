@@ -9,7 +9,7 @@
 use super::{StubBackend, StubState};
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
-use crate::media::{self, MediaControl};
+use crate::media;
 use crate::model::{MediaSessionId, SidebarSide, SpaceId, SplitDirection, SplitGroup, SplitGroupId, TabId, TabKind};
 use crate::split::{self, DropZone, Glance, GlanceOrigin, GlanceTransition, MAX_SPLIT_PANES};
 use crate::tab_source::TabSource;
@@ -38,10 +38,10 @@ impl StubBackend {
                 });
                 Ok(())
             }
-            Command::SplitOpenUrl { tab_id, url } => {
+            Command::SplitOpenUrl { tab_id, url, zone } => {
                 let anchor = self.resolve_target_tab(tab_id, &name)?;
                 let new_tab = self.open_tab_for(&name, Some(&url), anchor, tab_source.as_ref())?;
-                self.split_with(&name, anchor, new_tab, DropZone::Right)?;
+                self.split_with(&name, anchor, new_tab, zone.unwrap_or(DropZone::Right))?;
                 self.activate(new_tab, tab_source.as_ref())
             }
             Command::SplitDrop {
@@ -210,7 +210,7 @@ impl StubBackend {
                 Ok(())
             }
             Command::MediaSessionControl { session_id, control } => {
-                self.control_media(&name, session_id, control, tab_source.as_ref())
+                self.handle_media_session_control(&name, session_id, control, tab_source.as_ref())
             }
             Command::LayoutSetCompactHide { hide } => {
                 let layout = {
@@ -305,7 +305,7 @@ impl StubBackend {
         id
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, StubState> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, StubState> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
@@ -620,44 +620,10 @@ impl StubBackend {
         let Some(glance) = self.take_glance(GlanceTransition::Closed) else {
             return Ok(());
         };
+        self.on_tab_removed_for_fullscreen(glance.tab_id);
         match tab_source {
             Some(source) => source.close_tab(glance.tab_id, true),
             None => self.handle_stub_tab_close(glance.tab_id),
-        }
-    }
-
-    fn control_media(
-        &self,
-        command: &str,
-        session_id: MediaSessionId,
-        control: MediaControl,
-        tab_source: Option<&Arc<dyn TabSource>>,
-    ) -> CommandResult {
-        let (changed, tab_id, sessions) = {
-            let mut state = self.lock();
-            let session = state
-                .model
-                .media_sessions
-                .iter_mut()
-                .find(|session| session.id == session_id)
-                .ok_or_else(|| not_found(command, &format!("media session {}", session_id.0)))?;
-            let changed = media::apply_control(session, control);
-            let tab_id = session.tab_id;
-            (changed, tab_id, state.model.media_sessions.clone())
-        };
-        if changed {
-            self.bus.publish(Event::MediaSessionsChanged { sessions });
-        }
-        match control {
-            MediaControl::Focus => self.activate(tab_id, tab_source),
-            MediaControl::Previous | MediaControl::Next | MediaControl::PictureInPicture => {
-                eprintln!(
-                    "zendia: stub backend has no media engine for `{command}` (tab {})",
-                    tab_id.0
-                );
-                Ok(())
-            }
-            _ => Ok(()),
         }
     }
 }

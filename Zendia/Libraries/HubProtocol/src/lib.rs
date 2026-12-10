@@ -87,17 +87,21 @@ pub struct HubConnection {
     transport: Arc<TransportSocket>,
     // NB: The UI sends synchronous messages from one thread, one at a time, so one answer at most is ever awaited.
     responses: Mutex<Receiver<RawMessage>>,
+    /// A second handle on the socket, so `shutdown` can end the connection while the transport is still shared.
+    shutdown_handle: Option<UnixStream>,
 }
 
 impl HubConnection {
     /// Starts reading what the Hub sends on a thread of its own. Each message the UI handles goes to `on_message`,
     /// which must hand it to the UI thread, and the answers to synchronous messages go to whoever awaits them.
     pub fn new(socket: UnixStream, on_message: impl Fn(Incoming) + Send + 'static) -> Result<Arc<Self>, Error> {
+        let shutdown_handle = socket.try_clone().ok();
         let transport = Arc::new(TransportSocket::new(socket.into())?);
         let (response_sender, responses) = mpsc::channel();
         let connection = Arc::new(Self {
             transport: Arc::clone(&transport),
             responses: Mutex::new(responses),
+            shutdown_handle,
         });
         std::thread::Builder::new()
             .name("Hub reader".to_string())
@@ -114,6 +118,14 @@ impl HubConnection {
                 Error::Io(error)
             }
         })
+    }
+
+    /// Ends the connection: the Hub sees it close and exits. The UI calls this when it quits, since the connection
+    /// itself lives as long as the process does.
+    pub fn shutdown(&self) {
+        if let Some(socket) = &self.shutdown_handle {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
     }
 
     /// Sends a message and logs why it could not, for the many messages whose sender has nothing else to do then.
@@ -201,8 +213,61 @@ fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    let bytes = hex.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Encodes a [`WebView_SessionHistorySnapshot`] into a lossless lowercase hex string suitable for persisting in
+/// `session.json`.
+pub fn encode_session_history_snapshot_hex(snapshot: &WebView_SessionHistorySnapshot) -> Result<String, Error> {
+    use wire::Encode as _;
+    let mut encoder = wire::Encoder::new();
+    snapshot.encode(&mut encoder)?;
+    let (bytes, _attachments) = encoder.finish();
+    Ok(encode_hex(&bytes))
+}
+
+/// Decodes a [`WebView_SessionHistorySnapshot`] previously encoded with [`encode_session_history_snapshot_hex`].
+pub fn decode_session_history_snapshot_hex(hex: &str) -> Result<WebView_SessionHistorySnapshot, Error> {
+    use wire::Decode as _;
+    let bytes = decode_hex(hex).ok_or(Error::Decode(wire::DecodeError::UnexpectedEnd))?;
+    let mut decoder = Decoder::new(&bytes, std::iter::empty());
+    let snapshot = WebView_SessionHistorySnapshot::decode(&mut decoder)?;
+    Ok(snapshot)
+}
+
 /// Starts the Hub, which takes over the socket it is given as its connection to the UI.
 pub fn spawn_hub(hub: &Path, arguments: &[String], ui_info: Hub_UIInfo) -> Result<(Child, UnixStream), Error> {
+    spawn_hub_with_env(hub, arguments, ui_info, &[])
+}
+
+/// Starts the Hub with additional environment overrides (e.g. per-profile `XDG_{CONFIG,DATA,CACHE}_HOME`) while
+/// leaving the UI process's own environment untouched.
+pub fn spawn_hub_with_env(
+    hub: &Path,
+    arguments: &[String],
+    ui_info: Hub_UIInfo,
+    extra_env: &[(&str, PathBuf)],
+) -> Result<(Child, UnixStream), Error> {
     let mut encoder = wire::Encoder::new();
     encoder.encode_owned(ui_info)?;
     let (ui_info_bytes, _) = encoder.finish();
@@ -216,6 +281,28 @@ pub fn spawn_hub(hub: &Path, arguments: &[String], ui_info: Hub_UIInfo) -> Resul
         .arg(format!("--ui-info={}", encode_hex(&ui_info_bytes)))
         .arg(format!("--ui-pid={}", std::process::id()))
         .env("SOCKET_TAKEOVER", format!("ipc:{their_fd}"));
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    // When running from a packaged install (`<prefix>/libexec/Hub` + `<prefix>/lib`), prepend `<prefix>/lib` to
+    // `LD_LIBRARY_PATH` so Hub and its child services always resolve the packaged Lagom/vcpkg shared libraries even
+    // when the binary is invoked directly without the launcher wrapper script.
+    if let Some(lib_dir) = hub.parent().and_then(Path::parent).map(|prefix| prefix.join("lib"))
+        && lib_dir.is_dir()
+    {
+        let lib_str = lib_dir.to_string_lossy();
+        let next_ld = match std::env::var("LD_LIBRARY_PATH") {
+            Ok(existing) if !existing.is_empty() => {
+                if existing.split(':').next() == Some(lib_str.as_ref()) {
+                    existing
+                } else {
+                    format!("{lib_str}:{existing}")
+                }
+            }
+            _ => lib_str.into_owned(),
+        };
+        command.env("LD_LIBRARY_PATH", next_ld);
+    }
     // SAFETY: Between fork and exec, this only calls fcntl(), which is async-signal-safe.
     unsafe {
         command.pre_exec(move || {
@@ -230,4 +317,70 @@ pub fn spawn_hub(hub: &Path, arguments: &[String], ui_info: Hub_UIInfo) -> Resul
     let child = command.spawn()?;
     drop(theirs);
     Ok((child, ours))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libipc_rust::wire::{ByteString, Utf8String, Utf16String};
+
+    #[test]
+    fn session_history_snapshot_round_trips_wire_hex() {
+        let entry = Web_HTML_SessionHistoryEntryDescriptor {
+            step: 1,
+            url: URL_URL::from_serialization("http://127.0.0.1:8840/page-b"),
+            document_state: Web_HTML_SessionHistoryDocumentStateDescriptor {
+                id: Web_HTML_CrossProcessId {
+                    namespace_id: 7,
+                    local_id: 42,
+                },
+                history_policy_container: Web_HTML_HistoryPolicyContainer::Client(Web_HTML_DocumentStateClient::Tag),
+                request_referrer: Web_Fetch_Infrastructure_RequestReferrerType::Url(URL_URL::from_serialization(
+                    "http://127.0.0.1:8840/page-a",
+                )),
+                request_referrer_policy: Web_ReferrerPolicy_ReferrerPolicy::StrictOriginWhenCrossOrigin,
+                initiator_origin: None,
+                origin: Some(URL_Origin::Tuple(URL_OriginTuple {
+                    scheme: Some(Utf8String::from("http")),
+                    host: URL_Host::Ipv4(0x7f00_0001),
+                    port: Some(8840),
+                    domain: None,
+                })),
+                about_base_url: None,
+                resource: Web_HTML_DocumentResource::Empty(AK_Empty),
+                navigation_same_site_status: HTTP_Cookie_SameSiteStatus::SameSite,
+                reload_pending: false,
+                reload_bypasses_cache: false,
+                ever_populated: true,
+                user_agent_initiated: Web_HTML_UserAgentInitiated::No,
+                navigable_target_name: Utf16String::from(""),
+            },
+            classic_history_api_state: Web_HTML_StorageSerializationRecord {
+                data: ByteString(vec![1, 2, 3]),
+            },
+            navigation_api_state: Web_HTML_StorageSerializationRecord {
+                data: ByteString(vec![]),
+            },
+            navigation_api_key: Utf16String::from("key-1"),
+            navigation_api_id: Utf16String::from("id-1"),
+            scroll_restoration_mode: Web_HTML_ScrollRestorationMode::Auto,
+            scroll_position_data: Web_HTML_SessionHistoryEntryScrollPositionData {
+                viewport_scroll_position: Some(Web_CSSPixelPoint { x: 0, y: 640 }),
+            },
+            directive_state_id: Web_HTML_CrossProcessId {
+                namespace_id: 7,
+                local_id: 43,
+            },
+            directive_state_value: None,
+        };
+        let snap = WebView_SessionHistorySnapshot {
+            entries: vec![entry],
+            used_steps: vec![0, 1],
+            current_used_step_index: 1,
+            document_states_holding_local_file_content: vec![],
+        };
+        let encoded = encode_session_history_snapshot_hex(&snap).expect("encode snapshot");
+        let decoded = decode_session_history_snapshot_hex(&encoded).expect("decode snapshot");
+        assert_eq!(decoded, snap);
+    }
 }

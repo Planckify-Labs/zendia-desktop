@@ -2192,6 +2192,7 @@ impl Component for RadioOptionCard {
                 .min_height(Size::px(min_h))
                 .padding(pad)
                 .direction(Direction::Horizontal)
+                .content(Content::Flex)
                 .cross_align(Alignment::center())
                 .spacing(gap)
                 .corner_radius(CornerRadius::new_all(radius))
@@ -2236,6 +2237,7 @@ impl Component for RadioOptionCard {
                         .font_size(12.0)
                         .font_weight(FontWeight::SEMI_BOLD)
                         .font_family("monospace")
+                        .max_lines(1)
                         .color(pal.muted.to_color())
                 })),
             Some(fb),
@@ -2949,7 +2951,46 @@ impl Component for MoveInChoicesPanel {
                                             }))
                                     }))
                             })),
-                    ),
+                    )
+                    .child({
+                        let sync_signed_in = {
+                            let m = core.model().read();
+                            (
+                                m.sync.status == zendia_browser_core::sync::SyncAccountStatus::SignedIn,
+                                m.sync.account_label().map(str::to_string),
+                            )
+                        };
+                        let sync_core = core.clone();
+                        let label_text = match sync_signed_in {
+                            (true, Some(who)) => format!("Signed in as {who}"),
+                            (true, None) => "Signed in with Firefox account".to_string(),
+                            (false, _) => "Sign in with your Firefox account".to_string(),
+                        };
+                        let trailing = if sync_signed_in.0 {
+                            Some("Synced".to_string())
+                        } else {
+                            Some("Sync".to_string())
+                        };
+                        RadioOptionCard {
+                            pal,
+                            accent,
+                            checked: sync_signed_in.0,
+                            compact: true,
+                            bold_prefix: None,
+                            label_text,
+                            icon_el: Some(brand_logo_element("firefox", 18.0)),
+                            trailing_text: trailing,
+                            view_state,
+                            on_choose: EventHandler::new(move |_| {
+                                audio::play_select(true);
+                                view_state.bump_nudge();
+                                sync_core.invoke_or_log(Command::AccountSignIn {
+                                    entrypoint: Some("onboarding".to_string()),
+                                });
+                            }),
+                            key: DiffKey::from(&("onboarding-fxa-signin")),
+                        }
+                    }),
             )
             .child(
                 // 2. Search with fieldset

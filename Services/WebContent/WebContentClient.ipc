@@ -140,6 +140,8 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_update_editing_history_state(Web::PageId page_id, bool can_undo, bool can_redo) =|
     did_set_text_fragment_indication_visibility(Web::PageId page_id, bool visible) =|
     did_enter_tooltip_area(Web::PageId page_id, ByteString title) =|
+    // Zendia: a drag started in the page; its data store's text items.
+    did_start_drag(Web::PageId page_id, Vector<String> types, Vector<String> values) =|
     did_leave_tooltip_area(Web::PageId page_id) =|
     did_hover_link(Web::PageId page_id, URL::URL url) =|
     did_unhover_link(Web::PageId page_id) =|
@@ -353,4 +355,6 @@ endpoint WebContentClient routed by Web::PageId page_id
     [NotRouted] start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) => (Web::HTML::WorkerAgentId agent_id, Optional<IPC::TransportHandle> thread_transport, bool is_hosted_in_caller_process)
     [NotRouted] close_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentId agent_id, Web::HTML::WorkerAgentOwnerToken owner_token) =|
     [NotRouted] register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
+    // Zendia: a document of the page took or released the pointer lock.
+    did_change_pointer_lock(Web::PageId page_id, bool locked) =|
 }

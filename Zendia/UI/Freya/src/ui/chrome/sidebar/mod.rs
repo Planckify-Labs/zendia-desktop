@@ -14,6 +14,7 @@ pub mod folder;
 pub mod media_controls;
 pub mod notification;
 pub mod pinned_separator;
+pub mod sharing_card;
 pub mod spaces;
 pub mod split_group;
 pub mod state;
@@ -196,6 +197,7 @@ impl Component for SidebarFrame {
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
         let space_editing = try_use_space_editing_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let create_form_open = space_editing.is_some_and(|s| *s.create_form_open.read());
         let swipe = space_editing.map(|s| s.swipe.read().clone()).unwrap_or_default();
         let mut tab_scroll = use_scroll_controller(ScrollConfig::default);
@@ -234,6 +236,7 @@ impl Component for SidebarFrame {
             explorer_cursor,
             pinned_collapsed_for_space,
             explorer_targets_list,
+            is_private_window,
         ) = {
             let model = core.model().read();
             let active_space_id = model.active_space;
@@ -269,6 +272,7 @@ impl Component for SidebarFrame {
                 ex_cursor,
                 pinned_col,
                 ex_targets,
+                model.is_private_window(),
             )
         };
 
@@ -320,6 +324,12 @@ impl Component for SidebarFrame {
         let url_bar_opacity = url_bar_fade.get().value().clamp(0.0, 1.0);
         let show_sidebar_window_controls = show_window_controls_in_sidebar_top(&layout);
         let active_space_id = active_space.as_ref().map(|s| s.id);
+        if let Some(ref dnd) = drag_ctx {
+            dnd.update_tab_list_meta(
+                active_space_id.unwrap_or(zendia_browser_core::model::SpaceId(1)),
+                normal_tabs.len(),
+            );
+        }
 
         let location = self.location;
         let location_a11y_id = self.location_a11y_id;
@@ -769,7 +779,7 @@ impl Component for SidebarFrame {
         });
 
         let bottom_items = self.slots.sidebar_bottom.clone();
-        let show_space_switcher = spaces.len() > 1;
+        let show_space_switcher = !is_private_window && spaces.len() > 1;
         let tight_bottom = !layout.has_top_toolbar() && displayed_width < 230.0;
 
         // SWP-01: Build adjacent incoming space preview strip when swiping between spaces.
@@ -798,7 +808,7 @@ impl Component for SidebarFrame {
 
         let wheel_core = core.clone();
         let on_sidebar_wheel = move |e: Event<WheelEventData>| {
-            if let Some(editing) = space_editing {
+            if !is_private_window && let Some(editing) = space_editing {
                 handle_sidebar_wheel(&e, &wheel_core, editing, displayed_width);
             }
         };
@@ -1262,10 +1272,23 @@ impl Component for SidebarFrame {
                             rect()
                                 .width(Size::fill())
                                 .height(Size::flex(1.0))
-                                .on_sized(move |e: Event<SizedEventData>| {
-                                    let h = e.area.height();
-                                    if h > 20.0 && (*tab_viewport_h.peek() - h).abs() > 1.0 {
-                                        tab_viewport_h.set(h);
+                                .on_sized({
+                                    let drag_ctx = drag_ctx.clone();
+                                    let list_space_id =
+                                        active_space_id.unwrap_or(zendia_browser_core::model::SpaceId(1));
+                                    let list_normal_count = normal_tabs.len();
+                                    move |e: Event<SizedEventData>| {
+                                        let h = e.area.height();
+                                        if h > 20.0 && (*tab_viewport_h.peek() - h).abs() > 1.0 {
+                                            tab_viewport_h.set(h);
+                                        }
+                                        if let Some(ref dnd) = drag_ctx {
+                                            dnd.register_tab_list(
+                                                crate::ui::dnd::RectBounds::from_area(e.area),
+                                                list_space_id,
+                                                list_normal_count,
+                                            );
+                                        }
                                     }
                                 })
                                 .child(
@@ -1335,7 +1358,7 @@ impl Component for SidebarFrame {
                 .height(Size::flex(1.0))
                 .content(Content::Flex)
                 .overflow(Overflow::Clip)
-                .child(essentials_section)
+                .maybe_child((!is_private_window).then_some(essentials_section))
                 .child(tab_strip_viewport)
                 .into_element()
         };
@@ -1435,6 +1458,9 @@ impl Component for SidebarFrame {
             }))
             .maybe_child(url_bar_row)
             .child(sidebar_body)
+            .maybe_child((!create_form_open).then_some(sharing_card::SidebarSharingCard {
+                collapsed: is_collapsed_visual,
+            }))
             .maybe_child((!create_form_open).then_some(SidebarMediaControls {
                 collapsed: is_collapsed_visual,
             }))

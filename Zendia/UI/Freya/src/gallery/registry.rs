@@ -919,6 +919,26 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 label: "Dictation Listening",
                 description: "Voice dictation listening indicator and pending Ask prompt notice inside the Web chat panel.",
             },
+            GalleryStateSpec {
+                id: "replying-put-back",
+                label: "Replying & Put-Back",
+                description: "Live replying pulse on ChatGPT, unseen reply badge on Claude, and Put the reply back header button.",
+            },
+            GalleryStateSpec {
+                id: "unseen-toolbar",
+                label: "Unseen Toolbar Dot",
+                description: "Closed Web chat panel with an unseen Claude reply dot on the Web chat toolbar button.",
+            },
+            GalleryStateSpec {
+                id: "drop-files",
+                label: "Drop Files",
+                description: "Files hovering over ChatGPT with dashed site-accent drop frame, Liquid Glass attach hint, and drag ghost pill.",
+            },
+            GalleryStateSpec {
+                id: "drop-image",
+                label: "Drop Image",
+                description: "Image hovering over Claude with dashed terracotta drop frame, Liquid Glass image-attach hint, and drag ghost pill.",
+            },
         ],
     },
     GallerySectionSpec {
@@ -1489,6 +1509,85 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         ],
     },
     GallerySectionSpec {
+        id: "page-dialogs",
+        title: "Page Dialogs",
+        phase: 14,
+        icon: "warning",
+        summary: "What pages ask of the user: alert, confirm, prompt, Leave page?, other applications, pickers, tooltips.",
+        states: &[
+            GalleryStateSpec {
+                id: "alert",
+                label: "Alert",
+                description: "alert() from the page: the site says, OK only.",
+            },
+            GalleryStateSpec {
+                id: "block-offer",
+                label: "Alert · Block Offer",
+                description: "A second dialog within 3 s offers \"Don't allow example.org to prompt you again\".",
+            },
+            GalleryStateSpec {
+                id: "focus-offer",
+                label: "Alert · Background Tab",
+                description: "A dialog from a tab in the background offers to let the site bring its tab forward.",
+            },
+            GalleryStateSpec {
+                id: "confirm",
+                label: "Confirm",
+                description: "confirm(): Cancel and OK.",
+            },
+            GalleryStateSpec {
+                id: "prompt",
+                label: "Prompt",
+                description: "prompt() with its default text selected in the field.",
+            },
+            GalleryStateSpec {
+                id: "leave",
+                label: "Leave Page?",
+                description: "beforeunload: Stay on page and Leave page.",
+            },
+            GalleryStateSpec {
+                id: "external",
+                label: "Open Application",
+                description: "A mailto: link asks before Thunderbird opens it, with Always allow.",
+            },
+            GalleryStateSpec {
+                id: "color",
+                label: "Colour Picker",
+                description: "<input type=color>: palette, saturation and value, hue and hex.",
+            },
+            GalleryStateSpec {
+                id: "date",
+                label: "Date Picker",
+                description: "<input type=date> with min and max, today and the value marked.",
+            },
+            GalleryStateSpec {
+                id: "month",
+                label: "Month Picker",
+                description: "<input type=month>: the year's months.",
+            },
+            GalleryStateSpec {
+                id: "week",
+                label: "Week Picker",
+                description: "<input type=week>: ISO weeks from Monday with week numbers.",
+            },
+            GalleryStateSpec {
+                id: "time",
+                label: "Time Picker",
+                description: "<input type=time> with seconds.",
+            },
+            GalleryStateSpec {
+                id: "datetime",
+                label: "Date and Time",
+                description: "<input type=datetime-local>: calendar, time and Done.",
+            },
+            GalleryStateSpec {
+                id: "tips",
+                label: "Tooltip and Validation",
+                description: "A title tooltip at the resting pointer, and a field's validation bubble.",
+            },
+        ],
+    },
+    GallerySectionSpec {
         id: "share",
         title: "Share",
         phase: 12,
@@ -1524,6 +1623,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         icon: "settings",
         summary: "Native settings window (Zen and Zendia groups, search), plugins, extension toolbar buttons, and service-down states.",
         states: &[
+            GalleryStateSpec {
+                id: "passwords",
+                label: "Passwords",
+                description: "Passwords and Autofill: saving, filling, generating, breach alerts, exceptions, primary password, addresses, cards and form history.",
+            },
             GalleryStateSpec {
                 id: "look-and-feel",
                 label: "Look & Feel",
@@ -1568,6 +1672,21 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "plugins-stopped",
                 label: "Plugin Stopped",
                 description: "Plugin list showing a stopped plugin sandbox alongside a running plugin with Restart recovery.",
+            },
+            GalleryStateSpec {
+                id: "shortcuts",
+                label: "Shortcuts",
+                description: "Keyboard Shortcuts editor: every standard shortcut by category with Edit, Clear and Restore.",
+            },
+            GalleryStateSpec {
+                id: "search",
+                label: "Search",
+                description: "Default search engine picker and Firefox's search suggestion options.",
+            },
+            GalleryStateSpec {
+                id: "privacy",
+                label: "Privacy",
+                description: "Privacy & Security: cookies and site data, history, HTTPS-Only, DNS over HTTPS, permissions, certificates.",
             },
             GalleryStateSpec {
                 id: "extensions-services",
@@ -1698,6 +1817,615 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "service-down-input",
                 label: "Input Down",
                 description: "Vim Mode settings with InputServer stopped, noting fallback to standard shortcuts.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "notifications-permissions",
+        title: "Notifications & Permissions",
+        phase: 14,
+        icon: "notifications",
+        summary: "Anchored permission prompts (notifications, geolocation, camera/mic, screen share), fallback Liquid Glass notification toasts, sidebar sharing card, in-use indicators, and Settings → Privacy & Permissions.",
+        states: &[
+            GalleryStateSpec {
+                id: "notif-prompt-open",
+                label: "Notif Prompt",
+                description: "Notification permission prompt anchored to the address bar with Always Block and Allow.",
+            },
+            GalleryStateSpec {
+                id: "notif-prompt-waiting",
+                label: "Notif Waiting",
+                description: "Quiet waiting notification icon in the address bar when a site requests notifications without user interaction.",
+            },
+            GalleryStateSpec {
+                id: "geo-prompt",
+                label: "Geo Prompt",
+                description: "Geolocation prompt with Remember this decision checkbox.",
+            },
+            GalleryStateSpec {
+                id: "geo-prompt-private",
+                label: "Geo Private",
+                description: "Geolocation prompt in a private tab: Remember checkbox hidden and private notice shown.",
+            },
+            GalleryStateSpec {
+                id: "mic-camera-prompt",
+                label: "Cam & Mic",
+                description: "Camera and microphone prompt with device pickers and Remember this decision checkbox.",
+            },
+            GalleryStateSpec {
+                id: "screen-share-prompt",
+                label: "Screen Share",
+                description: "Screen sharing prompt with source picker, trust warning, and no Remember checkbox.",
+            },
+            GalleryStateSpec {
+                id: "system-denied",
+                label: "System Denied",
+                description: "OS-level permission denied notice with single OK action.",
+            },
+            GalleryStateSpec {
+                id: "notif-toasts",
+                label: "Notif Toasts",
+                description: "Zendia fallback Liquid Glass notification toasts: standard notification with site icon and sticky requireInteraction card.",
+            },
+            GalleryStateSpec {
+                id: "sharing-card-active",
+                label: "Sharing Active",
+                description: "Sidebar sharing card with live camera and mic, address bar steady in-use pill, and tab row in-use badges.",
+            },
+            GalleryStateSpec {
+                id: "sharing-card-muted",
+                label: "Sharing Muted",
+                description: "Sidebar sharing card with muted mic and camera off alongside the anchored address bar sharing popover.",
+            },
+            GalleryStateSpec {
+                id: "settings-permissions",
+                label: "Settings",
+                description: "Settings → Privacy & Permissions with Do Not Disturb held banner, global default policies, and per-site lists.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "devtools",
+        title: "Developer Tools",
+        phase: 14,
+        icon: "developer-tools",
+        summary: "DevTools banner, tab performance monitor, Task Manager, Compositor Layers, Crash Overlays & Reports, WebCompat, Shortcuts, Content Blocking, and Search Suggestions.",
+        states: &[
+            GalleryStateSpec {
+                id: "banner",
+                label: "Banner",
+                description: "Liquid Glass DevTools banner on port 6000 (solo and stacked with Performance Monitor).",
+            },
+            GalleryStateSpec {
+                id: "perf-monitor",
+                label: "Perf Monitor",
+                description: "Per-tab performance monitor bar with CPU sparkline, memory, network rates, and FPS.",
+            },
+            GalleryStateSpec {
+                id: "task-manager",
+                label: "Task Manager",
+                description: "Process Manager table with site groups, expanded ladybird.org site, and Spare section.",
+            },
+            GalleryStateSpec {
+                id: "task-manager-filtered",
+                label: "TM Filtered",
+                description: "Task Manager filtered by query \"freya\" auto-expanding the matching site group.",
+            },
+            GalleryStateSpec {
+                id: "compositor-layers",
+                label: "Layers",
+                description: "Compositor Layers inspector with visibility toggles, RGB outline swatches, and raster legend.",
+            },
+            GalleryStateSpec {
+                id: "developer-menu",
+                label: "Dev Menu",
+                description: "Application menu opened to the Developer subview with live toggles and nested submenus.",
+            },
+            GalleryStateSpec {
+                id: "crash-normal",
+                label: "Crash Normal",
+                description: "Full-surface Liquid Glass crash overlay for a crashed WebContent process.",
+            },
+            GalleryStateSpec {
+                id: "crash-oom",
+                label: "Crash OOM",
+                description: "Full-surface Liquid Glass crash overlay when a tab exceeds its memory limit.",
+            },
+            GalleryStateSpec {
+                id: "crash-review",
+                label: "Crash Review",
+                description: "Crash overlay with embedded CrashReportReview form, URL checkbox, and full report viewer.",
+            },
+            GalleryStateSpec {
+                id: "crash-sending",
+                label: "Crash Sending",
+                description: "Crash report review in the SolvingProof progress stage with Cancel button.",
+            },
+            GalleryStateSpec {
+                id: "crash-sent",
+                label: "Crash Sent",
+                description: "Crash report review showing confirmation receipt ID and primary Reload page button.",
+            },
+            GalleryStateSpec {
+                id: "crash-reports-modal",
+                label: "Crash Modal",
+                description: "Pending Crash Reports modal listing saved crash diagnostics on disk.",
+            },
+            GalleryStateSpec {
+                id: "webcompat-review",
+                label: "Report Issue",
+                description: "Report Website Issue modal with editable URL, description, and diagnostics disclosure.",
+            },
+            GalleryStateSpec {
+                id: "shortcuts",
+                label: "Shortcuts",
+                description: "Categorized Standard Mode keyboard shortcuts modal opened from Help menu.",
+            },
+            GalleryStateSpec {
+                id: "site-panel-blocking",
+                label: "Blocking",
+                description: "Site Data Panel showing live Hub content blocking (3 blocked vs site-disabled shield).",
+            },
+            GalleryStateSpec {
+                id: "urlbar-suggestions",
+                label: "Suggestions",
+                description: "Floating address bar displaying merged OpenSearch remote suggestions.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "fullscreen-gestures",
+        title: "Fullscreen & Gestures",
+        phase: 15,
+        icon: "fullscreen",
+        summary: "Browser fullscreen (F11) edge-reveal chrome, DOM fullscreen and keyboard/pointer lock notices, fullscreen app menu, and touchpad swipe indicators.",
+        states: &[
+            GalleryStateSpec {
+                id: "f11-hidden",
+                label: "F11 Hidden",
+                description: "Browser fullscreen (F11) with sidebar and top toolbar hidden edge-to-edge.",
+            },
+            GalleryStateSpec {
+                id: "f11-revealed",
+                label: "F11 Revealed",
+                description: "Browser fullscreen (F11) with floating Liquid Glass sidebar revealed at the edge.",
+            },
+            GalleryStateSpec {
+                id: "app-menu-fullscreen",
+                label: "Menu (Fullscreen)",
+                description: "App menu in fullscreen showing Exit Full Screen (F11) and updated zoom-row icon.",
+            },
+            GalleryStateSpec {
+                id: "dom-fullscreen-notice",
+                label: "DOM Notice",
+                description: "Page fullscreen edge-to-edge with Liquid Glass domain notice and Exit Full Screen (Esc) button.",
+            },
+            GalleryStateSpec {
+                id: "dom-fullscreen-no-domain",
+                label: "DOM Local Doc",
+                description: "Page fullscreen notice for a local/non-host document ('This document is now full screen').",
+            },
+            GalleryStateSpec {
+                id: "dom-fullscreen-keyboard-lock",
+                label: "Keyboard Lock",
+                description: "Page fullscreen notice with Keyboard Lock active (4 s timeout, 'Press and hold Esc').",
+            },
+            GalleryStateSpec {
+                id: "pointer-lock-notice",
+                label: "Pointer Lock",
+                description: "Pointer lock Liquid Glass notice (0 ms delay, 3 s timeout, Esc to release).",
+            },
+            GalleryStateSpec {
+                id: "swipe-back-pulling",
+                label: "Swipe Back (Pull)",
+                description: "Touchpad swipe back below the 25% commit threshold on the left page edge.",
+            },
+            GalleryStateSpec {
+                id: "swipe-back-ready",
+                label: "Swipe Back (Ready)",
+                description: "Touchpad swipe back past threshold with accent-tinted Liquid Glass circle.",
+            },
+            GalleryStateSpec {
+                id: "swipe-forward-ready",
+                label: "Swipe Fwd (Ready)",
+                description: "Touchpad swipe forward past threshold on the right page edge.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "media-pip",
+        title: "Media & PiP",
+        phase: 10,
+        icon: "picture-in-picture",
+        summary: "Sidebar media controls (notes, marquee, 3-card stack, livestream, Reduce Motion), floating Picture-in-Picture player controls & popovers, and right-edge video hover toggle.",
+        states: &[
+            GalleryStateSpec {
+                id: "sidebar-playing",
+                label: "Sidebar Playing",
+                description: "Collapsed media card with rising musical notes and address bar Picture-in-Picture button.",
+            },
+            GalleryStateSpec {
+                id: "sidebar-expanded",
+                label: "Sidebar Expanded",
+                description: "Hovered expanded card with 10 s scrolling long title/artist, seek scrubber, PiP, and dismiss.",
+            },
+            GalleryStateSpec {
+                id: "sidebar-stacked",
+                label: "3 Stacked Cards",
+                description: "Three stacked background media sessions with graduated Liquid Glass presence.",
+            },
+            GalleryStateSpec {
+                id: "sidebar-livestream",
+                label: "Livestream Card",
+                description: "Expanded card for a live stream with time labels and seek bar hidden.",
+            },
+            GalleryStateSpec {
+                id: "sidebar-reduced-motion",
+                label: "Reduced Motion",
+                description: "Sidebar media card with Reduce Motion enabled: static notes badge and static ellipsis.",
+            },
+            GalleryStateSpec {
+                id: "pip-player",
+                label: "PiP Controls",
+                description: "Floating Picture-in-Picture player with Clear Liquid Glass hover controls.",
+            },
+            GalleryStateSpec {
+                id: "pip-player-clean",
+                label: "PiP Clean",
+                description: "Picture-in-Picture window unhovered with all controls hidden.",
+            },
+            GalleryStateSpec {
+                id: "pip-player-popovers",
+                label: "Speed & Subtitles",
+                description: "PiP playback speed presets and subtitles on/off + font size glass popovers.",
+            },
+            GalleryStateSpec {
+                id: "pip-player-livestream",
+                label: "PiP Livestream",
+                description: "PiP player on a live stream hiding the scrubber and ±5 s seek buttons.",
+            },
+            GalleryStateSpec {
+                id: "pip-hover-toggle",
+                label: "Hover PiP Toggle",
+                description: "Right-edge Liquid Glass PiP toggle over a video >= 45 s plus address bar PiP trigger.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "import-default-spell",
+        title: "Import, Default & Spell",
+        phase: 15,
+        icon: "import",
+        summary: "Browser data import dialog (Chrome/Firefox/Zen/Arc/files), Default Browser prompt, Settings → General, and Hunspell spelling context menu.",
+        states: &[
+            GalleryStateSpec {
+                id: "import-select",
+                label: "Import: Source & Profiles",
+                description: "Glass dialog selecting Chrome with Personal, Work, and All profiles plus resource toggles and pinned-folder option.",
+            },
+            GalleryStateSpec {
+                id: "import-zen-spaces",
+                label: "Import: Zen Spaces",
+                description: "Glass dialog with Zen selected showing Spaces and pinned tabs alongside bookmarks, history, and passwords.",
+            },
+            GalleryStateSpec {
+                id: "import-progress",
+                label: "Import: In Progress",
+                description: "Glass dialog displaying active profile import progress.",
+            },
+            GalleryStateSpec {
+                id: "import-done",
+                label: "Import: Complete",
+                description: "Glass dialog showing exact imported counts across bookmarks, pinned folders, history, passwords, spaces, essentials, and a keyring warning.",
+            },
+            GalleryStateSpec {
+                id: "import-empty",
+                label: "Import: No Browsers",
+                description: "Empty discovery state offering rescan plus Bookmarks HTML/JSON and Passwords CSV file imports.",
+            },
+            GalleryStateSpec {
+                id: "default-prompt",
+                label: "Default Browser Prompt",
+                description: "Liquid Glass 'Make Zendia your default browser?' startup prompt with Don't ask again checkbox.",
+            },
+            GalleryStateSpec {
+                id: "settings-general",
+                label: "Settings → General",
+                description: "Native Settings General group: Default browser, Import browser data, and Hunspell spell checking + dictionaries + personal words.",
+            },
+            GalleryStateSpec {
+                id: "spell-context-menu",
+                label: "Spelling Context Menu",
+                description: "Editable field context menu with spelling guesses, Ignore Spelling, Add to Dictionary, Check Spelling, and Languages submenu.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "windows-private",
+        title: "Windows & Private",
+        phase: 15,
+        icon: "private-window",
+        summary: "Private Window Liquid Glass chrome, Close Tabs / Quit Shortcut warning modals, Recently Closed Windows submenu, and Link window actions.",
+        states: &[
+            GalleryStateSpec {
+                id: "private-window",
+                label: "Private Window",
+                description: "Private Window shell in cool obsidian-slate / frosted silver-slate Liquid Glass with Private indicator badge and calm empty surface.",
+            },
+            GalleryStateSpec {
+                id: "close-tabs-dialog",
+                label: "Close Warnings",
+                description: "Close N tabs? and Close N windows? confirmation cards on frosted Liquid Glass.",
+            },
+            GalleryStateSpec {
+                id: "quit-shortcut-dialog",
+                label: "Quit Shortcut",
+                description: "Ctrl+Q 3-button Quit Zendia or close current tab? and single-window confirmation cards.",
+            },
+            GalleryStateSpec {
+                id: "closed-windows-menu",
+                label: "Closed Windows",
+                description: "History -> Recently Closed Windows submenu and Link context menu window actions.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "dnd",
+        title: "Drag & Drop",
+        phase: 15,
+        icon: "folder",
+        summary: "Cross-boundary drag and drop: incoming files/links/text onto tab list, tabs, spaces, split edges, address bar, and web pages, plus outgoing file and link drags.",
+        states: &[
+            GalleryStateSpec {
+                id: "drop-tab-list",
+                label: "Drop: Tab List",
+                description: "External link hovering between sidebar tabs with accent insertion bar and Liquid Glass preview pill.",
+            },
+            GalleryStateSpec {
+                id: "drop-tab-load",
+                label: "Drop: Load in Tab",
+                description: "External link hovering middle 50% of a tab row showing load-in-tab highlight.",
+            },
+            GalleryStateSpec {
+                id: "drop-space-icon",
+                label: "Drop: Space Icon",
+                description: "External link hovering an inactive Space icon showing accent highlight and 500 ms dwell hint.",
+            },
+            GalleryStateSpec {
+                id: "drop-split-edge",
+                label: "Drop: Split Edge",
+                description: "External link hovering the right split edge showing the animated SplitDropZoneOverlay.",
+            },
+            GalleryStateSpec {
+                id: "drop-address-bar",
+                label: "Drop: Address Bar",
+                description: "External text hovering the Address Bar with accent border ring and Navigate or search hint.",
+            },
+            GalleryStateSpec {
+                id: "drop-page-hover",
+                label: "Drop: Page Hover",
+                description: "External file hovering the web page showing accent frame and floating Liquid Glass drop badge.",
+            },
+            GalleryStateSpec {
+                id: "drag-download-out",
+                label: "Drag Out: Download",
+                description: "Finished download dragged from Downloads library toward an external OS app.",
+            },
+            GalleryStateSpec {
+                id: "drag-history-link",
+                label: "Drag Out: History Link",
+                description: "History row dragged from Library toward an external OS app as text/x-moz-url + text/uri-list.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "profiles-updates",
+        title: "Profiles & Updates",
+        phase: 16,
+        icon: "account",
+        summary: "Startup Profile Picker (-P), Create/Delete profile dialogs, about:profiles manager, floating Update Prompts, About Zendia update states, Settings → General, and post-update sidebar notification.",
+        states: &[
+            GalleryStateSpec {
+                id: "picker-default",
+                label: "Profile Picker",
+                description: "Startup Liquid Glass profile picker with Default (release), Work, and Research profiles.",
+            },
+            GalleryStateSpec {
+                id: "picker-create",
+                label: "Create Profile",
+                description: "Inline Create Profile wizard with live name validation and folder selection.",
+            },
+            GalleryStateSpec {
+                id: "picker-delete",
+                label: "Delete Profile",
+                description: "Delete Profile confirmation with Don't Delete Files and Delete Files choices.",
+            },
+            GalleryStateSpec {
+                id: "in-browser-manager",
+                label: "about:profiles",
+                description: "In-browser Profile Manager overlay with Active/Default badges and Launch Profile.",
+            },
+            GalleryStateSpec {
+                id: "update-prompts",
+                label: "Update Prompts",
+                description: "Floating Liquid Glass prompts for Available, Ready for Restart, and Manual Download.",
+            },
+            GalleryStateSpec {
+                id: "about-update-states",
+                label: "About Updater",
+                description: "About Zendia cards in Available, Downloading, and Ready for Restart states.",
+            },
+            GalleryStateSpec {
+                id: "settings-general",
+                label: "Settings → General",
+                description: "Settings → General with Profiles and Zendia Updates sections.",
+            },
+            GalleryStateSpec {
+                id: "post-update-banner",
+                label: "Post-Update & Menu",
+                description: "Sidebar Update Complete! notification and App Menu update banner.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "reader-view",
+        title: "Reader View",
+        phase: 16,
+        icon: "reader-mode",
+        summary: "Native Reader View with Mozilla Readability extraction, Liquid Glass floating toolbar, typography & advanced spacing, Default/Custom colour schemes, Read Aloud (Narrate), RTL layout, and About Licenses.",
+        states: &[
+            GalleryStateSpec {
+                id: "default",
+                label: "Default (Auto)",
+                description: "Article rendered in Auto theme matching Zendia's scheme with embedded illustration and floating toolbar.",
+            },
+            GalleryStateSpec {
+                id: "theme-light",
+                label: "Theme: Light",
+                description: "Light colour scheme with the Theme popover open on the Default presets tab.",
+            },
+            GalleryStateSpec {
+                id: "theme-dark",
+                label: "Theme: Dark",
+                description: "Dark colour scheme with dimmed images and high-contrast cyan links.",
+            },
+            GalleryStateSpec {
+                id: "theme-sepia",
+                label: "Theme: Sepia",
+                description: "Warm sepia paper background and brown ink palette.",
+            },
+            GalleryStateSpec {
+                id: "theme-contrast",
+                label: "Theme: Contrast",
+                description: "High-contrast black/white palette with vivid yellow focus and accents.",
+            },
+            GalleryStateSpec {
+                id: "theme-gray",
+                label: "Theme: Gray",
+                description: "Low-glare neutral gray reading palette.",
+            },
+            GalleryStateSpec {
+                id: "theme-custom",
+                label: "Theme: Custom",
+                description: "User-defined custom colours with the Theme popover open on the Custom tab.",
+            },
+            GalleryStateSpec {
+                id: "typography-popover",
+                label: "Text & Layout",
+                description: "Text and layout popover open with font family, weight, width/line sliders, and Advanced controls expanded.",
+            },
+            GalleryStateSpec {
+                id: "narrate-speaking",
+                label: "Read Aloud",
+                description: "Listen (Narrate) popover open with transport controls, speed slider, voice picker, and spoken paragraph highlighted.",
+            },
+            GalleryStateSpec {
+                id: "rtl-article",
+                label: "RTL (Arabic)",
+                description: "Right-to-left Arabic article with right-aligned typography and floating toolbar on the right edge.",
+            },
+            GalleryStateSpec {
+                id: "loading-error",
+                label: "States & Licenses",
+                description: "Error and Loading states alongside About -> Licenses showing Mozilla Readability (Apache-2.0).",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "translation",
+        title: "Page Translation",
+        phase: 17,
+        icon: "translate",
+        summary: "Firefox 160 full-page translation: address bar translate button & active language badge, Liquid Glass offer/revisit/settings/unsupported/error/downloading panels, and Settings -> General -> Languages & Translations.",
+        states: &[
+            GalleryStateSpec {
+                id: "offer-intro",
+                label: "First-Run Offer",
+                description: "First-run intro panel with on-device privacy copy and offered translate icon in the address bar.",
+            },
+            GalleryStateSpec {
+                id: "offer-default",
+                label: "Default Offer",
+                description: "Standard Translate from / Translate to panel after the user has translated before.",
+            },
+            GalleryStateSpec {
+                id: "revisit-translated",
+                label: "Translated Revisit",
+                description: "Active address bar translate pill with EN badge and Show original revisit card.",
+            },
+            GalleryStateSpec {
+                id: "settings-menu",
+                label: "Settings Menu",
+                description: "Gear menu with Always/Never translate language & site, Always offer, Higher-quality models, and Manage languages.",
+            },
+            GalleryStateSpec {
+                id: "unsupported",
+                label: "Unsupported",
+                description: "Unsupported detected language state offering Change source language.",
+            },
+            GalleryStateSpec {
+                id: "error-loading",
+                label: "Downloading & Error",
+                description: "Offline language pack downloading spinner and retryable translation error banner.",
+            },
+            GalleryStateSpec {
+                id: "settings-languages",
+                label: "Settings · Languages",
+                description: "Settings -> General -> Languages & Translations with preferred languages, automatic lists, and offline model downloads.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "sync",
+        title: "Account & Sync",
+        phase: 9,
+        icon: "sync",
+        summary: "Firefox Account toolbar button and popover, Settings → Sync, Library → Synced Tabs, Send Tab, and confirmation dialogs.",
+        states: &[
+            GalleryStateSpec {
+                id: "popover-states",
+                label: "Account Popover",
+                description: "Account avatar badges plus Signed Out, Signed In (with Send Tab devices), and Syncing popovers.",
+            },
+            GalleryStateSpec {
+                id: "popover-problems",
+                label: "Popover Errors",
+                description: "Account popover states for unverified email, expired session reauth, and paused SyncServer.",
+            },
+            GalleryStateSpec {
+                id: "settings-signed-out",
+                label: "Settings (Out)",
+                description: "Settings → Sync when signed out with Mozilla account sign-in CTA and keyring notice.",
+            },
+            GalleryStateSpec {
+                id: "settings-signed-in",
+                label: "Settings (In)",
+                description: "Settings → Sync when signed in with device name, Choose what to sync (including Zen Spaces), and connected devices.",
+            },
+            GalleryStateSpec {
+                id: "settings-problems",
+                label: "Settings (Errors)",
+                description: "Settings → Sync showing expired session reconnect banner and paused SyncServer status.",
+            },
+            GalleryStateSpec {
+                id: "synced-tabs",
+                label: "Synced Tabs",
+                description: "Library → Synced Tabs populated with mobile and desktop devices, Open All, and remote Close Tab.",
+            },
+            GalleryStateSpec {
+                id: "synced-tabs-signed-out",
+                label: "Synced Tabs (Out)",
+                description: "Library → Synced Tabs signed-out empty state.",
+            },
+            GalleryStateSpec {
+                id: "dialogs-account",
+                label: "Sign Out & Disconnect",
+                description: "Sign Out (with optional local data wipe) and Disconnect Sync confirmation dialogs.",
+            },
+            GalleryStateSpec {
+                id: "dialogs-confirm",
+                label: "Merge & Space Delete",
+                description: "Different-account merge warning and Zen Spaces remote-delete confirmation dialogs.",
             },
         ],
     },

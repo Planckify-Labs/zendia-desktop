@@ -96,7 +96,7 @@ struct AgentSelectionDisk {
     context_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct AgentPrefsDisk {
     #[serde(default)]
     default_agent_id: Option<String>,
@@ -114,6 +114,21 @@ struct AgentPrefsDisk {
     loop_stalls: usize,
     #[serde(default = "default_true")]
     handoff_enabled: bool,
+}
+
+impl Default for AgentPrefsDisk {
+    fn default() -> Self {
+        Self {
+            default_agent_id: None,
+            selections: BTreeMap::new(),
+            network_enabled: true,
+            log_enabled: true,
+            log_stdout: false,
+            loop_enabled: true,
+            loop_stalls: DEFAULT_STALLS,
+            handoff_enabled: true,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -487,7 +502,12 @@ impl BrowserHost for IpcBrowserHost {
     }
 
     fn network_start(&self, tab_id: u64) -> Result<(), String> {
-        let _ = self.call("agent_network_start", json!({ "tabId": tab_id }))?;
+        let _ = self.call("agent_network_start", json!({ "tabId": tab_id, "clear": false }))?;
+        Ok(())
+    }
+
+    fn network_clear(&self, tab_id: u64) -> Result<(), String> {
+        let _ = self.call("agent_network_start", json!({ "tabId": tab_id, "clear": true }))?;
         Ok(())
     }
 
@@ -496,6 +516,7 @@ impl BrowserHost for IpcBrowserHost {
         Ok(data
             .get("entries")
             .and_then(Value::as_array)
+            .or_else(|| data.as_array())
             .cloned()
             .unwrap_or_default())
     }
@@ -978,6 +999,7 @@ impl AgentService {
             "agent_stop" => self.cmd_stop(&frame.json),
             "agent_new" => self.cmd_new(&frame.json),
             "agent_select" => self.cmd_select(&frame.json),
+            "agent_ensure_connected" => self.cmd_ensure_connected(&frame.json),
             "agent_set_model" => self.cmd_set_model(&frame.json),
             "agent_set_effort" => self.cmd_set_effort(&frame.json),
             "agent_set_context" => self.cmd_set_context(&frame.json),
@@ -2409,6 +2431,38 @@ impl AgentService {
         Ok(json!({}))
     }
 
+    fn cmd_ensure_connected(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
+        let raw = args.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let aid = normalize_agent_id(raw).to_string();
+        let (executable, child_path, already_connected) = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(agent) = st.agent_by_id(&aid).cloned() else {
+                return Ok(json!({ "ok": false, "reason": "unknown_agent" }));
+            };
+            if !agent.installed {
+                return Ok(json!({ "ok": false, "reason": "not_installed" }));
+            }
+            (agent.executable.clone(), st.child_path.clone(), st.agy_connected)
+        };
+        if aid == "antigravity"
+            && !already_connected
+            && let Some(exe) = executable
+        {
+            let svc = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("zendia-agy-connect".into())
+                .spawn(move || {
+                    if ensure_agy_connected(&exe, &child_path) {
+                        svc.data.lock().unwrap_or_else(|e| e.into_inner()).agy_connected = true;
+                        svc.refresh_models_bg(Some("antigravity".to_string()), false);
+                    }
+                });
+        } else {
+            self.refresh_models_bg(Some(aid), false);
+        }
+        Ok(json!({ "ok": true }))
+    }
+
     fn cmd_set_model(&self, args: &Value) -> Result<Value, String> {
         let aid = normalize_agent_id(args.get("agentId").and_then(Value::as_str).unwrap_or("")).to_string();
         let model_id = args
@@ -3356,4 +3410,20 @@ pub fn run(ui_stream: std::os::unix::net::UnixStream) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_prefs_disk_default_enables_network_logging_loop_and_handoff() {
+        let prefs = AgentPrefsDisk::default();
+        assert!(prefs.network_enabled, "network capture must default on");
+        assert!(prefs.log_enabled, "logging must default on");
+        assert!(!prefs.log_stdout, "stdout logging must default off");
+        assert!(prefs.loop_enabled, "loop guard must default on");
+        assert_eq!(prefs.loop_stalls, DEFAULT_STALLS);
+        assert!(prefs.handoff_enabled, "handoff must default on");
+    }
 }

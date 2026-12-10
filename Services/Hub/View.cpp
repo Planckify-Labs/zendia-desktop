@@ -378,6 +378,16 @@ void View::forward_callbacks_to_ui(bool is_tab)
         }
     };
 
+    on_pointer_lock_change = [this](bool locked) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_pointer_lock_changed(view_id(), locked);
+    };
+
+    on_start_drag = [this](auto const&... arguments) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_did_start_drag(view_id(), arguments...);
+    };
+
     on_enter_tooltip_area = [this](auto const&... arguments) {
         if (auto* ui = ConnectionFromUI::the()) {
             push_state_to_ui();

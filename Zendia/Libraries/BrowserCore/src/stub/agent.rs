@@ -85,6 +85,9 @@ impl StubBackend {
             Command::AgentList => self.handle_panel_toggle(SidePanelId::new(AGENTS_PANEL_ID)),
             Command::AgentRefresh => self.handle_agent_refresh(),
             Command::AgentDismiss { conversation_id } => self.handle_agent_dismiss(conversation_id),
+            Command::AgentCaptureRegion { tab_id } => {
+                self.start_region_pick(tab_id, crate::region::RegionCaptureTarget::Agent)
+            }
             Command::AgentObserve { .. }
             | Command::AgentAct { .. }
             | Command::AgentExtract { .. }
@@ -143,6 +146,28 @@ impl StubBackend {
                 && let Some(source) = self.current_agent_source()
             {
                 let _ = source.mark_seen(cid);
+            }
+        } else if panel_id.as_str() == crate::webchat::WEBCHAT_PANEL_ID {
+            let (seen_site, status_update) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let active_site = state.model.active_chat_site_id.clone();
+                let changed = active_site.as_ref().is_some_and(|sid| {
+                    if let Some(entry) = state.model.webchat_site_status.get_mut(sid)
+                        && entry.unseen
+                    {
+                        entry.unseen = false;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                (active_site, changed.then(|| state.model.webchat_site_status.clone()))
+            };
+            if let Some(site_id) = seen_site {
+                self.request_view(ViewRequest::WebChatMarkSeen { site_id });
+            }
+            if let Some(status) = status_update {
+                self.bus.publish(Event::WebChatStatusChanged { status });
             }
         }
         self.request_view(ViewRequest::PanelOpen { panel_id, focus });
@@ -210,7 +235,18 @@ impl StubBackend {
 
         if let Some(source) = self.current_agent_source() {
             let tab_id = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab;
-            return source.send(conversation_id, tab_id, agent_id, prompt, files);
+            match source.send(conversation_id, tab_id, agent_id, prompt, files) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    let msg = err.to_string();
+                    if msg.contains("AgentServer") || msg.contains("not running") {
+                        self.feed_agent_service_status(ServiceStatus::Stopped {
+                            reason: Some("AgentServer is not running.".to_string()),
+                        });
+                    }
+                    return Err(err);
+                }
+            }
         }
 
         let display_files: Vec<String> = files
@@ -226,10 +262,23 @@ impl StubBackend {
 
         let (updated, active_changed) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let is_service_down = state
-                .model
-                .service_state(ServiceId::AgentServer)
-                .is_some_and(|s| !matches!(s.status, ServiceStatus::Running));
+            let is_service_down = state.live_mode
+                || state
+                    .model
+                    .service_state(ServiceId::AgentServer)
+                    .is_some_and(|s| !matches!(s.status, ServiceStatus::Running));
+            if state.live_mode
+                && let Some(svc) = state
+                    .model
+                    .services
+                    .iter_mut()
+                    .find(|s| s.service == ServiceId::AgentServer)
+                && matches!(svc.status, ServiceStatus::Running | ServiceStatus::Starting)
+            {
+                svc.status = ServiceStatus::Stopped {
+                    reason: Some("AgentServer is not running.".to_string()),
+                };
+            }
 
             // Check if appending to an existing running conversation (steer).
             let target_conv_id = conversation_id.or_else(|| {
@@ -267,7 +316,7 @@ impl StubBackend {
                     state.model.conversations[pos].steps.push(ConversationStep::simple(
                         err_id,
                         StepKind::Error,
-                        "AgentServer is stopped. Restart the service to continue this run.",
+                        "AgentServer is not running. Restart the service to continue.",
                         StepStatus::Failed,
                     ));
                     state.model.conversations[pos].status = ConversationStatus::Stopped;
@@ -347,7 +396,7 @@ impl StubBackend {
                         ConversationStep::simple(
                             reply_step_id,
                             StepKind::Error,
-                            "AgentServer is stopped. Restart the service to run this request.",
+                            "AgentServer is not running. Restart the service to run this request.",
                             StepStatus::Failed,
                         ),
                         ConversationStatus::Stopped,
@@ -1524,5 +1573,39 @@ mod tests {
         core.replace_model(model);
         core.mark_agent_conversations_stopped();
         assert_eq!(core.model().conversations[0].status, ConversationStatus::Stopped);
+    }
+
+    #[test]
+    fn live_mode_without_agent_server_never_emits_stub_reply() {
+        let core = StubBackend::new_for_external_tabs();
+        let res = core.invoke(Command::AgentSendWithFiles {
+            conversation_id: None,
+            agent_id: None,
+            prompt: "Summarize this page".to_string(),
+            files: Vec::new(),
+        });
+        assert!(res.is_ok());
+
+        let model = core.model();
+        let has_stub_reply = model.conversations.iter().any(|conv| {
+            conv.steps.iter().any(|step| {
+                step.summary.contains("Stub response") || step.detail.as_deref().unwrap_or("").contains("Stub response")
+            })
+        });
+        assert!(
+            !has_stub_reply,
+            "live mode must never fabricate stub agent replies when AgentServer is unavailable"
+        );
+        let svc = model
+            .service_state(ServiceId::AgentServer)
+            .expect("AgentServer service state should be populated");
+        assert!(
+            matches!(
+                &svc.status,
+                ServiceStatus::Stopped { reason: Some(r) } if r.contains("AgentServer is not running")
+            ),
+            "expected Stopped(AgentServer is not running), got {:?}",
+            svc.status
+        );
     }
 }

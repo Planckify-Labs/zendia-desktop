@@ -360,7 +360,11 @@ impl Component for HistoryRow {
         let theme = use_theme();
         let menu_state = try_use_menu_state();
         let library = try_use_library_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();
         let mut hovered = use_state(|| false);
+        let mut drag_origin = use_state(|| None::<(f32, f32)>);
+        let mut did_drag = use_state(|| false);
 
         let is_hovered = *hovered.read();
         let hover_bg = if is_hovered && !self.focused {
@@ -466,6 +470,9 @@ impl Component for HistoryRow {
         });
 
         let accel_held = self.accel_held;
+        let drag_core = core.clone();
+        let drag_url = self.entry.url.clone();
+        let drag_title = title.clone();
         let row = crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
             .width(Size::fill())
             // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
@@ -484,6 +491,49 @@ impl Component for HistoryRow {
                     .cursor(CursorIcon::Pointer)
                     .on_pointer_over(move |_| hovered.set_if_modified(true))
                     .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        if e.button() == Some(MouseButton::Left) && !drag_url.trim().is_empty() {
+                            did_drag.set(false);
+                            drag_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+                        }
+                    })
+                    .on_global_pointer_move({
+                        let drag_ctx = drag_ctx.clone();
+                        let drag_page = page_ctx.clone();
+                        let drag_url = self.entry.url.clone();
+                        move |e: Event<PointerEventData>| {
+                            let Some((ox, oy)) = *drag_origin.peek() else {
+                                return;
+                            };
+                            let px = e.global_location().x as f32;
+                            let py = e.global_location().y as f32;
+                            let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
+                            if dist >= crate::ui::dnd::ITEM_DRAG_THRESHOLD_PX {
+                                drag_origin.set(None);
+                                did_drag.set(true);
+                                if let Some(ref dnd) = drag_ctx {
+                                    let wid = drag_core.window_id();
+                                    dnd.start_internal_drag(
+                                        wid,
+                                        zendia_browser_core::dnd::DragPayload::HistoryEntry {
+                                            entry_id,
+                                            url: drag_url.clone(),
+                                            title: drag_title.clone(),
+                                        },
+                                        px,
+                                        py,
+                                        &drag_core,
+                                        drag_page.as_ref(),
+                                    );
+                                }
+                            }
+                        }
+                    })
+                    .on_global_pointer_up(move |_: Event<PointerEventData>| {
+                        if drag_origin.peek().is_some() {
+                            drag_origin.set(None);
+                        }
+                    })
                     .on_mouse_down(move |e: Event<MouseEventData>| {
                         if e.button == Some(MouseButton::Right) {
                             e.stop_propagation();
@@ -510,6 +560,10 @@ impl Component for HistoryRow {
                         }
                     })
                     .on_press(move |_| {
+                        if *did_drag.peek() {
+                            did_drag.set(false);
+                            return;
+                        }
                         let in_background = *accel_held.peek();
                         click_core.invoke_or_log(Command::HistoryOpen {
                             entry_id: Some(entry_id),

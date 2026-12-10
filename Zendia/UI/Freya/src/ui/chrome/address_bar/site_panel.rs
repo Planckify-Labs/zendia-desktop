@@ -14,11 +14,12 @@ use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::chrome::menus::state::clamp_popup_origin;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::Pressable;
 use crate::ui::kit::{
     AnimatedIcon, Icon, IconSize, KitTooltip, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
     anchor_popup_origin, focus_ring_border, use_last_some,
 };
-use crate::ui::kit::{SelectionPlate, surface_glass};
+use crate::ui::kit::{MorphPopup, SelectionPlate, surface_glass};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -27,7 +28,9 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus, SidebarSide};
 use zendia_browser_core::modules::{ExtensionId, SAMPLE_EXTENSION_ID, service_status_in};
 use zendia_browser_core::settings::SettingsGroupId;
-use zendia_browser_core::site_info::{ExtensionStore, PermissionState, SiteExtension, SiteInfo, SiteSecurityState};
+use zendia_browser_core::site_info::{
+    ContentBlockingStatus, ExtensionStore, PermissionState, SiteExtension, SiteInfo, SiteSecurityState,
+};
 
 /// Matches Zen's `#zen-unified-site-data-panel { --panel-width: 220px; }`.
 const SITE_PANEL_WIDTH: f32 = 220.0;
@@ -86,27 +89,43 @@ impl Component for SiteDataPanelOverlay {
         let ext_rows = ((extensions.len() + 1) as f32 / 4.0).ceil().max(1.0);
         let ext_h = (ext_rows * (EXT_TILE_HEIGHT + EXT_TILE_GAP)).min(EXTENSIONS_MAX_HEIGHT);
         let est_height = 200.0 + ext_h + site_info.visible_permissions().len() as f32 * 42.0;
-        let origin = compute_site_panel_origin(anchor, (SITE_PANEL_WIDTH, est_height), window_size);
+        // The card's height as last laid out, so the morph lands on it.
+        let mut card_height = use_state(|| None::<f32>);
+        let panel_height = card_height.read().unwrap_or(est_height);
+        let origin = compute_site_panel_origin(anchor, (SITE_PANEL_WIDTH, panel_height), window_size);
         let seq = *open_seq.read();
         // While one of the card's menus or its dialog is open, Escape closes that, not the panel.
         let mut menu_open = use_state(|| false);
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
-        PopupPresence::anchored(is_open, origin)
-            .open_seq(seq)
-            .on_escape(move |_| {
-                if !*menu_open.peek() {
-                    state.close_site_panel();
-                }
-            })
-            .on_backdrop_mouse_down(move |_| state.close_site_panel())
-            .child(
-                PopupContent::new(seq).child(
-                    SiteDataPanelCard::new(site_info, extensions)
-                        .stagger_trigger(seq)
-                        .on_menu_open_changed(move |open: bool| menu_open.set_if_modified(open))
-                        .on_close(move |_| state.close_site_panel()),
-                ),
-            )
+        // It morphs out of its button and back, as the gallery's menu does (LiquidGlassMotion.md §6.5).
+        MorphPopup::new(
+            is_open,
+            (anchor.x, anchor.y, anchor.width, anchor.height),
+            origin,
+            (SITE_PANEL_WIDTH, panel_height),
+        )
+        .radius(16.0)
+        .on_dismiss(move |_| state.close_site_panel())
+        .on_escape(move |_| {
+            if !*menu_open.peek() {
+                state.close_site_panel();
+            }
+        })
+        .content(
+            PopupContent::new(seq).animate_on_mount(true).child(
+                SiteDataPanelCard::new(site_info, extensions)
+                    .pops_in(reduce_motion)
+                    .stagger_trigger(seq)
+                    .on_height(move |h: f32| {
+                        if *card_height.peek() != Some(h) {
+                            card_height.set(Some(h));
+                        }
+                    })
+                    .on_menu_open_changed(move |open: bool| menu_open.set_if_modified(open))
+                    .on_close(move |_| state.close_site_panel()),
+            ),
+        )
     }
 }
 
@@ -120,6 +139,10 @@ pub struct SiteDataPanelCard {
     on_menu_open_changed: Option<EventHandler<bool>>,
     /// Each new value cascades the extension tiles in again (the panel's open count); `0` draws them at rest.
     stagger_trigger: u64,
+    /// Whether its glass pops in when mounted; not when it lands from a morph out of its button.
+    pops_in: bool,
+    /// Told the card's height as laid out, so the morph lands on it.
+    on_height: Option<EventHandler<f32>>,
     key: DiffKey,
 }
 
@@ -137,8 +160,20 @@ impl SiteDataPanelCard {
             on_close: None,
             on_menu_open_changed: None,
             stagger_trigger: 0,
+            pops_in: true,
+            on_height: None,
             key: DiffKey::None,
         }
+    }
+
+    pub fn pops_in(mut self, pops_in: bool) -> Self {
+        self.pops_in = pops_in;
+        self
+    }
+
+    pub fn on_height(mut self, handler: impl Into<EventHandler<f32>>) -> Self {
+        self.on_height = Some(handler.into());
+        self
     }
 
     pub fn stagger_trigger(mut self, trigger: u64) -> Self {
@@ -194,6 +229,7 @@ impl Component for SiteDataPanelCard {
         let core = use_core();
         let theme = use_theme();
         let mut more_open = use_state(|| false);
+        let mut blocked_list_open = use_state(|| false);
         let mut more_hovered = use_state(|| false);
         let mut more_pressed = use_state(|| false);
         let mut more_anchor = use_state(AnchorRect::default);
@@ -442,10 +478,16 @@ impl Component for SiteDataPanelCard {
             .spacing(EXT_TILE_GAP)
             .children(ext_tiles)
             .child(SiteAddExtensionTile {
-                open: ext_ctx_menu.read().as_ref().is_some_and(|(key, _)| key == ADD_TILE_MENU_KEY),
+                open: ext_ctx_menu
+                    .read()
+                    .as_ref()
+                    .is_some_and(|(key, _)| key == ADD_TILE_MENU_KEY),
                 on_area: EventHandler::new(move |area: AnchorRect| add_tile_anchor.set_if_modified(area)),
                 on_press: EventHandler::new(move |_| {
-                    let already_open = ext_ctx_menu.peek().as_ref().is_some_and(|(key, _)| key == ADD_TILE_MENU_KEY);
+                    let already_open = ext_ctx_menu
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|(key, _)| key == ADD_TILE_MENU_KEY);
                     if already_open {
                         ext_ctx_menu.set(None);
                     } else {
@@ -573,17 +615,36 @@ impl Component for SiteDataPanelCard {
         // Settings section (`#zen-site-data-settings-list`): Tracking Protection + permissions + cookies/site data.
         let tp_core = core.clone();
         let tp_origin = origin.clone();
+        let content_blocking = self.site_info.content_blocking.clone();
         let tp_row = is_web.then(|| {
-            let enabled = self.site_info.tracking_protection_enabled;
+            let enabled = content_blocking
+                .as_ref()
+                .map(|cb| cb.status.is_enabled())
+                .unwrap_or(self.site_info.tracking_protection_enabled);
+            let blocked_count = content_blocking
+                .as_ref()
+                .map(|cb| cb.blocked_resources.len())
+                .unwrap_or(0);
+            let subtitle = match &content_blocking {
+                Some(cb) if !cb.status.is_enabled() => cb.status.label().to_string(),
+                Some(_) if blocked_count > 0 => format!("Enabled · {blocked_count} blocked"),
+                Some(cb) if cb.status == ContentBlockingStatus::NoRules => cb.status.label().to_string(),
+                _ => {
+                    if enabled {
+                        "Enabled".to_string()
+                    } else {
+                        "Disabled".to_string()
+                    }
+                }
+            };
             SiteSettingRow {
-                // The fork keeps the filled shield whatever the state; only the circle's opacity changes.
-                icon: "tracking-protection",
-                title: "Tracking Protection".to_string(),
-                subtitle: if enabled {
-                    "Enabled".to_string()
+                icon: if enabled {
+                    "tracking-protection"
                 } else {
-                    "Disabled".to_string()
+                    "tracking-protection-off"
                 },
+                title: "Tracking Protection".to_string(),
+                subtitle,
                 active: enabled,
                 on_press: EventHandler::new(move |_| {
                     tp_core.invoke_or_log(Command::SiteTrackingProtectionToggle {
@@ -592,6 +653,104 @@ impl Component for SiteDataPanelCard {
                 }),
                 key: DiffKey::from(&"site-setting-tracking"),
             }
+        });
+
+        let blocked_disclosure: Option<Element> = content_blocking.as_ref().and_then(|cb| {
+            if !is_web {
+                return None;
+            }
+            let count = cb.blocked_resources.len();
+            let expanded = *blocked_list_open.read();
+            let header_label = if count == 0 {
+                "Nothing blocked on this page".to_string()
+            } else if count == 1 {
+                "1 blocked resource".to_string()
+            } else {
+                format!("{count} blocked resources")
+            };
+            let list_rows: Vec<Element> = cb
+                .blocked_resources
+                .iter()
+                .take(8)
+                .enumerate()
+                .map(|(idx, res)| {
+                    rect()
+                        .key(("blk", idx))
+                        .width(Size::fill())
+                        .padding(Gaps::new(2.0, 4.0, 2.0, 4.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(6.0)
+                        .child(
+                            label()
+                                .text(res.host.clone())
+                                .width(Size::flex(1.0))
+                                .font_size(10.5)
+                                .font_family("monospace")
+                                .color(primary_text)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        )
+                        .child(
+                            label()
+                                .text(res.kind.clone())
+                                .font_size(9.5)
+                                .color(theme.color(ThemeRole::TextMuted))
+                                .max_lines(1),
+                        )
+                        .into_element()
+                })
+                .collect();
+            Some(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(2.0, 4.0, 4.0, 6.0))
+                    .spacing(3.0)
+                    .child(
+                        Pressable::new(6.0).width(Size::fill()).child(
+                            rect()
+                                .width(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(5.0)
+                                .cursor(if count > 0 {
+                                    CursorIcon::Pointer
+                                } else {
+                                    CursorIcon::Default
+                                })
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    if count > 0 {
+                                        let next = !*blocked_list_open.peek();
+                                        blocked_list_open.set(next);
+                                    }
+                                })
+                                .maybe_child((count > 0).then(|| {
+                                    Icon::new(if expanded { "chevron-down" } else { "chevron-right" })
+                                        .size(IconSize::Small)
+                                        .role(ThemeRole::TextMuted)
+                                }))
+                                .child(
+                                    label()
+                                        .text(header_label)
+                                        .font_size(10.5)
+                                        .color(theme.color(ThemeRole::TextMuted))
+                                        .max_lines(1),
+                                ),
+                        ),
+                    )
+                    .maybe_child((expanded && !list_rows.is_empty()).then(|| {
+                        rect()
+                            .width(Size::fill())
+                            .padding(Gaps::new(4.0, 4.0, 4.0, 8.0))
+                            .corner_radius(CornerRadius::new_all(6.0))
+                            .background(divider_color)
+                            .spacing(2.0)
+                            .children(list_rows)
+                    }))
+                    .into_element(),
+            )
         });
 
         let perm_rows: Vec<Element> = self
@@ -684,7 +843,13 @@ impl Component for SiteDataPanelCard {
             )
             // `#zen-site-data-settings-list`: no gap between rows (the section's 2 px gap is above the list). The fork
             // lists the site's permissions first and Tracking Protection last.
-            .child(rect().width(Size::fill()).children(perm_rows).maybe_child(tp_row));
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .children(perm_rows)
+                    .maybe_child(tp_row)
+                    .maybe_child(blocked_disclosure),
+            );
 
         // Footer (`#zen-site-data-footer`): Security pill (hidden on internal pages) + optional Reader Mode + `...`.
         let show_security_badge = self.site_info.security != SiteSecurityState::Internal;
@@ -777,7 +942,7 @@ impl Component for SiteDataPanelCard {
         let reader_label = if reader_active {
             "Close Reader View"
         } else {
-            "Enter Reader Mode"
+            "Enter Reader View"
         };
         let reader_button: Element = if show_reader {
             KitTooltip::new(reader_label)
@@ -1037,8 +1202,14 @@ impl Component for SiteDataPanelCard {
         let vim_exts: Vec<SiteExtension> = self.extensions.clone();
         let vim_reader_avail = show_reader;
 
-        surface_glass(16.0).child(
+        let on_height = self.on_height.clone();
+        surface_glass(16.0).pops_in(self.pops_in).child(
             rect()
+                .on_sized(move |e: Event<SizedEventData>| {
+                    if let Some(cb) = &on_height {
+                        cb.call(e.area.height());
+                    }
+                })
                 .a11y_role(AccessibilityRole::Dialog)
                 .a11y_alt("Site Data Panel")
                 .width(Size::px(SITE_PANEL_WIDTH))

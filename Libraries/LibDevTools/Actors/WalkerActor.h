@@ -58,6 +58,10 @@ private:
     void clear_dom_tree_state();
     void populate_dom_tree_cache();
     void populate_dom_tree_cache(JsonObject& node, JsonObject const* parent);
+    void remove_subtree_from_dom_tree_cache(JsonObject const& node);
+    static void collect_subtree_by_id(JsonObject& node, HashMap<Web::UniqueNodeID::Type, JsonObject*>& held);
+    static void fill_stubs(JsonObject& node, HashMap<Web::UniqueNodeID::Type, JsonObject*>& held, size_t& missing);
+    void request_dom_tree_resync();
 
     NodeActor const& actor_for_node(JsonObject const& node);
     void handle_node_picker_event(DevToolsDelegate::NodePickerEvent);
@@ -79,6 +83,7 @@ private:
     HashMap<Web::UniqueNodeID, String> m_dom_node_id_to_actor_map;
 
     HashMap<NodeIdentifier, WeakPtr<NodeActor>> m_node_actors;
+    bool m_dom_tree_resync_requested { false };
 
     bool m_is_picking_node { false };
     Optional<Web::UniqueNodeID> m_picker_hovered_node_id;

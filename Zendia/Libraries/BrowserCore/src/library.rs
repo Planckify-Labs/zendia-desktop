@@ -17,17 +17,21 @@ pub enum LibrarySection {
     Spaces,
     History,
     Bookmarks,
+    Passwords,
+    SyncedTabs,
 }
 
 impl LibrarySection {
     /// Every section, in rail order.
-    pub const ALL: [LibrarySection; 6] = [
+    pub const ALL: [LibrarySection; 8] = [
         LibrarySection::SpaceRouting,
         LibrarySection::Media,
         LibrarySection::Downloads,
         LibrarySection::Spaces,
         LibrarySection::History,
         LibrarySection::Bookmarks,
+        LibrarySection::Passwords,
+        LibrarySection::SyncedTabs,
     ];
 
     /// The section the library opens on when none was asked for and none was shown before (Zen's default).
@@ -42,6 +46,8 @@ impl LibrarySection {
             LibrarySection::Spaces => "spaces",
             LibrarySection::History => "history",
             LibrarySection::Bookmarks => "bookmarks",
+            LibrarySection::Passwords => "passwords",
+            LibrarySection::SyncedTabs => "synced-tabs",
         }
     }
 
@@ -54,6 +60,8 @@ impl LibrarySection {
             LibrarySection::Spaces => "Spaces",
             LibrarySection::History => "History",
             LibrarySection::Bookmarks => "Bookmarks",
+            LibrarySection::Passwords => "Passwords",
+            LibrarySection::SyncedTabs => "Synced",
         }
     }
 
@@ -62,6 +70,8 @@ impl LibrarySection {
         match id {
             "space-routing" | "routing" => Some(LibrarySection::SpaceRouting),
             "bookmark" => Some(LibrarySection::Bookmarks),
+            "logins" | "password" => Some(LibrarySection::Passwords),
+            "synced_tabs" | "syncedtabs" | "devices" => Some(LibrarySection::SyncedTabs),
             _ => Self::ALL.into_iter().find(|section| section.id() == id),
         }
     }

@@ -16,9 +16,13 @@ use crate::ui::chrome::sidebar::{PageDrop, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::spring::use_spring_spec;
+use crate::ui::page::gestures::SwipeNavigationOverlay;
 use crate::ui::page::glance::{GlanceLayer, GlancePhase};
 use crate::ui::page::glance_motion::{self as gm, Box2, Spring, ease_in_out};
 use crate::ui::page::load_bar::{LoadBarGap, PageLoadBar};
+use crate::ui::page::reader_view::ReaderView;
 use crate::ui::page::surface::PageSurface;
 use crate::ui::page::surface_store::PageSurfaceContext;
 use crate::ui::panels::try_use_dock_state;
@@ -224,10 +228,14 @@ impl Component for PageArea {
         let core = use_core();
         let sidebar_state = try_use_sidebar_state();
         let page_ctx = try_consume_context::<PageSurfaceContext>();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         // The download button over videos: the last video reported, kept while the pointer is on the button.
         let media_button_hovered = use_state(|| false);
         let mut last_media = use_state(|| None::<zendia_browser_core::downloads::video::MediaHover>);
+        // The Picture-in-Picture hover toggle on the right edge of videos >= 45 s.
+        let pip_toggle_hovered = use_state(|| false);
+        let mut last_pip_hover = use_state(|| None::<zendia_browser_core::pip::PipHoverToggle>);
         let resize_preview = use_state(|| None::<(SplitGroupId, SplitNode)>);
         let rearrange_drag = use_state(|| None::<TabId>);
         let mut last_key = use_state(|| None::<(bool, u64)>);
@@ -252,56 +260,91 @@ impl Component for PageArea {
             glance_parents,
             glance_transition,
             sidebar_side,
+            dom_fullscreen_tab,
         ) = {
             let model = core.model().read();
-            let group = model.active_split_group().cloned();
-            let active_tree: Option<SplitNode> = group.as_ref().and_then(|grp| match &*resize_preview.read() {
-                Some((id, preview_tree)) if *id == grp.id => Some(preview_tree.clone()),
-                _ => split::effective_group_tree(grp),
-            });
-            let panes: Vec<Pane> = match (&group, &active_tree) {
-                (Some(_), Some(tree)) => split::tree_pane_rects(tree)
-                    .into_iter()
-                    .map(|(tab_id, rect)| Pane { tab_id, rect })
-                    .collect(),
-                _ => model
-                    .active_tab
-                    .map(|tab_id| Pane {
-                        tab_id,
+            let dom_fullscreen_tab = model.fullscreen.dom_fullscreen_tab;
+            if let Some(fs_tab) = dom_fullscreen_tab {
+                let (fs_url, fs_view_id) = model
+                    .tab(fs_tab)
+                    .map(|t| (t.url.clone(), t.view_id))
+                    .unwrap_or_default();
+                (
+                    vec![Pane {
+                        tab_id: fs_tab,
                         rect: PaneRect {
                             x: 0.0,
                             y: 0.0,
                             width: 1.0,
                             height: 1.0,
                         },
-                    })
-                    .into_iter()
-                    .collect(),
-            };
-            let (active_url, active_view_id) = model
-                .active_tab()
-                .map(|t| (t.url.clone(), t.view_id))
-                .unwrap_or_default();
-            (
-                panes,
-                active_tree,
-                group,
-                model.active_tab,
-                active_url,
-                active_view_id,
-                model.active_space,
-                model.tabs_in_active_space_order(),
-                model.layout.tab_switch_motion,
-                model.glance.clone(),
-                model
-                    .glances
-                    .iter()
-                    .filter_map(|glance| glance.parent_tab_id)
-                    .collect::<Vec<TabId>>(),
-                model.glance_transition,
-                model.layout.sidebar_side,
-            )
+                    }],
+                    None,
+                    None,
+                    Some(fs_tab),
+                    fs_url,
+                    fs_view_id,
+                    model.active_space,
+                    model.tabs_in_active_space_order(),
+                    false,
+                    None,
+                    Vec::new(),
+                    None,
+                    model.layout.sidebar_side,
+                    Some(fs_tab),
+                )
+            } else {
+                let group = model.active_split_group().cloned();
+                let active_tree: Option<SplitNode> = group.as_ref().and_then(|grp| match &*resize_preview.read() {
+                    Some((id, preview_tree)) if *id == grp.id => Some(preview_tree.clone()),
+                    _ => split::effective_group_tree(grp),
+                });
+                let panes: Vec<Pane> = match (&group, &active_tree) {
+                    (Some(_), Some(tree)) => split::tree_pane_rects(tree)
+                        .into_iter()
+                        .map(|(tab_id, rect)| Pane { tab_id, rect })
+                        .collect(),
+                    _ => model
+                        .active_tab
+                        .map(|tab_id| Pane {
+                            tab_id,
+                            rect: PaneRect {
+                                x: 0.0,
+                                y: 0.0,
+                                width: 1.0,
+                                height: 1.0,
+                            },
+                        })
+                        .into_iter()
+                        .collect(),
+                };
+                let (active_url, active_view_id) = model
+                    .active_tab()
+                    .map(|t| (t.url.clone(), t.view_id))
+                    .unwrap_or_default();
+                (
+                    panes,
+                    active_tree,
+                    group,
+                    model.active_tab,
+                    active_url,
+                    active_view_id,
+                    model.active_space,
+                    model.tabs_in_active_space_order(),
+                    model.layout.tab_switch_motion,
+                    model.glance.clone(),
+                    model
+                        .glances
+                        .iter()
+                        .filter_map(|glance| glance.parent_tab_id)
+                        .collect::<Vec<TabId>>(),
+                    model.glance_transition,
+                    model.layout.sidebar_side,
+                    None,
+                )
+            }
         };
+        let in_dom_fullscreen = dom_fullscreen_tab.is_some();
 
         // Glance's runs: what changed decides how it moves (`ZenGlanceManager.mjs`), and each run has its own clock.
         let mut glance_run = use_state(|| {
@@ -467,51 +510,62 @@ impl Component for PageArea {
         let slide_opacity = fade_anim.get().value().clamp(0.0, 1.0);
 
         // The page behind Glance shrinks and fades on the opening spring, and springs back on close.
-        let pinned_progress = self.glance_progress.filter(|_| glance.is_some());
-        let (behind_scale, behind_opacity, expand_scale) = match (pinned_progress, run.as_ref().map(|run| run.phase)) {
-            (Some(progress), _) => {
-                let p = progress.clamp(0.0, 1.0);
-                (
-                    1.0 + (gm::BACKGROUND_SCALE - 1.0) * p,
-                    1.0 + (gm::BACKGROUND_OPACITY - 1.0) * p,
-                    1.0,
-                )
+        let pinned_progress = (!in_dom_fullscreen)
+            .then_some(self.glance_progress)
+            .flatten()
+            .filter(|_| glance.is_some());
+        let (behind_scale, behind_opacity, expand_scale) = if in_dom_fullscreen {
+            (1.0, 1.0, 1.0)
+        } else {
+            match (pinned_progress, run.as_ref().map(|run| run.phase)) {
+                (Some(progress), _) => {
+                    let p = progress.clamp(0.0, 1.0);
+                    (
+                        1.0 + (gm::BACKGROUND_SCALE - 1.0) * p,
+                        1.0 + (gm::BACKGROUND_OPACITY - 1.0) * p,
+                        1.0,
+                    )
+                }
+                (None, Some(RunPhase::Opening)) => {
+                    let p = gm::opening_spring().at(glance_elapsed);
+                    (
+                        1.0 + (gm::BACKGROUND_SCALE - 1.0) * p,
+                        (1.0 + (gm::BACKGROUND_OPACITY - 1.0) * p).clamp(0.0, 1.0),
+                        1.0,
+                    )
+                }
+                (None, Some(RunPhase::Open)) => (gm::BACKGROUND_SCALE, gm::BACKGROUND_OPACITY, 1.0),
+                (None, Some(RunPhase::Closing)) => {
+                    let p = closing_background_spring().at(glance_elapsed);
+                    (
+                        gm::BACKGROUND_SCALE + (1.0 - gm::BACKGROUND_SCALE) * p,
+                        (gm::BACKGROUND_OPACITY + (1.0 - gm::BACKGROUND_OPACITY) * p).clamp(0.0, 1.0),
+                        1.0,
+                    )
+                }
+                (None, Some(RunPhase::Expanding)) => {
+                    let p = ease_in_out((glance_elapsed / gm::EXPAND_MS).clamp(0.0, 1.0));
+                    let pulse = if p < 0.5 {
+                        1.0 + (gm::EXPAND_SCALE - 1.0) * (p * 2.0)
+                    } else {
+                        gm::EXPAND_SCALE + (1.0 - gm::EXPAND_SCALE) * ((p - 0.5) * 2.0)
+                    };
+                    (1.0, 1.0, pulse)
+                }
+                (None, None) => (1.0, 1.0, 1.0),
             }
-            (None, Some(RunPhase::Opening)) => {
-                let p = gm::opening_spring().at(glance_elapsed);
-                (
-                    1.0 + (gm::BACKGROUND_SCALE - 1.0) * p,
-                    (1.0 + (gm::BACKGROUND_OPACITY - 1.0) * p).clamp(0.0, 1.0),
-                    1.0,
-                )
-            }
-            (None, Some(RunPhase::Open)) => (gm::BACKGROUND_SCALE, gm::BACKGROUND_OPACITY, 1.0),
-            (None, Some(RunPhase::Closing)) => {
-                let p = closing_background_spring().at(glance_elapsed);
-                (
-                    gm::BACKGROUND_SCALE + (1.0 - gm::BACKGROUND_SCALE) * p,
-                    (gm::BACKGROUND_OPACITY + (1.0 - gm::BACKGROUND_OPACITY) * p).clamp(0.0, 1.0),
-                    1.0,
-                )
-            }
-            (None, Some(RunPhase::Expanding)) => {
-                let p = ease_in_out((glance_elapsed / gm::EXPAND_MS).clamp(0.0, 1.0));
-                let pulse = if p < 0.5 {
-                    1.0 + (gm::EXPAND_SCALE - 1.0) * (p * 2.0)
-                } else {
-                    gm::EXPAND_SCALE + (1.0 - gm::EXPAND_SCALE) * ((p - 0.5) * 2.0)
-                };
-                (1.0, 1.0, pulse)
-            }
-            (None, None) => (1.0, 1.0, 1.0),
         };
-        let glance_layer_phase = match (pinned_progress, run.as_ref().map(|run| run.phase)) {
-            (Some(progress), _) if progress >= 1.0 => Some((GlancePhase::Open, 0.0)),
-            (Some(progress), _) => Some((GlancePhase::Opening, progress * gm::opening_spring().duration_ms)),
-            (None, Some(RunPhase::Opening)) => Some((GlancePhase::Opening, glance_elapsed)),
-            (None, Some(RunPhase::Open)) => Some((GlancePhase::Open, 0.0)),
-            (None, Some(RunPhase::Closing)) => Some((GlancePhase::Closing, glance_elapsed)),
-            _ => None,
+        let glance_layer_phase = if in_dom_fullscreen {
+            None
+        } else {
+            match (pinned_progress, run.as_ref().map(|run| run.phase)) {
+                (Some(progress), _) if progress >= 1.0 => Some((GlancePhase::Open, 0.0)),
+                (Some(progress), _) => Some((GlancePhase::Opening, progress * gm::opening_spring().duration_ms)),
+                (None, Some(RunPhase::Opening)) => Some((GlancePhase::Opening, glance_elapsed)),
+                (None, Some(RunPhase::Open)) => Some((GlancePhase::Open, 0.0)),
+                (None, Some(RunPhase::Closing)) => Some((GlancePhase::Closing, glance_elapsed)),
+                _ => None,
+            }
         };
         let show_glance_layer = glance_layer_phase.is_some();
 
@@ -672,9 +726,14 @@ impl Component for PageArea {
             }
         }
 
+        let dnd_split_drop = drag_ctx
+            .as_ref()
+            .and_then(|ctx| ctx.hovered_split_edge())
+            .map(|(target_tab, zone)| PageDrop { target_tab, zone });
         let drop_target = sidebar_state
             .and_then(|state| state.drag_state.read().clone())
             .and_then(|drag| drag.page_drop)
+            .or(dnd_split_drop)
             .and_then(|drop| {
                 let pane = panes.iter().find(|pane| pane.tab_id == drop.target_tab)?;
                 Some((
@@ -683,6 +742,40 @@ impl Component for PageArea {
                 ))
             });
         let drop_overlay = drop_target.map(|(bounds, zone)| SplitDropZoneOverlay { bounds, zone }.into_element());
+
+        // Keep DragContextState updated with global logical bounds of every visible pane (and its live Hub view_id).
+        if let Some(ref dnd) = drag_ctx {
+            let (ox, oy, w, h) = *area.peek();
+            if w > 1.0 && h > 1.0 {
+                let model = core.model().peek();
+                let pane_rects: Vec<crate::ui::dnd::PagePaneDropRect> = panes
+                    .iter()
+                    .map(|pane| {
+                        let (px, py, pw, ph) = pane_pixels(pane.rect, (w, h), in_split);
+                        let view_id = model.tab(pane.tab_id).and_then(|t| t.view_id);
+                        crate::ui::dnd::PagePaneDropRect {
+                            tab_id: pane.tab_id,
+                            view_id,
+                            bounds: crate::ui::dnd::RectBounds {
+                                x: ox + px,
+                                y: oy + py,
+                                width: pw,
+                                height: ph,
+                            },
+                        }
+                    })
+                    .collect();
+                dnd.register_page_area(
+                    crate::ui::dnd::RectBounds {
+                        x: ox,
+                        y: oy,
+                        width: w,
+                        height: h,
+                    },
+                    pane_rects,
+                );
+            }
+        }
 
         let share_receive_overlay = zendia_browser_core::share::parse_share_url(&active_tab_url).map(|_| {
             crate::ui::share::ShareReceiveOverlay {
@@ -723,6 +816,35 @@ impl Component for PageArea {
                         lookup,
                         feedback,
                         hovered: media_button_hovered,
+                    }
+                    .into_element(),
+                )
+            })
+        };
+        let pip_toggle = {
+            let now = core.model().read().pip_hover_toggle.clone();
+            if now.is_some() && *last_pip_hover.peek() != now {
+                last_pip_hover.set(now.clone());
+            }
+            let shown = now.or_else(|| {
+                if *pip_toggle_hovered.read() {
+                    last_pip_hover.peek().clone()
+                } else {
+                    None
+                }
+            });
+            shown.and_then(|h| {
+                let pane = panes.iter().find(|pane| pane.tab_id == h.tab_id)?;
+                let (x, y, w, ph) = pane_pixels(pane.rect, size, in_split);
+                let (vx, vy, vw, vh) = h.video_rect;
+                Some(
+                    crate::ui::page::pip_toggle::PipVideoToggle {
+                        tab_id: h.tab_id,
+                        video_ref: h.video_ref,
+                        video: (x + vx * w, y + vy * ph, vw * w, vh * ph),
+                        page_dark: h.page_dark,
+                        hovered: pip_toggle_hovered,
+                        force_expanded: false,
                     }
                     .into_element(),
                 )
@@ -788,12 +910,13 @@ impl Component for PageArea {
             .on_global_pointer_move(on_global_pointer_move)
             .on_global_pointer_up(on_global_pointer_up)
             .child(content)
-            .maybe_child(drop_overlay)
-            .child(WindowModeOverlay { area: size })
-            .maybe_child(share_receive_overlay)
+            .maybe_child((!in_dom_fullscreen).then_some(drop_overlay).flatten())
+            .maybe_child((!in_dom_fullscreen).then_some(WindowModeOverlay { area: size }))
+            .maybe_child((!in_dom_fullscreen).then_some(share_receive_overlay).flatten())
             .maybe_child(glance_layer)
             .child(RegionPickerOverlay)
-            .maybe_child(media_button)
+            .maybe_child((!in_dom_fullscreen).then_some(media_button).flatten())
+            .maybe_child((!in_dom_fullscreen).then_some(pip_toggle).flatten())
     }
 
     fn render_key(&self) -> DiffKey {
@@ -915,6 +1038,29 @@ impl Component for SplitPaneView {
         let panel_focused = try_use_dock_state().is_some_and(|ds| ds.focused_panel.read().is_some());
         let tab_id = self.tab_id;
         let mut pane_hovered = use_state(|| false);
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
+
+        // While a split is resized every pane frosts over with its site's icon in the middle (the pages reflow
+        // underneath), materializing on glass's morph springs and clearing when the drag ends.
+        let veiled = self.in_split && self.is_resizing;
+        let mut veil = use_spring_spec(
+            if veiled { 1.0 } else { 0.0 },
+            glass_motion::MORPH_OPEN.motion(reduce_motion),
+        );
+        let mut veil_target = use_state(|| veiled);
+        if *veil_target.peek() != veiled {
+            veil_target.set(veiled);
+            veil.spec(
+                if veiled {
+                    glass_motion::MORPH_OPEN
+                } else {
+                    glass_motion::MORPH_CLOSE
+                }
+                .motion(reduce_motion),
+            );
+            veil.set(if veiled { 1.0 } else { 0.0 }, false, None);
+        }
+        let veil_t = veil.value();
 
         // Smooth 90ms inset transition on split layout switches (disabled during live resize drag for zero lag).
         let target_geom = (self.left, self.top, self.width, self.height);
@@ -958,16 +1104,31 @@ impl Component for SplitPaneView {
         let cur_width = from_g.2 + (target_geom.2 - from_g.2) * lt;
         let cur_height = from_g.3 + (target_geom.3 - from_g.3) * lt;
 
-        let (title, url, favicon, active_ring_role) = {
+        let (title, url, favicon, favicon_image, active_ring_role, reader_status) = {
             let model = core.model().read();
-            let (title, url, favicon) = model
+            let (title, url, favicon, favicon_image) = model
                 .tab(tab_id)
-                .map(|tab| (tab.display_title(), tab.url.clone(), tab.favicon.clone()))
+                .map(|tab| {
+                    (
+                        tab.display_title(),
+                        tab.url.clone(),
+                        tab.favicon.clone(),
+                        tab.favicon_image.clone(),
+                    )
+                })
                 .unwrap_or_default();
-            (title, url, favicon, active_pane_ring_role(&model))
+            let reader_status = model.reader_sessions.get(&tab_id).map(|s| s.status.clone());
+            (
+                title,
+                url,
+                favicon,
+                favicon_image,
+                active_pane_ring_role(&model),
+                reader_status,
+            )
         };
 
-        let page: Element = match self.mode {
+        let base_page: Element = match self.mode {
             PaneMode::Live => PageSurface::for_tab(tab_id)
                 .key(tab_id.0)
                 .width(Size::fill())
@@ -978,6 +1139,36 @@ impl Component for SplitPaneView {
                 url,
             }
             .into_element(),
+        };
+
+        // Keep PageSurface mounted underneath only while Readability extraction is Loading so WebContent can measure
+        // scrollY and paint images; once Ready or Error, swap cleanly to ReaderView so the hidden Hub view pauses.
+        let page: Element = match reader_status {
+            Some(zendia_browser_core::reader::ReaderSessionStatus::Ready)
+            | Some(zendia_browser_core::reader::ReaderSessionStatus::Error(_)) => ReaderView::for_tab(tab_id)
+                .key(format!("reader-pane-{}", tab_id.0))
+                .width(Size::fill())
+                .height(Size::fill())
+                .into_element(),
+            Some(zendia_browser_core::reader::ReaderSessionStatus::Loading) => rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .child(base_page)
+                .child(
+                    rect()
+                        .position(Position::new_absolute().left(0.0).top(0.0))
+                        .width(Size::percent(100.0))
+                        .height(Size::percent(100.0))
+                        .layer(Layer::Relative(6))
+                        .child(
+                            ReaderView::for_tab(tab_id)
+                                .key(format!("reader-loading-{}", tab_id.0))
+                                .width(Size::fill())
+                                .height(Size::fill()),
+                        ),
+                )
+                .into_element(),
+            None => base_page,
         };
 
         let focus_core = core.clone();
@@ -1048,6 +1239,7 @@ impl Component for SplitPaneView {
         }
 
         // Lifted above `PageSurface`'s `image(frame)` via `Layer::Relative(12)` so it stays visible over live Hub pages.
+        let veil_favicon = favicon.clone();
         let handle = (self.in_split && !self.is_resizing && cur_width > 60.0).then(|| {
             SplitPaneTopHandle {
                 tab_id,
@@ -1063,12 +1255,85 @@ impl Component for SplitPaneView {
             .into_element()
         });
 
-        pane.maybe_child(handle)
+        let resize_veil = (veil_t > 0.01).then(|| {
+            let presence = veil_t.clamp(0.0, 1.0);
+            // A plain backdrop frost, not refractive glass: glass draws its rim and lens maps for each size on the
+            // CPU, and a pane being resized has a new size every frame.
+            let tint = theme.color(ThemeRole::Surface);
+            let tint = skia_safe::Color::from_argb(
+                (f32::from(tint.a()) * 0.42 * presence) as u8,
+                tint.r(),
+                tint.g(),
+                tint.b(),
+            );
+            let radius = (PANE_RADIUS - ACTIVE_RING_WIDTH).max(0.0);
+            let frost = RenderCallback::new(move |ctx| {
+                if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
+                    paint_resize_frost(canvas, ctx.size.width, ctx.size.height, radius, presence, tint);
+                }
+            });
+            rect()
+                .position(Position::new_absolute().left(0.0).top(0.0))
+                .width(Size::percent(100.0))
+                .height(Size::percent(100.0))
+                // Over the page's frame, as the pane's top handle is.
+                .layer(Layer::Relative(12))
+                .interactive(Interactive::No)
+                .background(Fill::Callback(frost))
+                .center()
+                .child(
+                    rect()
+                        .opacity(presence)
+                        // The icon grows in with the spring (a little past full and back).
+                        .scale(0.8 + 0.2 * veil_t)
+                        .child(
+                            crate::ui::chrome::sidebar::favicon::TabFavicon::new(
+                                favicon_image.clone(),
+                                veil_favicon.clone(),
+                            )
+                            .tile(44.0, 26.0, 12.0),
+                        ),
+                )
+        });
+
+        pane.child(SwipeNavigationOverlay::for_tab(tab_id))
+            .maybe_child(handle)
+            .maybe_child(resize_veil)
     }
 
     fn render_key(&self) -> DiffKey {
         DiffKey::from(&self.tab_id.0)
     }
+}
+
+/// The split resize veil: the pane's page frosted behind a wash of the surface colour, faded by `presence`.
+fn paint_resize_frost(
+    canvas: &skia_safe::Canvas,
+    width: f32,
+    height: f32,
+    radius: f32,
+    presence: f32,
+    tint: skia_safe::Color,
+) {
+    use skia_safe::canvas::SaveLayerRec;
+    if width <= 0.0 || height <= 0.0 || presence <= 0.0 {
+        return;
+    }
+    let area = skia_safe::Rect::from_wh(width, height);
+    let shape = skia_safe::RRect::new_rect_xy(area, radius, radius);
+    let count = canvas.save();
+    // A layer's bounds are only a hint to Skia: the clip keeps the frost inside the pane.
+    canvas.clip_rrect(shape, None, true);
+    let sigma = (26.0 * presence).max(0.01);
+    if let Some(blur) = skia_safe::image_filters::blur((sigma, sigma), skia_safe::TileMode::Clamp, None, None) {
+        canvas.save_layer(&SaveLayerRec::default().bounds(&area).backdrop(&blur));
+        canvas.restore();
+    }
+    let mut paint = skia_safe::Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(tint);
+    canvas.draw_rect(area, &paint);
+    canvas.restore_to_count(count);
 }
 
 /// Hover-revealed 3-dot nub (`120 ms`, accent dots on active pane) and `150 ms`-delayed expandable pane action chip

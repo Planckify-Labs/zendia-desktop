@@ -109,15 +109,12 @@ impl Component for RegionPickerOverlay {
         let region_state = try_use_region_picker_state();
         let page_ctx = try_consume_context::<PageSurfaceContext>();
 
-        let (vim_enabled, zoom_level) = {
-            let model = core.model().read();
-            (model.vim_mode_enabled, model.zoom_level)
-        };
+        let zoom_level = core.model().read().zoom_level;
 
         let Some(state) = region_state else {
             return rect().into_element();
         };
-        if !vim_enabled || !*state.active.read() {
+        if !*state.active.read() {
             return rect().into_element();
         }
 

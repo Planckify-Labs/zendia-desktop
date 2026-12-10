@@ -181,6 +181,9 @@ pub trait BrowserHost: Send + Sync {
     ) -> Result<Value, String>;
     fn page_version(&self, tab_id: u64) -> Result<Value, String>;
     fn network_start(&self, tab_id: u64) -> Result<(), String>;
+    fn network_clear(&self, tab_id: u64) -> Result<(), String> {
+        self.network_start(tab_id)
+    }
     fn network_drain(&self, tab_id: u64) -> Result<Vec<Value>, String>;
     fn page_screenshot(&self, tab_id: u64) -> Result<(String, u32, u32), String>;
     fn media_check(&self, tab_id: u64, sample_ms: u32) -> Result<Value, String>;
@@ -1775,6 +1778,9 @@ impl AgentToolbox {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&tab_id);
+                    // Attach & clear engine-level network capture BEFORE reloading so the initial document navigation
+                    // and every subresource from byte 0 are recorded.
+                    let _ = self.host.network_clear(tab_id);
                     self.host.tab_reload(tab_id)?;
                     self.settle_navigation(tab_id);
                     self.ensure_network_started(tab_id);

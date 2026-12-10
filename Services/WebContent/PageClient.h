@@ -286,6 +286,8 @@ private:
     virtual void page_did_change_picture_in_picture_video_size(Gfx::IntSize) override;
     virtual void page_did_change_picture_in_picture_player_controls_visibility(bool shown) override;
     virtual void page_did_enter_tooltip_area(ByteString const&) override;
+    virtual void page_did_start_drag(Vector<String> const& types, Vector<String> const& values) override;
+    virtual void page_did_change_pointer_lock(bool locked) override;
     virtual void page_did_leave_tooltip_area() override;
     virtual void page_did_click_link(Web::HTML::PreparedNavigationDescriptor, ByteString const& target, unsigned modifiers) override;
     virtual void page_did_middle_click_link(Web::HTML::PreparedNavigationDescriptor, ByteString const& target, unsigned modifiers) override;
@@ -471,7 +473,6 @@ private:
 
     void setup_palette();
     ConnectionFromClient& client() const;
-    void send_dom_mutation(Web::DOM::Node const& target, WebView::Mutation mutation);
     Optional<u64> prepare_text_fragment_generation(GC::Ptr<Web::DOM::Range>);
 
     PageHost& m_owner;
@@ -534,6 +535,7 @@ private:
     Optional<double> m_last_rendered_display_tick;
     Web::HTML::EventLoop::RenderingOpportunitySource m_granted_rendering_opportunity_source { Web::HTML::EventLoop::RenderingOpportunitySource::LocalTimer };
     Queue<PendingDOMMutation> m_pending_dom_mutations;
+    bool m_flushing_dom_mutations { false };
     Optional<Web::HTML::CrossProcessId> m_pending_root_navigable_id;
 
     RefPtr<Core::Timer> m_accessibility_update_timer;

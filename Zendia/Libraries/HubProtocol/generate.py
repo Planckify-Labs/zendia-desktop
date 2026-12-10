@@ -179,6 +179,13 @@ pub mod {ipc.rust_field_name(ipc.snake_case(endpoint.name))} {{
     out.write("}\n")
 
 
+UNQUALIFIED_TYPES = {"Color": "Gfx::Color"}
+
+
+def qualify_types(cpp_type: str) -> str:
+    return re.sub(r"(?<![\w:])(\w+)(?![\w:])", lambda m: UNQUALIFIED_TYPES.get(m.group(1), m.group(1)), cpp_type)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--messages", required=True, type=Path, help="The messages the UI sends and receives")
@@ -200,6 +207,11 @@ def main() -> None:
     endpoints: Dict[str, ipc.Endpoint] = {}
     for name, path in ENDPOINT_FILES.items():
         endpoints[name] = next(endpoint for endpoint in documents[path].endpoints if endpoint.name == name)
+    # NB: The .ipc files may name a type without its namespace where C++ finds it anyway (`Color` for `Gfx::Color`).
+    for endpoint in endpoints.values():
+        for message in endpoint.messages:
+            for parameter in message.inputs + message.outputs:
+                parameter.type = qualify_types(parameter.type)
 
     carried: List[str] = []
     for name, endpoint in endpoints.items():

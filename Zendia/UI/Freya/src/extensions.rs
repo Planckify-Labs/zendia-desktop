@@ -214,6 +214,55 @@ impl ExtensionAdapter {
         }
     }
 
+    /// Installs a folder or package from disk and returns the service's info for it (`id`, `name`, ...), quietly.
+    pub fn install_from_path(&self, raw_path: &str) -> Result<Value, CommandError> {
+        let conn = self.connection()?;
+        let expanded = expand_tilde(raw_path.trim());
+        let meta = std::fs::metadata(&expanded)
+            .map_err(|e| CommandError::Failed(format!("cannot read `{}`: {e}", expanded.display())))?;
+
+        let reply = if meta.is_dir() {
+            let files = read_unpacked_directory(&expanded)?;
+            conn.request_sync(
+                json!({
+                    "op": "install_unpacked_files",
+                    "sourcePath": expanded.to_string_lossy(),
+                    "files": files,
+                }),
+                Vec::new(),
+                Duration::from_secs(15),
+            )
+            .map_err(|e| CommandError::Failed(format!("install failed: {e}")))?
+        } else {
+            let bytes = std::fs::read(&expanded)
+                .map_err(|e| CommandError::Failed(format!("cannot read `{}`: {e}", expanded.display())))?;
+            conn.request_sync(
+                json!({
+                    "op": "install_package",
+                    "keep": true,
+                }),
+                bytes,
+                Duration::from_secs(15),
+            )
+            .map_err(|e| CommandError::Failed(format!("install failed: {e}")))?
+        };
+
+        if reply.json.get("ok").and_then(Value::as_bool) != Some(true) {
+            let msg = reply
+                .json
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Extension installation failed");
+            return Err(CommandError::Failed(msg.to_string()));
+        }
+        Ok(reply.json.get("data").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Whether the ExtensionServer is connected (its extension list is live).
+    pub fn is_connected(&self) -> bool {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.is_some()
+    }
+
     fn connection(&self) -> Result<Arc<ServiceConnection>, CommandError> {
         self.live
             .lock()
@@ -1016,51 +1065,8 @@ impl ExtensionSource for ExtensionAdapter {
     }
 
     fn install_path(&self, raw_path: &str) -> CommandResult {
-        let conn = self.connection()?;
-        let expanded = expand_tilde(raw_path.trim());
-        let meta = std::fs::metadata(&expanded)
-            .map_err(|e| CommandError::Failed(format!("cannot read `{}`: {e}", expanded.display())))?;
-
-        let reply = if meta.is_dir() {
-            let files = read_unpacked_directory(&expanded)?;
-            conn.request_sync(
-                json!({
-                    "op": "install_unpacked_files",
-                    "sourcePath": expanded.to_string_lossy(),
-                    "files": files,
-                }),
-                Vec::new(),
-                Duration::from_secs(15),
-            )
-            .map_err(|e| CommandError::Failed(format!("install failed: {e}")))?
-        } else {
-            let bytes = std::fs::read(&expanded)
-                .map_err(|e| CommandError::Failed(format!("cannot read `{}`: {e}", expanded.display())))?;
-            conn.request_sync(
-                json!({
-                    "op": "install_package",
-                    "keep": true,
-                }),
-                bytes,
-                Duration::from_secs(15),
-            )
-            .map_err(|e| CommandError::Failed(format!("install failed: {e}")))?
-        };
-
-        if reply.json.get("ok").and_then(Value::as_bool) != Some(true) {
-            let msg = reply
-                .json
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Extension installation failed");
-            return Err(CommandError::Failed(msg.to_string()));
-        }
-        let name = reply
-            .json
-            .get("data")
-            .and_then(|d| d.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("Extension");
+        let data = self.install_from_path(raw_path)?;
+        let name = data.get("name").and_then(Value::as_str).unwrap_or("Extension");
         let _ = self.core.invoke(Command::ToastShow {
             message: format!("Installed {name}"),
             timeout_ms: Some(2600),

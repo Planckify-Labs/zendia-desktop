@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{
     borrow::Cow,
     path::PathBuf,
@@ -118,10 +119,17 @@ pub struct AppWindow {
     pub(crate) accessibility_tasks_for_next_render: AccessibilityTask,
     #[cfg(feature = "accessibility")]
     pub(crate) screen_reader: ScreenReader,
+    pub(crate) page_ime: Option<crate::page_ime::PageImeOverride>,
+    pub(crate) last_freya_ime_allowed: bool,
+    pub(crate) last_freya_ime_area: Option<(f64, f64, f64, f64)>,
+    pub(crate) page_a11y: crate::page_a11y::PageA11yRegistry,
 
     pub(crate) process_layout_on_next_render: bool,
     pub(crate) send_mouse_move_on_next_layout: bool,
     pub(crate) event_buffer: EventBuffer<PlatformEvent, Instant>,
+    /// When the window last drew a frame, and when a frame held back by the frame rate cap is due.
+    pub(crate) last_present: Option<Instant>,
+    pub(crate) deferred_redraw: Option<Instant>,
 
     pub(crate) render_callbacks: Vec<RenderCallback>,
 
@@ -155,9 +163,61 @@ fn clamp_custom_scale_factor(custom_scale_factor: f64) -> f64 {
 }
 
 impl AppWindow {
+    /// Applies either the active web-page IME override (`self.page_ime`) or Freya's last native widget IME state
+    /// to the winit [`Window`], and updates `$ZENDIA_IME_TEST_STATE` if configured.
+    pub(crate) fn apply_ime_state(&self) {
+        if let Some(ov) = self.page_ime {
+            let width = ov.cursor_width.max(1.0);
+            let height = ov.cursor_height.max(1.0);
+            self.window.set_ime_allowed(ov.enabled);
+            if ov.enabled {
+                self.window.set_ime_cursor_area(
+                    LogicalPosition::new(ov.cursor_x, ov.cursor_y),
+                    LogicalSize::new(width, height),
+                );
+            }
+            crate::page_ime::record_test_ime_state(
+                ov.enabled,
+                true,
+                ov.cursor_x,
+                ov.cursor_y,
+                width,
+                height,
+            );
+        } else {
+            self.window.set_ime_allowed(self.last_freya_ime_allowed);
+            let (x, y, w, h) = self.last_freya_ime_area.unwrap_or((0.0, 0.0, 1.0, 1.0));
+            if self.last_freya_ime_area.is_some() {
+                self.window.set_ime_cursor_area(
+                    LogicalPosition::new(x, y),
+                    LogicalSize::new(w.max(1.0), h.max(1.0)),
+                );
+            }
+            crate::page_ime::record_test_ime_state(
+                self.last_freya_ime_allowed,
+                false,
+                x,
+                y,
+                w,
+                h,
+            );
+        }
+    }
+
+    /// Schedules a synchronized AccessKit update on the next render when assistive technology is active
+    /// so pending Freya tree diffs and web-page subtree changes are emitted atomically in one `TreeUpdate`.
+    pub(crate) fn flush_page_a11y_if_active(&mut self) {
+        #[cfg(feature = "accessibility")]
+        if self.screen_reader.is_on() {
+            self.accessibility_tasks_for_next_render |=
+                AccessibilityTask::ProcessUpdate { mode: None };
+            self.window.request_redraw();
+        }
+    }
+
     pub(crate) fn process_accessibility_update(&mut self, mode: Option<NavigationMode>) {
         let title = self.window.title();
-        let update =
+        let mut update =
             self.accessibility
                 .process_updates(&mut self.tree, &self.events_sender, &title);
         self.platform
@@ -166,8 +226,7 @@ impl AppWindow {
         let node_id = self.accessibility.focused_node_id().unwrap();
         let layout_node = self.tree.layout.get(&node_id).unwrap();
         let focused_node = AccessibilityTree::create_node(node_id, layout_node, &self.tree, &title);
-        self.window
-            .set_ime_allowed(is_ime_role(focused_node.role()));
+        self.last_freya_ime_allowed = is_ime_role(focused_node.role());
         self.platform
             .focused_accessibility_node
             .set_if_modified(focused_node);
@@ -176,13 +235,23 @@ impl AppWindow {
         }
 
         let area = layout_node.visible_area();
-        self.window.set_ime_cursor_area(
-            LogicalPosition::new(area.min_x(), area.min_y()),
-            LogicalSize::new(area.width(), area.height()),
-        );
+        self.last_freya_ime_area = Some((
+            f64::from(area.min_x()),
+            f64::from(area.min_y()),
+            f64::from(area.width()),
+            f64::from(area.height()),
+        ));
+        self.apply_ime_state();
 
         #[cfg(feature = "accessibility")]
         if self.screen_reader.is_on() {
+            self.page_a11y.splice_into_update(
+                &mut update,
+                &self.accessibility,
+                &self.tree,
+                &title,
+                false,
+            );
             self.accessibility_adapter.update_if_active(|| update);
         }
     }
@@ -434,10 +503,16 @@ impl AppWindow {
             accessibility_tasks_for_next_render: AccessibilityTask::ProcessUpdate { mode: None },
             #[cfg(feature = "accessibility")]
             screen_reader,
+            page_ime: None,
+            last_freya_ime_allowed: false,
+            last_freya_ime_area: None,
+            page_a11y: crate::page_a11y::PageA11yRegistry::default(),
 
             process_layout_on_next_render: true,
             send_mouse_move_on_next_layout: false,
             event_buffer: EventBuffer::new(input_interval),
+            last_present: None,
+            deferred_redraw: None,
 
             render_callbacks: Vec::new(),
 
@@ -749,7 +824,42 @@ pub(crate) fn frame_interval(window: &Window) -> Duration {
         .and_then(|monitor| monitor.refresh_rate_millihertz())
         .filter(|refresh_rate| *refresh_rate > 1_000)
         .unwrap_or(60_000);
-    Duration::from_secs_f64(1000.0 / refresh_rate as f64)
+    DISPLAY_REFRESH_MILLIHERTZ.store(refresh_rate, Ordering::Relaxed);
+    let cap = FRAME_RATE_CAP_MILLIHERTZ.load(Ordering::Relaxed);
+    let rate = if cap > 0 { refresh_rate.min(cap) } else { refresh_rate };
+    Duration::from_secs_f64(1000.0 / rate as f64)
+}
+
+static DISPLAY_REFRESH_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
+static FRAME_RATE_CAP_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
+
+/// The refresh rate of the display the app's windows were last on, in frames per second, once a window has shown.
+pub fn display_refresh_rate() -> Option<f64> {
+    let millihertz = DISPLAY_REFRESH_MILLIHERTZ.load(Ordering::Relaxed);
+    (millihertz > 0).then(|| millihertz as f64 / 1000.0)
+}
+
+/// Caps how often windows draw and take input (`None`: as often as the display refreshes).
+pub fn set_frame_rate_cap(frames_per_second: Option<f64>) {
+    let millihertz = frames_per_second
+        .filter(|fps| fps.is_finite() && *fps >= 1.0)
+        .map_or(0, |fps| (fps * 1000.0).round() as u32);
+    FRAME_RATE_CAP_MILLIHERTZ.store(millihertz, Ordering::Relaxed);
+}
+
+/// The least time between two frames under the cap, when the cap is below the display's rate.
+pub(crate) fn capped_frame_interval() -> Option<Duration> {
+    let cap = FRAME_RATE_CAP_MILLIHERTZ.load(Ordering::Relaxed);
+    if cap == 0 {
+        return None;
+    }
+    let display = DISPLAY_REFRESH_MILLIHERTZ.load(Ordering::Relaxed);
+    if display > 0 && display <= cap {
+        return None;
+    }
+    // A little under the interval, so a frame that lands just early on the display's own timing isn't held a whole
+    // display frame longer.
+    Some(Duration::from_secs_f64(0.97 / (cap as f64 / 1000.0)))
 }
 
 fn accent_color_preference() -> mundy::Preferences {

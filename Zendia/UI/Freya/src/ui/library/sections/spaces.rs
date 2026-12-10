@@ -24,7 +24,6 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::library::LibrarySection;
 use zendia_browser_core::model::{Folder, FolderId, Space, SpaceId, Tab, TabId, TabKind, TabMoveTarget};
 use zendia_browser_core::space_routing::build_library_space_menu;
-use zendia_keymap::KeyTable;
 
 /// Fallback width of this section's body next to the rail when viewport width is unknown.
 pub const WIDTH: f32 = 620.0;
@@ -1556,7 +1555,7 @@ impl Component for SpaceCardFooter {
             e.stop_propagation();
             if let Some(ms) = &menu_state {
                 let model = menu_core.model().peek().clone();
-                let key_table = KeyTable::standard();
+                let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
                 let items = build_library_space_menu(&model, space_id, Some(&key_table));
                 let pos = *more_area.peek();
                 ms.open_context_menu(OpenContextMenu {

@@ -640,6 +640,12 @@ pub fn build_history_tab_context_menu() -> Vec<ResolvedMenuItem> {
         )
         .with_arg("range", "all"),
     );
+    clear_children.push(ResolvedMenuItem::separator("library.history.clear.dialog_sep"));
+    clear_children.push(ResolvedMenuItem::action(
+        "library.history.clear.dialog",
+        "Clear Recent History\u{2026}",
+        "privacy.clear_history.open",
+    ));
 
     let mut clear_menu =
         ResolvedMenuItem::action("library.history.clear_menu", "Clear history", "").with_kind(MenuEntryKind::Submenu);

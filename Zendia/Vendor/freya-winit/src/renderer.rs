@@ -24,11 +24,6 @@ use rustc_hash::FxHashMap;
 use torin::prelude::CursorPoint;
 #[cfg(feature = "tray")]
 use tray_icon::TrayIcon;
-#[cfg(feature = "accessibility")]
-use winit::dpi::{
-    LogicalPosition,
-    LogicalSize,
-};
 use winit::{
     application::ApplicationHandler,
     event::{
@@ -100,9 +95,53 @@ pub struct WinitRenderer {
     pub exit_on_close: bool,
     pub gpu_resource_cache_limit: usize,
     pub graphics_context: GraphicsContext,
+    #[cfg(target_os = "linux")]
+    pub(crate) wayland_dnd: Option<crate::wayland_dnd::WaylandDndHandle>,
+    #[cfg(target_os = "linux")]
+    pub(crate) x11_dnd: Option<crate::x11_dnd::X11DndManager>,
+    pub(crate) active_outgoing_drag_window: Option<WindowId>,
 }
 
 impl WinitRenderer {
+    /// Dispatches a real or test-hook-injected [`Ime`] event either to the focused web page
+    /// (when `app.page_ime` is enabled) or to Freya's native editable widget pipeline.
+    fn dispatch_ime_event(
+        app: &mut AppWindow,
+        window_id: WindowId,
+        ime: Ime,
+        plugins: &mut PluginsManager,
+        proxy: &EventLoopProxy<NativeEvent>,
+    ) {
+        if app.page_ime.is_some_and(|ov| ov.enabled) {
+            plugins.send(
+                PluginEvent::Ime {
+                    window: &app.window,
+                    event: crate::page_ime::PageImeEvent::from_winit(window_id, ime),
+                },
+                PluginHandle::new(proxy),
+            );
+            return;
+        }
+        match ime {
+            Ime::Commit(text) => {
+                app.queue_platform_events(vec![PlatformEvent::Keyboard {
+                    name: KeyboardEventName::KeyDown,
+                    key: keyboard_types::Key::Character(text),
+                    code: keyboard_types::Code::Unidentified,
+                    modifiers: winit_mappings::map_winit_modifiers(app.modifiers_state),
+                }]);
+            }
+            Ime::Preedit(text, pos) => {
+                app.queue_platform_events(vec![PlatformEvent::ImePreedit {
+                    name: ImeEventName::Preedit,
+                    text,
+                    cursor: pos,
+                }]);
+            }
+            Ime::Enabled | Ime::Disabled => {}
+        }
+    }
+
     /// Processes buffered input when its deadline is due and requests redraws for UI changes.
     fn process_pending_events(&mut self) {
         let now = Instant::now();
@@ -153,6 +192,8 @@ pub struct RendererContext<'a> {
     pub active_event_loop: &'a ActiveEventLoop,
     pub gpu_resource_cache_limit: usize,
     pub graphics_context: &'a mut GraphicsContext,
+    #[cfg(target_os = "linux")]
+    pub(crate) x11_dnd: Option<&'a crate::x11_dnd::X11DndManager>,
 }
 
 impl RendererContext<'_> {
@@ -170,6 +211,12 @@ impl RendererContext<'_> {
         );
 
         let window_id = app_window.window.id();
+        #[cfg(target_os = "linux")]
+        if let Some(x11_dnd) = self.x11_dnd
+            && let Some(x11_win) = x11_window_id(&app_window.window)
+        {
+            x11_dnd.register_window(window_id, x11_win);
+        }
 
         self.proxy
             .send_event(NativeEvent::Window(NativeWindowEvent {
@@ -250,6 +297,33 @@ pub enum NativePlatformErasedEventAction {
     },
     CloseWindow(WindowId),
     RendererCallback(RendererCallback),
+    StartExternalDrag {
+        window_id: WindowId,
+        payload: crate::dnd::OutgoingDragPayload,
+    },
+    UpdateExternalDragPointer {
+        window_id: WindowId,
+        logical_x: f64,
+        logical_y: f64,
+    },
+    FinishExternalDrag {
+        window_id: WindowId,
+        cancel: bool,
+    },
+    SetPageIme {
+        window_id: WindowId,
+        state: Option<crate::page_ime::PageImeOverride>,
+    },
+    SetPageAccessibilityTree {
+        window_id: WindowId,
+        host_a11y_id: AccessibilityId,
+        subtree: Option<crate::page_a11y::PageA11ySubtree>,
+    },
+    SetPageAccessibilityFocus {
+        window_id: WindowId,
+        host_a11y_id: AccessibilityId,
+        focused_id: Option<accesskit::NodeId>,
+    },
 }
 
 #[derive(Debug)]
@@ -287,6 +361,39 @@ pub enum NativeEvent {
     Preferences(mundy::Preferences),
     #[cfg(target_os = "linux")]
     WaylandDnd(crate::wayland_dnd::WaylandDndEvent),
+    #[cfg(target_os = "linux")]
+    WaylandPinch(crate::wayland_dnd::WaylandPinchEvent),
+    #[cfg(target_os = "linux")]
+    X11Dnd(crate::x11_dnd::X11DndEvent),
+    OutgoingDragStatus(crate::dnd::OutgoingDragStatus),
+    InjectIme(Ime),
+}
+
+#[cfg(target_os = "linux")]
+fn x11_window_id(window: &winit::window::Window) -> Option<u32> {
+    use raw_window_handle::{
+        HasWindowHandle,
+        RawWindowHandle,
+    };
+    let handle = window.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Xlib(h) => Some(h.window as u32),
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_surface_ptr(window: &winit::window::Window) -> Option<usize> {
+    use raw_window_handle::{
+        HasWindowHandle,
+        RawWindowHandle,
+    };
+    let handle = window.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Wayland(h) => Some(h.surface.as_ptr() as usize),
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -355,14 +462,21 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     &mut self.graphics_context,
                 );
 
+                let wid = app_window.window.id();
+                #[cfg(target_os = "linux")]
+                if let Some(x11_dnd) = &self.x11_dnd
+                    && let Some(x11_win) = x11_window_id(&app_window.window)
+                {
+                    x11_dnd.register_window(wid, x11_win);
+                }
                 self.proxy
                     .send_event(NativeEvent::Window(NativeWindowEvent {
-                        window_id: app_window.window.id(),
+                        window_id: wid,
                         action: NativeWindowEventAction::PollRunner,
                     }))
                     .ok();
 
-                self.windows.insert(app_window.window.id(), app_window);
+                self.windows.insert(wid, app_window);
             }
             self.resumed = true;
 
@@ -446,6 +560,8 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     font_collection: &mut self.font_collection,
                     gpu_resource_cache_limit: self.gpu_resource_cache_limit,
                     graphics_context: &mut self.graphics_context,
+                    #[cfg(target_os = "linux")]
+                    x11_dnd: self.x11_dnd.as_ref(),
                 };
                 if let Some(tray_handler) = &mut self.tray.1 {
                     (tray_handler)(event, renderer_context);
@@ -500,6 +616,12 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 &mut self.graphics_context,
                             );
                             let window_id = app_window.window.id();
+                            #[cfg(target_os = "linux")]
+                            if let Some(x11_dnd) = &self.x11_dnd
+                                && let Some(x11_win) = x11_window_id(&app_window.window)
+                            {
+                                x11_dnd.register_window(window_id, x11_win);
+                            }
                             let _ = self
                                 .proxy
                                 .send_event(NativeEvent::Window(NativeWindowEvent {
@@ -510,6 +632,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             let _ = ack.send(window_id);
                         }
                         NativePlatformErasedEventAction::CloseWindow(window_id) => {
+                            #[cfg(target_os = "linux")]
+                            if let Some(x11_dnd) = &self.x11_dnd {
+                                x11_dnd.unregister_window(window_id);
+                            }
                             Platform::get().unregister_window(window_id);
                             if let Some(app) = self.windows.remove(&window_id) {
                                 self.plugins.send(
@@ -540,8 +666,100 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 gpu_resource_cache_limit: self.gpu_resource_cache_limit,
                                 graphics_context: &mut self.graphics_context,
                                 global_contexts: &self.global_contexts,
+                                #[cfg(target_os = "linux")]
+                                x11_dnd: self.x11_dnd.as_ref(),
                             };
                             callback(&mut renderer_context);
+                        }
+                        NativePlatformErasedEventAction::StartExternalDrag { window_id, payload } => {
+                            #[cfg(target_os = "linux")]
+                            if let Some(app) = self.windows.get(&window_id) {
+                                if let Some(x11_dnd) = &self.x11_dnd
+                                    && let Some(x11_win) = x11_window_id(&app.window)
+                                {
+                                    self.active_outgoing_drag_window = Some(window_id);
+                                    x11_dnd.start_drag(window_id, x11_win, payload);
+                                } else if let Some(wl_dnd) = &self.wayland_dnd
+                                    && let Some(surface_ptr) = wayland_surface_ptr(&app.window)
+                                {
+                                    self.active_outgoing_drag_window = Some(window_id);
+                                    wl_dnd.start_drag(window_id, surface_ptr, payload);
+                                }
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            let _ = (window_id, payload);
+                        }
+                        NativePlatformErasedEventAction::UpdateExternalDragPointer {
+                            window_id,
+                            logical_x,
+                            logical_y,
+                        } => {
+                            #[cfg(target_os = "linux")]
+                            if let Some(x11_dnd) = &self.x11_dnd
+                                && let Some(app) = self.windows.get(&window_id)
+                                && let Some(x11_win) = x11_window_id(&app.window)
+                            {
+                                let scale = app.effective_scale_factor().max(0.1);
+                                x11_dnd.update_drag_pointer(
+                                    x11_win,
+                                    logical_x * scale,
+                                    logical_y * scale,
+                                );
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            let _ = (window_id, logical_x, logical_y);
+                        }
+                        NativePlatformErasedEventAction::FinishExternalDrag { window_id, cancel } => {
+                            if self.active_outgoing_drag_window == Some(window_id) {
+                                self.active_outgoing_drag_window = None;
+                            }
+                            #[cfg(target_os = "linux")]
+                            if let Some(app) = self.windows.get(&window_id) {
+                                if let Some(x11_dnd) = &self.x11_dnd
+                                    && let Some(x11_win) = x11_window_id(&app.window)
+                                {
+                                    x11_dnd.finish_drag(
+                                        x11_win,
+                                        Some((app.position.x, app.position.y)),
+                                        cancel,
+                                    );
+                                } else if let Some(wl_dnd) = &self.wayland_dnd
+                                    && cancel
+                                {
+                                    wl_dnd.cancel_drag(window_id);
+                                }
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            let _ = (window_id, cancel);
+                        }
+                        NativePlatformErasedEventAction::SetPageIme { window_id, state } => {
+                            if let Some(app) = self.windows.get_mut(&window_id)
+                                && app.page_ime != state
+                            {
+                                app.page_ime = state;
+                                app.apply_ime_state();
+                            }
+                        }
+                        NativePlatformErasedEventAction::SetPageAccessibilityTree {
+                            window_id,
+                            host_a11y_id,
+                            subtree,
+                        } => {
+                            if let Some(app) = self.windows.get_mut(&window_id) {
+                                app.page_a11y.set_subtree(host_a11y_id, subtree);
+                                app.flush_page_a11y_if_active();
+                            }
+                        }
+                        NativePlatformErasedEventAction::SetPageAccessibilityFocus {
+                            window_id,
+                            host_a11y_id,
+                            focused_id,
+                        } => {
+                            if let Some(app) = self.windows.get_mut(&window_id)
+                                && app.page_a11y.set_focus(host_a11y_id, focused_id)
+                            {
+                                app.flush_page_a11y_if_active();
+                            }
                         }
                     }
                 }
@@ -559,12 +777,33 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             accesskit_winit::WindowEvent::AccessibilityDeactivated,
                         ) => {
                             app.screen_reader.set(false);
+                            self.plugins.send(
+                                PluginEvent::AccessibilityDeactivated {
+                                    window: &app.window,
+                                },
+                                PluginHandle::new(&self.proxy),
+                            );
                         }
                         #[cfg(feature = "accessibility")]
                         NativeWindowEventAction::Accessibility(
                             accesskit_winit::WindowEvent::ActionRequested(request),
                         ) => {
-                            if app.accessibility.handle_action(
+                            if let Some((view_id, engine_node_id)) =
+                                app.page_a11y.resolve_action(request.target_node)
+                            {
+                                self.plugins.send(
+                                    PluginEvent::PageAccessibilityAction {
+                                        window: &app.window,
+                                        event: crate::page_a11y::PageA11yActionEvent {
+                                            window_id,
+                                            view_id,
+                                            engine_node_id,
+                                            request,
+                                        },
+                                    },
+                                    PluginHandle::new(&self.proxy),
+                                );
+                            } else if app.accessibility.handle_action(
                                 request,
                                 &mut app.tree,
                                 &app.events_sender,
@@ -579,6 +818,12 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             accesskit_winit::WindowEvent::InitialTreeRequested,
                         ) => {
                             app.accessibility_tasks_for_next_render = AccessibilityTask::Init;
+                            self.plugins.send(
+                                PluginEvent::AccessibilityActivated {
+                                    window: &app.window,
+                                },
+                                PluginHandle::new(&self.proxy),
+                            );
                             app.window.request_redraw();
                         }
                         NativeWindowEventAction::User(user_event) => match user_event {
@@ -614,37 +859,113 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             }
             #[cfg(target_os = "linux")]
             NativeEvent::WaylandDnd(dnd_event) => {
-                use crate::wayland_dnd::WaylandDndEvent;
+                use crate::{
+                    dnd::{
+                        ExternalDndEvent,
+                        ExternalDndOfferKind,
+                        ExternalDndPayload,
+                        ExternalDndPhase,
+                        file_paths_for_platform_event,
+                    },
+                    wayland_dnd::WaylandDndEvent,
+                };
+                // A drag this app started is its own: the app follows it from these events and handles the drop
+                // itself, so it isn't also delivered as files from outside (that would attach them twice).
+                let own_drag = self.active_outgoing_drag_window.is_some();
                 match dnd_event {
                     WaylandDndEvent::Hover {
                         surface_ptr,
                         logical_x,
                         logical_y,
-                    }
-                    | WaylandDndEvent::Motion {
-                        surface_ptr,
-                        logical_x,
-                        logical_y,
+                        offer_kind,
                     } => {
                         if let Some(wid) = self.window_id_for_wayland_surface(surface_ptr)
                             && let Some(app) = self.windows.get_mut(&wid)
                         {
                             let scale = app.window.scale_factor();
+                            let custom = (*app.platform.custom_scale_factor.peek()).max(0.1);
                             let cursor = CursorPoint::from((logical_x * scale, logical_y * scale));
                             app.position = cursor;
                             app.cursor_in_window = true;
-                            app.queue_platform_events(vec![PlatformEvent::File {
-                                name: FileEventName::FileHover,
-                                file_paths: Vec::new(),
-                                cursor,
-                            }]);
+                            self.plugins.send(
+                                PluginEvent::ExternalDnd {
+                                    window: &app.window,
+                                    event: ExternalDndEvent {
+                                        window_id: wid,
+                                        phase: ExternalDndPhase::Enter,
+                                        logical_x: logical_x / custom,
+                                        logical_y: logical_y / custom,
+                                        payload: ExternalDndPayload::Pending(offer_kind),
+                                    },
+                                },
+                                PluginHandle::new(&self.proxy),
+                            );
+                            if offer_kind.has_files_or_uris && !own_drag {
+                                app.queue_platform_events(vec![PlatformEvent::File {
+                                    name: FileEventName::FileHover,
+                                    file_paths: Vec::new(),
+                                    cursor,
+                                }]);
+                            }
+                        }
+                    }
+                    WaylandDndEvent::Motion {
+                        surface_ptr,
+                        logical_x,
+                        logical_y,
+                        offer_kind,
+                    } => {
+                        if let Some(wid) = self.window_id_for_wayland_surface(surface_ptr)
+                            && let Some(app) = self.windows.get_mut(&wid)
+                        {
+                            let scale = app.window.scale_factor();
+                            let custom = (*app.platform.custom_scale_factor.peek()).max(0.1);
+                            let cursor = CursorPoint::from((logical_x * scale, logical_y * scale));
+                            app.position = cursor;
+                            app.cursor_in_window = true;
+                            self.plugins.send(
+                                PluginEvent::ExternalDnd {
+                                    window: &app.window,
+                                    event: ExternalDndEvent {
+                                        window_id: wid,
+                                        phase: ExternalDndPhase::Move,
+                                        logical_x: logical_x / custom,
+                                        logical_y: logical_y / custom,
+                                        payload: ExternalDndPayload::Pending(offer_kind),
+                                    },
+                                },
+                                PluginHandle::new(&self.proxy),
+                            );
+                            if offer_kind.has_files_or_uris && !own_drag {
+                                app.queue_platform_events(vec![PlatformEvent::File {
+                                    name: FileEventName::FileHover,
+                                    file_paths: Vec::new(),
+                                    cursor,
+                                }]);
+                            }
                         }
                     }
                     WaylandDndEvent::Leave { surface_ptr } => {
                         if let Some(wid) = self.window_id_for_wayland_surface(surface_ptr)
                             && let Some(app) = self.windows.get_mut(&wid)
                         {
+                            let eff = app.effective_scale_factor().max(0.1);
                             let cursor = app.position;
+                            self.plugins.send(
+                                PluginEvent::ExternalDnd {
+                                    window: &app.window,
+                                    event: ExternalDndEvent {
+                                        window_id: wid,
+                                        phase: ExternalDndPhase::Leave,
+                                        logical_x: cursor.x / eff,
+                                        logical_y: cursor.y / eff,
+                                        payload: ExternalDndPayload::Pending(
+                                            ExternalDndOfferKind::default(),
+                                        ),
+                                    },
+                                },
+                                PluginHandle::new(&self.proxy),
+                            );
                             app.queue_platform_events(vec![PlatformEvent::File {
                                 name: FileEventName::FileHoverCancelled,
                                 file_paths: Vec::new(),
@@ -656,39 +977,190 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         surface_ptr,
                         logical_x,
                         logical_y,
-                        file_paths,
+                        payload,
                     } => {
                         if let Some(wid) = self.window_id_for_wayland_surface(surface_ptr)
                             && let Some(app) = self.windows.get_mut(&wid)
                         {
                             let scale = app.window.scale_factor();
+                            let custom = (*app.platform.custom_scale_factor.peek()).max(0.1);
                             let cursor = CursorPoint::from((logical_x * scale, logical_y * scale));
                             app.position = cursor;
                             app.cursor_in_window = true;
-                            app.queue_platform_events(vec![
-                                PlatformEvent::File {
-                                    name: FileEventName::FileDrop,
-                                    file_paths,
-                                    cursor,
+                            let file_paths = file_paths_for_platform_event(&payload).filter(|_| !own_drag);
+                            self.plugins.send(
+                                PluginEvent::ExternalDnd {
+                                    window: &app.window,
+                                    event: ExternalDndEvent {
+                                        window_id: wid,
+                                        phase: ExternalDndPhase::Drop,
+                                        logical_x: logical_x / custom,
+                                        logical_y: logical_y / custom,
+                                        payload,
+                                    },
                                 },
-                                PlatformEvent::File {
-                                    name: FileEventName::FileHoverCancelled,
-                                    file_paths: Vec::new(),
-                                    cursor,
-                                },
-                            ]);
+                                PluginHandle::new(&self.proxy),
+                            );
+                            if let Some(file_paths) = file_paths {
+                                app.queue_platform_events(vec![
+                                    PlatformEvent::File {
+                                        name: FileEventName::FileDrop,
+                                        file_paths,
+                                        cursor,
+                                    },
+                                    PlatformEvent::File {
+                                        name: FileEventName::FileHoverCancelled,
+                                        file_paths: Vec::new(),
+                                        cursor,
+                                    },
+                                ]);
+                            }
                         }
                     }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            NativeEvent::X11Dnd(ev) => {
+                use crate::dnd::{
+                    ExternalDndEvent,
+                    ExternalDndPayload,
+                    ExternalDndPhase,
+                    file_paths_for_platform_event,
+                };
+                if let Some(app) = self.windows.get_mut(&ev.window_id) {
+                    let scale = app.effective_scale_factor().max(0.1);
+                    let cursor = CursorPoint::from((ev.phys_x, ev.phys_y));
+                    if ev.phase != ExternalDndPhase::Leave {
+                        app.position = cursor;
+                        app.cursor_in_window = true;
+                    }
+                    let logical_x = ev.phys_x / scale;
+                    let logical_y = ev.phys_y / scale;
+                    let file_paths_opt = file_paths_for_platform_event(&ev.payload);
+                    let hover_has_files = match &ev.payload {
+                        ExternalDndPayload::Files(_) => true,
+                        ExternalDndPayload::Pending(k) => k.has_files_or_uris,
+                        _ => false,
+                    };
+
+                    self.plugins.send(
+                        PluginEvent::ExternalDnd {
+                            window: &app.window,
+                            event: ExternalDndEvent {
+                                window_id: ev.window_id,
+                                phase: ev.phase,
+                                logical_x,
+                                logical_y,
+                                payload: ev.payload,
+                            },
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
+
+                    match ev.phase {
+                        ExternalDndPhase::Enter | ExternalDndPhase::Move => {
+                            if hover_has_files {
+                                app.queue_platform_events(vec![PlatformEvent::File {
+                                    name: FileEventName::FileHover,
+                                    file_paths: file_paths_opt.unwrap_or_default(),
+                                    cursor,
+                                }]);
+                            }
+                        }
+                        ExternalDndPhase::Leave => {
+                            app.queue_platform_events(vec![PlatformEvent::File {
+                                name: FileEventName::FileHoverCancelled,
+                                file_paths: Vec::new(),
+                                cursor,
+                            }]);
+                        }
+                        ExternalDndPhase::Drop => {
+                            if let Some(file_paths) = file_paths_opt {
+                                app.queue_platform_events(vec![
+                                    PlatformEvent::File {
+                                        name: FileEventName::FileDrop,
+                                        file_paths,
+                                        cursor,
+                                    },
+                                    PlatformEvent::File {
+                                        name: FileEventName::FileHoverCancelled,
+                                        file_paths: Vec::new(),
+                                        cursor,
+                                    },
+                                ]);
+                            }
+                        }
+                    }
+                }
+            }
+            NativeEvent::OutgoingDragStatus(status) => {
+                if matches!(
+                    status,
+                    crate::dnd::OutgoingDragStatus::Finished { .. }
+                ) {
+                    self.active_outgoing_drag_window = None;
+                }
+                self.plugins.send(
+                    PluginEvent::OutgoingDragStatus { status },
+                    PluginHandle::new(&self.proxy),
+                );
+            }
+            NativeEvent::InjectIme(ime) => {
+                let target_window = self
+                    .windows
+                    .iter()
+                    .find(|(_, app)| app.page_ime.is_some_and(|ov| ov.enabled))
+                    .or_else(|| self.windows.iter().find(|(_, app)| app.window.has_focus()))
+                    .or_else(|| self.windows.iter().next())
+                    .map(|(&wid, _)| wid);
+                if let Some(window_id) = target_window
+                    && let Some(app) = self.windows.get_mut(&window_id)
+                {
+                    Self::dispatch_ime_event(app, window_id, ime, &mut self.plugins, &self.proxy);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            NativeEvent::WaylandPinch(pinch) => {
+                if let Some(wid) = self.window_id_for_wayland_surface(pinch.surface_ptr)
+                    && let Some(app) = self.windows.get_mut(&wid)
+                {
+                    let scale = app.window.scale_factor().max(0.1);
+                    let cursor = CursorPoint::from((app.position.x / scale, app.position.y / scale));
+                    let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
+                    self.plugins.send(
+                        PluginEvent::PinchGesture {
+                            window: &app.window,
+                            delta: pinch.delta,
+                            phase: pinch.phase,
+                            cursor,
+                            modifiers,
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
                 }
             }
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        for app in self.windows.values_mut() {
+        for (&wid, app) in self.windows.iter_mut() {
             if !app.dropped_file_paths.is_empty() {
                 let file_paths = std::mem::take(&mut app.dropped_file_paths);
                 let cursor = app.position;
+                let scale = app.effective_scale_factor().max(0.1);
+                self.plugins.send(
+                    PluginEvent::ExternalDnd {
+                        window: &app.window,
+                        event: crate::dnd::ExternalDndEvent {
+                            window_id: wid,
+                            phase: crate::dnd::ExternalDndPhase::Drop,
+                            logical_x: cursor.x / scale,
+                            logical_y: cursor.y / scale,
+                            payload: crate::dnd::ExternalDndPayload::Files(file_paths.clone()),
+                        },
+                    },
+                    PluginHandle::new(&self.proxy),
+                );
                 app.queue_platform_events(vec![
                     PlatformEvent::File {
                         name: FileEventName::FileDrop,
@@ -704,11 +1176,19 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             }
         }
         self.process_pending_events();
+        let now = Instant::now();
+        for app in self.windows.values_mut() {
+            if app.deferred_redraw.is_some_and(|due| due <= now) {
+                app.deferred_redraw = None;
+                app.window.request_redraw();
+            }
+        }
         if !matches!(event_loop.control_flow(), ControlFlow::Poll) {
             let deadline = self
                 .windows
                 .values()
-                .filter_map(|app| app.event_buffer.deadline())
+                .flat_map(|app| [app.event_buffer.deadline(), app.deferred_redraw])
+                .flatten()
                 .min();
             event_loop.set_control_flow(match deadline {
                 Some(deadline) => ControlFlow::WaitUntil(deadline),
@@ -755,6 +1235,8 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             font_collection: &mut self.font_collection,
                             gpu_resource_cache_limit: self.gpu_resource_cache_limit,
                             graphics_context: &mut self.graphics_context,
+                            #[cfg(target_os = "linux")]
+                            x11_dnd: self.x11_dnd.as_ref(),
                         };
                         on_close(renderer_context, window_id)
                     } else {
@@ -768,6 +1250,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }
 
                     if matches!(decision, CloseDecision::Close) {
+                        #[cfg(target_os = "linux")]
+                        if let Some(x11_dnd) = &self.x11_dnd {
+                            x11_dnd.unregister_window(window_id);
+                        }
                         Platform::get().unregister_window(window_id);
                         if let Some(app) = self.windows.remove(&window_id) {
                             self.plugins.send(
@@ -820,6 +1306,17 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    // Under a frame rate cap below the display's, a frame asked for too soon waits for its turn.
+                    let now = Instant::now();
+                    if let Some(min_interval) = crate::window::capped_frame_interval()
+                        && let Some(last) = app.last_present
+                        && now.duration_since(last) < min_interval
+                    {
+                        app.deferred_redraw = Some(last + min_interval);
+                        return;
+                    }
+                    app.last_present = Some(now);
+                    app.deferred_redraw = None;
                     let scale_factor = app.effective_scale_factor();
                     hotpath::measure_block!("RedrawRequested", {
                         app.measure_layout(
@@ -926,7 +1423,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             #[cfg(feature = "accessibility")]
                             AccessibilityTask::Init => {
                                 let title = app.window.title();
-                                let update = app.accessibility.init(&mut app.tree, &title);
+                                let mut update = app.accessibility.init(&mut app.tree, &title);
                                 app.platform
                                     .focused_accessibility_id
                                     .set_if_modified(update.focus);
@@ -938,20 +1435,30 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                     &app.tree,
                                     &title,
                                 );
-                                app.window.set_ime_allowed(is_ime_role(focused_node.role()));
+                                app.last_freya_ime_allowed = is_ime_role(focused_node.role());
                                 app.platform
                                     .focused_accessibility_node
                                     .set_if_modified(focused_node);
 
                                 let area = layout_node.visible_area();
-                                app.window.set_ime_cursor_area(
-                                    LogicalPosition::new(area.min_x(), area.min_y()),
-                                    LogicalSize::new(area.width(), area.height()),
-                                );
+                                app.last_freya_ime_area = Some((
+                                    f64::from(area.min_x()),
+                                    f64::from(area.min_y()),
+                                    f64::from(area.width()),
+                                    f64::from(area.height()),
+                                ));
+                                app.apply_ime_state();
 
                                 #[cfg(feature = "accessibility")]
                                 {
                                     app.screen_reader.set(true);
+                                    app.page_a11y.splice_into_update(
+                                        &mut update,
+                                        &app.accessibility,
+                                        &app.tree,
+                                        &title,
+                                        true,
+                                    );
                                     app.accessibility_adapter.update_if_active(|| update);
                                 }
                             }
@@ -1000,6 +1507,23 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         .navigation_mode
                         .set(NavigationMode::NotKeyboard);
 
+                    #[cfg(target_os = "linux")]
+                    if state == ElementState::Released
+                        && button == winit::event::MouseButton::Left
+                        && self.active_outgoing_drag_window == Some(window_id)
+                    {
+                        self.active_outgoing_drag_window = None;
+                        if let Some(x11_dnd) = &self.x11_dnd
+                            && let Some(x11_win) = x11_window_id(&app.window)
+                        {
+                            x11_dnd.finish_drag(
+                                x11_win,
+                                Some((app.position.x, app.position.y)),
+                                false,
+                            );
+                        }
+                    }
+
                     let name = if state == ElementState::Pressed {
                         MouseEventName::MouseDown
                     } else {
@@ -1030,6 +1554,21 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     let code = winit_mappings::map_winit_physical_key(&event.physical_key);
                     let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
 
+                    #[cfg(target_os = "linux")]
+                    if event.state.is_pressed()
+                        && code == keyboard_types::Code::Escape
+                        && self.active_outgoing_drag_window == Some(window_id)
+                    {
+                        self.active_outgoing_drag_window = None;
+                        if let Some(x11_dnd) = &self.x11_dnd
+                            && let Some(x11_win) = x11_window_id(&app.window)
+                        {
+                            x11_dnd.finish_drag(x11_win, None, true);
+                        } else if let Some(wl_dnd) = &self.wayland_dnd {
+                            wl_dnd.cancel_drag(window_id);
+                        }
+                    }
+
                     app.pressed_keys
                         .retain(|(_, pressed_code)| *pressed_code != code);
                     if event.state.is_pressed() {
@@ -1055,6 +1594,21 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }]);
                 }
 
+                WindowEvent::PinchGesture { delta, phase, .. } => {
+                    let scale = app.window.scale_factor().max(0.1);
+                    let cursor = CursorPoint::from((app.position.x / scale, app.position.y / scale));
+                    let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
+                    self.plugins.send(
+                        PluginEvent::PinchGesture {
+                            window: &app.window,
+                            delta,
+                            phase: map_winit_touch_phase(phase),
+                            cursor,
+                            modifiers,
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
+                }
                 WindowEvent::MouseWheel { delta, phase, .. } => {
                     const WHEEL_SPEED_MODIFIER: f64 = 53.0;
                     const TOUCHPAD_SPEED_MODIFIER: f64 = 2.0;
@@ -1095,6 +1649,14 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     app.position = CursorPoint::from((position.x, position.y));
                     app.cursor_in_window = true;
 
+                    #[cfg(target_os = "linux")]
+                    if self.active_outgoing_drag_window == Some(window_id)
+                        && let Some(x11_dnd) = &self.x11_dnd
+                        && let Some(x11_win) = x11_window_id(&app.window)
+                    {
+                        x11_dnd.update_drag_pointer(x11_win, position.x, position.y);
+                    }
+
                     let mut platform_events = vec![PlatformEvent::Mouse {
                         name: MouseEventName::MouseMove,
                         cursor: app.position,
@@ -1102,9 +1664,26 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }];
 
                     if !app.dropped_file_paths.is_empty() {
+                        let file_paths = std::mem::take(&mut app.dropped_file_paths);
+                        let scale = app.effective_scale_factor().max(0.1);
+                        self.plugins.send(
+                            PluginEvent::ExternalDnd {
+                                window: &app.window,
+                                event: crate::dnd::ExternalDndEvent {
+                                    window_id,
+                                    phase: crate::dnd::ExternalDndPhase::Drop,
+                                    logical_x: app.position.x / scale,
+                                    logical_y: app.position.y / scale,
+                                    payload: crate::dnd::ExternalDndPayload::Files(
+                                        file_paths.clone(),
+                                    ),
+                                },
+                            },
+                            PluginHandle::new(&self.proxy),
+                        );
                         platform_events.push(PlatformEvent::File {
                             name: FileEventName::FileDrop,
-                            file_paths: std::mem::take(&mut app.dropped_file_paths),
+                            file_paths,
                             cursor: app.position,
                         });
                     }
@@ -1136,25 +1715,29 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         force: force.map(map_winit_touch_force),
                     }]);
                 }
-                WindowEvent::Ime(Ime::Commit(text)) => {
-                    app.queue_platform_events(vec![PlatformEvent::Keyboard {
-                        name: KeyboardEventName::KeyDown,
-                        key: keyboard_types::Key::Character(text),
-                        code: keyboard_types::Code::Unidentified,
-                        modifiers: winit_mappings::map_winit_modifiers(app.modifiers_state),
-                    }]);
-                }
-                WindowEvent::Ime(Ime::Preedit(text, pos)) => {
-                    app.queue_platform_events(vec![PlatformEvent::ImePreedit {
-                        name: ImeEventName::Preedit,
-                        text,
-                        cursor: pos,
-                    }]);
+                WindowEvent::Ime(ime) => {
+                    Self::dispatch_ime_event(app, window_id, ime, &mut self.plugins, &self.proxy);
                 }
                 WindowEvent::DroppedFile(file_path) => {
                     app.dropped_file_paths.push(file_path);
                 }
                 WindowEvent::HoveredFile(file_path) => {
+                    let scale = app.effective_scale_factor().max(0.1);
+                    self.plugins.send(
+                        PluginEvent::ExternalDnd {
+                            window: &app.window,
+                            event: crate::dnd::ExternalDndEvent {
+                                window_id,
+                                phase: crate::dnd::ExternalDndPhase::Move,
+                                logical_x: app.position.x / scale,
+                                logical_y: app.position.y / scale,
+                                payload: crate::dnd::ExternalDndPayload::Files(vec![
+                                    file_path.clone(),
+                                ]),
+                            },
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
                     app.queue_platform_events(vec![PlatformEvent::File {
                         name: FileEventName::FileHover,
                         file_paths: vec![file_path],
@@ -1162,6 +1745,22 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }]);
                 }
                 WindowEvent::HoveredFileCancelled => {
+                    let scale = app.effective_scale_factor().max(0.1);
+                    self.plugins.send(
+                        PluginEvent::ExternalDnd {
+                            window: &app.window,
+                            event: crate::dnd::ExternalDndEvent {
+                                window_id,
+                                phase: crate::dnd::ExternalDndPhase::Leave,
+                                logical_x: app.position.x / scale,
+                                logical_y: app.position.y / scale,
+                                payload: crate::dnd::ExternalDndPayload::Pending(
+                                    crate::dnd::ExternalDndOfferKind::default(),
+                                ),
+                            },
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
                     app.queue_platform_events(vec![PlatformEvent::File {
                         name: FileEventName::FileHoverCancelled,
                         file_paths: Vec::new(),

@@ -696,7 +696,7 @@ impl Component for AgentPanel {
                         .content(Content::Flex)
                         .cross_align(Alignment::center())
                         .spacing(8.0)
-                        .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Danger))
+                        .child(Icon::new("error").size(IconSize::Regular).role(ThemeRole::Danger))
                         .child(
                             rect()
                                 .width(Size::flex(1.0))
@@ -705,7 +705,7 @@ impl Component for AgentPanel {
                                 .child(
                                     label()
                                         .width(Size::fill())
-                                        .text("AgentServer unavailable")
+                                        .text("AgentServer is not running")
                                         .font_size(12.0)
                                         .font_weight(FontWeight::SEMI_BOLD)
                                         .color(theme.color(ThemeRole::Text))
@@ -724,7 +724,7 @@ impl Component for AgentPanel {
                         ),
                 )
                 .child(SmallActionButton {
-                    label: "Retry".to_string(),
+                    label: "Restart".to_string(),
                     tooltip: Some("Restart AgentServer".to_string()),
                     primary: false,
                     max_label_width: 120.0,
@@ -1669,42 +1669,63 @@ impl Component for AgentPanel {
                             .cross_align(Alignment::center())
                             .main_align(Alignment::SpaceBetween)
                             .spacing(8.0)
-                            .child(ComposerAttachButton {
-                                on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                    e.stop_propagation();
-                                    if live_hub && !static_snapshot {
-                                        pick_files_async("Attach files", true, dock_state, move |picked| {
-                                            if let Some(mut ds) = dock_state {
-                                                let existing = ds.staged_attachments.peek().clone();
-                                                let (next_files, warn) = stage_attachment_paths(&existing, &picked);
-                                                ds.staged_attachments.set(next_files);
-                                                if let Some(msg) = warn {
-                                                    notice_text.set(Some(msg));
-                                                } else {
-                                                    notice_text.set_if_modified(None);
+                            .child(
+                                rect()
+                                    .direction(Direction::Horizontal)
+                                    .cross_align(Alignment::center())
+                                    .spacing(4.0)
+                                    .child(ComposerAttachButton {
+                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                            e.stop_propagation();
+                                            if live_hub && !static_snapshot {
+                                                pick_files_async("Attach files", true, dock_state, move |picked| {
+                                                    if let Some(mut ds) = dock_state {
+                                                        let existing = ds.staged_attachments.peek().clone();
+                                                        let (next_files, warn) =
+                                                            stage_attachment_paths(&existing, &picked);
+                                                        ds.staged_attachments.set(next_files);
+                                                        if let Some(msg) = warn {
+                                                            notice_text.set(Some(msg));
+                                                        } else {
+                                                            notice_text.set_if_modified(None);
+                                                        }
+                                                    }
+                                                    composer_a11y_id.request_focus();
+                                                });
+                                            } else if let Some(mut ds) = dock_state {
+                                                let mut files = ds.staged_attachments.peek().clone();
+                                                if files.len() >= MAX_ATTACH_FILES {
+                                                    notice_text.set(Some(format!(
+                                                        "Only {MAX_ATTACH_FILES} files go with a request."
+                                                    )));
+                                                    return;
                                                 }
+                                                let next_idx = files.len() + 1;
+                                                files.push(InstructionAttachment {
+                                                    name: format!("capture-{next_idx}.png"),
+                                                    path: format!("/tmp/capture-{next_idx}.png"),
+                                                    size_bytes: 184_320,
+                                                    kind: AttachmentKind::Image,
+                                                });
+                                                ds.staged_attachments.set(files);
                                             }
-                                            composer_a11y_id.request_focus();
-                                        });
-                                    } else if let Some(mut ds) = dock_state {
-                                        let mut files = ds.staged_attachments.peek().clone();
-                                        if files.len() >= MAX_ATTACH_FILES {
-                                            notice_text
-                                                .set(Some(format!("Only {MAX_ATTACH_FILES} files go with a request.")));
-                                            return;
+                                        }),
+                                        key: DiffKey::None,
+                                    })
+                                    .child({
+                                        let core_region = core.clone();
+                                        let tab_for_region = active_tab_id;
+                                        ComposerCaptureRegionButton {
+                                            on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                                e.stop_propagation();
+                                                core_region.invoke_or_log(Command::AgentCaptureRegion {
+                                                    tab_id: tab_for_region,
+                                                });
+                                            }),
+                                            key: DiffKey::None,
                                         }
-                                        let next_idx = files.len() + 1;
-                                        files.push(InstructionAttachment {
-                                            name: format!("capture-{next_idx}.png"),
-                                            path: format!("/tmp/capture-{next_idx}.png"),
-                                            size_bytes: 184_320,
-                                            kind: AttachmentKind::Image,
-                                        });
-                                        ds.staged_attachments.set(files);
-                                    }
-                                }),
-                                key: DiffKey::None,
-                            })
+                                    }),
+                            )
                             .child(
                                 rect()
                                     .direction(Direction::Horizontal)
@@ -4193,6 +4214,67 @@ impl Component for SmallActionButton {
 // ============================================================================
 // Composer Bar Controls (`AP-12`, `DC-01`)
 // ============================================================================
+
+#[derive(Clone, PartialEq)]
+struct ComposerCaptureRegionButton {
+    on_press: EventHandler<Event<PressEventData>>,
+    key: DiffKey,
+}
+
+impl KeyExt for ComposerCaptureRegionButton {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl Component for ComposerCaptureRegionButton {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let fb = use_interactive_feedback(true);
+        let fb_liquid = use_liquid_press(true);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+
+        let bg = fb.background(
+            Color::TRANSPARENT,
+            theme.rgba(ThemeRole::Text).with_alpha(0.18).to_color(),
+            theme.rgba(ThemeRole::Text).with_alpha(0.24).to_color(),
+        );
+        let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
+        let on_press = self.on_press.clone();
+
+        KitTooltip::new("Capture region").child(
+            fb_liquid.attach(
+                rect()
+                    .child(fb_liquid.lift(Corners::Capsule))
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Capture region")
+                    .width(Size::px(32.0))
+                    .height(Size::px(32.0))
+                    .corner_radius(CornerRadius::new_all(999.0))
+                    .background(bg)
+                    .border(border)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(fb.on_pointer_over())
+                    .on_pointer_out(fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
+                    .child(
+                        Icon::new("capture-region")
+                            .size(IconSize::Regular)
+                            .role(ThemeRole::TextMuted),
+                    ),
+                Some(fb),
+            ),
+        )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct ComposerAttachButton {

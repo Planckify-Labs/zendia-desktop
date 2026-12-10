@@ -175,6 +175,8 @@ fn render_page_context_state(key_table: &KeyTable) -> Element {
         kind: PageContextMenuKind::Page,
         can_navigate_back: true,
         can_navigate_forward: false,
+        can_undo: false,
+        can_redo: false,
         can_view_source: true,
         can_report_website_issue: true,
         can_inspect_element: true,
@@ -205,7 +207,7 @@ fn render_editable_context_state(key_table: &KeyTable) -> Element {
 
     demo_card(
         "Editable Field Context Menu — Spelling Guesses",
-        "Shows spelling suggestions, Ignore/Learn Spelling, Cut/Copy/Paste/Paste and Match Style/Select All, and Inspect Element.",
+        "Shows spelling suggestions, Ignore Spelling / Add to Dictionary, Cut/Copy/Paste/Paste and Match Style/Select All, and Inspect Element.",
         ContextMenuCard::new(items).key("ctx-editable"),
     )
 }

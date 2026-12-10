@@ -230,9 +230,8 @@ impl Component for VimPickerOverlay {
         let page_ctx = try_consume_context::<PageSurfaceContext>();
         let statusline_state = try_use_vim_statusline_state();
 
-        let vim_enabled = core.model().read().vim_mode_enabled;
         let current_request = state.request.read().clone();
-        let is_open = vim_enabled && current_request.is_some();
+        let is_open = current_request.is_some();
         let open_seq = *state.open_seq.read();
 
         let mut last_request = use_state(|| None::<PickerRequest>);

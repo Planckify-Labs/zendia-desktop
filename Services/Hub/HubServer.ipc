@@ -335,4 +335,19 @@ endpoint HubServer
     zendia_take_screenshot(u64 view_id, u64 request_id, WebView::ViewImplementation::ScreenshotType screenshot_type) =|
     zendia_site_data_info(URL::URL url) => (String base_domain, bool has_cookies, bool has_storage, u64 storage_bytes)
     zendia_clear_site_data(String base_domain) =|
+    // Zendia: the engine's settings for Zendia's own settings window (the same ones Ladybird's about:settings shows): read
+    // them as JSON, set one by name ("dnsSettings", "globalPrivacyControl", "contentBlockerEnabled",
+    // "contentBlockerEnabledForSite"; the value as about:settings sends it), and estimate and clear browsing data
+    // (options as about:settings: since, cachedFiles, history, downloadHistory, siteData); the answers come back as
+    // zendia_browsing_data_estimated / zendia_browsing_data_cleared with the request id.
+    zendia_engine_settings() => (String settings_json)
+    zendia_set_engine_setting(String name, String value_json) =|
+    zendia_estimate_browsing_data(u64 request_id, i64 since_ms) =|
+    zendia_clear_browsing_data(u64 request_id, String options_json) =|
+    // Zendia: the view's page reports its network events to the UI (zendia_network_event, zendia_network_body) while on.
+    zendia_watch_network(u64 view_id, bool enabled) =|
+    // Zendia: cookies imported from another browser's profile (see WebView::Application::zendia_import_cookies).
+    zendia_import_cookies(String cookies_json) => (u64 imported)
+    // Zendia: the user released the pointer lock of the view's page (Escape).
+    view_exit_pointer_lock(u64 view_id) =|
 }

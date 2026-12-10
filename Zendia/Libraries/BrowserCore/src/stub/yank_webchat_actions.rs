@@ -53,7 +53,7 @@ impl StubBackend {
     pub fn sync_clipboard_to_yank_ring(&self, text: &str) {
         let changed = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.is_private {
+            if state.is_private || state.model.is_private_window() {
                 false
             } else {
                 state.vim.yank_ring.add(text.to_string(), None, None)
@@ -68,7 +68,10 @@ impl StubBackend {
         let tab_id = self.effective_keyed_tab();
         let changed = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.is_private {
+            if state.is_private
+                || state.model.is_private_window()
+                || tab_id.is_some_and(|id| state.model.private_tabs.contains(&id))
+            {
                 return;
             }
             let (url, title) = tab_id
@@ -85,7 +88,7 @@ impl StubBackend {
     pub(super) fn record_yank_from_page(&self, text: &str, tab_id: TabId, host: Option<String>) {
         let changed = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.is_private {
+            if state.is_private || state.model.private_tabs.contains(&tab_id) {
                 return;
             }
             let (url, title) = state
@@ -171,11 +174,14 @@ impl StubBackend {
             }
             YankWebChatAction::WebChatSync => self.invoke(Command::WebChatReload { site_id: None }),
             YankWebChatAction::WebChatNewChatAll => self.handle_webchat_new_chat_all(),
-            YankWebChatAction::WebChatAskRegion => self.invoke(Command::RegionPick { tab_id: None }),
-            YankWebChatAction::WebChatPutReply => {
-                self.show_toast("No Web Chat reply to insert".to_string(), None, None);
-                Ok(())
+            YankWebChatAction::WebChatAskRegion { site_id, all, tab_id } => {
+                let target = crate::region::RegionCaptureTarget::WebChat {
+                    site_id: site_id.filter(|s| s != "*").map(ChatSiteId::new),
+                    all,
+                };
+                self.start_region_pick(tab_id.map(TabId), target)
             }
+            YankWebChatAction::WebChatPutReply => self.handle_webchat_put_reply(),
             other => self.handle_webchat_prompt_action(other),
         }
     }
@@ -271,12 +277,30 @@ impl StubBackend {
     }
 
     fn handle_webchat_new_chat_all(&self) -> CommandResult {
-        let site_ids: Vec<ChatSiteId> = {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.webchat_pending_prompt = None;
+        }
+        self.request_view(ViewRequest::WebChatNewChatAll);
+        self.publish_webchat_state();
+        Ok(())
+    }
+
+    fn handle_webchat_put_reply(&self) -> CommandResult {
+        let (tab_id, has_ready, has_live_tabs) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.model.chat_sites.iter().map(|s| s.id.clone()).collect()
+            let tab_id = state.model.active_tab;
+            let has_ready = state
+                .model
+                .webchat_put_back
+                .as_ref()
+                .is_some_and(|t| t.ready && (tab_id.is_none() || tab_id == Some(t.tab_id)));
+            (tab_id, has_ready, state.live_mode)
         };
-        for site_id in site_ids {
-            self.request_view(ViewRequest::WebChatNavigateHome { site_id });
+        if has_live_tabs || has_ready {
+            self.request_view(ViewRequest::WebChatPutReply { tab_id });
+        } else {
+            self.show_toast(crate::webchat::TOAST_NO_REPLY.to_string(), None, None);
         }
         Ok(())
     }
@@ -297,31 +321,90 @@ impl StubBackend {
             }
         }
 
-        let (site_id, page_info) = {
+        let (site_id, active_tab, tab_ids) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let site_id = state
                 .model
                 .active_chat_site()
                 .map(|s| s.id.clone())
                 .or_else(|| state.model.chat_sites.first().map(|s| s.id.clone()));
-            let page_info = state
+            let active_tab = state.model.active_tab;
+            let selected_tabs: Vec<TabId> = state
                 .model
-                .active_tab()
-                .map(|tab| format!("{} ({})", tab.display_title(), tab.url))
-                .unwrap_or_default();
-            (site_id, page_info)
+                .tabs
+                .iter()
+                .filter(|t| state.model.active_space.is_none() || t.space_id == state.model.active_space)
+                .map(|t| t.id)
+                .take(crate::webchat::MAX_ASK_TABS)
+                .collect();
+            (site_id, active_tab, selected_tabs)
         };
         let Some(site_id) = site_id else {
             self.show_toast("No Web Chat sites configured".to_string(), None, None);
             return Ok(());
         };
-        let prefix = action.prompt_prefix().unwrap_or("About this page:");
-        let prompt = if page_info.is_empty() {
-            prefix.to_string()
-        } else {
-            format!("{prefix} {page_info}")
+
+        if matches!(action, YankWebChatAction::WebChatAskImage) {
+            self.request_view(ViewRequest::WebChatPickImage {
+                tab_id: active_tab,
+                site_id: Some(site_id),
+                all: false,
+            });
+            return Ok(());
+        }
+
+        let (prompt_id, kind, send, tabs) = match action {
+            YankWebChatAction::WebChatAskPrompt => (None, None, true, Vec::new()),
+            YankWebChatAction::WebChatSummarizePage => (
+                Some("summarize-page".to_string()),
+                Some(crate::webchat::AskKind::Page),
+                true,
+                Vec::new(),
+            ),
+            YankWebChatAction::WebChatAskTabs => (None, Some(crate::webchat::AskKind::Tabs), true, tab_ids),
+            YankWebChatAction::WebChatExplain => (
+                Some("explain".to_string()),
+                Some(crate::webchat::AskKind::Selection),
+                true,
+                Vec::new(),
+            ),
+            YankWebChatAction::WebChatSummarize => (
+                Some("summarize".to_string()),
+                Some(crate::webchat::AskKind::Selection),
+                true,
+                Vec::new(),
+            ),
+            YankWebChatAction::WebChatTranslate => (
+                Some("translate".to_string()),
+                Some(crate::webchat::AskKind::Selection),
+                true,
+                Vec::new(),
+            ),
+            YankWebChatAction::WebChatDefine => (
+                Some("define".to_string()),
+                Some(crate::webchat::AskKind::Selection),
+                true,
+                Vec::new(),
+            ),
+            YankWebChatAction::WebChatFactCheck => (
+                Some("factcheck".to_string()),
+                Some(crate::webchat::AskKind::Selection),
+                true,
+                Vec::new(),
+            ),
+            YankWebChatAction::WebChatAskAbout => (Some("ask".to_string()), None, false, Vec::new()),
+            _ => (None, None, true, Vec::new()),
         };
-        self.invoke(Command::WebChatAsk { site_id, prompt })
+
+        self.handle_webchat_ask_run(crate::webchat::WebChatAskRequest {
+            target: crate::webchat::WebChatAskTarget::Site(Some(site_id)),
+            tab_id: active_tab,
+            tab_ids: tabs,
+            prompt_id,
+            kind,
+            send,
+            ..Default::default()
+        })
     }
 }
 

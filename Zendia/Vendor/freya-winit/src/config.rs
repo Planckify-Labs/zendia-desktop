@@ -438,6 +438,201 @@ impl LaunchConfig {
         self
     }
 
+    /// Register a callback for touchpad pinch-zoom gestures (macOS/iOS `WindowEvent::PinchGesture`
+    /// and Linux Wayland `zwp_pointer_gestures_v1`).
+    pub fn with_pinch_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(
+                f64,
+                freya_core::events::data::TouchPhase,
+                torin::prelude::CursorPoint,
+                keyboard_types::Modifiers,
+            ) + 'static,
+    {
+        struct PinchCallbackPlugin<F>(F);
+
+        impl<F> FreyaPlugin for PinchCallbackPlugin<F>
+        where
+            F: FnMut(
+                    f64,
+                    freya_core::events::data::TouchPhase,
+                    torin::prelude::CursorPoint,
+                    keyboard_types::Modifiers,
+                ) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.pinch_handler"
+            }
+
+            fn on_event(&mut self, event: &mut crate::plugins::PluginEvent, _handle: crate::plugins::PluginHandle) {
+                if let crate::plugins::PluginEvent::PinchGesture {
+                    delta,
+                    phase,
+                    cursor,
+                    modifiers,
+                    ..
+                } = *event
+                {
+                    (self.0)(delta, phase, cursor, modifiers);
+                }
+            }
+        }
+
+        self.with_plugin(PinchCallbackPlugin(handler))
+    }
+
+    /// Register a callback for incoming external drag-and-drop events (files, links, text) on X11,
+    /// Wayland, and fallback winit file drops.
+    pub fn with_external_dnd_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(crate::dnd::ExternalDndEvent) + 'static,
+    {
+        struct ExternalDndCallbackPlugin<F>(F);
+
+        impl<F> FreyaPlugin for ExternalDndCallbackPlugin<F>
+        where
+            F: FnMut(crate::dnd::ExternalDndEvent) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.external_dnd_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::ExternalDnd { event, .. } = event {
+                    (self.0)(event.clone());
+                }
+            }
+        }
+
+        self.with_plugin(ExternalDndCallbackPlugin(handler))
+    }
+
+    /// Register a callback for status updates from outgoing OS drag sessions.
+    pub fn with_outgoing_drag_status_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(crate::dnd::OutgoingDragStatus) + 'static,
+    {
+        struct OutgoingDragStatusPlugin<F>(F);
+
+        impl<F> FreyaPlugin for OutgoingDragStatusPlugin<F>
+        where
+            F: FnMut(crate::dnd::OutgoingDragStatus) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.outgoing_drag_status_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::OutgoingDragStatus { status } = *event {
+                    (self.0)(status);
+                }
+            }
+        }
+
+        self.with_plugin(OutgoingDragStatusPlugin(handler))
+    }
+
+    /// Register a callback for winit IME events routed to a focused web page.
+    pub fn with_ime_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(crate::page_ime::PageImeEvent) + 'static,
+    {
+        struct ImeCallbackPlugin<F>(F);
+
+        impl<F> FreyaPlugin for ImeCallbackPlugin<F>
+        where
+            F: FnMut(crate::page_ime::PageImeEvent) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.ime_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::Ime { event, .. } = event {
+                    (self.0)(event.clone());
+                }
+            }
+        }
+
+        self.with_plugin(ImeCallbackPlugin(handler))
+    }
+
+    /// Register a callback notified when assistive technology activates (`true`) or deactivates (`false`) AccessKit.
+    pub fn with_accessibility_lifecycle_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(WindowId, bool) + 'static,
+    {
+        struct A11yLifecyclePlugin<F>(F);
+
+        impl<F> FreyaPlugin for A11yLifecyclePlugin<F>
+        where
+            F: FnMut(WindowId, bool) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.a11y_lifecycle_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                match event {
+                    crate::plugins::PluginEvent::AccessibilityActivated { window } => {
+                        (self.0)(window.id(), true);
+                    }
+                    crate::plugins::PluginEvent::AccessibilityDeactivated { window } => {
+                        (self.0)(window.id(), false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        self.with_plugin(A11yLifecyclePlugin(handler))
+    }
+
+    /// Register a callback for AccessKit actions invoked on spliced web-page nodes.
+    pub fn with_page_accessibility_action_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(crate::page_a11y::PageA11yActionEvent) + 'static,
+    {
+        struct PageA11yActionPlugin<F>(F);
+
+        impl<F> FreyaPlugin for PageA11yActionPlugin<F>
+        where
+            F: FnMut(crate::page_a11y::PageA11yActionEvent) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.page_a11y_action_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::PageAccessibilityAction { event, .. } = event {
+                    (self.0)(event.clone());
+                }
+            }
+        }
+
+        self.with_plugin(PageA11yActionPlugin(handler))
+    }
+
     /// Embed a font.
     pub fn with_font(
         mut self,

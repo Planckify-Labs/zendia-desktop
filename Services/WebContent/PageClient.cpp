@@ -11,6 +11,7 @@
 #include <AK/JsonObjectSerializer.h>
 #include <AK/JsonValue.h>
 #include <AK/Math.h>
+#include <AK/TemporaryChange.h>
 #include <AK/Utf16FlyString.h>
 #include <AK/Utf16String.h>
 #include <AK/Utf16StringBuilder.h>
@@ -1163,6 +1164,16 @@ void PageClient::page_did_change_picture_in_picture_video_size(Gfx::IntSize vide
 void PageClient::page_did_change_picture_in_picture_player_controls_visibility(bool shown)
 {
     client().async_did_change_picture_in_picture_player_controls_visibility(m_id, shown);
+}
+
+void PageClient::page_did_change_pointer_lock(bool locked)
+{
+    client().async_did_change_pointer_lock(m_id, locked);
+}
+
+void PageClient::page_did_start_drag(Vector<String> const& types, Vector<String> const& values)
+{
+    client().async_did_start_drag(m_id, types, values);
 }
 
 void PageClient::page_did_enter_tooltip_area(ByteString const& title)
@@ -2708,12 +2719,18 @@ void PageClient::page_did_mutate_dom(Utf16FlyString const& type, Web::DOM::Node 
     }
 
     auto mutation_message = WebView::Mutation { type.to_utf16_string().to_utf8(), target.unique_id(), {}, mutation.release_value() };
-    if (m_pending_dom_mutations.is_empty() && target.document().layout_is_up_to_date()) {
-        send_dom_mutation(target, move(mutation_message));
-        return;
-    }
 
+    // Zendia: mutations are sent in batches, after the layout update that follows them (or, if none is needed, once the
+    // current task ends), so a node changed many times, or inside a subtree that changed too, is serialized once.
+    // Sending each at once serialized the target's whole subtree per mutation: a page changing a big container every
+    // frame made the inspector's process parse megabytes of JSON a second.
+    auto was_empty = m_pending_dom_mutations.is_empty();
     m_pending_dom_mutations.enqueue({ const_cast<Web::DOM::Node&>(target), move(mutation_message) });
+    if (was_empty && target.document().layout_is_up_to_date()) {
+        Web::Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }), [](auto& page_client) {
+            page_client->flush_pending_dom_mutations();
+        }));
+    }
 }
 
 void PageClient::flush_pending_dom_mutations()
@@ -2723,26 +2740,79 @@ void PageClient::flush_pending_dom_mutations()
         return;
     }
 
+    // Serializing can update a document's layout, which flushes again: the outer flush sends what's left.
+    if (m_flushing_dom_mutations)
+        return;
+    TemporaryChange flushing { m_flushing_dom_mutations, true };
+
+    // The mutations ready to send: those up to the first whose document still awaits layout.
+    Vector<PendingDOMMutation> batch;
     while (!m_pending_dom_mutations.is_empty()) {
         if (!m_pending_dom_mutations.head().target->document().layout_is_up_to_date())
             break;
-
-        auto pending_mutation = m_pending_dom_mutations.dequeue();
-        send_dom_mutation(*pending_mutation.target, move(pending_mutation.mutation));
+        batch.append(m_pending_dom_mutations.dequeue());
     }
+    if (batch.is_empty())
+        return;
+
+    // Zendia: each target is serialized once, with its last mutation of the batch, and not at all if a node above it
+    // in the batch is serialized (that subtree carries it). The DevTools walker replaces a node with its serialization
+    // and records the other mutations as they are.
+    HashTable<Web::DOM::Node const*> targets;
+    for (auto& pending : batch)
+        targets.set(pending.target.ptr());
+
+    // Inside a serialized node, only what changed is written out: the mutated nodes and the nodes above them (with this
+    // filter below them), and the nodes added in the batch (whole). The rest is a stub for the subtree the inspector
+    // already holds, so a change to a big container no longer sends the container's whole subtree.
+    HashTable<Web::DOM::Node const*> on_changed_path;
+    HashTable<Web::UniqueNodeID> added;
+    for (auto& pending : batch) {
+        for (auto const* node = pending.target.ptr(); node; node = node->parent_or_shadow_host()) {
+            if (on_changed_path.set(node) == HashSetResult::KeptExistingEntry)
+                break;
+        }
+        if (auto const* child_list = pending.mutation.mutation.get_pointer<WebView::ChildListMutation>()) {
+            for (auto id : child_list->added)
+                added.set(id);
+        }
+    }
+    Web::DOM::Node::JsonChildFilter filter = [&](Web::DOM::Node const& child) {
+        if (added.contains(child.unique_id()))
+            return Web::DOM::Node::JsonChildSerialization::Whole;
+        if (on_changed_path.contains(&child))
+            return Web::DOM::Node::JsonChildSerialization::Filtered;
+        return Web::DOM::Node::JsonChildSerialization::Stub;
+    };
+    Web::DOM::Node::set_json_child_filter(&filter);
+    ScopeGuard clear_filter = [] { Web::DOM::Node::set_json_child_filter(nullptr); };
+
+    HashTable<Web::DOM::Node const*> serialized;
+    for (size_t i = batch.size(); i-- > 0;) {
+        auto& pending = batch[i];
+        auto const* target = pending.target.ptr();
+        if (serialized.contains(target))
+            continue;
+        serialized.set(target);
+        auto covered = false;
+        for (auto const* ancestor = target->parent_or_shadow_host(); ancestor; ancestor = ancestor->parent_or_shadow_host()) {
+            if (targets.contains(ancestor)) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered)
+            pending.mutation.serialized_target = serialize_dom_mutation_target(*target);
+    }
+    for (auto& pending : batch)
+        client().async_did_mutate_dom(m_id, move(pending.mutation));
+
+    schedule_accessibility_tree_update();
 }
 
 void PageClient::clear_pending_dom_mutations()
 {
     m_pending_dom_mutations.clear();
-}
-
-void PageClient::send_dom_mutation(Web::DOM::Node const& target, WebView::Mutation mutation)
-{
-    mutation.serialized_target = serialize_dom_mutation_target(target);
-    client().async_did_mutate_dom(m_id, move(mutation));
-
-    schedule_accessibility_tree_update();
 }
 
 void PageClient::page_did_take_screenshot(Gfx::ShareableBitmap const& screenshot)
@@ -3263,11 +3333,22 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
     return world;
 }
 
-void PageClient::deliver_embedder_message_in_document(Web::DOM::Document& document, u64 request_id, String const& world_name, String const& script_source)
+void PageClient::deliver_embedder_message_in_document(Web::DOM::Document& document, u64 request_id, String const& requested_world_name, String const& script_source)
 {
     if (!document.window() || !document.browsing_context()) {
         client().async_did_reply_embedder_message(m_id, request_id, false, "{\"kind\":\"message\",\"text\":\"No active window\"}"_string);
         return;
+    }
+
+    // Zendia: a world name ending in "#activation" runs the script right after the document gets user activation, as
+    // after a click. Only the embedder (the browser UI) sends these messages, never a page, so this is how its own
+    // controls (the Picture-in-Picture button, a menu entry) start what the web platform reserves for user gestures.
+    auto world_name = requested_world_name;
+    constexpr auto activation_suffix = "#activation"sv;
+    if (requested_world_name.ends_with_bytes(activation_suffix)) {
+        auto length = requested_world_name.bytes_as_string_view().length() - activation_suffix.length();
+        world_name = MUST(requested_world_name.substring_from_byte_offset(0, length));
+        Web::HTML::Window::run_activation_notification_steps(document);
     }
 
     auto world = ensure_embedder_world(*document.window(), world_name);

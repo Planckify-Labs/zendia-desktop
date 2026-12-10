@@ -6,17 +6,92 @@
 
 //! Stub backend command handling for Phase 10 onboarding, Shield, and browser import commands.
 
-use super::StubBackend;
+use super::{StubBackend, StubState};
 use crate::BrowserCore;
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
 use crate::model::{AgentId, TabKind};
 use crate::onboarding::{
-    OnboardingPage, OnboardingProfileRecord, OnboardingState, find_essential_preset, resolve_search_engine_by_name,
+    OnboardingAgentInfo, OnboardingPage, OnboardingProfileRecord, OnboardingState, find_essential_preset,
+    resolve_search_engine_by_name,
 };
 use crate::tab_source::TabUpdate;
 
+fn onboarding_agent_icon(agent_id: &str) -> String {
+    match agent_id {
+        "claude-code" | "claude" => "claude".to_string(),
+        other => other.to_string(),
+    }
+}
+
 impl StubBackend {
+    /// Synchronizes `model.onboarding.agent_catalog` from live `AgentServer` detections when available so the
+    /// welcome wizard displays real installed/missing CLI agents rather than the gallery sample list.
+    pub(super) fn sync_onboarding_agents_locked(state: &mut StubState) -> bool {
+        if state.model.agents.is_empty() && !state.live_mode {
+            return false;
+        }
+        let next_catalog: Vec<OnboardingAgentInfo> = state
+            .model
+            .agents
+            .iter()
+            .map(|agent| OnboardingAgentInfo {
+                id: agent.id.0.clone(),
+                name: agent.name.clone(),
+                version: state.model.agent_versions.get(&agent.id).cloned().unwrap_or_default(),
+                icon: onboarding_agent_icon(&agent.id.0),
+                accent_rgb: agent.accent_rgb,
+                installed: agent.available,
+                install_command: state.model.agent_install_cmds.get(&agent.id).cloned(),
+            })
+            .collect();
+        let mut changed = state.model.onboarding.agent_catalog != next_catalog;
+        state.model.onboarding.agent_catalog = next_catalog;
+
+        let matched_installed = state.model.onboarding.choices.agent_id.as_deref().and_then(|chosen| {
+            state
+                .model
+                .onboarding
+                .agent_catalog
+                .iter()
+                .find(|a| a.installed && crate::agent::same_agent_id(&a.id, chosen))
+                .map(|a| a.id.clone())
+        });
+        if let Some(canonical_id) = matched_installed {
+            if state.model.onboarding.choices.agent_id.as_deref() != Some(canonical_id.as_str()) {
+                state.model.onboarding.choices.agent_id = Some(canonical_id);
+                changed = true;
+            }
+        } else {
+            let fallback = state
+                .model
+                .default_agent_id
+                .as_ref()
+                .and_then(|def| {
+                    state
+                        .model
+                        .onboarding
+                        .agent_catalog
+                        .iter()
+                        .find(|a| a.installed && crate::agent::same_agent_id(&a.id, &def.0))
+                        .map(|a| a.id.clone())
+                })
+                .or_else(|| {
+                    state
+                        .model
+                        .onboarding
+                        .agent_catalog
+                        .iter()
+                        .find(|a| a.installed)
+                        .map(|a| a.id.clone())
+                });
+            if state.model.onboarding.choices.agent_id != fallback {
+                state.model.onboarding.choices.agent_id = fallback;
+                changed = true;
+            }
+        }
+        changed
+    }
     /// Loads a persisted onboarding profile snapshot (used by the real window on startup before any UI opens).
     pub fn apply_onboarding_profile(&self, record: Option<OnboardingProfileRecord>) {
         let onboarding = {
@@ -24,9 +99,11 @@ impl StubBackend {
             match record {
                 Some(rec) => {
                     state.model.onboarding.apply_profile_record(&rec);
-                    state.model.vim_mode_enabled = rec.vim_enabled;
+                    state.model.set_vim_mode_enabled(rec.vim_enabled);
                     state.model.shield_enabled = rec.shield_enabled;
-                    if let Some(engine) = resolve_search_engine_by_name(&rec.search_engine) {
+                    if let Some(engine) = resolve_search_engine_by_name(&rec.search_engine).or_else(|| {
+                        crate::search_engines::find_search_engine(&state.model.settings, &rec.search_engine)
+                    }) {
                         state.model.search_engine = engine;
                     }
                     if let Some(agent_id) = &rec.agent_id
@@ -74,13 +151,18 @@ impl StubBackend {
         }
     }
 
-    fn publish_onboarding(&self, state: OnboardingState) {
+    pub(super) fn publish_onboarding(&self, state: OnboardingState) {
         self.bus.publish(Event::OnboardingChanged { state });
     }
 
     fn handle_onboarding_open(&self) -> CommandResult {
+        self.refresh_import_sources();
+        if let Some(source) = self.current_agent_source() {
+            let _ = source.refresh_agents();
+        }
         let onboarding = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            Self::sync_onboarding_agents_locked(&mut state);
             state.model.onboarding.active = true;
             state.model.onboarding.clone()
         };
@@ -90,8 +172,13 @@ impl StubBackend {
     }
 
     fn handle_onboarding_restart(&self) -> CommandResult {
+        self.refresh_import_sources();
+        if let Some(source) = self.current_agent_source() {
+            let _ = source.refresh_agents();
+        }
         let onboarding = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            Self::sync_onboarding_agents_locked(&mut state);
             let mut next = OnboardingState::first_run();
             next.choices.vim_enabled = state.model.vim_mode_enabled;
             next.choices.shield_enabled = state.model.shield_enabled;
@@ -102,6 +189,7 @@ impl StubBackend {
             next.import_sources = state.model.onboarding.import_sources.clone();
             next.agent_catalog = state.model.onboarding.agent_catalog.clone();
             state.model.onboarding = next;
+            Self::sync_onboarding_agents_locked(&mut state);
             state.model.onboarding.clone()
         };
         self.publish_onboarding(onboarding);
@@ -160,26 +248,48 @@ impl StubBackend {
     }
 
     fn apply_agent_choice(&self, agent_id: &str) -> CommandResult {
-        if self.current_agent_source().is_some() {
-            return self.invoke(Command::AgentSelect {
-                agent_id: Some(AgentId::new(agent_id)),
-            });
+        let target_id = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let matched = state
+                .model
+                .agents
+                .iter()
+                .find(|agent| crate::agent::same_agent_id(&agent.id.0, agent_id))
+                .map(|agent| agent.id.clone())
+                .unwrap_or_else(|| AgentId::new(agent_id));
+            state.model.default_agent_id = Some(matched.clone());
+            matched
+        };
+        if let Some(source) = self.current_agent_source() {
+            // Forward the onboarding choice to AgentServer as default and ensure its CLI/connector is ready.
+            let _ = source.select_agent(&target_id);
+            let _ = source.ensure_connected(&target_id);
+            return Ok(());
         }
-        let matched_id = {
+        let is_available = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state
                 .model
                 .agents
                 .iter()
-                .find(|agent| agent.available && crate::agent::same_agent_id(&agent.id.0, agent_id))
-                .map(|agent| agent.id.clone())
+                .any(|agent| agent.available && agent.id == target_id)
         };
-        if let Some(target_id) = matched_id {
+        if is_available {
             self.invoke(Command::AgentSelect {
                 agent_id: Some(target_id),
             })
         } else {
-            eprintln!("zendia: stub onboarding agent selection `{agent_id}` — AgentServer CLI connector not wired yet");
+            let (default_agent_id, selections) = {
+                let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                (
+                    state.model.default_agent_id.clone(),
+                    state.model.agent_selections.clone(),
+                )
+            };
+            self.bus.publish(Event::AgentSettingsChanged {
+                default_agent_id,
+                selections,
+            });
             Ok(())
         }
     }
@@ -492,39 +602,28 @@ impl StubBackend {
         Ok(())
     }
 
+    /// The Shield is uBlock Origin (`ZendiaUblock.setEnabled`): off removes it, on lets the UI install it again
+    /// (`crate::ublock`). The choice is saved, so a removed uBlock stays removed.
     fn handle_shield_set_enabled(&self, enabled: bool) -> CommandResult {
-        {
+        let installed = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.shield_enabled = enabled;
             state.model.onboarding.choices.shield_enabled = enabled;
-        }
-        eprintln!("zendia: stub shield.set_enabled enabled={enabled} — uBlock Origin engine hook not connected yet");
+            crate::ublock::installed(&state.model).map(|ext| ext.id.clone())
+        };
         self.bus.publish(Event::ShieldChanged { enabled });
+        if !enabled
+            && let Some(id) = installed
+            && let Some(source) = self.current_extension_source()
+        {
+            // No "Remove uBlock Origin?" prompt: the Shield switch is the user's answer (the old Zendia uninstalled it).
+            source.remove_confirmed(&id)?;
+        }
         Ok(())
     }
 
     fn handle_import_start(&self, source_key: String, profile_id: Option<String>) -> CommandResult {
-        let key = source_key.trim().to_string();
-        if key.is_empty() {
-            return Err(CommandError::InvalidArgument {
-                command: "import.start".to_string(),
-                message: "source_key must not be empty".to_string(),
-            });
-        }
-        let onboarding = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.model.onboarding.last_import = Some((key.clone(), profile_id.clone()));
-            state.model.onboarding.clone()
-        };
-        eprintln!(
-            "zendia: stub import.start source=`{key}` profile={profile_id:?} — browser migrator not connected yet"
-        );
-        self.bus.publish(Event::ImportStarted {
-            source_key: key,
-            profile_id,
-        });
-        self.publish_onboarding(onboarding);
-        Ok(())
+        self.handle_import_start_real(source_key, profile_id)
     }
 
     fn handle_import_set_default_browser(&self, enabled: bool) -> CommandResult {
@@ -533,10 +632,10 @@ impl StubBackend {
             state.model.onboarding.default_browser_applied = enabled;
             state.model.onboarding.clone()
         };
-        eprintln!(
-            "zendia: stub import.set_default_browser enabled={enabled} — OS default browser integration not connected yet"
-        );
         self.publish_onboarding(onboarding);
+        if enabled {
+            let _ = self.set_as_default_browser_sync();
+        }
         Ok(())
     }
 }
@@ -546,6 +645,29 @@ mod tests {
     use super::*;
     use crate::events::Event;
     use crate::model::WindowId;
+
+    #[test]
+    fn vim_mode_from_the_saved_profile_shows_in_the_app_menu_switch() {
+        let core = StubBackend::new();
+        core.apply_onboarding_profile(Some(crate::onboarding::OnboardingProfileRecord {
+            seen: true,
+            vim_enabled: true,
+            ..Default::default()
+        }));
+        let model = core.model();
+        assert!(model.vim_mode_enabled);
+        let entry = model
+            .contributions
+            .menu_entries
+            .iter()
+            .find(|e| e.id.as_str() == crate::menus::APP_MENU_VIM_MODE_ID)
+            .expect("the App Menu has its Vim mode switch");
+        assert_eq!(
+            entry.kind,
+            crate::contributions::MenuEntryKind::Toggle { checked: true }
+        );
+        assert_eq!(entry.command_args, vec![("enabled".to_string(), "false".to_string())]);
+    }
 
     #[test]
     fn onboarding_flow_applies_all_choices_via_commands_and_syncs_view_model() {
@@ -701,5 +823,276 @@ mod tests {
         // Back on chapter 01 (Keys) stays on Keys.
         core.invoke(Command::OnboardingBack).unwrap();
         assert_eq!(core.model().onboarding.page, OnboardingPage::Keys);
+    }
+
+    /// Records what the core asks the ExtensionServer to do.
+    #[derive(Default)]
+    struct RecordingExtensions {
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingExtensions {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+        fn record(&self, call: String) -> CommandResult {
+            self.calls.lock().unwrap().push(call);
+            Ok(())
+        }
+    }
+
+    impl crate::extension_source::ExtensionSource for RecordingExtensions {
+        fn invoke_action(&self, id: &crate::modules::ExtensionId) -> CommandResult {
+            self.record(format!("action:{}", id.0))
+        }
+        fn set_enabled(&self, id: &crate::modules::ExtensionId, enabled: bool) -> CommandResult {
+            self.record(format!("enabled:{}:{enabled}", id.0))
+        }
+        fn set_toolbar_pinned(&self, id: &crate::modules::ExtensionId, pinned: bool) -> CommandResult {
+            self.record(format!("pinned:{}:{pinned}", id.0))
+        }
+        fn remove(&self, id: &crate::modules::ExtensionId) -> CommandResult {
+            self.record(format!("remove:{}", id.0))
+        }
+        fn remove_confirmed(&self, id: &crate::modules::ExtensionId) -> CommandResult {
+            self.record(format!("remove_confirmed:{}", id.0))
+        }
+        fn reload(&self, id: &crate::modules::ExtensionId) -> CommandResult {
+            self.record(format!("reload:{}", id.0))
+        }
+        fn install_path(&self, path: &str) -> CommandResult {
+            self.record(format!("install:{path}"))
+        }
+        fn answer_prompt(&self, token: u64, accepted: bool) -> CommandResult {
+            self.record(format!("prompt:{token}:{accepted}"))
+        }
+        fn context_menu_items(&self, _target_json: &str) -> Vec<crate::modules::ExtensionContextMenuItem> {
+            Vec::new()
+        }
+        fn context_menu_clicked(&self, id: &crate::modules::ExtensionId, item: &str, _target: &str) -> CommandResult {
+            self.record(format!("menu:{}:{item}", id.0))
+        }
+        fn invoke_command(&self, id: &crate::modules::ExtensionId, name: &str) -> CommandResult {
+            self.record(format!("command:{}:{name}", id.0))
+        }
+        fn restart_service(&self) -> CommandResult {
+            self.record("restart".to_string())
+        }
+    }
+
+    fn live_core_with_ublock() -> (StubBackend, std::sync::Arc<RecordingExtensions>) {
+        let core = StubBackend::new_for_external_tabs();
+        let mut ublock = crate::modules::sample_extensions().remove(0);
+        ublock.id = crate::modules::ExtensionId(crate::ublock::UBLOCK_ID.to_string());
+        ublock.name = "uBlock Origin".to_string();
+        core.feed_extensions_snapshot(vec![ublock], Vec::new());
+        let source = std::sync::Arc::new(RecordingExtensions::default());
+        core.attach_extension_source(std::sync::Arc::clone(&source) as _);
+        (core, source)
+    }
+
+    #[test]
+    fn turning_the_shield_off_removes_ublock_and_on_asks_for_it_again() {
+        let (core, source) = live_core_with_ublock();
+        assert!(core.model().shield_enabled);
+        assert!(!crate::ublock::needs_install(&core.model()));
+
+        core.invoke(Command::ShieldSetEnabled { enabled: false }).unwrap();
+        assert!(!core.model().shield_enabled);
+        assert_eq!(
+            source.calls(),
+            vec![format!("remove_confirmed:{}", crate::ublock::UBLOCK_ID)]
+        );
+
+        // Once the ExtensionServer reports it gone, turning the Shield on wants it installed again.
+        core.feed_extensions_snapshot(Vec::new(), Vec::new());
+        core.invoke(Command::ShieldSetEnabled { enabled: true }).unwrap();
+        assert!(crate::ublock::needs_install(&core.model()));
+    }
+
+    #[test]
+    fn removing_ublock_turns_the_shield_off_and_saves_it() {
+        let (core, source) = live_core_with_ublock();
+        let sub = core.subscribe();
+        core.invoke(Command::ExtensionRemove {
+            extension_id: crate::modules::ExtensionId(crate::ublock::UBLOCK_ID.to_string()),
+        })
+        .unwrap();
+        assert!(!core.model().shield_enabled);
+        assert!(!core.model().onboarding.choices.shield_enabled);
+        assert_eq!(source.calls(), vec![format!("remove:{}", crate::ublock::UBLOCK_ID)]);
+        let mut shield_events = Vec::new();
+        while let Ok(event) = sub.try_recv() {
+            if let Event::ShieldChanged { enabled } = event {
+                shield_events.push(enabled);
+            }
+        }
+        // `ShieldChanged` is what saves the choice (vim.conf), so a removed uBlock stays removed after a restart.
+        assert_eq!(shield_events, vec![false]);
+        assert!(!crate::ublock::needs_install(&core.model()));
+    }
+
+    #[test]
+    fn the_real_window_lists_no_sample_plugins() {
+        assert!(!StubBackend::new().model().plugins.is_empty());
+        assert!(StubBackend::new_for_external_tabs().model().plugins.is_empty());
+    }
+
+    #[test]
+    fn onboarding_syncs_detected_agents_and_forwards_choice_to_agent_source() {
+        use crate::agent::{InstructionAttachment, InstructionId};
+        use crate::agent_source::AgentSource;
+        use crate::model::{Agent, ConversationId, ModelEffort, ModelId, StepId, TabId};
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct RecordingAgentSource {
+            selected: Mutex<Vec<AgentId>>,
+            connected: Mutex<Vec<AgentId>>,
+            refreshed: Mutex<u32>,
+        }
+
+        impl AgentSource for RecordingAgentSource {
+            fn send(
+                &self,
+                _: Option<ConversationId>,
+                _: Option<TabId>,
+                _: Option<AgentId>,
+                _: String,
+                _: Vec<String>,
+            ) -> CommandResult {
+                Ok(())
+            }
+            fn stop(&self, _: Option<ConversationId>, _: Option<TabId>) -> CommandResult {
+                Ok(())
+            }
+            fn new_conversation(&self, _: Option<TabId>) -> CommandResult {
+                Ok(())
+            }
+            fn select_agent(&self, agent_id: &AgentId) -> CommandResult {
+                self.selected.lock().unwrap().push(agent_id.clone());
+                Ok(())
+            }
+            fn ensure_connected(&self, agent_id: &AgentId) -> CommandResult {
+                self.connected.lock().unwrap().push(agent_id.clone());
+                Ok(())
+            }
+            fn set_model(&self, _: &AgentId, _: Option<ModelId>) -> CommandResult {
+                Ok(())
+            }
+            fn set_effort(&self, _: &AgentId, _: Option<ModelEffort>) -> CommandResult {
+                Ok(())
+            }
+            fn set_context(&self, _: &AgentId, _: Option<String>) -> CommandResult {
+                Ok(())
+            }
+            fn confirm(&self, _: ConversationId, _: StepId, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn switch_conversation(&self, _: ConversationId, _: Option<TabId>) -> CommandResult {
+                Ok(())
+            }
+            fn mark_seen(&self, _: ConversationId) -> CommandResult {
+                Ok(())
+            }
+            fn dismiss(&self, _: ConversationId) -> CommandResult {
+                Ok(())
+            }
+            fn instruction_add(&self) -> CommandResult {
+                Ok(())
+            }
+            fn instruction_update(
+                &self,
+                _: InstructionId,
+                _: Option<bool>,
+                _: Option<String>,
+                _: Option<String>,
+            ) -> CommandResult {
+                Ok(())
+            }
+            fn instruction_remove(&self, _: InstructionId) -> CommandResult {
+                Ok(())
+            }
+            fn instruction_set_file(&self, _: InstructionId, _: Option<InstructionAttachment>) -> CommandResult {
+                Ok(())
+            }
+            fn open_log(&self, _: Option<TabId>) -> CommandResult {
+                Ok(())
+            }
+            fn refresh_agents(&self) -> CommandResult {
+                *self.refreshed.lock().unwrap() += 1;
+                Ok(())
+            }
+            fn refresh_models(&self, _: Option<&AgentId>) -> CommandResult {
+                Ok(())
+            }
+            fn restart_service(&self) -> CommandResult {
+                Ok(())
+            }
+            fn ui_bridge_prompt(&self, _: ConversationId, _: String) -> CommandResult {
+                Ok(())
+            }
+            fn on_tab_closed(&self, _: TabId) {}
+            fn on_captcha_state_changed(&self, _: TabId, _: Option<String>, _: Option<String>, _: bool) {}
+        }
+
+        let core = StubBackend::new_for_external_tabs();
+        let source = Arc::new(RecordingAgentSource::default());
+        core.attach_agent_source(source.clone());
+
+        let mut versions = BTreeMap::new();
+        versions.insert(AgentId::new("antigravity"), "1.4.2".to_string());
+        let mut install_cmds = BTreeMap::new();
+        install_cmds.insert(AgentId::new("codex"), "npm i -g @openai/codex".to_string());
+        core.feed_agents_catalog(
+            vec![
+                Agent {
+                    id: AgentId::new("antigravity"),
+                    name: "Antigravity".to_string(),
+                    description: "Antigravity CLI".to_string(),
+                    icon: "agent-antigravity".to_string(),
+                    available: true,
+                    accent_rgb: (66, 133, 244),
+                },
+                Agent {
+                    id: AgentId::new("codex"),
+                    name: "Codex".to_string(),
+                    description: "Codex CLI".to_string(),
+                    icon: "agent-codex".to_string(),
+                    available: false,
+                    accent_rgb: (16, 163, 127),
+                },
+            ],
+            BTreeMap::new(),
+            versions,
+            install_cmds,
+            Some(AgentId::new("antigravity")),
+            BTreeMap::new(),
+        );
+
+        let catalog = &core.model().onboarding.agent_catalog;
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog[0].id, "antigravity");
+        assert!(catalog[0].installed);
+        assert_eq!(catalog[0].version, "1.4.2");
+        assert_eq!(catalog[1].id, "codex");
+        assert!(!catalog[1].installed);
+        assert_eq!(catalog[1].install_command.as_deref(), Some("npm i -g @openai/codex"));
+
+        core.invoke(Command::OnboardingRestart).unwrap();
+        assert!(*source.refreshed.lock().unwrap() >= 1);
+        core.invoke(Command::OnboardingGoto {
+            page: OnboardingPage::Agents,
+        })
+        .unwrap();
+        core.invoke(Command::OnboardingSetAgent {
+            agent_id: "antigravity".to_string(),
+        })
+        .unwrap();
+        core.invoke(Command::OnboardingNext).unwrap();
+
+        assert_eq!(*source.selected.lock().unwrap(), vec![AgentId::new("antigravity")]);
+        assert_eq!(*source.connected.lock().unwrap(), vec![AgentId::new("antigravity")]);
     }
 }

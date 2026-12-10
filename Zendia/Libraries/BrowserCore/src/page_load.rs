@@ -131,6 +131,8 @@ impl PageLoad {
 
     /// How far along the page looks, from `0` to `1`. Without byte progress this is an honest estimate: waiting
     /// stays near the start, building eases toward most of the way, and only a finish reaches the end.
+    // NB: This only places the load bar's fill, so a last-digit difference between C libraries' `exp` is fine.
+    #[allow(clippy::disallowed_methods)]
     pub fn estimate(&self, now: Instant) -> f32 {
         if let Some((LoadOutcome::Finished, _)) = self.ended {
             return 1.0;

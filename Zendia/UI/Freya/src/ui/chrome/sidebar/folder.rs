@@ -622,9 +622,22 @@ impl Component for FolderHeaderRow {
         let palette = ChromePalette::for_scheme(theme.scheme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut hovered = use_state(|| false);
         let mut unload_hovered = use_state(|| false);
         let mut press_origin = use_state(|| None::<(f32, f32)>);
+        let folder_id_for_drop = self.folder.id;
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            move || {
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.unregister_folder(folder_id_for_drop);
+                }
+            }
+        });
+        let is_dnd_folder_target = drag_ctx
+            .as_ref()
+            .is_some_and(|d| d.hovered_folder() == Some(folder_id_for_drop));
         let mut header_anchor = use_state(|| AnchorRect {
             x: 0.0,
             y: 0.0,
@@ -800,7 +813,7 @@ impl Component for FolderHeaderRow {
             } else {
                 Color::TRANSPARENT
             };
-            let base_border = if is_tab_drag_target {
+            let base_border = if is_tab_drag_target || is_dnd_folder_target {
                 Border::new()
                     .width(1.25)
                     .alignment(BorderAlignment::Inner)
@@ -910,11 +923,17 @@ impl Component for FolderHeaderRow {
                 can_drop: drag.drop.is_some(),
             });
 
-        let on_sized = move |e: Event<SizedEventData>| {
-            let rect = AnchorRect::from_area(e.area);
-            header_anchor.set_if_modified(rect);
-            if let Some(state) = sidebar_state {
-                state.set_folder_anchor(folder_id, rect);
+        let on_sized = {
+            let drag_ctx = drag_ctx.clone();
+            move |e: Event<SizedEventData>| {
+                let rect = AnchorRect::from_area(e.area);
+                header_anchor.set_if_modified(rect);
+                if let Some(state) = sidebar_state {
+                    state.set_folder_anchor(folder_id, rect);
+                }
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.register_folder(folder_id, crate::ui::dnd::RectBounds::from_area(e.area));
+                }
             }
         };
 

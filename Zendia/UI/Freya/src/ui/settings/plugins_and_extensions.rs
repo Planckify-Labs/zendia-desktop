@@ -506,10 +506,11 @@ impl Component for ExtensionsAndServicesGroup {
         let theme = use_theme();
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let mut install_path = use_state(String::new);
-        let (extensions, services) = {
+        let (extensions, services, shield_enabled) = {
             let model = core.model().read();
-            (model.extensions.clone(), model.services.clone())
+            (model.extensions.clone(), model.services.clone(), model.shield_enabled)
         };
+        let core_shield = core.clone();
 
         let ext_status = service_status_in(&services, ServiceId::ExtensionServer);
         let ext_down = !matches!(ext_status, ServiceStatus::Running);
@@ -612,6 +613,20 @@ impl Component for ExtensionsAndServicesGroup {
                     });
                 }),
             }))
+            .child(settings_card(vec![
+                // The onboarding's Shield page sets the same choice (`shield.set_enabled`, the old Zendia's
+                // `zendia.ublock.enabled`): on installs uBlock Origin from addons.mozilla.org, off removes it.
+                SettingsToggleRow::new(
+                    "Shield",
+                    shield_enabled,
+                    EventHandler::new(move |next: bool| {
+                        core_shield.invoke_or_log(Command::ShieldSetEnabled { enabled: next });
+                    }),
+                )
+                .description("Block ads and trackers with uBlock Origin, installed from Firefox Add-ons")
+                .key("shield-toggle")
+                .into_element(),
+            ]))
             .child(install_bar)
             .child(ext_list)
             .child(section_heading(

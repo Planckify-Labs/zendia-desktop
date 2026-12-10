@@ -22,10 +22,7 @@ use crate::modules::{
 use crate::settings::{SettingsGroupId, apply_browser_setting, reset_browser_settings_group};
 
 fn is_ublock_extension(id: &str, name: &str) -> bool {
-    matches!(
-        id,
-        "uBlock0@raymondhill.net" | "cjpalhdlnbpafiamejdnhcphjbkeiagm" | SAMPLE_EXTENSION_ID
-    ) || name.eq_ignore_ascii_case("uBlock Origin")
+    id == SAMPLE_EXTENSION_ID || crate::ublock::is_ublock(id, name)
 }
 
 fn find_arg<'a>(args: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -696,8 +693,11 @@ impl StubBackend {
     /// `ExtensionServer` process owns installed extensions and service status.
     pub(crate) fn enable_live_modules(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.live_mode = true;
         state.model.extensions.clear();
         state.model.extension_commands.clear();
+        // PluginHost is still a placeholder: the stub's sample plugins ("Page Notes", "Feed Reader") are not real.
+        state.model.plugins.clear();
         state.model.pending_extension_prompt = None;
         state.model.conversations.clear();
         state.model.active_conversations.clear();
@@ -798,7 +798,58 @@ impl StubBackend {
                 {
                     source.sync_settings(settings.agent_loop_enabled, settings.agent_steal_focus);
                 }
+                if key == "media.hardware_keys_enabled" {
+                    self.sync_mpris();
+                }
+                if key == "pip.video_toggle_enabled" && !settings.pip_video_toggle_enabled {
+                    self.feed_pip_hover_toggle(None);
+                }
+                if key == "migration.bookmarks_as_pinned_folders" {
+                    let dialog = {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.import_dialog.bookmarks_as_pinned_folders =
+                            settings.migration_bookmarks_as_pinned_folders;
+                        state.model.import_dialog.clone()
+                    };
+                    self.bus.publish(Event::ImportDialogChanged { state: dialog });
+                }
+                if key == "spellcheck.enabled" {
+                    self.sync_spellcheck_state_from_backend(false);
+                }
+                if key == "privacy.block_popups"
+                    && let Some(source) = self.current_tab_source()
+                {
+                    let _ = source.set_blocks_pop_ups(settings.block_popups);
+                }
+                if key == "privacy.global_privacy_control" {
+                    {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.privacy.global_privacy_control = settings.global_privacy_control;
+                    }
+                    if let Some(source) = self.current_tab_source() {
+                        let _ = source.set_engine_setting(
+                            "globalPrivacyControl",
+                            if settings.global_privacy_control {
+                                "true"
+                            } else {
+                                "false"
+                            },
+                        );
+                    }
+                    self.publish_privacy_state();
+                }
+                if key.starts_with("translations.") {
+                    self.sync_translation_state_from_settings();
+                }
                 self.bus.publish(Event::BrowserSettingsChanged { settings });
+                self.notify_sync_local_change("prefs");
+                self.notify_sync_local_change("zendia-prefs");
+                if matches!(
+                    key.as_str(),
+                    "notifications.do_not_disturb" | "notifications.hold_in_fullscreen"
+                ) {
+                    self.flush_held_web_notifications_if_unheld();
+                }
                 Ok(())
             }
             Command::SettingsResetGroup { group } => {
@@ -815,7 +866,44 @@ impl StubBackend {
                 {
                     source.sync_settings(settings.agent_loop_enabled, settings.agent_steal_focus);
                 }
+                if group == SettingsGroupId::Permissions {
+                    let defaults = {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.permission_defaults = crate::permissions::PermissionDefaults::default();
+                        state.model.permission_defaults
+                    };
+                    if let Some(source) = self.current_tab_source() {
+                        for kind in [
+                            crate::site_info::SitePermissionKind::Notifications,
+                            crate::site_info::SitePermissionKind::Location,
+                            crate::site_info::SitePermissionKind::Microphone,
+                        ] {
+                            let _ = source.set_permission_policy(kind, false);
+                        }
+                    }
+                    self.bus.publish(Event::PermissionDefaultsChanged { defaults });
+                }
+                if group == SettingsGroupId::LookAndFeel {
+                    self.sync_mpris();
+                }
+                if group == SettingsGroupId::Privacy {
+                    self.sync_privacy_reset_to_engine();
+                }
+                if group == SettingsGroupId::General {
+                    let dialog = {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.import_dialog.bookmarks_as_pinned_folders =
+                            settings.migration_bookmarks_as_pinned_folders;
+                        state.model.import_dialog.clone()
+                    };
+                    self.bus.publish(Event::ImportDialogChanged { state: dialog });
+                    self.sync_spellcheck_state_from_backend(true);
+                    self.sync_translation_state_from_settings();
+                }
                 self.bus.publish(Event::BrowserSettingsChanged { settings });
+                if group == SettingsGroupId::Permissions {
+                    self.flush_held_web_notifications_if_unheld();
+                }
                 Ok(())
             }
             Command::PluginToggle { plugin_id } => {
@@ -1128,7 +1216,7 @@ impl StubBackend {
             },
             Command::ExtensionRemove { extension_id } => {
                 if let Some(source) = self.current_extension_source() {
-                    {
+                    let removed_ublock = {
                         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                         let was_ublock = state
                             .model
@@ -1137,11 +1225,17 @@ impl StubBackend {
                             .any(|e| e.id == extension_id && is_ublock_extension(&e.id.0, &e.name));
                         if was_ublock {
                             state.model.shield_enabled = false;
+                            state.model.onboarding.choices.shield_enabled = false;
                         }
+                        was_ublock
+                    };
+                    // Removing uBlock turns the Shield off and keeps it off (saved), as the old Zendia did.
+                    if removed_ublock {
+                        self.bus.publish(Event::ShieldChanged { enabled: false });
                     }
                     return source.remove(&extension_id);
                 }
-                let (extensions, contributions) = {
+                let (extensions, contributions, removed_ublock) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let was_ublock = state
                         .model
@@ -1155,12 +1249,20 @@ impl StubBackend {
                     }
                     if was_ublock {
                         state.model.shield_enabled = false;
+                        state.model.onboarding.choices.shield_enabled = false;
                     }
                     sync_module_contributions(&mut state.model);
-                    (state.model.extensions.clone(), state.model.contributions.clone())
+                    (
+                        state.model.extensions.clone(),
+                        state.model.contributions.clone(),
+                        was_ublock,
+                    )
                 };
                 self.bus.publish(Event::ExtensionsChanged { extensions });
                 self.bus.publish(Event::ContributionsChanged { contributions });
+                if removed_ublock {
+                    self.bus.publish(Event::ShieldChanged { enabled: false });
+                }
                 Ok(())
             }
             Command::UblockInvoke { action } => {

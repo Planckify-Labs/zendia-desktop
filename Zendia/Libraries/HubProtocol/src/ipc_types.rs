@@ -60,6 +60,10 @@ wire_enum!(AK_CaseSensitivity: i32 { CaseInsensitive, CaseSensitive });
 wire_enum!(Web_Bindings_NavigationHistoryBehavior: u8 { Auto, Push, Replace });
 wire_enum!(Web_EventResult: i32 { Accepted, Handled, Dropped, Cancelled });
 wire_enum!(Web_HTML_ActivateTab: i32 { Yes, No });
+wire_enum!(Web_HTML_AllowMultipleFiles: i32 { No, Yes });
+wire_enum!(WebView_HistoryVisitTransition: u8 { Omnibox, Link, Redirect, Reload, Restore, Other });
+wire_enum!(Web_HTML_ColorPickerUpdateState: i32 { Update, Closed });
+wire_enum!(Web_HTML_FileFilter_FileType: i32 { Audio, Image, Video });
 wire_enum!(Web_HTML_MuteState: i32 { Muted, Unmuted });
 wire_enum!(Web_HTML_VisibilityState: u8 { Visible, Hidden });
 wire_enum!(Web_NavigatorCompatibilityMode: i32 { Chrome, Gecko, WebKit });
@@ -76,8 +80,128 @@ wire_enum!(WebView_TabIndicator: u8 { PlayingAudio, UsingLocation, UsingMicropho
 wire_enum!(WebView_ViewImplementation_WebContentCrashReason: i32 { ProcessCrash, RejectedIPC, ExceededMemoryLimit });
 wire_enum!(WebView_ViewImplementation_ScreenshotType: i32 { Visible, Full });
 wire_enum!(Web_CSS_PreferredColorScheme: i32 { Auto, Dark, Light });
+wire_enum!(Web_CSS_PreferredContrast: i32 { Auto, Less, More, NoPreference });
+wire_enum!(Web_CSS_PreferredMotion: i32 { Auto, NoPreference, Reduce });
+wire_enum!(WebView_ProcessType: u8 {
+    Browser,
+    UI,
+    Hub,
+    Compositor,
+    WebContent,
+    RequestServer,
+    ImageDecoder,
+    MediaServer,
+    AudioServer,
+    VideoDecoderServer,
+    WebRTCClient,
+});
+wire_enum!(WebView_ProcessPageKind: u8 { TopLevel, Frame });
 wire_enum!(WebView_MicrophoneAuthorization: u8 { NotDetermined, Authorized, Denied });
 wire_enum!(Core_GeolocationAuthorization: u8 { NotDetermined, Authorized, Denied, Unknown });
+wire_enum!(Core_GeolocationError_Type: u8 { PermissionDenied, PositionUnavailable, Timeout });
+wire_enum!(Web_Bindings_NotificationDirection: u8 { Auto, Ltr, Rtl });
+wire_enum!(WebView_DefaultBrowserStatus: u8 { Unknown, Unavailable, NotDefault, Default });
+
+/// `Web::SpellingError`: a misspelled run of text in UTF-16 code units (`Libraries/LibWebCommon/Page/SpellingError.cpp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_SpellingError {
+    pub offset: u32,
+    pub length: u32,
+}
+
+/// `Web::WritingSuggestion`: predicted continuation of text around the caret in UTF-16 code units
+/// (`Libraries/LibWebCommon/Page/WritingSuggestion.cpp`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_WritingSuggestion {
+    pub replacement_start: u32,
+    pub replacement_length: u32,
+    pub text: Utf16String,
+}
+
+/// `Web::NotificationsAPI::NotificationData` (field order matches
+/// `Libraries/LibWebCommon/NotificationsAPI/NotificationData.cpp`).
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Web_NotificationsAPI_NotificationData {
+    pub title: Utf16String,
+    pub body: Utf16String,
+    pub tag: Utf16String,
+    pub language: Utf16String,
+    pub direction: Web_Bindings_NotificationDirection,
+    pub silent: Option<bool>,
+    pub require_interaction: bool,
+    pub renotify: bool,
+}
+
+impl Default for Web_NotificationsAPI_NotificationData {
+    fn default() -> Self {
+        Self {
+            title: Utf16String::default(),
+            body: Utf16String::default(),
+            tag: Utf16String::default(),
+            language: Utf16String::default(),
+            direction: Web_Bindings_NotificationDirection::Auto,
+            silent: None,
+            require_interaction: false,
+            renotify: false,
+        }
+    }
+}
+
+/// `WebView::DiscardBlockers`: bitmask of reasons a tab cannot be discarded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[repr(transparent)]
+pub struct WebView_DiscardBlockers(pub u32);
+
+/// `HTTP::Header`: a header name and value (`Libraries/LibHTTP/Header.cpp`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct HTTP_Header {
+    pub name: ByteString,
+    pub value: ByteString,
+}
+wire_enum!(Web_ScreenWakeLockState: i32 { Released, Acquired });
+wire_enum!(Web_ViewportIsFullscreen: u8 { Yes, No });
+wire_enum!(Web_Bindings_MediaSessionPlaybackState: u8 { None, Paused, Playing });
+wire_enum!(Web_Bindings_MediaSessionAction: u8 {
+    Play,
+    Pause,
+    Seekbackward,
+    Seekforward,
+    Previoustrack,
+    Nexttrack,
+    Skipad,
+    Stop,
+    Seekto,
+    Togglemicrophone,
+    Togglecamera,
+    Togglescreenshare,
+    Hangup,
+    Previousslide,
+    Nextslide,
+    Enterpictureinpicture,
+    Voiceactivity,
+});
+
+/// `Web::MediaSession::MediaSessionPositionState` (field order matches `MediaSessionState.cpp`).
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct Web_MediaSession_MediaSessionPositionState {
+    pub duration: f64,
+    pub playback_rate: f64,
+    pub position: f64,
+    pub last_position_updated_time_ns: i64,
+}
+
+/// `Web::MediaSession::MediaSessionState` (field order matches `MediaSessionState.cpp`: artwork goes last).
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct Web_MediaSession_MediaSessionState {
+    pub activation_counter: u64,
+    pub title: Utf8String,
+    pub artist: Utf8String,
+    pub album: Utf8String,
+    pub playback_state: Web_Bindings_MediaSessionPlaybackState,
+    pub position: Option<Web_MediaSession_MediaSessionPositionState>,
+    pub supported_actions: Vec<Web_Bindings_MediaSessionAction>,
+    pub artwork: Option<Gfx_ShareableBitmap>,
+}
 
 /// `Gfx::GpuDeviceIdentity`: bytes that name a GPU, as the platform's graphics API gives them.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -691,6 +815,122 @@ pub struct Web_HTML_PreparedNavigationDescriptor {
 
 include!(concat!(env!("OUT_DIR"), "/HubProtocol.rs"));
 
+impl Eq for Gfx_IntRect {}
+
+#[allow(clippy::derivable_impls)]
+impl Default for Gfx_IntRect {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+/// One entry of a `Web::HTML::FileFilter`: an `AK::Variant` of a kind of file (`image/*`), a MIME type and an
+/// extension (`.pdf`), as an `<input type=file accept=...>` lists them.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Web_HTML_FileFilter_FilterType {
+    FileType(Web_HTML_FileFilter_FileType),
+    MimeType(Utf16String),
+    Extension(Utf16String),
+}
+
+/// `Web::CSSPixelPoint`: two fixed-point CSS pixel coordinates encoded as their raw `i32` values
+/// (`Libraries/LibWebCommon/PixelUnits.cpp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_CSSPixelPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+wire_enum!(Web_HTML_ScrollRestorationMode: i32 { Auto, Manual });
+wire_enum!(Web_HTML_DocumentStateClient: i32 { Tag });
+wire_enum!(Web_Fetch_Infrastructure_RequestReferrer: i32 { NoReferrer, Client });
+wire_enum!(HTTP_Cookie_SameSiteStatus: u8 { CrossSite, SameSite });
+wire_enum!(Web_HTML_UserAgentInitiated: i32 { No, Yes });
+
+/// `Variant<Web::HTML::SerializedPolicyContainer, Web::HTML::DocumentStateClient>`.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Web_HTML_HistoryPolicyContainer {
+    PolicyContainer(Web_HTML_SerializedPolicyContainer),
+    Client(Web_HTML_DocumentStateClient),
+}
+
+/// `Web::Fetch::Infrastructure::RequestReferrerType = Variant<RequestReferrer, URL::URL>`.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Web_Fetch_Infrastructure_RequestReferrerType {
+    Referrer(Web_Fetch_Infrastructure_RequestReferrer),
+    Url(URL_URL),
+}
+
+/// `Web::HTML::SessionHistoryEntryScrollPositionData`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_HTML_SessionHistoryEntryScrollPositionData {
+    pub viewport_scroll_position: Option<Web_CSSPixelPoint>,
+}
+
+/// `Web::HTML::SessionHistoryDocumentStateDescriptor` (wire order matches
+/// `Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp`).
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Web_HTML_SessionHistoryDocumentStateDescriptor {
+    pub id: Web_HTML_CrossProcessId,
+    pub history_policy_container: Web_HTML_HistoryPolicyContainer,
+    pub request_referrer: Web_Fetch_Infrastructure_RequestReferrerType,
+    pub request_referrer_policy: Web_ReferrerPolicy_ReferrerPolicy,
+    pub initiator_origin: Option<URL_Origin>,
+    pub origin: Option<URL_Origin>,
+    pub about_base_url: Option<URL_URL>,
+    pub resource: Web_HTML_DocumentResource,
+    pub navigation_same_site_status: HTTP_Cookie_SameSiteStatus,
+    pub reload_pending: bool,
+    pub reload_bypasses_cache: bool,
+    pub ever_populated: bool,
+    pub user_agent_initiated: Web_HTML_UserAgentInitiated,
+    pub navigable_target_name: Utf16String,
+}
+
+/// `Web::HTML::SessionHistoryEntryDescriptor` (wire order matches
+/// `Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp`).
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Web_HTML_SessionHistoryEntryDescriptor {
+    pub step: i32,
+    pub url: URL_URL,
+    pub document_state: Web_HTML_SessionHistoryDocumentStateDescriptor,
+    pub classic_history_api_state: Web_HTML_StorageSerializationRecord,
+    pub navigation_api_state: Web_HTML_StorageSerializationRecord,
+    pub navigation_api_key: Utf16String,
+    pub navigation_api_id: Utf16String,
+    pub scroll_restoration_mode: Web_HTML_ScrollRestorationMode,
+    pub scroll_position_data: Web_HTML_SessionHistoryEntryScrollPositionData,
+    pub directive_state_id: Web_HTML_CrossProcessId,
+    pub directive_state_value: Option<Utf8String>,
+}
+
+/// `Web::HTML::FileFilter`: the kinds of file an `<input type=file>` accepts. Empty means any file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_HTML_FileFilter {
+    pub filters: Vec<Web_HTML_FileFilter_FilterType>,
+}
+
+wire_enum!(Web_DragEvent_Type: u8 { DragStart, DragMove, DragEnd, Drop });
+
+/// `Web::DragEvent` as `LibWebCommon/Page/DragEvent.cpp` encodes it (its browser data is not sent): a drag of files
+/// from another application over a page and its drop.
+#[derive(Debug, Encode, Decode)]
+pub struct Web_DragEvent {
+    pub r#type: Web_DragEvent_Type,
+    pub position: Web_DevicePixelPoint,
+    pub screen_position: Web_DevicePixelPoint,
+    pub button: Web_UIEvents_MouseButton,
+    pub buttons: Web_UIEvents_MouseButton,
+    pub modifiers: Web_UIEvents_KeyModifier,
+    pub files: Vec<Web_HTML_SelectedFile>,
+    pub id: u64,
+}
+
 /// `Web::HTML::SelectedFile`'s contents: an `AK::Variant` of a descriptor of the file and its bytes, which go as a
 /// `ByteBuffer`, the way a `ByteString` does.
 #[derive(Debug, Encode, Decode)]
@@ -769,4 +1009,27 @@ impl Web_Clipboard_SystemClipboardItem {
                 .collect(),
         }
     }
+}
+
+/// `Web::TranslationRun` (`Libraries/LibWebCommon/Page/Translation.cpp`): a stretch of a translation unit's text
+/// carrying a run token so translated words map back to their original DOM text node.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_TranslationRun {
+    pub text: Utf16String,
+    pub token: u32,
+    pub keep_as_is: bool,
+}
+
+/// `Web::TranslationUnit` (`Libraries/LibWebCommon/Page/Translation.cpp`): one document text unit (e.g. a paragraph).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_TranslationUnit {
+    pub id: u64,
+    pub runs: Vec<Web_TranslationRun>,
+}
+
+/// `Web::TranslationLanguageSample` (`Libraries/LibWebCommon/Page/Translation.cpp`): document language hint + text sample.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Web_TranslationLanguageSample {
+    pub declared_language: Option<Utf8String>,
+    pub text: Utf16String,
 }

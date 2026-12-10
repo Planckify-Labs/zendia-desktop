@@ -81,7 +81,7 @@ impl PageInfoWindowHost {
         let windows_on_close = Arc::clone(&self.windows);
         let key = url.clone();
         let key_on_close = url.clone();
-        spawn_in_window(async move {
+        spawn_global(async move {
             let app = PageInfoApp {
                 core,
                 adapter,
@@ -1197,7 +1197,7 @@ fn save_items(core: &CoreView, media: &[MediaItem], selected: &[usize], referrer
                 suggested_filename: None,
                 cookie_header: None,
                 user_agent: None,
-                is_private: false,
+                is_private: core.model().peek().is_private_window(),
                 save_as: true,
             });
         }

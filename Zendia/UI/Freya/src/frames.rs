@@ -24,6 +24,9 @@ struct Mapping {
     length: usize,
 }
 
+// SAFETY: `address` points to a process-wide `mmap` region owned exclusively by this `Mapping` until `Drop`.
+unsafe impl Send for Mapping {}
+
 impl Mapping {
     fn new(bitmap: &SharedBitmap) -> std::io::Result<Self> {
         let length = bitmap.size_in_bytes();
@@ -83,8 +86,8 @@ impl BackingStore {
         })
     }
 
-    /// Copies the part of the backing store that holds a frame of this size.
-    fn copy_frame(&self, size: Gfx_IntSize) -> Option<ImageHandle> {
+    /// Copies the part of the backing store that holds a frame of this size as sendable raw pixel bytes.
+    fn copy_raw_frame(&self, size: Gfx_IntSize) -> Option<RawFrame> {
         let width = size.width.clamp(0, self.size.width);
         let height = size.height.clamp(0, self.size.height);
         if width == 0 || height == 0 {
@@ -92,7 +95,39 @@ impl BackingStore {
         }
         let pitch = self.size.width as usize * 4;
         let bytes = Bytes::copy_from_slice(&self.mapping.bytes()[..pitch * height as usize]);
+        Some(RawFrame {
+            bytes,
+            width,
+            height,
+            pitch,
+            format: self.format,
+            alpha_type: self.alpha_type,
+        })
+    }
 
+    /// Copies the part of the backing store that holds a frame of this size.
+    fn copy_frame(&self, size: Gfx_IntSize) -> Option<ImageHandle> {
+        self.copy_raw_frame(size)?.to_image_handle()
+    }
+}
+
+/// CPU pixel frame copied from a Compositor backing store so it can be sent to another window (e.g. Picture-in-Picture).
+#[derive(Clone)]
+pub struct RawFrame {
+    pub bytes: Bytes,
+    pub width: i32,
+    pub height: i32,
+    pub pitch: usize,
+    pub format: u32,
+    pub alpha_type: u32,
+}
+
+impl RawFrame {
+    /// Converts the raw pixel buffer into a Freya Skia [`ImageHandle`] on the receiving window's thread.
+    pub fn to_image_handle(&self) -> Option<ImageHandle> {
+        if self.width <= 0 || self.height <= 0 {
+            return None;
+        }
         let color_type = match self.format {
             bitmap_format::BGRX8888 | bitmap_format::BGRA8888 => ColorType::BGRA8888,
             _ => ColorType::RGBA8888,
@@ -102,10 +137,11 @@ impl BackingStore {
             (_, alpha_type::PREMULTIPLIED) => AlphaType::Premul,
             _ => AlphaType::Unpremul,
         };
-        let info = ImageInfo::new(ISize::new(width, height), color_type, alpha, None);
+        let info = ImageInfo::new(ISize::new(self.width, self.height), color_type, alpha, None);
+        let bytes = self.bytes.clone();
         // SAFETY: The image handle owns `bytes`, which outlives the image made from them.
         let data = unsafe { SkData::new_bytes(&bytes) };
-        let image = raster_from_data(&info, data, pitch)?;
+        let image = raster_from_data(&info, data, self.pitch)?;
         Some(ImageHandle::new(image, bytes))
     }
 }
@@ -222,5 +258,16 @@ impl PageBackingStores {
         let frame = self.stores.get(&id).and_then(|store| store.copy_frame(size));
         let release = self.front.replace(id);
         Presentation { frame, release }
+    }
+
+    /// Like [`Self::present`], returning a sendable [`RawFrame`] instead of a window-bound [`ImageHandle`].
+    pub fn present_raw(&mut self, id: i32, size: Gfx_IntSize) -> (Option<RawFrame>, Option<i32>) {
+        let is_ours = self.stores.contains_key(&id) || self.other_ids.contains(&id);
+        if !is_ours || Some(id) == self.front {
+            return (None, if is_ours { None } else { Some(id) });
+        }
+        let frame = self.stores.get(&id).and_then(|store| store.copy_raw_frame(size));
+        let release = self.front.replace(id);
+        (frame, release)
     }
 }

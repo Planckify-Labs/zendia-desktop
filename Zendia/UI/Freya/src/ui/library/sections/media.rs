@@ -429,11 +429,18 @@ impl Component for MediaTile {
         let core = use_core();
         let theme = use_theme();
         let menu_state = try_use_menu_state();
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();
         let mut hovered = use_state(|| false);
+        let mut drag_origin = use_state(|| None::<(f32, f32)>);
+        let mut did_drag = use_state(|| false);
 
         let is_hovered = *hovered.read();
         let item = &self.item;
         let media_id = item.id;
+        let media_path = std::path::PathBuf::from(&item.path);
+        let media_name = item.name.clone();
+        let can_drag_media = !item.path.is_empty() && media_path.exists();
 
         let tile_bg = match (theme.scheme, is_hovered) {
             (ResolvedScheme::Dark, false) => Color::from_argb(20, 255, 255, 255),
@@ -443,7 +450,12 @@ impl Component for MediaTile {
         };
 
         let open_core = core.clone();
+        let drag_core = core.clone();
         let on_press = move |_| {
+            if *did_drag.peek() {
+                did_drag.set(false);
+                return;
+            }
             open_core.invoke_or_log(Command::LibraryMediaPreviewOpen { media_id });
         };
 
@@ -479,6 +491,51 @@ impl Component for MediaTile {
                     .cursor(CursorIcon::Pointer)
                     .on_pointer_over(move |_| hovered.set(true))
                     .on_pointer_out(move |_| hovered.set(false))
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        if e.button() == Some(MouseButton::Left) && can_drag_media {
+                            did_drag.set(false);
+                            drag_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+                        }
+                    })
+                    .on_global_pointer_move({
+                        let drag_ctx = drag_ctx.clone();
+                        let drag_page = page_ctx.clone();
+                        move |e: Event<PointerEventData>| {
+                            let Some((ox, oy)) = *drag_origin.peek() else {
+                                return;
+                            };
+                            let px = e.global_location().x as f32;
+                            let py = e.global_location().y as f32;
+                            let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
+                            if dist >= crate::ui::dnd::ITEM_DRAG_THRESHOLD_PX {
+                                drag_origin.set(None);
+                                did_drag.set(true);
+                                if let Some(ref dnd) = drag_ctx {
+                                    let wid = drag_core.window_id();
+                                    dnd.start_internal_drag(
+                                        wid,
+                                        zendia_browser_core::dnd::DragPayload::Image {
+                                            url: None,
+                                            path: Some(media_path.clone()),
+                                            title: Some(media_name.clone()),
+                                            source_tab_id: None,
+                                            bytes: None,
+                                            mime: None,
+                                        },
+                                        px,
+                                        py,
+                                        &drag_core,
+                                        drag_page.as_ref(),
+                                    );
+                                }
+                            }
+                        }
+                    })
+                    .on_global_pointer_up(move |_: Event<PointerEventData>| {
+                        if drag_origin.peek().is_some() {
+                            drag_origin.set(None);
+                        }
+                    })
                     .on_mouse_down(on_mouse_down)
                     .on_press(on_press)
                     .child(inner_media)

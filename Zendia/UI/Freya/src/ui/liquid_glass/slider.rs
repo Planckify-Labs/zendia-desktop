@@ -53,6 +53,9 @@ pub struct GlassSlider {
     max: f32,
     step: f32,
     disabled: bool,
+    /// Drawn this many times glisse's size (1.0: 40 px tall, a 60 by 40 thumb): smaller for compact surfaces such as
+    /// the Picture-in-Picture window, with the same look, physics and lens.
+    scale: f32,
     on_change: Option<EventHandler<f32>>,
     key: DiffKey,
 }
@@ -71,6 +74,7 @@ impl GlassSlider {
             max: 100.0,
             step: 1.0,
             disabled: false,
+            scale: 1.0,
             on_change: None,
             key: DiffKey::None,
         }
@@ -89,6 +93,12 @@ impl GlassSlider {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Draws the slider `scale` times its size (see [`GlassSlider::scale`]'s field).
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale.clamp(0.25, 2.0);
         self
     }
 
@@ -163,7 +173,10 @@ impl Component for GlassSlider {
         };
         let amount = lift.value();
         let disabled = self.disabled;
-        let w = width();
+        // Everything below is in the slider's own units (glisse's size); `k` turns them into px.
+        let k = self.scale;
+        let shown_width = width();
+        let w = shown_width / k;
         let travel = (w - THUMB).max(1.0);
 
         // Where the thumb is shown, as a share of the track: it follows the pointer on a spring stiff enough to feel
@@ -200,7 +213,8 @@ impl Component for GlassSlider {
                 let scale_factor = ctx.scale_factor;
                 if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
                     let count = canvas.save();
-                    canvas.translate((ROOM, ROOM));
+                    canvas.translate((ROOM * k, ROOM * k));
+                    canvas.scale((k, k));
                     super::skia::snap(canvas);
                     paint_slider(
                         canvas,
@@ -245,7 +259,7 @@ impl Component for GlassSlider {
             .a11y_focusable(!disabled)
             .a11y_role(AccessibilityRole::Slider)
             .width(Size::fill())
-            .height(Size::px(HEIGHT))
+            .height(Size::px(HEIGHT * k))
             .opacity(if disabled { 0.35 } else { 1.0 })
             .on_sized(move |event: Event<SizedEventData>| {
                 let next = event.area.width();
@@ -260,8 +274,8 @@ impl Component for GlassSlider {
                         a11y.request_focus();
                         let local = event.element_location();
                         let global = event.global_location();
-                        let x = local.x as f32;
-                        let width = *width.peek();
+                        let x = local.x as f32 / k;
+                        let width = *width.peek() / k;
                         // Pressed on the thumb, a range keeps its value and drags the thumb from where it was held
                         // (where it's shown: it may still be gliding).
                         let middle = THUMB / 2.0 + shown.peek().value.clamp(0.0, 1.0) * (width - THUMB);
@@ -273,7 +287,7 @@ impl Component for GlassSlider {
                         let mut tracker = VelocityTracker::default();
                         tracker.add(global.x as f32, global.y as f32);
                         grab.set(Some(Grab {
-                            left: global.x as f32 - x,
+                            left: global.x as f32 - local.x as f32,
                             offset,
                             tracker,
                         }));
@@ -291,7 +305,7 @@ impl Component for GlassSlider {
                         let global = event.global_location();
                         now.tracker.add(global.x as f32, global.y as f32);
                         grab.set(Some(now));
-                        let share = share_at(global.x as f32 - now.left - now.offset, *width.peek());
+                        let share = share_at((global.x as f32 - now.left) / k - now.offset, *width.peek() / k);
                         follow(share);
                         emit(share);
                     })
@@ -300,11 +314,11 @@ impl Component for GlassSlider {
                             return;
                         };
                         let global = event.global_location();
-                        let thrown = now.tracker.release(global.x as f32, global.y as f32).0;
+                        let thrown = now.tracker.release(global.x as f32, global.y as f32).0 / k;
                         grab.set(None);
                         lift.set(0.0, false, None);
-                        let travel = (*width.peek() - THUMB).max(1.0);
-                        let pulled = share_at(global.x as f32 - now.left - now.offset, *width.peek());
+                        let travel = (*width.peek() / k - THUMB).max(1.0);
+                        let pulled = share_at((global.x as f32 - now.left) / k - now.offset, *width.peek() / k);
                         let at = pulled.clamp(0.0, 1.0);
                         // It keeps its momentum: on to where the throw would come to rest, as a small control slows.
                         let velocity = if motion { thrown / travel } else { 0.0 };
@@ -324,11 +338,11 @@ impl Component for GlassSlider {
             })
             .child(
                 rect()
-                    .position(Position::new_absolute().left(-ROOM).top(-ROOM))
+                    .position(Position::new_absolute().left(-ROOM * k).top(-ROOM * k))
                     // The room around it is drawn on, never pressed (`pointer-events: none`).
                     .interactive(false)
-                    .width(Size::px(w + 2.0 * ROOM))
-                    .height(Size::px(HEIGHT + 2.0 * ROOM))
+                    .width(Size::px(shown_width + 2.0 * ROOM * k))
+                    .height(Size::px((HEIGHT + 2.0 * ROOM) * k))
                     .background(Fill::Callback(canvas)),
             )
     }

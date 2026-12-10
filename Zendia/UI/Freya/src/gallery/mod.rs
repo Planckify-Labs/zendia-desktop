@@ -87,6 +87,9 @@ impl App for GalleryApp {
         let onboarding_state = use_provide_onboarding_state(true);
         let space_editing_state = use_provide_space_editing_state();
         let share_state = use_provide_share_state();
+        let mut sync_ui_state = crate::ui::sync::use_provide_sync_ui_state();
+        let devtools_modals = crate::ui::devtools::use_provide_devtools_modals();
+        let _drag_ctx = crate::ui::dnd::use_provide_drag_context(false);
         let core = use_provide_core_with_observer(Arc::clone(&gallery_core) as Arc<dyn BrowserCore>, {
             let gallery_core = Arc::clone(&gallery_core);
             move |event| match event {
@@ -315,7 +318,41 @@ impl App for GalleryApp {
                     ViewRequest::ShareConfirmClose => {
                         share_state.close();
                     }
-                    ViewRequest::SettingsOpen { .. }
+                    ViewRequest::ImportDialogOpen => {
+                        menu_state.close_all();
+                        address_bar_state.close();
+                        address_bar_state.close_site_panel();
+                        share_state.close();
+                    }
+                    ViewRequest::ImportDialogClose
+                    | ViewRequest::DefaultBrowserPromptOpen
+                    | ViewRequest::DefaultBrowserPromptClose => {}
+                    ViewRequest::CrashReportsOpen => {
+                        menu_state.close_all();
+                        devtools_modals.open_crash_reports();
+                    }
+                    ViewRequest::WebCompatReportOpen => {
+                        menu_state.close_all();
+                        devtools_modals.open_webcompat();
+                    }
+                    // The runtime saves the page (it owns the Hub adapter); nothing to draw here.
+                    ViewRequest::SavePage { .. } | ViewRequest::ReaderSaveSimplified { .. } => {}
+                    ViewRequest::TranslationPanelOpen { tab_id, auto_opened } => {
+                        menu_state.close_all();
+                        address_bar_state.open_translation_panel(*tab_id, *auto_opened);
+                    }
+                    ViewRequest::TranslationPanelClose => {
+                        address_bar_state.close_translation_panel();
+                    }
+                    ViewRequest::ShortcutsOpen => {
+                        menu_state.close_all();
+                        devtools_modals.open_shortcuts();
+                    }
+                    ViewRequest::TaskManagerOpen
+                    | ViewRequest::TaskManagerClose
+                    | ViewRequest::CompositorLayersOpen { .. }
+                    | ViewRequest::CompositorLayersClose
+                    | ViewRequest::SettingsOpen { .. }
                     | ViewRequest::SettingsClose
                     | ViewRequest::TabMenu { .. }
                     | ViewRequest::FolderMenu { .. }
@@ -327,11 +364,49 @@ impl App for GalleryApp {
                     | ViewRequest::WindowMinimize
                     | ViewRequest::WindowToggleMaximize
                     | ViewRequest::WindowToggleFullscreen
+                    | ViewRequest::WindowSetFullscreen { .. }
                     | ViewRequest::WindowClose
+                    | ViewRequest::WindowForceClose
+                    | ViewRequest::FocusWindow
                     | ViewRequest::LibraryVimAction { .. }
                     | ViewRequest::ExtensionPopupOpen { .. }
                     | ViewRequest::ExtensionPopupClose
-                    | ViewRequest::WebChatAccountsToggle => {}
+                    | ViewRequest::WebChatAccountsToggle
+                    | ViewRequest::WebChatNewChatAll
+                    | ViewRequest::WebChatMarkSeen { .. }
+                    | ViewRequest::WebChatAskRun { .. }
+                    | ViewRequest::WebChatAskPrepared { .. }
+                    | ViewRequest::WebChatPutReply { .. }
+                    | ViewRequest::WebChatPickImage { .. }
+                    | ViewRequest::WebChatAttach { .. }
+                    | ViewRequest::WebChatDropData { .. }
+                    | ViewRequest::PipWindowOpen { .. }
+                    | ViewRequest::PipWindowResize { .. }
+                    | ViewRequest::PipWindowHide { .. }
+                    | ViewRequest::PipWindowClose { .. }
+                    | ViewRequest::ProfileManagerOpen
+                    | ViewRequest::ProfileManagerClose
+                    | ViewRequest::ProfileLaunchRequested { .. }
+                    | ViewRequest::ClearDataDialogOpen
+                    | ViewRequest::ClearDataDialogClose
+                    | ViewRequest::FocusMainWindow => {}
+                    ViewRequest::AccountMenuToggle => {
+                        menu_state.close_all();
+                        address_bar_state.close();
+                        sync_ui_state.toggle_account_menu();
+                    }
+                    ViewRequest::SyncSignOutPrompt => {
+                        sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::SignOut);
+                    }
+                    ViewRequest::SyncDisconnectPrompt => {
+                        sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::Disconnect);
+                    }
+                    ViewRequest::SyncMergeWarningPrompt => {
+                        sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::MergeWarning);
+                    }
+                    ViewRequest::SyncRemoteSpaceDeletePrompt => {
+                        sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::RemoteSpaceDelete);
+                    }
                 },
                 _ => {}
             }
@@ -623,6 +698,8 @@ impl App for GalleryApp {
             .child(OnboardingOverlay)
             .child(GradientGeneratorOverlay)
             .child(ShareConfirmOverlay)
+            .child(crate::ui::import::ImportDialogOverlay)
+            .child(crate::ui::import::DefaultBrowserPromptOverlay)
     }
 }
 

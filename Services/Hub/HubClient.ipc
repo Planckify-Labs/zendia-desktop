@@ -410,4 +410,18 @@ endpoint HubClient
     // Zendia download hand-over seam offer from the Hub to the UI.
     zendia_screenshot_taken(u64 view_id, u64 request_id, Optional<Gfx::ShareableBitmap> bitmap) =|
     zendia_download_offered(u64 offer_id, u64 view_id, URL::URL url, String method, Optional<String> referrer, ByteString suggested_filename, Optional<u64> total_size, Optional<String> mime_type, WebView::IsPrivate is_private, String cookie_header, String user_agent) =|
+    // Zendia: messages added after upstream's go last, so the ids of the others don't change for older clients.
+    // Zendia: a drag started in the view's page (a link, an image or a draggable element), with its data store's
+    // text items and the hints application/x-zendia-drag-source ("link", "image", "element") and
+    // application/x-zendia-link-title.
+    view_did_start_drag(u64 view_id, Vector<String> types, Vector<String> values) =|
+    // Zendia: answers to zendia_estimate_browsing_data (sizes as about:settings reports them) and
+    // zendia_clear_browsing_data.
+    zendia_browsing_data_estimated(u64 request_id, String sizes_json) =|
+    zendia_browsing_data_cleared(u64 request_id, bool ok) =|
+    // Zendia: a watched view's network events (JSON: type start/response/finish, id, …) and response body bytes.
+    zendia_network_event(u64 view_id, String event_json) =|
+    zendia_network_body(u64 view_id, u64 request_id, ByteBuffer data) =|
+    // Zendia: the view's page took or released the pointer lock: hide the pointer and send its motion only.
+    view_pointer_lock_changed(u64 view_id, bool locked) =|
 }

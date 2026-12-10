@@ -1144,6 +1144,17 @@ void WebContentPage::did_set_text_fragment_indication_visibility(bool visible)
         view().set_text_fragment_indication_visibility({}, visible);
 }
 
+void WebContentPage::did_change_pointer_lock(bool locked)
+{
+    if (displays_tab() && view().on_pointer_lock_change)
+        view().on_pointer_lock_change(locked);
+}
+
+void WebContentPage::did_start_drag(Vector<String> types, Vector<String> values)
+{
+    view().did_start_drag({}, move(types), move(values));
+}
+
 void WebContentPage::did_enter_tooltip_area(ByteString title)
 {
     view().did_enter_tooltip_area({}, move(title));
@@ -1450,8 +1461,37 @@ void WebContentPage::did_block_resource(URL::URL url, String kind)
     view().did_block_resource({}, url, kind);
 }
 
+// Zendia: the request and response headers of a network event, as [[name, value], ...] for the embedder.
+static JsonArray zendia_headers_json(Vector<HTTP::Header> const& headers)
+{
+    JsonArray array;
+    for (auto const& header : headers) {
+        JsonArray pair;
+        pair.must_append(String::from_utf8_with_replacement_character(header.name));
+        pair.must_append(String::from_utf8_with_replacement_character(header.value));
+        array.must_append(move(pair));
+    }
+    return array;
+}
+
 void WebContentPage::did_start_network_request(u64 request_id, URL::URL url, ByteString method, Vector<HTTP::Header> request_headers, ByteBuffer request_body, Optional<String> initiator_type, String referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::RequestPriority priority)
 {
+    if (displays_tab() && view().on_zendia_network_event) {
+        JsonObject event;
+        event.set("type"sv, "start"sv);
+        event.set("id"sv, request_id);
+        event.set("url"sv, url.to_string());
+        event.set("method"sv, String::from_utf8_with_replacement_character(method));
+        event.set("headers"sv, zendia_headers_json(request_headers));
+        if (initiator_type.has_value())
+            event.set("initiator"sv, *initiator_type);
+        event.set("navigation"sv, is_navigation_request);
+        event.set("requestBodySize"sv, request_body.size());
+        // A text request body (a form or JSON post) goes with it, up to 64 KiB.
+        if (!request_body.is_empty() && request_body.size() <= 64 * KiB && Utf8View { StringView { request_body.bytes() } }.validate())
+            event.set("postData"sv, MUST(String::from_utf8(StringView { request_body.bytes() })));
+        view().on_zendia_network_event(event.serialized());
+    }
     if (displays_tab()) {
         if (view().on_network_request_started)
             view().on_network_request_started(request_id, url, method, request_headers, move(request_body), move(initiator_type), move(referrer_policy), is_navigation_request, priority);
@@ -1460,6 +1500,8 @@ void WebContentPage::did_start_network_request(u64 request_id, URL::URL url, Byt
 
 void WebContentPage::did_receive_network_response_body(u64 request_id, ByteBuffer data)
 {
+    if (displays_tab() && view().on_zendia_network_body)
+        view().on_zendia_network_body(request_id, data);
     if (displays_tab()) {
         if (view().on_network_response_body_received)
             view().on_network_response_body_received(request_id, move(data));
@@ -1468,6 +1510,16 @@ void WebContentPage::did_receive_network_response_body(u64 request_id, ByteBuffe
 
 void WebContentPage::did_finish_network_request(u64 request_id, u64 body_size, Requests::RequestTimingInfo timing_info, Optional<Requests::NetworkError> network_error)
 {
+    if (displays_tab() && view().on_zendia_network_event) {
+        JsonObject event;
+        event.set("type"sv, "finish"sv);
+        event.set("id"sv, request_id);
+        event.set("size"sv, body_size);
+        event.set("durationMicroseconds"sv, timing_info.response_end_microseconds - timing_info.request_start_microseconds);
+        if (network_error.has_value())
+            event.set("error"sv, Requests::network_error_to_string(*network_error));
+        view().on_zendia_network_event(event.serialized());
+    }
     if (displays_tab()) {
         if (view().on_network_request_finished)
             view().on_network_request_finished(request_id, body_size, timing_info, network_error);
@@ -2671,6 +2723,17 @@ void WebContentPage::did_complete_js_console_input(u64 request_id, Optional<Vect
 
 void WebContentPage::did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> response_headers, Requests::CacheState cache_state)
 {
+    if (displays_tab() && view().on_zendia_network_event) {
+        JsonObject event;
+        event.set("type"sv, "response"sv);
+        event.set("id"sv, request_id);
+        event.set("status"sv, status_code);
+        if (reason_phrase.has_value())
+            event.set("statusText"sv, *reason_phrase);
+        event.set("headers"sv, zendia_headers_json(response_headers));
+        event.set("fromCache"sv, cache_state != Requests::CacheState::NotCached);
+        view().on_zendia_network_event(event.serialized());
+    }
     if (displays_tab()) {
         if (view().on_network_response_headers_received)
             view().on_network_response_headers_received(request_id, status_code, reason_phrase, response_headers, cache_state);

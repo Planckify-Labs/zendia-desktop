@@ -237,6 +237,48 @@ pub enum PluginEvent<'a> {
         modifiers: Modifiers,
         is_pressed: bool,
     },
+
+    /// A touchpad pinch-to-zoom gesture event (logical window cursor coordinates).
+    PinchGesture {
+        window: &'a Window,
+        delta: f64,
+        phase: freya_core::events::data::TouchPhase,
+        cursor: torin::prelude::CursorPoint,
+        modifiers: Modifiers,
+    },
+
+    /// An incoming external drag-and-drop event (files, links, or text).
+    ExternalDnd {
+        window: &'a Window,
+        event: crate::dnd::ExternalDndEvent,
+    },
+
+    /// Live status update from an active outgoing OS drag session.
+    OutgoingDragStatus {
+        status: crate::dnd::OutgoingDragStatus,
+    },
+
+    /// A winit IME event routed to a focused web page (`page_ime` override is enabled).
+    Ime {
+        window: &'a Window,
+        event: crate::page_ime::PageImeEvent,
+    },
+
+    /// An assistive technology (e.g. AT-SPI screen reader) requested the initial AccessKit tree.
+    AccessibilityActivated {
+        window: &'a Window,
+    },
+
+    /// Assistive technology disconnected from the window's AccessKit adapter.
+    AccessibilityDeactivated {
+        window: &'a Window,
+    },
+
+    /// An assistive technology invoked an AccessKit action on a spliced web-page node.
+    PageAccessibilityAction {
+        window: &'a Window,
+        event: crate::page_a11y::PageA11yActionEvent,
+    },
 }
 
 /// Skeleton for Freya plugins.

@@ -13,13 +13,14 @@
 
 use crate::ui::agent::{agent_input_colors, dashed_rounded_box_fill};
 use crate::ui::core_view::use_core;
+use crate::ui::dnd::{RectBounds, WebChatDropHint, WebChatStageRect, try_use_drag_context};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, IndeterminateBar, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField,
     classify_list_key, focus_ring_border, mix_color, use_interactive_feedback,
 };
-use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::{Corners, GlassVariant};
 use crate::ui::page::{PageSurface, PageSurfaceContext};
 use crate::ui::panels::{DockLayoutControls, ResolvedDockPanel, try_use_dock_state};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
@@ -27,8 +28,11 @@ use crate::ui::webchat::logos::{chat_site_logo, parse_hex_color};
 use crate::ui::webchat::views::try_use_webchat_views;
 use freya::animation::*;
 use freya::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout};
+use zendia_browser_core::dnd::WebChatAttachHintKind;
 use zendia_browser_core::model::ChatSite;
 use zendia_browser_core::webchat::{WEBCHAT_PANEL_ID, normalize_https_chat_site_url};
 
@@ -61,25 +65,39 @@ impl Component for WebChatPanel {
         let dock_state = try_use_dock_state();
         let webchat_views = try_use_webchat_views();
         let page_surfaces = try_consume_context::<PageSurfaceContext>();
+        let drag_ctx = try_use_drag_context();
 
         let mut custom_url = use_state(String::new);
         let mut custom_error = use_state(|| None::<String>);
         let mut accounts_anchor_left = use_state(|| 10.0f32);
         let mut panel_origin_x = use_state(|| 0.0f32);
         let mut same_as_browser = use_state(|| true);
-        let drag_over = use_state(|| false);
+        let mut last_drop_hint = use_state(|| None::<WebChatDropHint>);
         let add_input_a11y_id = use_a11y();
         let mut last_add_open = use_state(|| false);
+        let stage_bounds: Rc<RefCell<Option<RectBounds>>> = use_hook(|| Rc::new(RefCell::new(None)));
 
-        let (sites, active_site, pending_prompt, dictating) = {
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            move || {
+                if let Some(ref dnd) = drag_ctx {
+                    dnd.register_webchat_panel(None);
+                }
+            }
+        });
+
+        let (sites, active_site, pending_prompt, dictating, site_status, put_back_ready) = {
             let model = core.model().read();
             let sites = model.chat_sites.clone();
             let active = model.active_chat_site().cloned();
             let pending = model.webchat_pending_prompt.clone();
             let dictating = model.webchat_dictating;
-            (sites, active, pending, dictating)
+            let site_status = model.webchat_site_status.clone();
+            let put_back_ready = model.webchat_put_back.as_ref().is_some_and(|t| t.ready)
+                || (webchat_views.is_none() && pending.is_some());
+            (sites, active, pending, dictating, site_status, put_back_ready)
         };
-        let _ = dictating;
+        let _ = (dictating, &pending_prompt);
 
         // Lazily create/fetch the persistent Hub view for the active site when running in the real browser.
         let active_view_id = active_site
@@ -103,6 +121,62 @@ impl Component for WebChatPanel {
         let add_site_open = dock_state.is_some_and(|ds| *ds.webchat_add_site_open.read());
         let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
 
+        let has_sites = !sites.is_empty();
+        let active_site_id = active_site.as_ref().map(|s| s.id.clone());
+        let active_site_name = active_site
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "the chat".to_string());
+
+        // Keep registered drop-target metadata synced whenever the active site or Hub view changes.
+        if let Some(ref dnd) = drag_ctx {
+            if has_sites {
+                if let Some(bounds) = *stage_bounds.borrow() {
+                    dnd.register_webchat_stage(Some(WebChatStageRect {
+                        bounds,
+                        site_id: active_site_id.clone(),
+                        site_name: active_site_name.clone(),
+                        view_id: active_view_id,
+                    }));
+                } else {
+                    dnd.update_webchat_stage_meta(
+                        active_site_id.clone(),
+                        active_site_name.clone(),
+                        active_view_id,
+                        true,
+                    );
+                }
+            } else {
+                dnd.register_webchat_stage(None);
+            }
+        }
+
+        let live_drop_hint = drag_ctx.as_ref().and_then(|ctx| ctx.webchat_drop_hint());
+        let drop_visible = has_sites && live_drop_hint.is_some();
+        if let Some(ref hint) = live_drop_hint
+            && *last_drop_hint.peek() != Some(hint.clone())
+        {
+            last_drop_hint.set(Some(hint.clone()));
+        }
+        let drop_anim = use_animation_with_dependencies(&drop_visible, move |conf, is_vis| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let (from, to) = if *is_vis { (0.0, 1.0) } else { (1.0, 0.0) };
+            AnimNum::new(from, to)
+                .duration(if static_snapshot {
+                    std::time::Duration::ZERO
+                } else {
+                    std::time::Duration::from_millis(140)
+                })
+                .ease(Ease::Out)
+                .function(Function::Cubic)
+        });
+        let drop_t = if static_snapshot {
+            if drop_visible { 1.0 } else { 0.0 }
+        } else {
+            drop_anim.get().value().clamp(0.0, 1.0)
+        };
+
         // WC-03: Auto-focus add-site input when opened; clear draft & error whenever closed.
         if *last_add_open.peek() != add_site_open {
             last_add_open.set(add_site_open);
@@ -123,7 +197,6 @@ impl Component for WebChatPanel {
             .as_ref()
             .map(|s| parse_hex_color(&s.accent_hex, theme_accent))
             .unwrap_or(theme_accent);
-        let has_sites = !sites.is_empty();
 
         let core_new = core.clone();
         let core_reload = core.clone();
@@ -155,7 +228,9 @@ impl Component for WebChatPanel {
                         on_sized: None,
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
                             e.stop_propagation();
-                            core_new.invoke_or_log(Command::WebChatNewChat { site_id: None });
+                            core_new.invoke_or_log(Command::YankWebChat(
+                                zendia_browser_core::yank_webchat_actions::YankWebChatAction::WebChatNewChatAll,
+                            ));
                         }),
                         key: DiffKey::from(&"wc-hdr-new"),
                     })
@@ -207,7 +282,7 @@ impl Component for WebChatPanel {
                         }),
                         key: DiffKey::from(&"wc-hdr-accounts"),
                     })
-                    .maybe_child(pending_prompt.is_some().then(|| WebChatHeaderButton {
+                    .maybe_child(put_back_ready.then(|| WebChatHeaderButton {
                         icon: WebChatHeaderIcon::Named("put-back", IconSize::Regular),
                         tooltip: "Put the reply back in the page",
                         shortcut: None,
@@ -216,7 +291,9 @@ impl Component for WebChatPanel {
                         on_sized: None,
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
                             e.stop_propagation();
-                            core_putback.invoke_or_log(Command::WebChatNewChat { site_id: None });
+                            core_putback.invoke_or_log(Command::YankWebChat(
+                                zendia_browser_core::yank_webchat_actions::YankWebChatAction::WebChatPutReply,
+                            ));
                         }),
                         key: DiffKey::from(&"wc-hdr-putback"),
                     }))
@@ -278,7 +355,10 @@ impl Component for WebChatPanel {
 
         for site in &sites {
             let is_active = active_site.as_ref().is_some_and(|a| a.id == site.id);
-            let site_loading = is_active && is_loading && !static_snapshot;
+            let status = site_status.get(&site.id).copied().unwrap_or_default();
+            let site_replying =
+                status.replying || (is_active && is_loading && !static_snapshot && webchat_views.is_some());
+            let site_unseen = status.unseen && !status.replying && !is_active;
             let sid = site.id.clone();
             let sid_remove = site.id.clone();
             let core_pick = core.clone();
@@ -287,7 +367,8 @@ impl Component for WebChatPanel {
             track_items = track_items.child(WebChatSiteTab {
                 site: site.clone(),
                 active: is_active,
-                replying: site_loading,
+                replying: site_replying,
+                unseen: site_unseen,
                 static_snapshot,
                 on_select: EventHandler::new(move |e: Event<PressEventData>| {
                     e.stop_propagation();
@@ -574,31 +655,119 @@ impl Component for WebChatPanel {
             pulsing: is_loading && !static_snapshot,
         };
 
-        // WC-05: Dashed site-colored drag-over attachment overlay.
-        let drop_overlay = (*drag_over.read()).then(|| {
-            let site_name = active_site.as_ref().map(|s| s.name.as_str()).unwrap_or("the chat");
-            let bg = Color::from_argb(36, site_accent.r(), site_accent.g(), site_accent.b());
+        // WC-05: Dashed site-colored drag-over attachment overlay with Liquid Glass capsule.
+        let displayed_hint = live_drop_hint.or_else(|| last_drop_hint.read().clone());
+        let drop_overlay = (drop_t > 0.01).then_some(displayed_hint).flatten().map(|hint| {
+            let fill_alpha = ((if theme.scheme == ResolvedScheme::Dark {
+                34.0
+            } else {
+                22.0
+            }) * drop_t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let stroke_alpha = (210.0 * drop_t).round().clamp(0.0, 255.0) as u8;
+            let badge_alpha = ((if theme.scheme == ResolvedScheme::Dark {
+                54.0
+            } else {
+                36.0
+            }) * drop_t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let bg = Color::from_argb(fill_alpha, site_accent.r(), site_accent.g(), site_accent.b());
+            let stroke = Color::from_argb(stroke_alpha, site_accent.r(), site_accent.g(), site_accent.b());
+            let badge_bg = Color::from_argb(badge_alpha, site_accent.r(), site_accent.g(), site_accent.b());
+            let icon_name = match hint.kind {
+                WebChatAttachHintKind::Files => "attach",
+                WebChatAttachHintKind::Image => "image",
+            };
+            let lift_y = (1.0 - drop_t) * 4.0;
+
             rect()
-                .layer(Layer::Relative(6))
-                .position(Position::new_absolute().top(8.0).left(8.0).right(8.0).bottom(8.0))
-                .corner_radius(CornerRadius::new_all(14.0))
-                .background(dashed_rounded_box_fill(bg, site_accent, 2.0, 14.0, 6.0, 4.0))
-                .center()
+                .layer(Layer::Relative(20))
+                .position(Position::new_absolute().top(0.0).left(0.0))
+                .width(Size::percent(100.0))
+                .height(Size::percent(100.0))
+                .padding(Gaps::new_all(8.0))
                 .interactive(Interactive::No)
                 .child(
-                    label()
-                        .text(format!("Drop to attach to {site_name}"))
-                        .font_size(14.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(theme.color(ThemeRole::Text)),
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .padding(Gaps::new_all(16.0))
+                        .corner_radius(CornerRadius::new_all(14.0))
+                        .background(dashed_rounded_box_fill(bg, stroke, 2.0, 14.0, 6.0, 4.0))
+                        .center()
+                        .interactive(Interactive::No)
+                        .child(
+                            rect().offset_y(lift_y).interactive(Interactive::No).child(
+                                surface_glass(14.0)
+                                    .variant(GlassVariant::Regular)
+                                    .elevated(true)
+                                    .optical(true)
+                                    .adaptive(false)
+                                    .pops_in(false)
+                                    .presence(drop_t)
+                                    .child(
+                                        rect()
+                                            .opacity(drop_t)
+                                            .padding(Gaps::new(10.0, 16.0, 10.0, 12.0))
+                                            .direction(Direction::Horizontal)
+                                            .cross_align(Alignment::center())
+                                            .spacing(10.0)
+                                            .child(
+                                                rect()
+                                                    .width(Size::px(28.0))
+                                                    .height(Size::px(28.0))
+                                                    .corner_radius(CornerRadius::new_all(8.0))
+                                                    .background(badge_bg)
+                                                    .center()
+                                                    .child(
+                                                        Icon::new(icon_name)
+                                                            .size(IconSize::Regular)
+                                                            .color(site_accent)
+                                                            .on_glass(true),
+                                                    ),
+                                            )
+                                            .child(
+                                                label()
+                                                    .text(hint.label())
+                                                    .font_size(13.5)
+                                                    .font_weight(FontWeight::SEMI_BOLD)
+                                                    .color(theme.color(ThemeRole::Text))
+                                                    .max_lines(2)
+                                                    .text_overflow(TextOverflow::Ellipsis),
+                                            ),
+                                    ),
+                            ),
+                        ),
                 )
         });
 
+        let dnd_for_stage = drag_ctx.clone();
+        let stage_bounds_for_sized = Rc::clone(&stage_bounds);
+        let stage_site_id = active_site_id.clone();
+        let stage_site_name = active_site_name.clone();
         let site_stage = rect()
             .width(Size::fill())
             .height(Size::flex(1.0))
             .content(Content::Flex)
             .overflow(Overflow::Clip)
+            .on_sized(move |e: Event<SizedEventData>| {
+                let bounds = RectBounds::from_area(e.area);
+                *stage_bounds_for_sized.borrow_mut() = Some(bounds);
+                if let Some(ref dnd) = dnd_for_stage {
+                    if has_sites {
+                        dnd.register_webchat_stage(Some(WebChatStageRect {
+                            bounds,
+                            site_id: stage_site_id.clone(),
+                            site_name: stage_site_name.clone(),
+                            view_id: active_view_id,
+                        }));
+                    } else {
+                        dnd.register_webchat_stage(None);
+                    }
+                }
+            })
             .maybe_child(pending_banner)
             .child(if !has_sites {
                 rect()
@@ -623,7 +792,11 @@ impl Component for WebChatPanel {
                             .position(Position::new_absolute().top(0.0).left(0.0))
                             .width(Size::percent(100.0))
                             .height(Size::percent(100.0))
-                            .child(PageSurface::for_view(view_id).key(format!("webchat-view:{view_id}"))),
+                            .child(
+                                PageSurface::for_view(view_id)
+                                    .accept_direct_file_drop(false)
+                                    .key(format!("webchat-view:{view_id}")),
+                            ),
                     )
                     .child(
                         rect()
@@ -745,12 +918,16 @@ impl Component for WebChatPanel {
             }
         };
 
+        let dnd_for_panel = drag_ctx.clone();
         rect()
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
             .on_sized(move |e: Event<SizedEventData>| {
                 panel_origin_x.set_if_modified(e.area.min_x());
+                if let Some(ref dnd) = dnd_for_panel {
+                    dnd.register_webchat_panel(Some(RectBounds::from_area(e.area)));
+                }
             })
             .on_pointer_down(on_panel_press)
             .on_global_key_down(on_global_escape)
@@ -883,6 +1060,7 @@ struct WebChatSiteTab {
     site: ChatSite,
     active: bool,
     replying: bool,
+    unseen: bool,
     static_snapshot: bool,
     on_select: EventHandler<Event<PressEventData>>,
     on_remove: EventHandler<Event<PressEventData>>,
@@ -1020,13 +1198,18 @@ impl Component for WebChatSiteTab {
                                 .text_overflow(TextOverflow::Ellipsis),
                         )
                     }))
-                    .maybe_child(self.replying.then(|| {
+                    .maybe_child((self.replying || self.unseen).then(|| {
+                        let dot_opacity = if self.replying {
+                            dot_pulse.get().value().clamp(0.42, 1.0)
+                        } else {
+                            1.0
+                        };
                         rect()
                             .position(Position::new_absolute().top(3.0).left(21.0))
                             .width(Size::px(7.0))
                             .height(Size::px(7.0))
                             .corner_radius(CornerRadius::new_all(999.0))
-                            .opacity(dot_pulse.get().value().clamp(0.42, 1.0))
+                            .opacity(dot_opacity)
                             .background(accent)
                             .border(Border::new().width(1.5).alignment(BorderAlignment::Outer).fill(surface))
                     })),

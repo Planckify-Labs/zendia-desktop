@@ -3233,12 +3233,34 @@ bool Node::is_uninteresting_whitespace_node() const
     return false;
 }
 
+// Zendia: the filter set by Node::set_json_child_filter, and how many children written whole enclose the one being
+// written (the filter applies only outside them).
+static thread_local Node::JsonChildFilter const* s_json_child_filter = nullptr;
+static thread_local size_t s_json_whole_depth = 0;
+
+void Node::set_json_child_filter(JsonChildFilter const* filter)
+{
+    s_json_child_filter = filter;
+    s_json_whole_depth = 0;
+}
+
 IterationDecision Node::serialize_child_as_json(JsonArraySerializer<Utf16StringBuilder>& children_array, Node const& child) const
 {
     if (child.is_uninteresting_whitespace_node())
         return IterationDecision::Continue;
     JsonObjectSerializer<Utf16StringBuilder> child_object = MUST(children_array.add_object());
-    child.serialize_tree_as_json(child_object);
+    auto how = (s_json_child_filter && s_json_whole_depth == 0) ? (*s_json_child_filter)(child) : JsonChildSerialization::Filtered;
+    if (how == JsonChildSerialization::Stub) {
+        MUST(child_object.add("name"sv, child.node_name().view()));
+        MUST(child_object.add("id"sv, child.unique_id().value()));
+        MUST(child_object.add("stub"sv, true));
+    } else {
+        if (how == JsonChildSerialization::Whole)
+            ++s_json_whole_depth;
+        child.serialize_tree_as_json(child_object);
+        if (how == JsonChildSerialization::Whole)
+            --s_json_whole_depth;
+    }
     MUST(child_object.finish());
     return IterationDecision::Continue;
 }

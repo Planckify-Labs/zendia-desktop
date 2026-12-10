@@ -157,6 +157,13 @@ impl KeymapController {
         Self::new(KeyTable::standard())
     }
 
+    /// Rebuilds the standard key table with the user's shortcut overrides (Settings → Keyboard Shortcuts).
+    pub fn reload_standard(&self, overrides: &zendia_browser_core::shortcuts::ShortcutOverrides) {
+        let mut inner = self.inner.borrow_mut();
+        inner.table = zendia_browser_core::shortcuts::standard_key_table(overrides);
+        inner.resolver.reset();
+    }
+
     /// Non-mutating preview used by focused [`PageSurface`]s on `KeyDown` (which fires before `GlobalKeyDown`) to
     /// decide whether the keymap will consume the key instead of forwarding it to the web page.
     pub fn will_consume_key_down(&self, e: &KeyboardEventData, model: &BrowserModel) -> bool {
@@ -622,6 +629,30 @@ mod tests {
         let plain_a = KeyboardEventData::new(Key::Character("a".to_string()), Code::KeyA, Modifiers::empty());
         assert!(!controller.will_consume_key_down(&plain_a, &model));
         assert!(!controller.take_consumed_key_up(Code::KeyA));
+
+        // Ctrl+Shift+] (which X11 may deliver as '}' or ASCII GS '\x1d') resolves to `pip.toggle` (<C-S-]>).
+        assert_eq!(
+            input::key_stroke_from_event(
+                &Key::Character("}".to_string()),
+                Code::BracketRight,
+                Modifiers::CONTROL | Modifiers::SHIFT
+            ),
+            Some(KeyStroke::from_str("<C-S-]>").unwrap())
+        );
+        assert_eq!(
+            input::key_stroke_from_event(
+                &Key::Character("\x1d".to_string()),
+                Code::BracketRight,
+                Modifiers::CONTROL | Modifiers::SHIFT
+            ),
+            Some(KeyStroke::from_str("<C-S-]>").unwrap())
+        );
+        let ctrl_shift_bracket = KeyboardEventData::new(
+            Key::Character("}".to_string()),
+            Code::BracketRight,
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        );
+        assert!(controller.will_consume_key_down(&ctrl_shift_bracket, &model));
     }
 
     #[test]

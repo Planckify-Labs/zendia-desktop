@@ -152,16 +152,106 @@ impl StubBackend {
                 | AutomationResponse::GlanceLinkBox { .. }
                 | AutomationResponse::MediaHover { .. }
                 | AutomationResponse::MediaHoverEnd
+                | AutomationResponse::MediaSnapshot { .. }
+                | AutomationResponse::PipHover { .. }
+                | AutomationResponse::PipHoverEnd
+                | AutomationResponse::PipVideoGone
+                | AutomationResponse::HorizontalScrollability { .. }
+                | AutomationResponse::PageSerialized { .. }
                 | AutomationResponse::DownloadLinkClick { .. }
                 | AutomationResponse::GlanceOpen { .. }
                 | AutomationResponse::GlanceEscape { .. }
                 | AutomationResponse::CaptchaWatchReport { .. }
                 | AutomationResponse::CaptchaWatchGone { .. }
+                | AutomationResponse::LoginForms { .. }
+                | AutomationResponse::LoginSubmitted { .. }
+                | AutomationResponse::LoginUsernameSubmitted { .. }
+                | AutomationResponse::LoginFieldFocus { .. }
+                | AutomationResponse::LoginFieldBlur
+                | AutomationResponse::FieldFocus { .. }
+                | AutomationResponse::FieldInput { .. }
+                | AutomationResponse::FieldBlur
+                | AutomationResponse::FormSubmitted { .. }
+                | AutomationResponse::Readerable { .. }
+                | AutomationResponse::ReaderArticleExtracted { .. }
         ) {
             self.set_mode_transition_pending(tab_id, false);
         }
 
         match response {
+            AutomationResponse::LoginForms { origin, forms } => self.on_login_forms(tab_id, origin, forms),
+            AutomationResponse::LoginSubmitted {
+                origin,
+                action_origin,
+                username,
+                password,
+                old_password,
+                username_field,
+                password_field,
+            } => self.on_login_submitted(
+                tab_id,
+                crate::passwords::SubmittedLogin {
+                    origin,
+                    form_action_origin: action_origin,
+                    http_realm: None,
+                    username,
+                    password,
+                    old_password,
+                    username_field,
+                    password_field,
+                },
+            ),
+            AutomationResponse::LoginUsernameSubmitted { origin, username } => {
+                self.on_login_username_step(tab_id, origin, username)
+            }
+            AutomationResponse::LoginFieldFocus {
+                origin,
+                role,
+                field_ref,
+                username_ref,
+                password_ref,
+                field_box,
+                value,
+                password_rules,
+                max_length,
+            } => self.on_login_field_focus(
+                tab_id,
+                origin,
+                role,
+                field_ref,
+                username_ref,
+                password_ref,
+                (
+                    field_box.x.round() as i32,
+                    field_box.y.round() as i32,
+                    field_box.width.round() as i32,
+                    field_box.height.round() as i32,
+                ),
+                value,
+                password_rules,
+                max_length,
+            ),
+            AutomationResponse::LoginFieldBlur => self.on_login_field_blur(tab_id),
+            AutomationResponse::FieldFocus {
+                origin,
+                field_box,
+                siblings,
+                field,
+            } => self.on_field_focus(
+                tab_id,
+                origin,
+                (
+                    field_box.x.round() as i32,
+                    field_box.y.round() as i32,
+                    field_box.width.round() as i32,
+                    field_box.height.round() as i32,
+                ),
+                field,
+                siblings,
+            ),
+            AutomationResponse::FieldInput { field_ref, value } => self.on_field_input(tab_id, field_ref, value),
+            AutomationResponse::FieldBlur => self.on_field_blur(tab_id),
+            AutomationResponse::FormSubmitted { origin, fields } => self.on_form_submitted(tab_id, origin, fields),
             AutomationResponse::Targets {
                 jump,
                 pattern,
@@ -358,8 +448,47 @@ impl StubBackend {
             }
             // Answered to the screenshot tool directly, never through the core.
             AutomationResponse::ElementBox { .. } => {}
-            AutomationResponse::Readerable { readerable, active } => {
-                self.feed_tab_reader_state(tab_id, Some(readerable), Some(active));
+            AutomationResponse::Readerable { readerable, .. } => {
+                // Only update page readability; never clobber `active` while Zendia's Freya Reader View is open.
+                self.feed_tab_reader_state(tab_id, Some(readerable), None);
+            }
+            AutomationResponse::ReaderArticleExtracted {
+                for_simplify,
+                ok,
+                url,
+                title,
+                byline,
+                site_name,
+                excerpt,
+                dir,
+                lang,
+                length,
+                content_html,
+                blocks,
+                scroll_x,
+                scroll_y,
+                text_plain_doc,
+                error,
+            } => {
+                self.on_reader_article_extracted(
+                    tab_id,
+                    for_simplify,
+                    ok,
+                    url,
+                    title,
+                    byline,
+                    site_name,
+                    excerpt,
+                    dir,
+                    lang,
+                    length,
+                    content_html,
+                    blocks,
+                    scroll_x,
+                    scroll_y,
+                    text_plain_doc,
+                    error,
+                );
             }
             AutomationResponse::Put { ok, text, flash } => {
                 if ok {
@@ -503,6 +632,151 @@ impl StubBackend {
                     self.feed_media_hover(None);
                 }
             }
+            AutomationResponse::PipHover {
+                x,
+                y,
+                width,
+                height,
+                duration_secs,
+                video_ref,
+                page_dark,
+            } => {
+                self.feed_pip_hover_toggle(Some(crate::pip::PipHoverToggle {
+                    tab_id,
+                    video_rect: (x, y, width, height),
+                    duration_secs,
+                    video_ref,
+                    page_dark,
+                }));
+            }
+            AutomationResponse::PipHoverEnd => {
+                if self
+                    .lock_state()
+                    .model
+                    .pip_hover_toggle
+                    .as_ref()
+                    .is_some_and(|h| h.tab_id == tab_id)
+                {
+                    self.feed_pip_hover_toggle(None);
+                }
+            }
+            AutomationResponse::MediaSnapshot {
+                title,
+                artist,
+                album,
+                artwork_src,
+                has_media,
+                is_playing,
+                is_muted,
+                volume,
+                position_secs,
+                duration_secs,
+                is_live,
+                playback_rate,
+                eligible_pip_count,
+                disabled_pip_count,
+                has_playing_video,
+                has_unmuted_playing_video,
+                has_visible_playing_video,
+                is_in_pip,
+                in_fullscreen,
+                video_width,
+                video_height,
+                has_subtitles,
+                subtitles_enabled,
+                subtitle_text,
+                ..
+            } => {
+                self.feed_tab_video_info(
+                    tab_id,
+                    crate::pip::TabVideoInfo {
+                        eligible_pip_count,
+                        disabled_pip_count,
+                        has_playing_video,
+                        has_unmuted_playing_video,
+                        has_visible_playing_video,
+                        is_in_pip,
+                        duration_secs,
+                        video_size: (video_width > 0 && video_height > 0).then_some((video_width, video_height)),
+                    },
+                );
+                if is_in_pip {
+                    self.feed_pip_playback_state(
+                        tab_id,
+                        is_playing,
+                        is_muted,
+                        volume,
+                        position_secs as f32,
+                        duration_secs.map(|d| d as f32),
+                        is_live,
+                        playback_rate,
+                        has_subtitles,
+                        subtitles_enabled,
+                    );
+                    self.feed_pip_subtitle_text(
+                        tab_id,
+                        if subtitles_enabled {
+                            subtitle_text
+                        } else {
+                            String::new()
+                        },
+                    );
+                }
+                if is_playing && !is_muted && volume > 0.0 {
+                    let _ = self.feed_tab_media_playback(
+                        tab_id,
+                        crate::stub::MediaPlaybackUpdate {
+                            title,
+                            artist,
+                            album,
+                            artwork_url: artwork_src.map(Some),
+                            is_playing: Some(true),
+                            is_muted: Some(is_muted),
+                            position_secs: Some(position_secs as f32),
+                            duration_secs: if is_live {
+                                Some(None)
+                            } else {
+                                Some(duration_secs.map(|d| d as f32))
+                            },
+                            playback_rate: Some(playback_rate),
+                            is_live: is_live.then_some(true),
+                            in_fullscreen: Some(in_fullscreen),
+                            ..Default::default()
+                        },
+                    );
+                } else if has_media {
+                    if !is_playing {
+                        self.feed_tab_media_stopped(tab_id, true);
+                    }
+                    // Only update metadata/position on an existing session without creating a card for paused/muted media.
+                    let _ = self.feed_tab_media_playback(
+                        tab_id,
+                        crate::stub::MediaPlaybackUpdate {
+                            title,
+                            artist,
+                            album,
+                            artwork_url: artwork_src.map(Some),
+                            is_playing: Some(is_playing),
+                            is_muted: Some(is_muted),
+                            position_secs: Some(position_secs as f32),
+                            duration_secs: if is_live {
+                                Some(None)
+                            } else {
+                                Some(duration_secs.map(|d| d as f32))
+                            },
+                            playback_rate: Some(playback_rate),
+                            is_live: is_live.then_some(true),
+                            in_fullscreen: Some(in_fullscreen),
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    self.feed_tab_media_stopped(tab_id, false);
+                }
+            }
+            AutomationResponse::PipVideoGone
+            | AutomationResponse::HorizontalScrollability { .. }
+            | AutomationResponse::PageSerialized { .. } => {}
             AutomationResponse::GlanceLinkBox { x, y, width, height } => {
                 self.record_glance_link_box(tab_id, crate::split::GlanceOrigin { x, y, width, height });
             }
@@ -539,8 +813,10 @@ impl StubBackend {
             AutomationResponse::NeedRuntime
             | AutomationResponse::Ok
             | AutomationResponse::DictationResult { .. }
+            | AutomationResponse::WebChatResult { .. }
             | AutomationResponse::Links { .. }
-            | AutomationResponse::DictationText { .. } => {}
+            | AutomationResponse::DictationText { .. }
+            | AutomationResponse::WebChannelToChrome { .. } => {}
             AutomationResponse::Message { text } => eprintln!("zendia: automation: {text}"),
         }
     }

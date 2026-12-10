@@ -140,14 +140,22 @@ mod secret_service {
             Some(Self { conn, session })
         }
 
-        fn attributes(key: &str) -> HashMap<&str, &str> {
-            HashMap::from([("application", "zendia"), ("key", key)])
+        fn attributes(key: &str) -> HashMap<String, String> {
+            let mut attrs = HashMap::from([
+                ("application".to_string(), "zendia".to_string()),
+                ("key".to_string(), key.to_string()),
+            ]);
+            if let Some(active) = crate::profiles::active_profile() {
+                attrs.insert("profile".to_string(), active.keyring_scope());
+            }
+            attrs
         }
 
         fn find(&self, key: &str) -> Option<OwnedObjectPath> {
             let service = Proxy::new(&self.conn, BUS, SERVICE_PATH, "org.freedesktop.Secret.Service").ok()?;
+            let attrs = Self::attributes(key);
             let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-                service.call("SearchItems", &(Self::attributes(key),)).ok()?;
+                service.call("SearchItems", &(attrs,)).ok()?;
             unlocked.into_iter().next()
         }
     }
@@ -163,10 +171,7 @@ mod secret_service {
         fn set(&self, key: &str, label: &str, value: &str) -> Result<(), String> {
             let collection = Proxy::new(&self.conn, BUS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection")
                 .map_err(|e| e.to_string())?;
-            let attrs: HashMap<String, String> = Self::attributes(key)
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
+            let attrs = Self::attributes(key);
             let mut props: HashMap<&str, Value> = HashMap::new();
             props.insert("org.freedesktop.Secret.Item.Label", Value::from(label));
             props.insert("org.freedesktop.Secret.Item.Attributes", Value::from(attrs));

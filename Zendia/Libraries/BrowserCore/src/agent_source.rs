@@ -32,6 +32,11 @@ pub trait AgentSource: Send + Sync {
     /// Sets the default agent (and switches the active idle conversation's agent when applicable).
     fn select_agent(&self, agent_id: &AgentId) -> CommandResult;
 
+    /// Ensures the chosen agent's CLI/runtime connector is ready in the background (e.g., Antigravity connection).
+    fn ensure_connected(&self, _agent_id: &AgentId) -> CommandResult {
+        Ok(())
+    }
+
     /// Sets the selected model for `agent_id` (`None` resets to the agent's default).
     fn set_model(&self, agent_id: &AgentId, model_id: Option<ModelId>) -> CommandResult;
 

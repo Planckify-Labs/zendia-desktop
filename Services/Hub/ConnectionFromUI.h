@@ -254,6 +254,13 @@ private:
     virtual void zendia_take_screenshot(u64 view_id, u64 request_id, WebView::ViewImplementation::ScreenshotType screenshot_type) override;
     virtual Messages::HubServer::ZendiaSiteDataInfoResponse zendia_site_data_info(URL::URL url) override;
     virtual void zendia_clear_site_data(String base_domain) override;
+    virtual Messages::HubServer::ZendiaEngineSettingsResponse zendia_engine_settings() override;
+    virtual void zendia_set_engine_setting(String name, String value_json) override;
+    virtual void zendia_estimate_browsing_data(u64 request_id, i64 since_ms) override;
+    virtual void zendia_clear_browsing_data(u64 request_id, String options_json) override;
+    virtual void zendia_watch_network(u64 view_id, bool enabled) override;
+    virtual void view_exit_pointer_lock(u64 view_id) override;
+    virtual Messages::HubServer::ZendiaImportCookiesResponse zendia_import_cookies(String cookies_json) override;
 };
 
 }

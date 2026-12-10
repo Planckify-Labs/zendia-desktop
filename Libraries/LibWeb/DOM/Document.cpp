@@ -6820,6 +6820,10 @@ void Document::ensure_style_engine_tracks_tree()
 //         then stands in for newDocument, and keeps the unload's times until newDocument exists.
 void Document::unload(GC::Ptr<Document> new_document, Optional<UnloadOfReplacedDocument>* unload_of_replaced_document)
 {
+    // https://w3c.github.io/pointerlock/: the lock is lost when its document goes away.
+    if (m_pointer_lock_element)
+        set_pointer_lock_element(nullptr);
+
     // FIXME: 1. Assert: this is running as part of a task queued on oldDocument's event loop.
 
     // 2. Let unloadTimingInfo be a new document unload timing info.
@@ -12255,9 +12259,51 @@ void Document::remove_pending_css_import_rule(Badge<CSS::StyleSheetImport>, Nonn
     }
 }
 
+// https://w3c.github.io/pointerlock/#dom-document-exitpointerlock
 void Document::exit_pointer_lock()
 {
-    dbgln("FIXME: exit_pointer_lock()");
+    // If the node document's pointer lock element is null, nothing happens.
+    if (!m_pointer_lock_element)
+        return;
+    set_pointer_lock_element(nullptr);
+    fire_pointer_lock_event(HTML::EventNames::pointerlockchange);
+}
+
+void Document::set_pointer_lock_element(GC::Ptr<Element> element)
+{
+    if (m_pointer_lock_element == element)
+        return;
+    m_pointer_lock_element = element;
+    // The user agent locks and frees the pointer (hidden, its motion reported as movementX/Y).
+    page().client().page_did_change_pointer_lock(element != nullptr);
+}
+
+// Queues a task to fire `name` (pointerlockchange or pointerlockerror) at the document.
+void Document::fire_pointer_lock_event(Utf16FlyString const& name)
+{
+    HTML::queue_global_task(HTML::Task::Source::UserInteraction, relevant_global_object(*this), GC::create_function(heap(), GC::captures(GC::Ref { *this }, name), [](auto& document, auto const& name) {
+        document->dispatch_event(Event::create(name, HighResolutionTime::current_high_resolution_time(relevant_global_object(*document))));
+    }));
+}
+
+WebIDL::CallbackType* Document::onpointerlockchange()
+{
+    return event_handler_attribute(HTML::EventNames::pointerlockchange);
+}
+
+void Document::set_onpointerlockchange(WebIDL::CallbackType* value)
+{
+    set_event_handler_attribute(HTML::EventNames::pointerlockchange, value);
+}
+
+WebIDL::CallbackType* Document::onpointerlockerror()
+{
+    return event_handler_attribute(HTML::EventNames::pointerlockerror);
+}
+
+void Document::set_onpointerlockerror(WebIDL::CallbackType* value)
+{
+    set_event_handler_attribute(HTML::EventNames::pointerlockerror, value);
 }
 
 static bool contains_named_namespace(CSS::SelectorList const& selectors)

@@ -41,6 +41,8 @@ pub enum SandboxProfile {
         download_dirs: Vec<PathBuf>,
         state_dir: PathBuf,
     },
+    /// Runs Firefox Accounts and Sync: IPC, outbound HTTPS, and read-write access only to its own `state_dir`.
+    SyncServer { state_dir: PathBuf },
 }
 
 /// Outcome of attempting to enter a sandbox profile.
@@ -337,6 +339,13 @@ mod linux {
                 for dir in download_dirs {
                     add_path(dir, true);
                 }
+            }
+            SandboxProfile::SyncServer { state_dir } => {
+                for sys_ro in ["/usr", "/lib", "/lib64", "/etc", "/dev/urandom", "/proc/self"] {
+                    add_path(Path::new(sys_ro), false);
+                }
+                add_path(Path::new("/dev/null"), true);
+                add_path(state_dir, true);
             }
         }
 
