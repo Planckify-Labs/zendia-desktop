@@ -274,6 +274,7 @@ private:
     virtual void zendia_load_passkeys(u64 request_id) override;
     virtual void zendia_remove_passkey(u64 request_id, String id) override;
     virtual void zendia_answer_http_auth(u64 view_id, u64 answer_id, String answer_json) override;
+    virtual void zendia_view_media_session_action(u64 view_id, Web::Bindings::MediaSessionAction, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) override;
     void zendia_send_passkeys(u64 request_id, Optional<bool> removed);
 };
 

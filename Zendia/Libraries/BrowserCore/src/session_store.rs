@@ -12,8 +12,8 @@
 //! private tabs are never written.
 
 use crate::model::{
-    BrowserModel, Essential, Folder, FolderId, HistoryEntry, HistoryEntryId, PinnedTab, Space, SpaceGradient, SpaceId,
-    SplitDirection, SplitGroup, SplitGroupId, Tab, TabId, TabKind, Window, WindowId,
+    BrowserModel, Essential, FaviconImage, Folder, FolderId, HistoryEntry, HistoryEntryId, PinnedTab, Space,
+    SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId, Tab, TabId, TabKind, Window, WindowId,
 };
 use crate::windows::{ClosedWindowEntry, WindowKind};
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,9 @@ pub struct TabRecord {
     pub unloaded: bool,
     /// Hex-encoded `WebView::SessionHistorySnapshot` carrying the tab's full back/forward list.
     pub history_snapshot: Option<String>,
+    /// The page's favicon (`<width>x<height>:` and its RGBA pixels, deflated, in base64), so a restored tab shows its
+    /// site's icon before it loads, as Firefox's session store keeps a tab's `image`.
+    pub favicon: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -147,6 +150,7 @@ fn window_kind_name(kind: WindowKind) -> &'static str {
         WindowKind::Normal => "normal",
         WindowKind::Blank => "blank",
         WindowKind::Private => "private",
+        WindowKind::Popup => "popup",
     }
 }
 
@@ -206,7 +210,88 @@ fn build_tab_record(
         muted: tab.is_muted,
         unloaded: model.unloaded_tabs.contains(&tab.id),
         history_snapshot: model.tab_session_history.get(&tab.id).cloned(),
+        favicon: tab.favicon_image.as_ref().and_then(encode_favicon),
     }
+}
+
+/// The largest side a favicon is kept at in the session: the sidebar draws it at 16 to 18 px, 36 at twice the scale.
+const SESSION_FAVICON_MAX_SIDE: u32 = 64;
+
+/// A favicon as [`TabRecord::favicon`] keeps it, shrunk to [`SESSION_FAVICON_MAX_SIDE`] if larger.
+fn encode_favicon(image: &FaviconImage) -> Option<String> {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    let (width, height, rgba) = shrink_favicon(image);
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&rgba).ok()?;
+    let packed = encoder.finish().ok()?;
+    Some(format!(
+        "{width}x{height}:{}",
+        base64::engine::general_purpose::STANDARD.encode(packed)
+    ))
+}
+
+fn decode_favicon(text: &str) -> Option<FaviconImage> {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    let (size, data) = text.split_once(':')?;
+    let (width, height) = size.split_once('x')?;
+    let (width, height): (u32, u32) = (width.parse().ok()?, height.parse().ok()?);
+    if width > SESSION_FAVICON_MAX_SIDE || height > SESSION_FAVICON_MAX_SIDE {
+        return None;
+    }
+    let packed = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    let mut rgba = Vec::new();
+    let limit = u64::from(width) * u64::from(height) * 4 + 1;
+    flate2::read::DeflateDecoder::new(packed.as_slice())
+        .take(limit)
+        .read_to_end(&mut rgba)
+        .ok()?;
+    FaviconImage::new(width, height, rgba)
+}
+
+/// Averages the favicon down so neither side passes [`SESSION_FAVICON_MAX_SIDE`], keeping its shape.
+fn shrink_favicon(image: &FaviconImage) -> (u32, u32, Vec<u8>) {
+    let (width, height) = (image.width, image.height);
+    let largest = width.max(height);
+    if largest <= SESSION_FAVICON_MAX_SIDE {
+        return (width, height, image.rgba.to_vec());
+    }
+    let out_w = (u64::from(width) * u64::from(SESSION_FAVICON_MAX_SIDE) / u64::from(largest)).max(1) as u32;
+    let out_h = (u64::from(height) * u64::from(SESSION_FAVICON_MAX_SIDE) / u64::from(largest)).max(1) as u32;
+    let mut out = Vec::with_capacity((out_w * out_h * 4) as usize);
+    for oy in 0..out_h {
+        let (y0, y1) = (
+            oy * height / out_h,
+            ((oy + 1) * height / out_h).max(oy * height / out_h + 1),
+        );
+        for ox in 0..out_w {
+            let (x0, x1) = (
+                ox * width / out_w,
+                ((ox + 1) * width / out_w).max(ox * width / out_w + 1),
+            );
+            // Premultiplied sums, so transparent pixels don't darken the edges.
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for y in y0..y1.min(height) {
+                for x in x0..x1.min(width) {
+                    let i = ((y * width + x) * 4) as usize;
+                    let alpha = u64::from(image.rgba[i + 3]);
+                    r += u64::from(image.rgba[i]) * alpha;
+                    g += u64::from(image.rgba[i + 1]) * alpha;
+                    b += u64::from(image.rgba[i + 2]) * alpha;
+                    a += alpha;
+                    n += 1;
+                }
+            }
+            match (r.checked_div(a), g.checked_div(a), b.checked_div(a)) {
+                (Some(r), Some(g), Some(b)) => {
+                    out.extend_from_slice(&[r as u8, g as u8, b as u8, (a / n.max(1)) as u8])
+                }
+                _ => out.extend_from_slice(&[0, 0, 0, 0]),
+            }
+        }
+    }
+    (out_w, out_h, out)
 }
 
 /// Captures a single closing normal window into a [`ClosedWindowEntry`] if it has saveable non-pinned tabs.
@@ -651,7 +736,7 @@ pub fn restore(
                 custom_title: record.custom_title.clone(),
                 url: record.url.clone(),
                 favicon: None,
-                favicon_image: None,
+                favicon_image: record.favicon.as_deref().and_then(decode_favicon),
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
@@ -851,7 +936,7 @@ pub fn restore(
                 custom_title: record.custom_title.clone(),
                 url: record.url.clone(),
                 favicon: None,
-                favicon_image: None,
+                favicon_image: record.favicon.as_deref().and_then(decode_favicon),
                 is_loading: false,
                 can_navigate_back: false,
                 can_navigate_forward: false,
@@ -1016,7 +1101,7 @@ pub fn restore_closed_window(
             custom_title: tab_rec.custom_title.clone(),
             url: tab_rec.url.clone(),
             favicon: None,
-            favicon_image: None,
+            favicon_image: tab_rec.favicon.as_deref().and_then(decode_favicon),
             is_loading: false,
             can_navigate_back: false,
             can_navigate_forward: false,
@@ -1094,6 +1179,22 @@ pub fn save(path: &std::path::Path, file: &SessionFile) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favicons_round_trip_and_large_ones_shrink() {
+        let small = FaviconImage::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
+        let text = encode_favicon(&small).unwrap();
+        assert!(text.starts_with("2x1:"));
+        assert_eq!(decode_favicon(&text), Some(small));
+
+        let big = FaviconImage::new(256, 128, [10u8, 20, 30, 255].repeat(256 * 128)).unwrap();
+        let back = decode_favicon(&encode_favicon(&big).unwrap()).unwrap();
+        assert_eq!((back.width, back.height), (64, 32));
+        assert_eq!(&back.rgba[..4], &[10, 20, 30, 255]);
+
+        assert_eq!(decode_favicon("65x1:AA=="), None);
+        assert_eq!(decode_favicon("garbage"), None);
+    }
 
     #[test]
     fn a_session_round_trips_spaces_pins_folders_and_splits() {

@@ -30,6 +30,9 @@ pub fn favicon_image_handle(favicon: &FaviconImage) -> Option<ImageHandle> {
     Some(ImageHandle::new(sk_image, bytes))
 }
 
+/// The favicon of a tab the user unloaded, as Firefox's `.tab-icon-image[pending][discarded]`.
+pub const UNLOADED_FAVICON_OPACITY: f32 = 0.5;
+
 /// A `tile`-sized square showing a tab's favicon.
 #[derive(Clone, PartialEq)]
 pub struct TabFavicon {
@@ -38,6 +41,8 @@ pub struct TabFavicon {
     pub tile: f32,
     pub glyph: f32,
     pub radius: f32,
+    /// Drawn at half opacity: the user unloaded the tab (Firefox's `fadeOutExplicitlyUnloadedTabs` fades the icon only).
+    pub faded: bool,
 }
 
 impl TabFavicon {
@@ -48,7 +53,13 @@ impl TabFavicon {
             tile: 18.0,
             glyph: 11.5,
             radius: 4.5,
+            faded: false,
         }
+    }
+
+    pub fn faded(mut self, faded: bool) -> Self {
+        self.faded = faded;
+        self
     }
 
     pub fn tile(mut self, tile: f32, glyph: f32, radius: f32) -> Self {
@@ -67,6 +78,7 @@ impl Component for TabFavicon {
             .height(Size::px(self.tile))
             .corner_radius(CornerRadius::new_all(self.radius))
             .center()
+            .opacity(if self.faded { UNLOADED_FAVICON_OPACITY } else { 1.0 })
             .interactive(Interactive::No);
 
         // NB: A page's own favicon is drawn as is, a little smaller than the tile, without the badge behind it.

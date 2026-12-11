@@ -62,10 +62,43 @@ void PictureInPictureWindowInUI::set_video_size(Gfx::IntSize video_size)
         ui->async_pip_set_video_size(m_view_id, video_size);
 }
 
+MediaSessionPlatformBackendInUI::MediaSessionPlatformBackendInUI()
+{
+    Application::the().media_session_coordinator().zendia_on_view_change = [this](u64 view_id) {
+        zendia_view_changed(view_id);
+    };
+}
+
+MediaSessionPlatformBackendInUI::~MediaSessionPlatformBackendInUI()
+{
+    Application::the().media_session_coordinator().zendia_on_view_change = nullptr;
+}
+
 void MediaSessionPlatformBackendInUI::update(Optional<WebView::NowPlayingState> const& state)
 {
     if (auto* ui = ConnectionFromUI::the())
         ui->async_media_session_update(state);
+}
+
+static bool zendia_same_view_state(WebView::NowPlayingState const& a, WebView::NowPlayingState const& b)
+{
+    return a.title == b.title && a.artist == b.artist && a.album == b.album && a.playback_state == b.playback_state
+        && a.position == b.position && a.supported_actions == b.supported_actions
+        && WebView::same_artwork(a.artwork, b.artwork);
+}
+
+void MediaSessionPlatformBackendInUI::zendia_view_changed(u64 view_id)
+{
+    auto state = Application::the().media_session_coordinator().zendia_own_state_for_view(view_id);
+    if (state.has_value()) {
+        if (auto sent = m_zendia_sent_view_states.get(view_id); sent.has_value() && zendia_same_view_state(*sent, *state))
+            return;
+        m_zendia_sent_view_states.set(view_id, *state);
+    } else if (!m_zendia_sent_view_states.remove(view_id)) {
+        return;
+    }
+    if (auto* ui = ConnectionFromUI::the())
+        ui->async_zendia_view_media_session_update(view_id, move(state));
 }
 
 static NotificationBackendInUI* s_notification_backend;

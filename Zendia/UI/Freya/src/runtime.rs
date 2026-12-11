@@ -657,7 +657,10 @@ impl BrowserRuntime {
                 },
             );
         }
-        let config = browser_window_config(window_id, window.kind);
+        let config = match window.popup {
+            Some(popup) => crate::browser::popup_window_config(window_id, popup.placement),
+            None => browser_window_config(window_id, window.kind),
+        };
         let rt = Arc::clone(self);
         spawn_global(async move {
             let launched_id = Platform::get().launch_window(config).await;
@@ -684,6 +687,29 @@ impl BrowserRuntime {
             .and_then(|entry| entry.os_window_id);
         if let Some(os_wid) = os_wid {
             Platform::get().close_window(os_wid);
+        }
+    }
+
+    /// Runs `f` on the OS window of the popup window that shows `view_id`, if that view is a popup window's page.
+    fn with_popup_window_of_view(&self, view_id: u64, f: impl FnOnce(&mut freya::winit::window::Window) + 'static) {
+        let tab_id = self.hub_adapter.tab_id_for_view(view_id);
+        let window_id = {
+            let model = self.core.model();
+            model
+                .window_for_tab(tab_id)
+                .filter(|id| model.window(*id).is_some_and(|w| w.kind.is_popup()))
+        };
+        let Some(window_id) = window_id else {
+            return;
+        };
+        let os_wid = self
+            .windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&window_id)
+            .and_then(|entry| entry.os_window_id);
+        if let Some(os_wid) = os_wid {
+            Platform::get().with_window(os_wid, f);
         }
     }
 
@@ -1276,8 +1302,8 @@ impl BrowserRuntime {
                 }
             }
             CoreEvent::QuitRequested => {
-                // NB: Close picture-in-picture first: the Hub's teardown fails a `page` verification when the PiP
-                //     view goes before the owner view that still holds its window.
+                // Picture-in-picture closes first, as in Firefox: its window goes before the browser's. (The Hub's own
+                // teardown handles an open one too, see `Hub::Application::~Application`.)
                 if self.core.model().pip.is_some() {
                     let _ = self.core.invoke(Command::PipClose { keep_playing: false });
                 }
@@ -2067,7 +2093,7 @@ impl BrowserRuntime {
                 new_view_id,
                 new_view_state,
                 activate_tab,
-                ..
+                hints,
             }) => {
                 let rgb = (
                     new_view_state.page_background_color.red(),
@@ -2084,12 +2110,47 @@ impl BrowserRuntime {
                     view_id: new_view_id,
                     rgb,
                 });
-                adapter.adopt_opened_view(
-                    new_view_id,
-                    &new_view_state,
-                    adapter.tab_id_for_view(view_id),
-                    activate_tab == Web_HTML_ActivateTab::Yes,
-                );
+                if hints.popup {
+                    adapter.adopt_popup_view(new_view_id, &new_view_state, adapter.tab_id_for_view(view_id), &hints);
+                } else {
+                    adapter.adopt_opened_view(
+                        new_view_id,
+                        &new_view_state,
+                        adapter.tab_id_for_view(view_id),
+                        activate_tab == Web_HTML_ActivateTab::Yes,
+                    );
+                }
+            }
+            // A popup's page moves or resizes its window (window.moveTo and friends; `Window.cpp`'s Zendia seam), or
+            // WebDriver does. Applied to popup windows only, as Firefox does: a page in a tab doesn't move the browser.
+            HubMessage::ViewRepositionWindow(client::ViewRepositionWindow { view_id, position }) => {
+                self.with_popup_window_of_view(view_id, move |window| {
+                    window.set_outer_position(freya::winit::dpi::LogicalPosition::new(
+                        f64::from(position.x),
+                        f64::from(position.y),
+                    ));
+                });
+            }
+            HubMessage::ViewResizeWindow(client::ViewResizeWindow { view_id, size }) => {
+                self.with_popup_window_of_view(view_id, move |window| {
+                    // Firefox keeps a window at 100 CSS px or more each way.
+                    let _ = window.request_inner_size(freya::winit::dpi::LogicalSize::new(
+                        f64::from(size.width.max(100)),
+                        f64::from(size.height.max(100)),
+                    ));
+                });
+            }
+            HubMessage::ViewMinimizeWindow(client::ViewMinimizeWindow { view_id }) => {
+                self.with_popup_window_of_view(view_id, |window| window.set_minimized(true));
+            }
+            HubMessage::ViewMaximizeWindow(client::ViewMaximizeWindow { view_id }) => {
+                self.with_popup_window_of_view(view_id, |window| window.set_maximized(true));
+            }
+            HubMessage::ViewRestoreWindow(client::ViewRestoreWindow { view_id }) => {
+                self.with_popup_window_of_view(view_id, |window| {
+                    window.set_minimized(false);
+                    window.set_maximized(false);
+                });
             }
             HubMessage::AppOpenViewInNewTab(client::AppOpenViewInNewTab {
                 view_id,
@@ -2789,8 +2850,10 @@ impl BrowserRuntime {
                 adapter.on_pip_set_video_size(view_id, video_size);
             }
             HubMessage::PipClose(client::PipClose { view_id }) => adapter.on_pip_close(view_id),
-            HubMessage::MediaSessionUpdate(client::MediaSessionUpdate { state }) => {
-                adapter.on_media_session_update(state);
+            // The system's one "now playing": Zendia's cards are per tab (below), and MPRIS is fed from them.
+            HubMessage::MediaSessionUpdate(_) => {}
+            HubMessage::ZendiaViewMediaSessionUpdate(client::ZendiaViewMediaSessionUpdate { view_id, state }) => {
+                adapter.on_view_media_session_update(view_id, state);
             }
             HubMessage::ViewPictureInPictureControlActivated(client::ViewPictureInPictureControlActivated {
                 view_id,

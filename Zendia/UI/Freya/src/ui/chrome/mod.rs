@@ -13,6 +13,7 @@ pub mod fade_text;
 pub mod layout;
 pub mod menus;
 pub mod notification_toasts;
+pub mod popup_window;
 pub mod private_window;
 pub mod sidebar;
 pub mod toasts;

@@ -42,6 +42,7 @@ view_enqueue_drag_event
 view_load
 view_load_html
 view_set_window_size
+view_set_window_position
 view_set_system_visibility_state
 view_set_user_style
 view_set_display_metadata
@@ -89,6 +90,7 @@ view_answer_pin
 zendia_load_passkeys
 zendia_remove_passkey
 zendia_answer_http_auth
+zendia_view_media_session_action
 view_did_show_permission_prompt
 view_set_site_permission
 view_reset_site_permissions
@@ -245,6 +247,12 @@ view_request_pin
 view_show_passkey_message
 zendia_passkeys_loaded
 zendia_http_auth_requested
+zendia_view_media_session_update
+view_restore_window
+view_reposition_window
+view_resize_window
+view_maximize_window
+view_minimize_window
 view_tab_indicator_change
 view_web_content_crashed
 view_embedder_reply

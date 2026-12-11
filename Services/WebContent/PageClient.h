@@ -280,6 +280,7 @@ private:
     virtual void page_did_request_certificate_warning(URL::URL const&, Web::HTML::CrossProcessId document_state_id) override;
     virtual void page_did_request_resize_window(Gfx::IntSize, u64 completion_id) override;
     virtual void page_did_request_reposition_window(Gfx::IntPoint, u64 completion_id) override;
+    virtual void zendia_page_did_request_popup_window_rect(Optional<Gfx::IntPoint>, Optional<Gfx::IntSize>) override;
     virtual void page_did_request_restore_window() override;
     virtual void page_did_request_maximize_window(u64 completion_id) override;
     virtual void page_did_request_minimize_window() override;

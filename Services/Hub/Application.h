@@ -52,6 +52,8 @@ class Application final : public WebView::Application {
     WEB_VIEW_APPLICATION(Application)
 
 public:
+    virtual ~Application() override;
+
     // The host is going away, and takes no more calls.
     void detach_from_host() { m_host = nullptr; }
 

@@ -359,6 +359,7 @@ impl Component for EssentialTile {
         } else {
             TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone())
                 .tile(18.0, 12.0, 5.0)
+                .faded(core.model().read().is_tab_discarded(tab_id))
                 .into_element()
         };
 
@@ -366,7 +367,7 @@ impl Component for EssentialTile {
         let tile_height_px = if self.collapsed { 38.0 } else { ESSENTIAL_TILE_HEIGHT };
         let tile_height = Size::px(tile_height_px);
         let focus_target = FocusTarget::Essential(tab_id);
-        let (tile_bg, tile_border_style, hint_badge, is_unloaded) = {
+        let (tile_bg, tile_border_style, hint_badge) = {
             let model = core.model().read();
             let base_border = Border::new()
                 .width(if is_drop_target || focus() == Focus::Keyboard {
@@ -380,7 +381,6 @@ impl Component for EssentialTile {
                 apply_explorer_background(tile_bg, &model, &focus_target, &theme),
                 apply_explorer_border(base_border, &model, &focus_target, &theme),
                 hint_badge_for_corner(&model, &focus_target, &theme),
-                model.is_tab_unloaded(tab_id),
             )
         };
 
@@ -478,13 +478,7 @@ impl Component for EssentialTile {
                 .child(center_glyph)
         };
 
-        let tile_opacity = if is_being_dragged {
-            0.42
-        } else if is_unloaded {
-            0.60
-        } else {
-            1.0
-        };
+        let tile_opacity = if is_being_dragged { 0.42 } else { 1.0 };
 
         // The tile has no padding: the plate covers it as laid out.
         let active_plate = crate::ui::kit::full_box(Gaps::new_all(0.0))

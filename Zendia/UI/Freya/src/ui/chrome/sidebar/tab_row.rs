@@ -229,7 +229,7 @@ impl Component for VerticalTabRow {
             explorer_border_override,
             agent_driving_tab,
             glance_favicon,
-            is_unloaded,
+            (is_unloaded, is_discarded),
             pinned_drift_origin,
             pinned_close_behavior,
             tab_sharing,
@@ -264,6 +264,7 @@ impl Component for VerticalTabRow {
                 .and_then(|g| model.tab(g.tab_id))
                 .map(|tab| (tab.favicon_image.clone(), tab.favicon.clone()));
             let unloaded = model.is_tab_unloaded(tab_id);
+            let discarded = model.is_tab_discarded(tab_id);
             let drift_origin = model
                 .has_pinned_url_drift(tab_id)
                 .then(|| model.pinned_url_for(tab_id).map(extract_host_label))
@@ -274,7 +275,7 @@ impl Component for VerticalTabRow {
                 apply_explorer_border(base_border, &model, &focus_target, &theme),
                 driving,
                 glance_favicon,
-                unloaded,
+                (unloaded, discarded),
                 drift_origin,
                 model.settings.pinned_tab_close_behavior,
                 model.tab_sharing.get(&tab_id).cloned().filter(|s| s.is_any_in_use()),
@@ -484,7 +485,9 @@ impl Component for VerticalTabRow {
                 .child(Spinner::new(14.0, theme.color(ThemeRole::Accent)))
                 .into_element()
         } else {
-            TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone()).into_element()
+            TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone())
+                .faded(is_discarded)
+                .into_element()
         };
         // A page in the background waiting on a dialog asks for attention, as the old Zendia's tabs did
         // (`tab.attention`): a dot on its icon until the tab is shown.
@@ -552,14 +555,8 @@ impl Component for VerticalTabRow {
             let anim = enter_anim.get();
             (anim.0.value().clamp(0.0, 1.0), anim.1.value())
         };
-        let row_opacity = enter_opacity
-            * if is_being_dragged {
-                0.42
-            } else if is_unloaded {
-                0.60
-            } else {
-                1.0
-            };
+        // An unloaded tab keeps its title as is; only the favicon of one the user unloaded fades (`TabFavicon::faded`).
+        let row_opacity = enter_opacity * if is_being_dragged { 0.42 } else { 1.0 };
         let row_scale = enter_scale * feedback.scale() * rename_pulse.get().value();
 
         let title = self.tab.display_title();

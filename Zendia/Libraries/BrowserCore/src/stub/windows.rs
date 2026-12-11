@@ -84,7 +84,7 @@ impl StubBackend {
                                 .map(|s| s.id)
                         })
                 }
-                WindowKind::Blank => {
+                WindowKind::Blank | WindowKind::Popup => {
                     let space_id = SpaceId(state.model.spaces.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
                     state.model.spaces.push(Space {
                         id: space_id,
@@ -122,6 +122,15 @@ impl StubBackend {
                 WindowKind::Normal => Window::new_normal(new_id, active_space, None),
                 WindowKind::Blank => Window::new_blank(new_id, active_space, None),
                 WindowKind::Private => Window::new_private(new_id, active_space, None),
+                WindowKind::Popup => Window::new_popup(
+                    new_id,
+                    active_space,
+                    false,
+                    crate::windows::PopupWindow {
+                        placement: crate::windows::PopupPlacement::default(),
+                        opener_window: Some(invoking_id),
+                    },
+                ),
             };
             state.model.windows.push(window.clone());
             state.model.focused_window = Some(new_id);
@@ -148,6 +157,52 @@ impl StubBackend {
             self.handle_stub_tab_new_in_window(window.id, initial_url, None, true)?;
         }
         Ok(window.id)
+    }
+
+    /// Opens a popup window for a page that `opener_window` opened (see [`WindowKind::Popup`]), with no tab yet: the
+    /// caller adopts the opened page's view into it.
+    pub fn open_popup_window(
+        &self,
+        opener_window: Option<WindowId>,
+        is_private: bool,
+        placement: crate::windows::PopupPlacement,
+    ) -> WindowId {
+        let (window, spaces, windows_event) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let new_id = WindowId(state.model.windows.iter().map(|w| w.id.0).max().unwrap_or(0) + 1);
+            // Its own space, as a Blank window has, so its tab is in no other window's lists.
+            let space_id = SpaceId(state.model.spaces.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
+            state.model.spaces.push(Space {
+                id: space_id,
+                name: "Popup".to_string(),
+                icon: "window".to_string(),
+                gradient: SpaceGradient {
+                    stops: vec![(34, 36, 54)],
+                    angle_deg: 135.0,
+                    opacity: 0.0,
+                },
+                last_active_tab: None,
+            });
+            state.model.space_owners.insert(space_id, new_id);
+            let window = Window::new_popup(
+                new_id,
+                Some(space_id),
+                is_private,
+                crate::windows::PopupWindow {
+                    placement,
+                    opener_window,
+                },
+            );
+            state.model.windows.push(window.clone());
+            state.model.focused_window = Some(new_id);
+            state.model.active_space = Some(space_id);
+            state.model.active_tab = None;
+            (window, state.model.spaces.clone(), state.model.windows_changed_event())
+        };
+        self.bus.publish(Event::SpacesUpdated { spaces });
+        self.bus.publish(Event::WindowOpened { window: window.clone() });
+        self.bus.publish(windows_event);
+        window.id
     }
 
     /// Records that `window_id` gained OS focus and mirrors its active space/tab into top-level model fields.
@@ -235,16 +290,40 @@ impl StubBackend {
     /// Records a tab opened inside `window_id` and publishes the corresponding events.
     pub fn feed_tab_opened_in_window(&self, window_id: WindowId, mut tab: Tab, after: Option<TabId>, activate: bool) {
         let prev_effective = self.effective_keyed_tab();
-        let (opened_event, activated_event, windows_event, bg_toast_tab) = {
+        let (opened_event, activated_event, windows_event, bg_toast_tab, focus_home) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.model.tabs.iter().any(|existing| existing.id == tab.id) {
                 return;
             }
-            let target_wid = if state.model.window(window_id).is_some() {
+            let mut target_wid = if state.model.window(window_id).is_some() {
                 window_id
             } else {
                 Self::resolve_window_locked(&state.model)
             };
+            // A popup holds the one page it opened with; another tab opened from it goes to a browser window.
+            let mut focus_home = None;
+            let popup_has_its_page = state.model.window(target_wid).is_some_and(|w| w.kind.is_popup())
+                && state
+                    .model
+                    .tabs
+                    .iter()
+                    .any(|t| state.model.is_tab_visible_in_window(t, target_wid));
+            if popup_has_its_page {
+                target_wid = state.model.tab_home_window(target_wid);
+                if tab.space_id.is_some_and(|sid| {
+                    state
+                        .model
+                        .space_owners
+                        .get(&sid)
+                        .is_some_and(|owner| *owner != target_wid)
+                }) {
+                    tab.space_id = None;
+                }
+                if activate {
+                    state.model.focused_window = Some(target_wid);
+                    focus_home = Some(target_wid);
+                }
+            }
             let (is_private, target_space, had_active_tab) = state
                 .model
                 .window(target_wid)
@@ -309,11 +388,23 @@ impl StubBackend {
                 && state.model.settings.compact_show_background_tab_toast)
                 .then_some(tab.id);
             let windows_event = state.model.windows_changed_event();
-            (Event::TabOpened { tab, index }, activated, windows_event, bg_toast_tab)
+            (
+                Event::TabOpened { tab, index },
+                activated,
+                windows_event,
+                bg_toast_tab,
+                focus_home,
+            )
         };
 
         self.bus.publish(opened_event);
         self.bus.publish(windows_event);
+        if let Some(window) = focus_home {
+            self.bus.publish(Event::ViewRequested {
+                window: Some(window),
+                request: ViewRequest::FocusWindow,
+            });
+        }
         if let Some(activated_event) = activated_event {
             self.bus.publish(activated_event);
             self.on_effective_page_changed(prev_effective);
@@ -752,6 +843,7 @@ impl StubBackend {
                 state.model.tab_windows.remove(&tid);
                 state.model.private_tabs.remove(&tid);
                 state.model.unloaded_tabs.remove(&tid);
+                state.model.discarded_tabs.remove(&tid);
                 state.model.tab_session_history.remove(&tid);
                 state.model.tab_zoom.remove(&tid);
                 state.model.page_dialogs.remove(&tid);
@@ -1038,6 +1130,67 @@ mod tests {
             .unwrap();
         assert!(core.model_for_window(win1).tab(win2_tab).is_some());
         assert!(core.model_for_window(win2).tab(win2_tab).is_none());
+    }
+
+    #[test]
+    fn popup_window_holds_its_page_and_sends_other_tabs_home() {
+        let core = StubBackend::new();
+        let page = |id: u64, url: &str| Tab {
+            id: TabId(id),
+            view_id: Some(id),
+            space_id: None,
+            folder_id: None,
+            split_group_id: None,
+            kind: TabKind::Normal,
+            title: url.to_string(),
+            custom_title: None,
+            url: url.to_string(),
+            favicon: None,
+            favicon_image: None,
+            is_loading: false,
+            can_navigate_back: false,
+            can_navigate_forward: false,
+            can_undo: false,
+            can_redo: false,
+            is_node_picker_active: false,
+            is_audible: false,
+            is_muted: false,
+            closing: false,
+        };
+        let placement = crate::windows::PopupPlacement {
+            width: Some(420),
+            height: Some(300),
+            x: Some(100),
+            y: None,
+        };
+        let popup = core.open_popup_window(Some(WindowId(1)), false, placement);
+        let window = core.model().window(popup).cloned().unwrap();
+        assert_eq!(window.kind, WindowKind::Popup);
+        assert_eq!(window.popup.map(|p| p.placement), Some(placement));
+
+        // The page the site opened is the popup's one tab.
+        core.feed_tab_opened_in_window(popup, page(701, "https://login.example.org/"), None, true);
+        assert_eq!(core.model().window_for_tab(TabId(701)), Some(popup));
+        assert_eq!(core.model_for_window(popup).active_tab, Some(TabId(701)));
+
+        // Another tab opened from it (a link, Ctrl+T) goes to the browser window it came from, which takes focus.
+        core.feed_tab_opened_in_window(popup, page(702, "https://other.example.org/"), None, true);
+        assert_eq!(core.model().window_for_tab(TabId(702)), Some(WindowId(1)));
+        assert_eq!(core.model_for_window(popup).active_tab, Some(TabId(701)));
+        assert_eq!(core.model().focused_window, Some(WindowId(1)));
+
+        // It is not kept in the session, and closing its tab closes it.
+        let session = core.session_file();
+        assert!(session.windows.iter().all(|w| w.kind != "popup"));
+        core.invoke_in(
+            popup,
+            Command::TabClose {
+                tab_id: Some(TabId(701)),
+                force: true,
+            },
+        )
+        .unwrap();
+        assert!(core.model().window(popup).is_none());
     }
 
     #[test]

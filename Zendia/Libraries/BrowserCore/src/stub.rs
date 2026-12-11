@@ -1511,7 +1511,8 @@ impl StubBackend {
             let mut unzoomed_group = None;
             if let Some(id) = tab_id {
                 if state.model.unloaded_tabs.remove(&id) {
-                    unloaded_changed = Some(state.model.unloaded_tabs.clone());
+                    state.model.discarded_tabs.remove(&id);
+                    unloaded_changed = Some((state.model.unloaded_tabs.clone(), state.model.discarded_tabs.clone()));
                 }
                 state.vim.tab_recency.retain(|existing| *existing != id);
                 state.vim.tab_recency.push(id);
@@ -1533,8 +1534,11 @@ impl StubBackend {
             let windows_event = state.model.windows_changed_event();
             (unloaded_changed, unzoomed_group, tab_id, windows_event)
         };
-        if let Some(unloaded_tabs) = unloaded_changed {
-            self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
+        if let Some((unloaded_tabs, discarded_tabs)) = unloaded_changed {
+            self.bus.publish(Event::TabUnloadedChanged {
+                unloaded_tabs,
+                discarded_tabs,
+            });
         }
         if let Some(group) = unzoomed_group {
             self.bus.publish(Event::SplitGroupUpdated { group });
@@ -1758,7 +1762,8 @@ impl StubBackend {
                 let Some(win) = state.model.window(wid) else {
                     return false;
                 };
-                let should_close_with_last = win.kind.is_blank() || state.model.settings.close_window_with_last_tab;
+                let should_close_with_last =
+                    win.kind.closes_with_last_tab() || state.model.settings.close_window_with_last_tab;
                 if !should_close_with_last {
                     return false;
                 }
@@ -3387,8 +3392,13 @@ impl StubBackend {
                         .collect();
                     for &id in &ids {
                         state.model.unloaded_tabs.insert(id);
+                        state.model.discarded_tabs.insert(id);
                     }
-                    (space_name, ids, state.model.unloaded_tabs.clone())
+                    (
+                        space_name,
+                        ids,
+                        (state.model.unloaded_tabs.clone(), state.model.discarded_tabs.clone()),
+                    )
                 };
                 if !newly_unloaded.is_empty() {
                     if let Some(source) = self.current_tab_source() {
@@ -3396,7 +3406,10 @@ impl StubBackend {
                             let _ = source.unload_tab(*id);
                         }
                     }
-                    self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
+                    self.bus.publish(Event::TabUnloadedChanged {
+                        unloaded_tabs: unloaded_tabs.0,
+                        discarded_tabs: unloaded_tabs.1,
+                    });
                     for id in &newly_unloaded {
                         let view_id = self.lock().model.tab(*id).and_then(|t| t.view_id);
                         self.on_tab_removed_or_unloaded_for_media(*id, view_id);
@@ -3430,8 +3443,12 @@ impl StubBackend {
                         .collect();
                     for &id in &ids {
                         state.model.unloaded_tabs.insert(id);
+                        state.model.discarded_tabs.insert(id);
                     }
-                    (ids, state.model.unloaded_tabs.clone())
+                    (
+                        ids,
+                        (state.model.unloaded_tabs.clone(), state.model.discarded_tabs.clone()),
+                    )
                 };
                 if !newly_unloaded.is_empty() {
                     if let Some(source) = self.current_tab_source() {
@@ -3439,7 +3456,10 @@ impl StubBackend {
                             let _ = source.unload_tab(*id);
                         }
                     }
-                    self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
+                    self.bus.publish(Event::TabUnloadedChanged {
+                        unloaded_tabs: unloaded_tabs.0,
+                        discarded_tabs: unloaded_tabs.1,
+                    });
                     for id in &newly_unloaded {
                         let view_id = self.lock().model.tab(*id).and_then(|t| t.view_id);
                         self.on_tab_removed_or_unloaded_for_media(*id, view_id);
@@ -4198,6 +4218,7 @@ impl StubBackend {
                 });
             }
             state.model.unloaded_tabs.insert(tab_id);
+            state.model.discarded_tabs.insert(tab_id);
             let mut next_active = None;
             if state.model.active_tab == Some(tab_id) {
                 let space_id = state.model.active_space;
@@ -4218,7 +4239,10 @@ impl StubBackend {
                     }
                 }
             }
-            (state.model.unloaded_tabs.clone(), next_active)
+            (
+                (state.model.unloaded_tabs.clone(), state.model.discarded_tabs.clone()),
+                next_active,
+            )
         };
         if let Some(source) = self.current_tab_source() {
             if let Some(next_id) = next_active {
@@ -4230,7 +4254,10 @@ impl StubBackend {
             self.on_effective_page_changed(prev_effective);
             self.sync_explorer_cursor_on_tab_activated(Some(next_id));
         }
-        self.bus.publish(Event::TabUnloadedChanged { unloaded_tabs });
+        self.bus.publish(Event::TabUnloadedChanged {
+            unloaded_tabs: unloaded_tabs.0,
+            discarded_tabs: unloaded_tabs.1,
+        });
         let unloaded_view_id = self.lock().model.tab(tab_id).and_then(|t| t.view_id);
         self.on_tab_removed_or_unloaded_for_media(tab_id, unloaded_view_id);
         self.on_tab_removed_for_fullscreen(tab_id);
@@ -8586,6 +8613,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         profile_manager: crate::profiles::ProfileManagerState::default(),
         pinned_urls,
         unloaded_tabs: std::collections::BTreeSet::new(),
+        discarded_tabs: std::collections::BTreeSet::new(),
         collapsed_pinned_spaces: std::collections::BTreeSet::new(),
         folder_parents: if include_sample_tabs {
             BTreeMap::from([(FolderId(3), FolderId(1))])
@@ -10807,6 +10835,33 @@ mod tests {
                 state: PermissionState::Block,
             }
         );
+    }
+
+    #[test]
+    fn only_tabs_the_user_unloaded_look_faded() {
+        let core = StubBackend::new();
+        let active = core.model().active_tab.unwrap();
+        let other = core
+            .model()
+            .tabs
+            .iter()
+            .find(|t| t.kind == TabKind::Normal && t.id != active)
+            .map(|t| t.id)
+            .unwrap();
+
+        // A tab restored from the last session and not loaded yet is unloaded but not faded.
+        core.lock().model.unloaded_tabs.insert(other);
+        assert!(core.model().is_tab_unloaded(other));
+        assert!(!core.model().is_tab_discarded(other));
+
+        core.invoke(Command::TabUnload { tab_id: Some(other) }).unwrap();
+        assert!(core.model().is_tab_discarded(other));
+
+        // Showing it loads it again: no longer unloaded or faded.
+        core.invoke(Command::TabActivate { tab_id: other }).unwrap();
+        assert!(!core.model().is_tab_unloaded(other));
+        assert!(!core.model().is_tab_discarded(other));
+        assert!(!core.model().discarded_tabs.contains(&other));
     }
 
     #[test]

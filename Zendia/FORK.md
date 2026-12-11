@@ -290,6 +290,53 @@ the replaced subtree, and reads the whole tree again if a stub names a node it n
 - `Services/WebContent/PageClient.cpp`
 - `Services/WebContent/PageClient.h`
 
+### Per-tab media sessions (seam)
+
+Zendia shows a media card per tab, so it needs each tab's own Media Session, where upstream publishes one global "now
+playing" for the system's media keys. `MediaSessionCoordinator` tells an embedder which view's sources changed
+(`zendia_on_view_change`) and gives that view's own state (`zendia_own_state_for_view`, not anonymized for private
+views: the card is in the view's own window). The Hub sends it as `zendia_view_media_session_update` and routes the
+card's buttons back with `zendia_view_media_session_action` (`handle_action_for_view`).
+
+- `Libraries/LibWebView/MediaSessionCoordinator.cpp`
+- `Libraries/LibWebView/MediaSessionCoordinator.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `Services/Hub/Proxies.cpp`
+- `Services/Hub/Proxies.h`
+- `UI/Qt/HubConnection.h`
+
+### Popup windows that move and resize (seam)
+
+`window.moveTo`, `moveBy`, `resizeTo` and `resizeBy` did nothing (step 1, "optionally, return"). Zendia opens a page's
+`window.open` with features in a popup window, as Firefox does, and lets that page move and resize it, as Firefox does
+(`dom.disable_window_move_resize` off). LibWeb runs the steps for a top-level auxiliary popup browsing context only and
+asks the embedder (`zendia_page_did_request_popup_window_rect`, outer position and size in CSS pixels). The Hub's
+existing window requests come from WebDriver alone and count anything else as misbehaviour, so this one has its own
+message (`zendia_did_request_popup_window_rect`), which the Hub forwards as `view_reposition_window` and
+`view_resize_window`; Zendia applies those to popup windows only. A candidate to offer upstream.
+
+- `Libraries/LibWeb/HTML/Window.cpp`
+- `Libraries/LibWeb/HTML/Window.h`
+- `Libraries/LibWeb/Page/Page.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Libraries/LibWebView/WebContentPage.h`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/PageClient.h`
+- `Services/WebContent/WebContentClient.ipc`
+
+### Quitting with picture-in-picture open (seam)
+
+The Hub destroyed its views in its map's order. When a picture-in-picture view went before the tab that owns it,
+closing the tab closed that window's page through the destroyed view and failed a `page` verification (WebContent then
+failed `m_active_document` closing the window). `Hub::Application`'s destructor now destroys tabs' views first. A
+candidate to offer upstream.
+
+- `Services/Hub/Application.cpp`
+- `Services/Hub/Application.h`
+
 ### Web compatibility data
 
 A rule for addons.mozilla.org that names the site, which the combined WebCompat file requires. A candidate to offer

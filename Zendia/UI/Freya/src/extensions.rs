@@ -1184,7 +1184,7 @@ fn focused_window_id(model: &BrowserModel) -> i64 {
         .map_or(1, |id| id.0 as i64)
 }
 
-/// A window as cgx-webext reads it: a private one is incognito.
+/// A window as cgx-webext reads it: a private one is incognito, a page's popup is of type "popup".
 fn window_to_json(
     model: &BrowserModel,
     window: &zendia_browser_core::model::Window,
@@ -1194,7 +1194,8 @@ fn window_to_json(
         "id": window.id.0 as i64,
         "focused": focused_window_id(model) == window.id.0 as i64,
         "incognito": window.is_private,
-        "type": "normal",
+        // A popup a page opened is a "popup" window to extensions, as in Firefox's windows API.
+        "type": if window.kind.is_popup() { "popup" } else { "normal" },
         "state": "normal",
     });
     if let Some(tabs) = tabs {

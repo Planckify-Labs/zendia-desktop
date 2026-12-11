@@ -367,4 +367,7 @@ endpoint HubServer
     // Zendia: the answer to zendia_http_auth_requested: JSON with the `Authorization` value ("authorization"), or {}
     // when the user cancelled.
     zendia_answer_http_auth(u64 view_id, u64 answer_id, String answer_json) =|
+    // Zendia: a media session action for the view's own session (its media card), as media_session_action does for
+    // the global one.
+    zendia_view_media_session_action(u64 view_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) =|
 }

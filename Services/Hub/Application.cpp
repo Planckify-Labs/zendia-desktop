@@ -28,6 +28,30 @@ Application::Application(ApplicationHost* host)
     WebView::EmbedderExtensionBridge::install_fetch_host();
 }
 
+// Zendia: a tab's view goes before the picture-in-picture view of its video. Closing the tab closes the page of its
+// picture-in-picture window, whose view must still be there: in the map's own order, quitting with a picture-in-picture
+// window open failed a `page` verification.
+Application::~Application()
+{
+    auto destroy_views = [&](auto should_destroy) {
+        while (true) {
+            Optional<u64> view_id;
+            for (auto const& entry : m_views) {
+                if (should_destroy(entry.key)) {
+                    view_id = entry.key;
+                    break;
+                }
+            }
+            if (!view_id.has_value())
+                return;
+            // NB: The view leaves the map before it is destroyed, since destroying it can call back into the map.
+            auto view = m_views.take(*view_id);
+        }
+    };
+    destroy_views([](u64 view_id) { return !PictureInPictureWindowInUI::find(view_id); });
+    destroy_views([](u64) { return true; });
+}
+
 void Application::create_platform_arguments(Core::ArgsParser& args_parser)
 {
     args_parser.add_option(m_encoded_ui_info, "What the UI tells the Hub to start with", "ui-info", 0, "hex");

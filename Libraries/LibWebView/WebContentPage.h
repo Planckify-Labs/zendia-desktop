@@ -348,6 +348,7 @@ private:
     virtual void did_request_restore_window() override;
     virtual void did_request_reposition_window(Gfx::IntPoint position, u64 completion_id) override;
     virtual void did_request_resize_window(Gfx::IntSize size, u64 completion_id) override;
+    virtual void zendia_did_request_popup_window_rect(Optional<Gfx::IntPoint> position, Optional<Gfx::IntSize> size) override;
     virtual void did_request_maximize_window(u64 completion_id) override;
     virtual void did_request_minimize_window() override;
     virtual void did_request_fullscreen_window() override;

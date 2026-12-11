@@ -66,6 +66,7 @@ pub fn browser_window_config(window_id: WindowId, kind: WindowKind) -> WindowCon
         WindowKind::Normal => "Zendia",
         WindowKind::Blank => "Zendia — Blank Window",
         WindowKind::Private => "Zendia — Private Window",
+        WindowKind::Popup => "Zendia",
     };
     WindowConfig::new_app(BrowserWindowApp { window_id })
         .with_title(title)
@@ -83,6 +84,36 @@ pub fn browser_window_config(window_id: WindowId, kind: WindowKind) -> WindowCon
                 Command::Tabs(zendia_browser_core::tab_actions::TabAction::WindowClose),
             );
             CloseDecision::KeepOpen
+        })
+}
+
+/// Builds the [`WindowConfig`] of a popup window: the page's viewport at the size it asked for (else a common popup size),
+/// plus the popup's bar and margins, at the position it asked for. Winit places it there on X11; a Wayland compositor
+/// decides itself.
+pub fn popup_window_config(
+    window_id: WindowId,
+    placement: zendia_browser_core::windows::PopupPlacement,
+) -> WindowConfig {
+    use crate::ui::chrome::popup_window::POPUP_CHROME_SIZE;
+    // Firefox clamps a popup's size to 100 CSS px at least (`nsGlobalWindowOuter::CheckSecurityWidthAndHeight`).
+    let width = f64::from(placement.width.unwrap_or(800).clamp(100, 4096)) + f64::from(POPUP_CHROME_SIZE.0);
+    let height = f64::from(placement.height.unwrap_or(600).clamp(100, 4096)) + f64::from(POPUP_CHROME_SIZE.1);
+    let position = placement
+        .x
+        .zip(placement.y)
+        .or_else(|| placement.x.map(|x| (x, 0)))
+        .or_else(|| placement.y.map(|y| (0, y)));
+    browser_window_config(window_id, WindowKind::Popup)
+        .with_size(width, height)
+        .with_min_size(
+            100.0 + f64::from(POPUP_CHROME_SIZE.0),
+            100.0 + f64::from(POPUP_CHROME_SIZE.1),
+        )
+        .with_window_attributes(move |attributes, _| match position {
+            Some((x, y)) => {
+                attributes.with_position(freya::winit::dpi::LogicalPosition::new(f64::from(x), f64::from(y)))
+            }
+            None => attributes,
         })
 }
 
@@ -2442,6 +2473,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             .into_element()
     };
 
+    let is_popup_window = stub_core.model().window(window_id).is_some_and(|w| w.kind.is_popup());
     let page_stage = PageStage::new()
         .on_sized(on_stage_sized)
         .page(page_content)
@@ -2457,7 +2489,11 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         })
         .on_global_key_down(on_global_key_down)
         .on_global_key_up(on_global_key_up)
-        .child(WindowShell::new(location, location_a11y_id, page_stage))
+        .child(if is_popup_window {
+            crate::ui::chrome::popup_window::PopupWindowShell::new(page_stage).into_element()
+        } else {
+            WindowShell::new(location, location_a11y_id, page_stage).into_element()
+        })
         .child(MenuLayer)
         .child(crate::ui::devtools::DevToolsModalLayer)
         .child(AddressBarLayer)

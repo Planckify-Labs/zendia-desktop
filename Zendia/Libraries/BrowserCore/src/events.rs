@@ -90,6 +90,8 @@ pub enum Event {
     },
     TabUnloadedChanged {
         unloaded_tabs: std::collections::BTreeSet<TabId>,
+        /// The unloaded tabs the user unloaded (see `BrowserModel::discarded_tabs`).
+        discarded_tabs: std::collections::BTreeSet<TabId>,
     },
     PinnedCollapsedChanged {
         collapsed_pinned_spaces: std::collections::BTreeSet<SpaceId>,

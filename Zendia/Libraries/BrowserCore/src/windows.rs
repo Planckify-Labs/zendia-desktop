@@ -24,6 +24,28 @@ pub enum WindowKind {
     Blank,
     /// Private browsing window (`Ctrl+Shift+P`): isolated "Incognito" space, `WebView_IsPrivate::Yes`, never persisted.
     Private,
+    /// A popup a page opened (`window.open` with features, as Firefox's `browser.link.open_newwindow.restriction` 2
+    /// puts in a window of its own): one tab, no sidebar, its address shown read-only; closes with its tab, never
+    /// persisted. Its page may move and resize it (`dom.disable_window_move_resize` off). Private when its opener is.
+    Popup,
+}
+
+/// Where a popup window opens and its first size, as its page asked (`window.open` features): the size of the page's
+/// viewport and the position of the window on the screen, in CSS pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PopupPlacement {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
+/// What a popup window keeps of how it opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PopupWindow {
+    pub placement: PopupPlacement,
+    /// The window of the page that opened it: tabs opened from the popup go there.
+    pub opener_window: Option<WindowId>,
 }
 
 impl WindowKind {
@@ -39,10 +61,19 @@ impl WindowKind {
         matches!(self, Self::Blank)
     }
 
+    pub const fn is_popup(self) -> bool {
+        matches!(self, Self::Popup)
+    }
+
+    /// Whether the window closes when its last tab closes, whatever `browser.tabs.closeWindowWithLastTab` says.
+    pub const fn closes_with_last_tab(self) -> bool {
+        matches!(self, Self::Blank | Self::Popup)
+    }
+
     pub fn window_title(self) -> &'static str {
         match self {
             Self::Private => "Zendia (Private)",
-            Self::Normal | Self::Blank => "Zendia",
+            Self::Normal | Self::Blank | Self::Popup => "Zendia",
         }
     }
 }

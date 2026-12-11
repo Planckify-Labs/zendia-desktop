@@ -173,6 +173,8 @@ pub struct Window {
     pub is_private: bool,
     pub active_space: Option<SpaceId>,
     pub active_tab: Option<TabId>,
+    /// Set for a [`crate::windows::WindowKind::Popup`] window.
+    pub popup: Option<crate::windows::PopupWindow>,
 }
 
 impl Window {
@@ -184,6 +186,7 @@ impl Window {
             is_private: false,
             active_space,
             active_tab,
+            popup: None,
         }
     }
 
@@ -195,6 +198,25 @@ impl Window {
             is_private: false,
             active_space,
             active_tab,
+            popup: None,
+        }
+    }
+
+    /// A popup window (see [`crate::windows::WindowKind::Popup`]), private when its opener is.
+    pub fn new_popup(
+        id: WindowId,
+        active_space: Option<SpaceId>,
+        is_private: bool,
+        popup: crate::windows::PopupWindow,
+    ) -> Self {
+        Self {
+            id,
+            title: crate::windows::WindowKind::Popup.window_title().to_string(),
+            kind: crate::windows::WindowKind::Popup,
+            is_private,
+            active_space,
+            active_tab: None,
+            popup: Some(popup),
         }
     }
 
@@ -206,6 +228,7 @@ impl Window {
             is_private: true,
             active_space,
             active_tab,
+            popup: None,
         }
     }
 }
@@ -1417,6 +1440,10 @@ pub struct BrowserModel {
     pub pinned_urls: BTreeMap<TabId, String>,
     /// Tabs currently unloaded/discarded (`pending="true"` in Zen).
     pub unloaded_tabs: std::collections::BTreeSet<TabId>,
+    /// The unloaded tabs the user unloaded (`pending` and `discarded` in Firefox): only these look faded, as
+    /// `browser.tabs.fadeOutExplicitlyUnloadedTabs` (on) and `fadeOutUnloadedTabs` (off) have it. Tabs restored from
+    /// the last session and not loaded yet look like any other tab.
+    pub discarded_tabs: std::collections::BTreeSet<TabId>,
     /// Spaces whose pinned-tabs section is collapsed in the sidebar (`EXP-16`).
     pub collapsed_pinned_spaces: std::collections::BTreeSet<SpaceId>,
     /// Optional OS dark-mode preference reported by the windowing shell (`None` defaults to `true`, `NAV-11`).
@@ -1626,6 +1653,11 @@ impl BrowserModel {
     /// Whether `tab_id` is currently unloaded/discarded.
     pub fn is_tab_unloaded(&self, tab_id: TabId) -> bool {
         self.unloaded_tabs.contains(&tab_id)
+    }
+
+    /// Whether the tab is unloaded because the user unloaded it (see [`Self::discarded_tabs`]).
+    pub fn is_tab_discarded(&self, tab_id: TabId) -> bool {
+        self.unloaded_tabs.contains(&tab_id) && self.discarded_tabs.contains(&tab_id)
     }
 
     /// Ordered vertical tab IDs visible in `space_id` (pinned -> expanded folder children -> normal) for Shift+Click range selection.
@@ -2134,6 +2166,24 @@ impl BrowserModel {
     }
 
     /// Builds a snapshot [`Event::WindowsChanged`] carrying all window ownership and focus maps.
+    /// The window a tab opened from `window_id` goes to: itself, unless it is a popup, which holds its one page only (as
+    /// in Firefox, a new tab from a popup opens in a browser window): then its opener's window, else the last focused
+    /// browser window of the same privacy, else any browser window.
+    pub fn tab_home_window(&self, window_id: WindowId) -> WindowId {
+        let Some(window) = self.window(window_id).filter(|w| w.kind.is_popup()) else {
+            return window_id;
+        };
+        let is_browser_window = |w: &Window| !w.kind.is_popup() && w.is_private == window.is_private;
+        window
+            .popup
+            .and_then(|popup| popup.opener_window)
+            .and_then(|id| self.window(id))
+            .filter(|w| is_browser_window(w))
+            .or_else(|| self.windows.iter().rev().find(|w| is_browser_window(w)))
+            .or_else(|| self.windows.iter().find(|w| !w.kind.is_popup()))
+            .map_or(window_id, |w| w.id)
+    }
+
     pub fn windows_changed_event(&self) -> Event {
         Event::WindowsChanged {
             windows: self.windows.clone(),
@@ -2430,6 +2480,7 @@ impl BrowserModel {
                 self.pinned_tabs.retain(|item| item.tab_id != *tab_id);
                 self.pinned_urls.remove(tab_id);
                 self.unloaded_tabs.remove(tab_id);
+                self.discarded_tabs.remove(tab_id);
                 self.private_tabs.remove(tab_id);
                 self.tab_windows.remove(tab_id);
                 self.tab_session_history.remove(tab_id);
@@ -2502,6 +2553,7 @@ impl BrowserModel {
                 self.active_tab = *tab_id;
                 if let Some(id) = *tab_id {
                     self.unloaded_tabs.remove(&id);
+                    self.discarded_tabs.remove(&id);
                 }
                 if let Some(window) = self.windows.first_mut() {
                     window.active_tab = *tab_id;
@@ -3159,8 +3211,12 @@ impl BrowserModel {
                 self.pinned_urls = pinned_urls.clone();
                 true
             }
-            Event::TabUnloadedChanged { unloaded_tabs } => {
+            Event::TabUnloadedChanged {
+                unloaded_tabs,
+                discarded_tabs,
+            } => {
                 self.unloaded_tabs = unloaded_tabs.clone();
+                self.discarded_tabs = discarded_tabs.clone();
                 self.media_sessions
                     .retain(|session| !unloaded_tabs.contains(&session.tab_id));
                 for tab_id in unloaded_tabs {

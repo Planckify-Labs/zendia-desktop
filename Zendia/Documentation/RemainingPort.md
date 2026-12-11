@@ -99,6 +99,14 @@ upstream added passkeys and security keys (`view_request_security_key_prompt`, `
 (`capture_request_authorization`, `UsingCamera`). Zendia draws the passkey prompts (2026-12-10, below). Wheel events that scrolled nothing now say so (`NothingToScroll`). The Highlight All find option is gone
 upstream (a find always shows every match). Helper processes are named `ladybird-*` (the Hub is `ladybird-hub`).
 
+**Closed on 2026-12-11** (engine seams in `FORK.md`): per-tab media sessions (each card shows and controls its own
+tab's Media Session), the Hub's teardown with picture-in-picture open (PiP's user activation was already done by the
+`#activation` world), and popup windows (a page's `window.open` with features gets a popup window that its page can
+move and resize). Live suites: `qa_media_sessions.py`, `qa_quit_with_pip.py`, `qa_popup_windows.py`. Also on that day,
+from a user report: restored tabs no longer look unloaded. Only a tab the user unloads fades, and only its icon, as
+Firefox's `fadeOutExplicitlyUnloadedTabs`; the session keeps each tab's favicon, so a restored tab shows its site's icon
+before it loads (`qa_tab_restore_look.py`).
+
 **Engine work first** (Ladybird C++, upstream or as a seam listed in `FORK.md`):
 
 | Item | Why it is open | Section |
@@ -107,11 +115,8 @@ upstream (a find always shows every match). Helper processes are named `ladybird
 | Camera capture, and the chosen device in the permission answer | Upstream added a camera process and capture (2026-12); Zendia grants the system authorization on Linux and shows the camera indicator, but a real camera is not checked here and the device choice is not sent | [Notifications](#notifications) |
 | Keyboard lock (`navigator.keyboard.lock`) | Not in the engine. Pointer lock is done | [Fullscreen](#fullscreen) |
 | Dragging selected text out of a page | Ladybird does not start selection drags | [Drag and drop](#drag-and-drop) |
-| Per-view media session messages | The media card reads the global session; a tab's own metadata and actions need the engine | [Media controls](#media-controls) |
-| A PiP toggle message without user activation, and the Hub's PiP teardown order | Today a trusted click is sent to a one-shot target in the page | [Picture-in-picture](#picture-in-picture) |
 | Wheel events reported "handled" when nothing scrolled | Zendia asks the page whether it can scroll sideways instead | [Touchpad gestures](#touchpad-gestures) |
 | `app_open_navigation_in_new_tab` / `_window` | They carry `PreparedNavigationDescriptor`, LibWeb's whole navigation wire format | [Ladybird internal pages](#ladybird-internal-pages) |
-| Popup windows (`view_resize_window` and friends) | Zendia has no popup-window kind yet | [Page requests](#page-requests-freya-ignores) |
 | Containers | Need a persistent browsing session per container in the engine (`WebView::BrowsingSession`: its own cookie jar, storage, IndexedDB, HSTS, service workers and permissions, on disk), and views created in it. `Application` assumes one ordinary session throughout (stores, migrations, clearing). Until then the space form's container ("Profile") row is hidden (2026-12-11): it isolated nothing. A space's stored container is kept for sync and import | [Platform features](#platform-features) |
 
 **Zendia work, not built yet:**
@@ -181,7 +186,7 @@ stands on 2026-12-10.
 | 15 | No packaging (install, `.desktop`, Flatpak, AppImage, macOS app, Windows installer) and no updater; macOS and Windows get no blurred window backdrop | Installing, macOS, Windows | [macOS, Windows and packaging](#macos-windows-and-packaging) | Linux ported. Open: macOS, Windows, release server |
 | 16 | Profiles: Zendia's own data ignores `--profile`, so profiles would share it, and there is no profile picker | Startup, `-P` | [Profiles](#profiles) | Ported |
 | 17 | Notifications never show. The engine asks, and Freya ignores it | Any site with notifications (mail, chat, calendars) | [Notifications](#notifications) | Ported |
-| 18 | The sidebar media card (the controls that appear when you leave a playing tab) never shows for real media. Media keys and the desktop's now-playing widget don't work. Wake lock is not handled | Sidebar, any tab playing audio or video | [Media controls](#media-controls) | Ported. Open: per-view media sessions (engine) |
+| 18 | The sidebar media card (the controls that appear when you leave a playing tab) never shows for real media. Media keys and the desktop's now-playing widget don't work. Wake lock is not handled | Sidebar, any tab playing audio or video | [Media controls](#media-controls) | Ported, with per-tab media sessions (2026-12-11) |
 | 19 | Web APIs the old Zendia had are missing: screen sharing, passkeys, DRM (Netflix, Spotify), the HTTP login prompt, service workers and push, Web Share | Video calls, logins, streaming, web apps | [Web APIs](#web-apis) | Clipboard, wake lock, geolocation, passkeys done. The rest is engine work |
 | 20 | No spell checking, page translation, geolocation, IME composition or screen reader support | Text fields, foreign sites | [Platform features](#platform-features) | Ported |
 | 21 | Session restore is manual and keeps only URLs. "Continue where you left off" is never read | Startup | [Profile data](#profile-data) | Ported, on by default, with back and forward lists |
@@ -386,8 +391,9 @@ What to do, in two steps:
 > (play/pause, seek, volume, speed, captions, fullscreen, back to tab with space switch, close), keyboard in the window,
 > 1 s auto-close, the hover toggle on videos of 45 s or more (respects `disablePictureInPicture`), the address bar
 > button, Ctrl+Shift+], the media card button, and auto-PiP on tab switch (off by default, skips muted). Quit closes
-> PiP first. Open engine items: a PiP toggle message that needs no user activation (today a trusted click is sent to a
-> one-shot target in the page), and the Hub's teardown order. Code: `BrowserCore/src/pip.rs`, `UI/Freya/src/ui/pip/`,
+> PiP first. Engine items done: Zendia's own PiP controls give the page user activation through the `#activation`
+> world (no synthetic click), and the Hub's teardown no longer fails with a PiP window open (2026-12-11, tabs' views
+> go first; `qa_quit_with_pip.py` quits with the workaround off and on). Code: `BrowserCore/src/pip.rs`, `UI/Freya/src/ui/pip/`,
 > `hub_adapter/media.rs`. The seek and volume sliders are the full-size glass slider (as in the gallery); in a window
 > under about 390 px the ±5 s buttons give way so the volume slider keeps its room (2026-12-09).
 
@@ -500,8 +506,15 @@ What to build, all in Freya and the core:
 
 ## Page requests Freya ignores
 
-> **Ported (2026-12-07):** every request below is answered except `app_open_navigation_in_new_tab`/`_window` and the
-> popup window requests (see [What is left](#what-is-left)): dialog cards for `alert`, `confirm` and `prompt`,
+> **Ported (2026-12-07):** every request below is answered except `app_open_navigation_in_new_tab`/`_window` (see
+> [What is left](#what-is-left)). Popup windows (2026-12-11): `window.open` with features (the spec's popup check, as
+> Firefox's `browser.link.open_newwindow.restriction` 2) opens a popup window (`WindowKind::Popup`,
+> `ui/chrome/popup_window.rs`): one page, a slim bar with its address read only (host first, a warning lock on http)
+> and the window's controls, at the page's asked size and place; no sidebar. Its page moves and resizes it
+> (`moveTo`, `moveBy`, `resizeTo`, `resizeBy`, an engine seam) and reads it back (`screenX`, `outerWidth`); a link or
+> Ctrl+T from it opens in the browser window it came from; `window.close()` and closing its tab close it; it is not kept
+> in the session; extensions see it as type "popup". `view_resize_window` and friends apply to popup windows only.
+> Also answered: dialog cards for `alert`, `confirm` and `prompt`,
 > "Leave page?" (also on window close and quit), the XDG file chooser, colour and date pickers anchored at the field,
 > validation bubbles, `title` tooltips, external URL confirmation and launch, engine errors as toasts, and Report
 > Website Issue. Code: `BrowserCore/src/page_dialog.rs`, `date_picker.rs`, `external_apps.rs`, `stub/page_dialogs.rs`.
@@ -522,7 +535,7 @@ dropped. A page that waits for an answer stays stuck.
 | `view_enter_tooltip_area`, `view_leave_tooltip_area` | No `title` tooltips | A tooltip at the pointer |
 | `view_request_external_url_confirmation`, `external_url_resolve_handler`, `external_url_launch`, `external_url_release_handler` | `mailto:`, `tel:` and app links do nothing | Ask, then open the system handler (upstream reference: `ExternalURLHandler.cpp`) |
 | `app_open_navigation_in_new_tab`, `app_open_navigation_in_new_window`, `app_open_urls_in_new_tabs`, `app_activate_or_open_tab_with_url` | Some new-tab opens (form posts with `target=_blank`, links from notifications, URLs passed to a running browser) are lost | Open the tab or window. Check which link paths use these |
-| `view_resize_window`, `view_reposition_window`, `view_minimize_window`, `view_maximize_window`, `view_restore_window` | `window.resizeTo` and friends do nothing (fine for tabs, needed for popups) | Apply to popup windows only |
+| `view_resize_window`, `view_reposition_window`, `view_minimize_window`, `view_maximize_window`, `view_restore_window` | `window.resizeTo` and friends do nothing (fine for tabs, needed for popups) | Done (2026-12-11): applied to popup windows only |
 | `app_display_error_dialog` | Engine errors are not shown | A toast or dialog |
 | `view_request_website_issue_report` | — | See "Report Website Issue" below |
 
@@ -653,8 +666,9 @@ What to build:
 > Automation World reading `<video>`/`<audio>` and `navigator.mediaSession` once a second while media plays), with the 1 s
 > confirm, hide on its own tab, 500 ms reveal, focus with space switch, close pauses, live streams, Reduce Motion;
 > MPRIS on Linux (`org.mpris.MediaPlayer2.zendia.instance<pid>`); wake lock through the XDG Inhibit portal. The
-> camera and microphone card is ported with Notifications. Still open (engine): per-view media session messages
-> (item 1 below).
+> camera and microphone card is ported with Notifications. Per-view media sessions done (2026-12-11): the Hub sends
+> each view's own session (`zendia_view_media_session_update`) and takes the card's buttons for it
+> (`zendia_view_media_session_action`); a page with no Media Session falls back to its media elements, as before.
 
 This is Zen's media card at the foot of the sidebar: it appears when you switch away from a tab that plays audio or
 video. Collapsed, it shows the site's icon (with a small note animation while playing), previous, play or pause, next
@@ -1053,8 +1067,8 @@ These were in the old fork but are not in `FreyaUIPort.md`'s inventory.
 > `app_open_urls_in_new_tabs` (background tabs) and `app_activate_or_open_tab_with_url` (select an open non-private tab
 > with that URL, else open it); nothing in the engine sends them yet. Still open from "Page requests":
 > `app_open_navigation_in_new_tab`/`_window` (they carry `PreparedNavigationDescriptor`, which needs LibWeb's whole
-> navigation wire format in Rust) and popup `view_resize_window` and friends (Zendia has no popup-window kind yet:
-> `window.open` popups open as tabs, where Firefox ignores `resizeTo` too).
+> navigation wire format in Rust). Popup windows and their `view_resize_window` and friends are done (2026-12-11, see
+> [Page requests](#page-requests-freya-ignores)).
 
 `FreyaUIPort.md` keeps Ladybird's internal pages as upstream ships them. Some of them only work when the UI answers
 them as web UI pages. Upstream's Qt registers `history`, `downloads`, `bookmarks` and `version` (`register_page` in

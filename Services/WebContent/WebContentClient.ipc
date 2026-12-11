@@ -386,4 +386,7 @@ endpoint WebContentClient routed by Web::PageId page_id
     [NotRouted] start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) => (Web::HTML::WorkerAgentId agent_id, Optional<IPC::TransportHandle> thread_transport, bool is_hosted_in_caller_process)
     [NotRouted] close_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentId agent_id, Web::HTML::WorkerAgentOwnerToken owner_token) =|
     [NotRouted] register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
+
+    // Zendia: a popup window's script moves or resizes it (see Page.h's zendia_page_did_request_popup_window_rect).
+    zendia_did_request_popup_window_rect(Web::PageId page_id, Optional<Gfx::IntPoint> position, Optional<Gfx::IntSize> size) =|
 }

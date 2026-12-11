@@ -979,6 +979,9 @@ public:
     virtual void page_did_request_certificate_warning(URL::URL const&, HTML::CrossProcessId) { }
     virtual void page_did_request_resize_window(Gfx::IntSize, u64) { }
     virtual void page_did_request_reposition_window(Gfx::IntPoint, u64) { }
+    // Zendia: a popup window's script moves or resizes it (window.moveTo and friends): the outer position and size, in
+    // CSS pixels, the browser applies to its popup windows only.
+    virtual void zendia_page_did_request_popup_window_rect(Optional<Gfx::IntPoint>, Optional<Gfx::IntSize>) { }
     virtual void page_did_request_restore_window() { }
     virtual void page_did_request_maximize_window(u64) { }
     virtual void page_did_request_minimize_window() { }

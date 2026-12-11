@@ -220,10 +220,10 @@ public:
     i32 inner_width() const;
     i32 inner_height() const;
 
-    void move_to(long, long) const;
-    void move_by(long, long) const;
-    void resize_to(long, long) const;
-    void resize_by(long, long) const;
+    void move_to(long, long);
+    void move_by(long, long);
+    void resize_to(long, long);
+    void resize_by(long, long);
 
     double scroll_x() const;
     double scroll_y() const;

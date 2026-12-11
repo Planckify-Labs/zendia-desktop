@@ -23,31 +23,42 @@ void MediaSessionCoordinator::update(MediaSessionSource source, Optional<Web::Me
         entry.state = state.release_value();
         entry.fallback_title = move(fallback_title);
         publish();
+        zendia_notify_view(source.view_id);
         return;
     }
     m_sources.append({ source, state.release_value(), move(fallback_title), ++m_activation_sequence });
     publish();
+    zendia_notify_view(source.view_id);
 }
 
 void MediaSessionCoordinator::remove(MediaSessionSource source)
 {
-    m_sources.remove_all_matching([&](auto const& entry) { return entry.source == source; });
+    auto removed = m_sources.remove_all_matching([&](auto const& entry) { return entry.source == source; });
     publish();
+    if (removed)
+        zendia_notify_view(source.view_id);
 }
 
 void MediaSessionCoordinator::remove_view(u64 view_id)
 {
-    m_sources.remove_all_matching([&](auto const& entry) { return entry.source.view_id == view_id; });
+    auto removed = m_sources.remove_all_matching([&](auto const& entry) { return entry.source.view_id == view_id; });
     publish();
+    if (removed)
+        zendia_notify_view(view_id);
 }
 
 void MediaSessionCoordinator::set_fallback_title(u64 view_id, String const& title)
 {
+    auto changed = false;
     for (auto& entry : m_sources) {
-        if (entry.source.view_id == view_id)
+        if (entry.source.view_id == view_id) {
             entry.fallback_title = title;
+            changed = true;
+        }
     }
     publish();
+    if (changed)
+        zendia_notify_view(view_id);
 }
 
 void MediaSessionCoordinator::set_platform_backend(OwnPtr<MediaSessionPlatformBackend> backend)
@@ -139,6 +150,23 @@ Optional<NowPlayingState> MediaSessionCoordinator::state_for_view(u64 view_id) c
     if (auto const* selected = select_source(view_id))
         return now_playing_state_for(*selected);
     return {};
+}
+
+Optional<NowPlayingState> MediaSessionCoordinator::zendia_own_state_for_view(u64 view_id) const
+{
+    auto const* selected = select_source(view_id);
+    if (!selected)
+        return {};
+    auto state = selected->state;
+    if (state.title.is_empty())
+        state.title = selected->fallback_title;
+    return state;
+}
+
+void MediaSessionCoordinator::zendia_notify_view(u64 view_id)
+{
+    if (zendia_on_view_change)
+        zendia_on_view_change(view_id);
 }
 
 void MediaSessionCoordinator::handle_action_for_view(u64 view_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek)

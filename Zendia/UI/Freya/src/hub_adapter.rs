@@ -2025,6 +2025,27 @@ impl HubTabAdapter {
         }
     }
 
+    /// Adopts a page a site opened as a popup (`window.open` with features, `hints.popup`) into a popup window of its
+    /// own, as Firefox does (`browser.link.open_newwindow.restriction` 2), at the size and place the page asked for.
+    pub fn adopt_popup_view(&self, view_id: u64, state: &Hub_ViewState, opener: TabId, hints: &Web_HTML_WebViewHints) {
+        let model = self.core.model();
+        let opener_window = model.window_for_tab(opener);
+        let is_private = model.private_tabs.contains(&opener)
+            || opener_window
+                .and_then(|id| model.window(id))
+                .is_some_and(|w| w.is_private);
+        drop(model);
+        let positive = |value: Option<i32>| value.filter(|v| *v > 0).map(|v| v as u32);
+        let placement = zendia_browser_core::windows::PopupPlacement {
+            width: positive(hints.width),
+            height: positive(hints.height),
+            x: hints.screen_x,
+            y: hints.screen_y,
+        };
+        let window_id = self.core.open_popup_window(opener_window, is_private, placement);
+        self.adopt_view_in_window(window_id, view_id, state, None, true, is_private);
+    }
+
     /// Creates a new Hub view inside `window_id` (private when `is_private` is true), adopts it, and loads `url`.
     pub fn create_and_adopt_tab_in_window(
         &self,

@@ -30,12 +30,8 @@ use zendia_browser_core::tab_source::TabUpdate;
 pub(super) struct MediaAdapterState {
     /// Hub views currently reporting `PlayingAudio`.
     pub audible_views: HashSet<u64>,
-    /// Most recent tab that started audible playback, used to attribute the engine's global MediaSession.
-    pub last_audible_tab: Option<TabId>,
-    /// Tab currently attributed to the engine's single global `media_session_update` stream.
-    pub global_session_tab: Option<TabId>,
-    /// Actions supported by the engine's current global `MediaSessionState`.
-    pub global_supported_actions: HashSet<Web_Bindings_MediaSessionAction>,
+    /// The actions of each view's own Media Session (`zendia_view_media_session_update`), while it has one.
+    pub session_actions: HashMap<u64, HashSet<Web_Bindings_MediaSessionAction>>,
     /// Active Picture-in-Picture Hub views mapped to their owner tab.
     pub pip_views: HashMap<u64, TabId>,
     /// Tab for which auto-PiP was most recently requested, consumed when `pip_open` arrives.
@@ -124,7 +120,6 @@ impl HubTabAdapter {
         let changed = {
             let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
             if playing {
-                state.last_audible_tab = Some(tab_id);
                 state.audible_views.insert(view_id)
             } else {
                 state.audible_views.remove(&view_id)
@@ -171,71 +166,45 @@ impl HubTabAdapter {
     pub(super) fn clear_view_media_tracking(&self, view_id: u64, tab_id: TabId) {
         let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
         state.audible_views.remove(&view_id);
-        if state.last_audible_tab == Some(tab_id) {
-            state.last_audible_tab = None;
-        }
-        if state.global_session_tab == Some(tab_id) {
-            state.global_session_tab = None;
-            state.global_supported_actions.clear();
-        }
+        state.session_actions.remove(&view_id);
         state.scheduled_confirm_gen.remove(&tab_id);
     }
 
-    /// Handles Ladybird's global `MediaSessionUpdate` Hub message and attributes it to the best-matching tab.
-    pub fn on_media_session_update(&self, session: Option<Web_MediaSession_MediaSessionState>) {
-        let Some(session) = session else {
-            let prev_tab = {
-                let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
-                state.global_supported_actions.clear();
-                state.global_session_tab.take()
-            };
-            if let Some(tab_id) = prev_tab
-                && let Ok(view_id) = self.view_id_for_tab(tab_id, "media.snapshot")
-            {
-                self.post_automation(view_id, AutomationRequest::MediaSnapshot, false);
-            }
-            return;
-        };
-        if session.playback_state == Web_Bindings_MediaSessionPlaybackState::None {
-            let prev_tab = {
-                let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
-                state.global_supported_actions.clear();
-                state.global_session_tab.take()
-            };
-            if let Some(tab_id) = prev_tab
-                && let Ok(view_id) = self.view_id_for_tab(tab_id, "media.snapshot")
-            {
-                self.post_automation(view_id, AutomationRequest::MediaSnapshot, false);
-            }
+    /// Handles `zendia_view_media_session_update`: the view's own Media Session (its tab's card), or none any more.
+    ///
+    /// The engine's global `media_session_update` (one "now playing" for the system) is not used: the card is per tab,
+    /// and MPRIS is fed from the cards by the core.
+    pub fn on_view_media_session_update(&self, view_id: u64, session: Option<Web_MediaSession_MediaSessionState>) {
+        if !self.has_view(view_id) || self.is_auxiliary_view(view_id) || self.has_pip_view(view_id) {
             return;
         }
-
-        let is_playing = session.playback_state == Web_Bindings_MediaSessionPlaybackState::Playing;
-        let title = session
-            .title
-            .as_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let artist = session
-            .artist
-            .as_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let album = session
-            .album
-            .as_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-
-        let Some(tab_id) = self.attribute_global_media_session(is_playing, title.as_deref()) else {
+        let tab_id = self.tab_id_for_view(view_id);
+        let session = session.filter(|s| s.playback_state != Web_Bindings_MediaSessionPlaybackState::None);
+        let Some(session) = session else {
+            let had_session = self
+                .media_state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .session_actions
+                .remove(&view_id)
+                .is_some();
+            // The page's media elements take over the card (`MediaSnapshot`).
+            if had_session {
+                self.post_automation(view_id, AutomationRequest::MediaSnapshot, false);
+            }
             return;
         };
+
+        let is_playing = session.playback_state == Web_Bindings_MediaSessionPlaybackState::Playing;
+        let text = |value: &libipc_rust::wire::Utf8String| {
+            value
+                .as_str()
+                .ok()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let (title, artist, album) = (text(&session.title), text(&session.artist), text(&session.album));
 
         let supported: HashSet<Web_Bindings_MediaSessionAction> = session.supported_actions.iter().copied().collect();
         let has_previous = supported.contains(&Web_Bindings_MediaSessionAction::Previoustrack);
@@ -265,11 +234,11 @@ impl HubTabAdapter {
             .and_then(|bmp| bmp.0)
             .and_then(|bitmap| self.write_artwork_bitmap(&bitmap));
 
-        {
-            let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
-            state.global_session_tab = Some(tab_id);
-            state.global_supported_actions = supported;
-        }
+        self.media_state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .session_actions
+            .insert(view_id, supported);
 
         let _ = self.core.feed_tab_media_playback(
             tab_id,
@@ -292,51 +261,6 @@ impl HubTabAdapter {
         if is_playing {
             self.ensure_media_confirm_scheduled(tab_id);
         }
-    }
-
-    fn attribute_global_media_session(&self, is_playing: bool, session_title: Option<&str>) -> Option<TabId> {
-        let model = self.core.model();
-        let state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
-        let has_tab = |tid: TabId| model.tab(tid).is_some();
-        let is_audible = |tid: TabId| {
-            model
-                .tab(tid)
-                .and_then(|t| t.view_id)
-                .is_some_and(|vid| state.audible_views.contains(&vid))
-        };
-
-        if let Some(tid) = state.last_audible_tab
-            && has_tab(tid)
-            && is_audible(tid)
-        {
-            return Some(tid);
-        }
-        if let Some(tid) = state.global_session_tab
-            && has_tab(tid)
-            && (!is_playing || is_audible(tid) || model.media_sessions.iter().any(|s| s.tab_id == tid))
-        {
-            return Some(tid);
-        }
-        if let Some(vid) = state.audible_views.iter().next().copied() {
-            let tid = self.tab_id_for_view(vid);
-            if has_tab(tid) {
-                return Some(tid);
-            }
-        }
-        if let Some(title) = session_title
-            && let Some(tab) = model
-                .tabs
-                .iter()
-                .find(|t| !t.title.is_empty() && t.title.eq_ignore_ascii_case(title))
-        {
-            return Some(tab.id);
-        }
-        if let Some(session) = model.media_sessions.last()
-            && has_tab(session.tab_id)
-        {
-            return Some(session.tab_id);
-        }
-        model.active_tab.filter(|&tid| has_tab(tid))
     }
 
     fn write_artwork_bitmap(&self, bitmap: &SharedBitmap) -> Option<String> {
@@ -598,15 +522,19 @@ impl HubTabAdapter {
     }
 
     /// Implementation of [`TabSource::media_session_control`].
+    ///
+    /// A control goes to the tab's own Media Session when the page handles that action, otherwise to its media
+    /// elements in the Automation World.
     pub(super) fn send_media_session_control(&self, tab_id: TabId, control: MediaControl) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "media.session")?;
-        let (is_global, supported) = {
-            let state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
-            (
-                state.global_session_tab == Some(tab_id),
-                state.global_supported_actions.clone(),
-            )
-        };
+        let supported = self
+            .media_state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .session_actions
+            .get(&view_id)
+            .cloned()
+            .unwrap_or_default();
         // Note: `media::apply_control` has already updated `session.is_playing` to the target state before calling us.
         let target_playing = self
             .core
@@ -616,115 +544,66 @@ impl HubTabAdapter {
             .find(|s| s.tab_id == tab_id && !s.sharing_mic && !s.sharing_camera)
             .is_some_and(|s| s.is_playing);
 
+        let session_action = |action: Web_Bindings_MediaSessionAction, seek_time: Option<f64>| {
+            if !supported.contains(&action) {
+                return false;
+            }
+            hub::connection().post_or_log(server::ZendiaViewMediaSessionAction {
+                view_id,
+                action,
+                seek_offset: None,
+                seek_time,
+                fast_seek: seek_time.map(|_| false),
+            });
+            true
+        };
+        let element_control = |action: &str, value: Option<f64>| {
+            self.post_automation(
+                view_id,
+                AutomationRequest::MediaElementControl {
+                    action: action.to_string(),
+                    video_ref: None,
+                    value,
+                    text: None,
+                },
+                false,
+            );
+        };
+
         match control {
             MediaControl::TogglePlay => {
-                if is_global {
-                    let action = if target_playing {
-                        Web_Bindings_MediaSessionAction::Play
-                    } else {
-                        Web_Bindings_MediaSessionAction::Pause
-                    };
-                    hub::connection().post_or_log(server::MediaSessionAction {
-                        action,
-                        seek_offset: None,
-                        seek_time: None,
-                        fast_seek: None,
-                    });
+                let action = if target_playing {
+                    Web_Bindings_MediaSessionAction::Play
                 } else {
-                    self.post_automation(
-                        view_id,
-                        AutomationRequest::MediaElementControl {
-                            action: if target_playing { "play" } else { "pause" }.to_string(),
-                            video_ref: None,
-                            value: None,
-                            text: None,
-                        },
-                        false,
-                    );
+                    Web_Bindings_MediaSessionAction::Pause
+                };
+                if !session_action(action, None) {
+                    let name = if target_playing {
+                        zendia_automation::media_action::PLAY
+                    } else {
+                        zendia_automation::media_action::PAUSE
+                    };
+                    element_control(name, None);
                 }
             }
             MediaControl::Previous => {
-                if is_global && supported.contains(&Web_Bindings_MediaSessionAction::Previoustrack) {
-                    hub::connection().post_or_log(server::MediaSessionAction {
-                        action: Web_Bindings_MediaSessionAction::Previoustrack,
-                        seek_offset: None,
-                        seek_time: None,
-                        fast_seek: None,
-                    });
-                } else {
-                    self.post_automation(
-                        view_id,
-                        AutomationRequest::MediaElementControl {
-                            action: zendia_automation::media_action::SEEK_OFFSET.to_string(),
-                            video_ref: None,
-                            value: Some(-10.0),
-                            text: None,
-                        },
-                        false,
-                    );
+                if !session_action(Web_Bindings_MediaSessionAction::Previoustrack, None) {
+                    element_control(zendia_automation::media_action::SEEK_OFFSET, Some(-10.0));
                 }
             }
             MediaControl::Next => {
-                if is_global && supported.contains(&Web_Bindings_MediaSessionAction::Nexttrack) {
-                    hub::connection().post_or_log(server::MediaSessionAction {
-                        action: Web_Bindings_MediaSessionAction::Nexttrack,
-                        seek_offset: None,
-                        seek_time: None,
-                        fast_seek: None,
-                    });
-                } else {
-                    self.post_automation(
-                        view_id,
-                        AutomationRequest::MediaElementControl {
-                            action: zendia_automation::media_action::SEEK_OFFSET.to_string(),
-                            video_ref: None,
-                            value: Some(10.0),
-                            text: None,
-                        },
-                        false,
-                    );
+                if !session_action(Web_Bindings_MediaSessionAction::Nexttrack, None) {
+                    element_control(zendia_automation::media_action::SEEK_OFFSET, Some(10.0));
                 }
             }
             MediaControl::Seek(position_secs) => {
-                if is_global && supported.contains(&Web_Bindings_MediaSessionAction::Seekto) {
-                    hub::connection().post_or_log(server::MediaSessionAction {
-                        action: Web_Bindings_MediaSessionAction::Seekto,
-                        seek_offset: None,
-                        seek_time: Some(f64::from(position_secs)),
-                        fast_seek: Some(false),
-                    });
-                } else {
-                    self.post_automation(
-                        view_id,
-                        AutomationRequest::MediaElementControl {
-                            action: zendia_automation::media_action::SEEK_TO.to_string(),
-                            video_ref: None,
-                            value: Some(f64::from(position_secs)),
-                            text: None,
-                        },
-                        false,
-                    );
+                if !session_action(Web_Bindings_MediaSessionAction::Seekto, Some(f64::from(position_secs))) {
+                    element_control(zendia_automation::media_action::SEEK_TO, Some(f64::from(position_secs)));
                 }
             }
             MediaControl::Dismiss => {
-                if is_global {
-                    hub::connection().post_or_log(server::MediaSessionAction {
-                        action: Web_Bindings_MediaSessionAction::Pause,
-                        seek_offset: None,
-                        seek_time: None,
-                        fast_seek: None,
-                    });
-                }
-                self.post_automation(
-                    view_id,
-                    AutomationRequest::MediaElementControl {
-                        action: zendia_automation::media_action::PAUSE.to_string(),
-                        video_ref: None,
-                        value: None,
-                        text: None,
-                    },
-                    false,
-                );
+                session_action(Web_Bindings_MediaSessionAction::Pause, None);
+                element_control(zendia_automation::media_action::PAUSE, None);
             }
             MediaControl::ToggleMute => {
                 hub::connection().post_or_log(server::ViewTogglePageMuteState { view_id });

@@ -1903,6 +1903,18 @@ void WebContentPage::did_request_resize_window(Gfx::IntSize size, u64 completion
     async_did_complete_window_rect_request(completion_id);
 }
 
+// Zendia: unlike the requests above, a page asks for this itself (window.moveTo and friends in a window a script opened
+// as a popup). Only the page on display in its tab asks; the browser applies it to its popup windows only.
+void WebContentPage::zendia_did_request_popup_window_rect(Optional<Gfx::IntPoint> position, Optional<Gfx::IntSize> size)
+{
+    if (!displays_tab())
+        return;
+    if (position.has_value() && view().on_reposition_window)
+        view().on_reposition_window(*position);
+    if (size.has_value() && size->width() > 0 && size->height() > 0 && view().on_resize_window)
+        view().on_resize_window(*size);
+}
+
 void WebContentPage::did_request_maximize_window(u64 completion_id)
 {
     if (!may_change_window(*this, "did_request_maximize_window"sv))

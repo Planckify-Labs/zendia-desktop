@@ -48,7 +48,15 @@ private:
 
 class MediaSessionPlatformBackendInUI final : public WebView::MediaSessionPlatformBackend {
 public:
+    // Zendia: also sends each tab's own session (zendia_view_media_session_update) for the UI's per-tab media cards.
+    MediaSessionPlatformBackendInUI();
+    virtual ~MediaSessionPlatformBackendInUI() override;
+
     virtual void update(Optional<WebView::NowPlayingState> const&) override;
+
+private:
+    void zendia_view_changed(u64 view_id);
+    HashMap<u64, WebView::NowPlayingState> m_zendia_sent_view_states;
 };
 
 class NotificationBackendInUI final : public WebView::NotificationBackend {

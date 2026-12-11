@@ -1178,6 +1178,11 @@ void PageClient::page_did_request_reposition_window(Gfx::IntPoint position, u64 
     client().async_did_request_reposition_window(m_id, position, completion_id);
 }
 
+void PageClient::zendia_page_did_request_popup_window_rect(Optional<Gfx::IntPoint> position, Optional<Gfx::IntSize> size)
+{
+    client().async_zendia_did_request_popup_window_rect(m_id, position, size);
+}
+
 void PageClient::page_did_request_restore_window()
 {
     client().async_did_request_restore_window(m_id);

@@ -53,6 +53,12 @@ public:
     void handle_action_for_view(u64 view_id, Web::Bindings::MediaSessionAction, Optional<double> seek_offset = {}, Optional<double> seek_time = {}, Optional<bool> fast_seek = {});
     Function<void(MediaSessionSource, Web::Bindings::MediaSessionAction, Optional<double>, Optional<double>, Optional<bool>)> on_action;
 
+    // Zendia: each tab's own media session, for the media card of a browser UI that shows one per tab. Called with the
+    // view whose sources changed; zendia_own_state_for_view() is its state as the page set it (not anonymized for
+    // private views: the card is in the view's own window).
+    Function<void(u64 view_id)> zendia_on_view_change;
+    Optional<NowPlayingState> zendia_own_state_for_view(u64 view_id) const;
+
 private:
     struct SourceState {
         MediaSessionSource source;
@@ -62,6 +68,7 @@ private:
     };
 
     void publish();
+    void zendia_notify_view(u64 view_id);
     SourceState const* select_source(Optional<u64> view_id) const;
     static NowPlayingState now_playing_state_for(SourceState const&);
     void send_action(SourceState const&, Web::Bindings::MediaSessionAction, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek);
