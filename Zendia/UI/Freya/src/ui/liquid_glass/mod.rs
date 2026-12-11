@@ -51,6 +51,7 @@ pub mod filters;
 pub mod geometry;
 pub mod glass;
 pub mod group;
+pub mod ink;
 pub mod maps;
 pub mod motion;
 pub mod optics;

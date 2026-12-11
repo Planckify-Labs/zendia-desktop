@@ -957,6 +957,18 @@ fn glass_shadow(
     })
 }
 
+/// The ink context of glass with this resting tint: its coat over anything at all, dark ink on light glass.
+fn glass_ink(tint: Rgba, tokens: &GlassTokens, increase_contrast: bool) -> super::content::InkContext {
+    let [r, g, b, a] = tint.unit();
+    let backdrop = super::ink::Backdrop::coat(&[super::ink::Rgb::new(r, g, b)], a);
+    let preferred = if tokens.is_light() {
+        super::ink::Polarity::Dark
+    } else {
+        super::ink::Polarity::Light
+    };
+    super::content::InkContext::new(backdrop, preferred, increase_contrast)
+}
+
 impl Component for Glass {
     fn render(&self) -> impl IntoElement {
         let given = use_glass_tokens();
@@ -1013,6 +1025,18 @@ impl Component for Glass {
             .unwrap_or_else(|| GlassMaterial::of(&tokens, self.variant, self.tint));
         material.tint.a *= self.clarity;
         material = self.tune.apply(material);
+        // What's on the glass reads ink solved against its resting coat (InkSystem.md section 6), over anything at all
+        // behind it; the press's tint is left out so a press doesn't re-solve every frame.
+        let resting = material
+            .with_appearance(&appearance, &tokens, self.variant, self.optical)
+            .adapted(&Adaptation {
+                flips: adaptation.flips || clear,
+                ..adaptation
+            })
+            .tint;
+        super::content::use_provide_ink(
+            super::ink::ink_enabled().then(|| glass_ink(resting, &tokens, appearance.increase_contrast)),
+        );
         // Glass frosting the window's own UI only frosts it: bent along the rim, that UI's text would read sharp there.
         if self.frosts_ui {
             material.refraction = false;

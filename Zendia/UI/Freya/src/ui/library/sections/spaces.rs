@@ -566,7 +566,7 @@ impl KeyExt for SpaceCard {
 impl Component for SpaceCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut body_hovered = use_state(|| false);
 
         let space_id = self.space.id;
@@ -791,7 +791,7 @@ impl Component for SpaceCardHeader {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut header_hovered = use_state(|| false);
         let mut icon_hovered = use_state(|| false);
         let mut theme_hovered = use_state(|| false);
@@ -1019,7 +1019,7 @@ impl KeyExt for SpaceInlineRenameField {
 impl Component for SpaceInlineRenameField {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let a11y_id = use_hook(AccessibilityId::new_unique);
 
         let draft = self.draft;
@@ -1101,7 +1101,7 @@ impl KeyExt for SpaceFolderGroup {
 impl Component for SpaceFolderGroup {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
 
         let folder_id = self.folder.id;
@@ -1231,7 +1231,7 @@ impl Component for SpaceTabRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let mut hovered = use_state(|| false);
         let mut close_hovered = use_state(|| false);
@@ -1482,7 +1482,7 @@ impl Component for SpaceCardFooter {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let mut handle_hovered = use_state(|| false);
         let mut more_hovered = use_state(|| false);
@@ -1756,7 +1756,7 @@ struct LibraryTabDragGhost {
 impl Component for LibraryTabDragGhost {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let (badge_bg, badge_fg) = favicon_badge_colors(self.drag.tab_favicon.as_deref(), &theme);
         let icon_name = self.drag.tab_favicon.as_deref().unwrap_or("globe");
         let svg_el: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);
@@ -1841,7 +1841,7 @@ impl Component for SpaceIconPickerPopover {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let spaces_state = self.spaces_state;
         let space_id = self.space_id;
 
@@ -1964,7 +1964,7 @@ impl Component for SpaceIconTile {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
 
         let space_id = self.space_id;

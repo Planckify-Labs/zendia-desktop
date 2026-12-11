@@ -467,7 +467,7 @@ impl Component for WebChatPanel {
             let hint_color = if is_invalid {
                 theme.color(ThemeRole::Warning)
             } else {
-                theme.rgba(ThemeRole::Text).with_alpha(0.60).to_color()
+                theme.faded(ThemeRole::Text, 0.60)
             };
             let input_colors = agent_input_colors(&theme, true);
             let pref_color = |pref: Option<Preference<Color>>, fallback: Color| match pref {

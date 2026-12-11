@@ -1404,7 +1404,7 @@ impl Component for SplitPaneTopHandle {
         let dot_color = if self.active {
             theme.color(ThemeRole::Accent)
         } else {
-            theme.rgba(ThemeRole::Text).with_alpha(0.7).to_color()
+            theme.faded(ThemeRole::Text, 0.7)
         };
 
         let on_zone_enter = move |_| {

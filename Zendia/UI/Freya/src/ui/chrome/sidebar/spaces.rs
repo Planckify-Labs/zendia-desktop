@@ -40,7 +40,7 @@ impl Component for SpaceHeader {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
         let mut hovered = use_state(|| false);
@@ -527,7 +527,7 @@ impl Component for SpaceSwitcherButton {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();

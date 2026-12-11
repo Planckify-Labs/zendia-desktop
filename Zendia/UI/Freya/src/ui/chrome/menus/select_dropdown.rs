@@ -355,7 +355,7 @@ impl Component for SelectDropdownCard {
                 let _ = highlighted;
                 let bg = Color::TRANSPARENT;
                 let text_color = if option.disabled {
-                    theme.rgba(ThemeRole::TextMuted).with_alpha(0.55).to_color()
+                    theme.faded(ThemeRole::TextMuted, 0.55)
                 } else {
                     theme.color(ThemeRole::Text)
                 };

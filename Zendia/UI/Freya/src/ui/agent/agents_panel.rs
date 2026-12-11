@@ -1587,7 +1587,7 @@ impl Component for RosterRow {
                                                 label()
                                                     .text(self.row.agent_name.clone())
                                                     .font_size(11.0)
-                                                    .color(theme.rgba(ThemeRole::TextMuted).with_alpha(0.80).to_color())
+                                                    .color(theme.faded(ThemeRole::TextMuted, 0.80))
                                                     .max_lines(1)
                                                     .max_width(Size::px(110.0))
                                                     .text_overflow(TextOverflow::Ellipsis),
@@ -1819,7 +1819,7 @@ impl Component for WorkProgressBar {
                     rect()
                         .width(Size::percent(other_anim.get().value().clamp(0.0, 100.0)))
                         .height(Size::fill())
-                        .background(theme.rgba(ThemeRole::TextMuted).with_alpha(0.70).to_color()),
+                        .background(theme.faded(ThemeRole::TextMuted, 0.70)),
                 ),
         )
     }

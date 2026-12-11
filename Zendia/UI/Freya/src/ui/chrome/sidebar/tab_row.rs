@@ -81,7 +81,7 @@ impl Component for VerticalTabRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
         let address_bar_state = try_use_address_bar_state();
@@ -1094,7 +1094,7 @@ impl Component for PinnedResetCloseButton {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
 
         // Morphs smoothly over 120ms between horizontal bar (0deg, 12px) and cross (±45deg, 15px).
@@ -1202,7 +1202,7 @@ impl Component for ResetPinButton {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let tab_id = self.tab_id;
         let is_hovered = hovered();
@@ -1287,7 +1287,7 @@ impl KeyExt for InlineRenameField {
 impl Component for InlineRenameField {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let a11y_id = use_hook(AccessibilityId::new_unique);
 
         let draft = self.draft;
@@ -1425,7 +1425,7 @@ impl Component for DragGhostOverlay {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let core = use_core();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let sidebar_state = try_use_sidebar_state();
         let split_with = sidebar_state.and_then(|s| *s.split_merge_target.read());
         let chip_width = use_state(|| 160.0f32);
@@ -1728,7 +1728,7 @@ impl Component for NewTabRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let address_bar_state = try_use_address_bar_state();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut hovered = use_state(|| false);

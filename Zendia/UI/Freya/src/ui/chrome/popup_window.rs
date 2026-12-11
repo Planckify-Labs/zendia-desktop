@@ -73,7 +73,7 @@ impl Component for PopupWindowShell {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let glass_appearance = use_glass_appearance();
 
         // The window's outer position and size, in logical (CSS) pixels, for its page.

@@ -119,7 +119,7 @@ impl Component for OverflowMenuRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let sidebar_state = try_use_sidebar_state();
         let feedback = use_interactive_feedback(true);
         let feedback_liquid = use_liquid_press(true);
@@ -242,7 +242,7 @@ impl Component for ToolbarItemView {
         }
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let download_arc = try_use_download_arc();
         let dock_state = try_use_dock_state();
@@ -885,7 +885,7 @@ impl Component for LocationBar {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let addr_state = try_use_address_bar_state();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let page_ctx = try_consume_context::<crate::ui::page::surface_store::PageSurfaceContext>();

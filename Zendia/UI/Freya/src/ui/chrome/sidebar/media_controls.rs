@@ -886,7 +886,7 @@ impl Component for MediaProgress {
                 .text(text)
                 .font_size(10.5)
                 .font_weight(FontWeight::MEDIUM)
-                .color(theme.rgba(ThemeRole::Text).with_alpha(0.7).to_color())
+                .color(theme.faded(ThemeRole::Text, 0.7))
         };
 
         rect()

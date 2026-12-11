@@ -156,7 +156,7 @@ impl Component for SpaceRoutingSection {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let provided_state = try_use_space_routing_view_state();
         let fallback_draft = use_state(|| None);
         let fallback_pattern = use_state(String::new);
@@ -503,7 +503,7 @@ struct NewRouteButton {
 impl Component for NewRouteButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let routing_state = self.routing_state;
 
@@ -566,7 +566,7 @@ impl Component for SpaceRouteRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let mut up_hovered = use_state(|| false);
         let mut down_hovered = use_state(|| false);
@@ -817,7 +817,7 @@ impl Component for SpaceRouteForm {
         let core = use_core();
         let theme = use_theme();
         let library = try_use_library_state();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut cancel_hovered = use_state(|| false);
         let mut save_hovered = use_state(|| false);
         let input_a11y_id = use_hook(AccessibilityId::new_unique);
@@ -1162,7 +1162,7 @@ impl KeyExt for MatchTypeChip {
 impl Component for MatchTypeChip {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let match_type = self.match_type;
         let routing_state = self.routing_state;
@@ -1240,7 +1240,7 @@ struct SpaceTargetPickerButton {
 impl Component for SpaceTargetPickerButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let mut area = use_state(|| (140.0f32, 320.0f32, 360.0f32));
 
@@ -1439,7 +1439,7 @@ impl Component for SpaceTargetDropdownRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let kind = self.kind;
         let target = self.target;

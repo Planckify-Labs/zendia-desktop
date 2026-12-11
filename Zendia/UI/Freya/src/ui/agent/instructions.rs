@@ -577,7 +577,7 @@ impl Component for InstructionFileAddSlot {
             t,
         );
         let stroke = mix_color(
-            theme.rgba(ThemeRole::TextMuted).with_alpha(0.70).to_color(),
+            theme.faded(ThemeRole::TextMuted, 0.70),
             theme.color(ThemeRole::Accent),
             t,
         );

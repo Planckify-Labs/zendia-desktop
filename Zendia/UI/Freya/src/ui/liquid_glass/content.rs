@@ -15,31 +15,89 @@ use skia_safe::Color4f;
 
 use crate::ui::kit::icon_set::{GLASS_EXTRA_WEIGHT, IconStyle, drawing, icon_entry, paint_icon};
 
-use super::appearance::use_glass_appearance;
+use super::ink::{BLACK, Backdrop, Ink, InkLevel, InkStarts, Polarity, Rgb, WHITE, choose_polarity, solve_ink};
 use super::text::{TextLook, css_text};
 use super::tokens::{GlassTokens, Rgba, use_glass_tokens};
 
-/// How strongly something on glass shows: Apple's vibrancy levels, as the theme's text colours at full, 70% and 50%
-/// until the glass blends glyphs itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Emphasis {
-    #[default]
-    Primary,
-    Secondary,
-    Tertiary,
+/// How strongly something on glass shows: an ink level (InkSystem.md section 4).
+pub use super::ink::InkLevel as Emphasis;
+
+/// The ink of everything inside a surface: what's behind it (its [`Backdrop`]) and the polarity ink takes there, so
+/// every level on one surface agrees (InkSystem.md section 5). Glass provides one to its children; the nearest wins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkContext {
+    pub backdrop: Backdrop,
+    pub polarity: Polarity,
+    pub increase_contrast: bool,
 }
 
-impl Emphasis {
-    /// The colour for this level on glass of `tokens`. Increase Contrast keeps secondary text strong.
-    pub fn colour(self, tokens: &GlassTokens, contrast: bool) -> Rgba {
-        let share = match (self, contrast) {
-            (Emphasis::Primary, _) => 1.0,
-            (Emphasis::Secondary, false) => 0.7,
-            (Emphasis::Tertiary, false) => 0.5,
-            (Emphasis::Secondary, true) => 0.9,
-            (Emphasis::Tertiary, true) => 0.8,
-        };
-        tokens.foreground.fade(share)
+impl InkContext {
+    /// Ink over `backdrop`, in the polarity its tint asks for, `preferred` winning when close.
+    pub fn new(backdrop: Backdrop, preferred: Polarity, increase_contrast: bool) -> Self {
+        Self {
+            backdrop,
+            polarity: choose_polarity(&backdrop, preferred),
+            increase_contrast,
+        }
+    }
+
+    /// Ink over a fill Zendia painted itself (a plate, a chip).
+    pub fn on_fill(&self, fill: Rgb, alpha: f32) -> Self {
+        let backdrop = self.backdrop.under(fill, alpha);
+        Self::new(backdrop, self.polarity, self.increase_contrast)
+    }
+
+    /// The ink for `level`, starting from `starts`.
+    pub fn solve(&self, level: InkLevel, starts: InkStarts) -> Ink {
+        solve_ink(
+            level,
+            &self.backdrop,
+            starts,
+            self.polarity,
+            self.increase_contrast,
+            Some(self.polarity),
+        )
+    }
+}
+
+/// Provides `ink` to everything inside; `None` makes the inside a place without one (as off glass).
+pub fn use_provide_ink(ink: Option<InkContext>) {
+    let mut state = use_provide_context(|| State::create(ink));
+    if *state.peek() != ink {
+        state.set(ink);
+    }
+}
+
+/// The nearest surface's ink, if any.
+pub fn try_use_ink() -> Option<InkContext> {
+    try_consume_context::<State<Option<InkContext>>>().and_then(|state| *state.read())
+}
+
+/// The glass tokens' foreground as ink starts: black for dark ink, white for light.
+fn token_starts(tokens: &GlassTokens) -> InkStarts {
+    let [r, g, b, _] = tokens.foreground.unit();
+    let own = Rgb::new(r, g, b);
+    if tokens.is_light() {
+        InkStarts::neutral(own, WHITE)
+    } else {
+        InkStarts::neutral(BLACK.mix(WHITE, 0.12), own)
+    }
+}
+
+/// The colour for `level` on glass of `tokens`: solved against the nearest surface's ink, or the tokens' foreground
+/// when nothing provides one.
+pub fn level_colour(level: InkLevel, tokens: &GlassTokens, ink: Option<InkContext>) -> Rgba {
+    match ink {
+        Some(ink) => {
+            let [r, g, b] = ink.solve(level, token_starts(tokens)).colour.to_u8();
+            Rgba {
+                r: r as f32,
+                g: g as f32,
+                b: b as f32,
+                a: 1.0,
+            }
+        }
+        None => tokens.foreground,
     }
 }
 
@@ -85,8 +143,7 @@ impl GlassText {
 impl Component for GlassText {
     fn render(&self) -> impl IntoElement {
         let tokens = use_glass_tokens();
-        let appearance = use_glass_appearance();
-        let colour = self.emphasis.colour(&tokens, appearance.increase_contrast);
+        let colour = level_colour(self.emphasis, &tokens, try_use_ink());
         css_text(
             self.text.clone(),
             TextLook {
@@ -132,8 +189,8 @@ impl GlassIcon {
 impl Component for GlassIcon {
     fn render(&self) -> impl IntoElement {
         let tokens = use_glass_tokens();
-        let appearance = use_glass_appearance();
-        let [r, g, b, a] = self.emphasis.colour(&tokens, appearance.increase_contrast).unit();
+        let ink = try_use_ink();
+        let [r, g, b, a] = level_colour(self.emphasis, &tokens, ink).unit();
         let size = self.size;
         let found = icon_entry(&self.name).and_then(|entry| drawing(entry, size));
         let callback = RenderCallback::new(move |ctx| {

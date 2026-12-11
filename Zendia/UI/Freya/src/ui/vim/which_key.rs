@@ -352,7 +352,7 @@ impl Component for WhichKeyPopup {
             .rgba(ThemeRole::Text)
             .with_alpha(theme.glass.muted_opacity)
             .to_color();
-        let sep_color = theme.rgba(ThemeRole::Text).with_alpha(0.50).to_color();
+        let sep_color = theme.faded(ThemeRole::Text, 0.50);
 
         let glass_bg = if theme.glass.float_blur > 0.0 {
             theme.glass.float_tint.to_color()

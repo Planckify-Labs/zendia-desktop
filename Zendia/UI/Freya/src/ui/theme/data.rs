@@ -621,6 +621,13 @@ pub struct ResolvedTheme {
     /// How strongly a duotone icon draws its secondary layer (IconGuide.md, section 3): one strength for every
     /// secondary layer, the same in light and dark.
     pub icon_secondary: f32,
+    /// The other scheme's colours: where ink on glass starts when it takes the other polarity, so a dark space in the
+    /// light scheme gets the dark scheme's text colours (InkSystem.md section 6).
+    pub other_scheme: SemanticColors,
+    /// The ink of the surface this theme was adapted for (`theme::ink::adapt_theme`), or `None` off glass.
+    pub ink: Option<crate::ui::liquid_glass::content::InkContext>,
+    /// That surface's tones (`liquid_glass::ink::tones`), for plates and wells.
+    pub tones: Option<crate::ui::liquid_glass::ink::Tones>,
 }
 
 /// The default strength of a duotone icon's secondary layer.
@@ -635,6 +642,18 @@ impl Default for ResolvedTheme {
 impl ResolvedTheme {
     /// Resolves `settings` against the current system dark-mode preference.
     pub fn resolve(settings: &ThemeSettings, system_is_dark: bool) -> Self {
+        let mut theme = Self::resolve_one(settings, system_is_dark);
+        let mut flipped = settings.clone();
+        flipped.scheme = if theme.scheme.is_dark() {
+            ThemeScheme::Light
+        } else {
+            ThemeScheme::Dark
+        };
+        theme.other_scheme = Self::resolve_one(&flipped, system_is_dark).colors;
+        theme
+    }
+
+    fn resolve_one(settings: &ThemeSettings, system_is_dark: bool) -> Self {
         let scheme = ResolvedScheme::resolve(settings.scheme, system_is_dark);
 
         let mut palette_pairs = default_palette_pairs();
@@ -913,6 +932,9 @@ impl ResolvedTheme {
             shadows,
             agents,
             icon_secondary: ICON_SECONDARY,
+            other_scheme: colors,
+            ink: None,
+            tones: None,
         }
     }
 
@@ -976,6 +998,24 @@ impl ResolvedTheme {
             ThemeRole::EffortXHigh => self.colors.effort_xhigh,
             ThemeRole::EffortMax => self.colors.effort_max,
             ThemeRole::EffortUltra => self.colors.effort_ultra,
+        }
+    }
+
+    /// Text in `role` made quieter, by the share of it that used to be kept: on glass, the ink level that share stood
+    /// for (InkSystem.md section 4: hierarchy is contrast, never opacity), solved to read; off glass, faded as before.
+    pub fn faded(&self, role: ThemeRole, share: f32) -> Color {
+        match self.tones {
+            Some(tones) => {
+                let tone = if share >= 0.75 {
+                    tones.secondary
+                } else if share >= 0.5 {
+                    tones.tertiary
+                } else {
+                    tones.disabled
+                };
+                crate::ui::theme::ink::rgba(tone).to_color()
+            }
+            None => self.rgba(role).with_alpha(share).to_color(),
         }
     }
 

@@ -1191,7 +1191,7 @@ fn context_menu_row(
     let text_color = if item.enabled {
         theme.color(ThemeRole::Text)
     } else {
-        theme.rgba(ThemeRole::TextMuted).with_alpha(0.55).to_color()
+        theme.faded(ThemeRole::TextMuted, 0.55)
     };
     // The menu's gliding highlight is drawn under the rows (`SelectionPlate`).
     let _ = highlighted;

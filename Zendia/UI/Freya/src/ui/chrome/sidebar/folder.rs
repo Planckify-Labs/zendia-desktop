@@ -442,7 +442,7 @@ struct EmptyFolderHint {
 impl Component for EmptyFolderHint {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let sidebar_state = try_use_sidebar_state();
         let folder_id = self.folder_id;
         rect()
@@ -528,7 +528,7 @@ struct FolderFaviconStack {
 impl Component for FolderFaviconStack {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let tiles = self.tabs.iter().take(FOLDER_STACK_MAX).map(|tab| {
             TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone())
                 .tile(16.0, 10.0, 4.0)
@@ -568,7 +568,7 @@ struct FolderDragGhost {
 impl Component for FolderDragGhost {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_global().left(self.x + 10.0).top(self.y - 14.0))
@@ -619,7 +619,7 @@ impl Component for FolderHeaderRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
@@ -1256,7 +1256,7 @@ impl Component for FolderTabsPopup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let search_a11y = use_hook(AccessibilityId::new_unique);
 
         let query_text = self.query.read().trim().to_ascii_lowercase();

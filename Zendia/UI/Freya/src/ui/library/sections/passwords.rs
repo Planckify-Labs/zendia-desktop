@@ -624,7 +624,7 @@ fn pick_file(save: bool, on_picked: impl FnOnce(String) + 'static) {
 
 /// Secondary text on the library's glass: its text colour, dimmed, as the other sections draw it.
 pub(super) fn secondary(theme: &crate::ui::theme::ResolvedTheme) -> Color {
-    theme.rgba(ThemeRole::Text).with_alpha(0.6).to_color()
+    theme.faded(ThemeRole::Text, 0.6)
 }
 
 pub(super) fn field(text_field: TextField, theme: &crate::ui::theme::ResolvedTheme) -> TextField {

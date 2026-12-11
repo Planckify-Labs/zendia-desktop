@@ -34,7 +34,7 @@ impl Component for SpaceCreationForm {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let name_a11y_id = use_a11y();
         let mut theme_btn_hovered = use_state(|| false);
         let mut create_btn_hovered = use_state(|| false);
@@ -59,7 +59,8 @@ impl Component for SpaceCreationForm {
         let show_profile_row = false
             && (current_profile != "Default" || {
                 let model = core.model().read();
-                model.space_appearances.values().any(|a| a.profile != "Default") || !model.space_routing.rules.is_empty()
+                model.space_appearances.values().any(|a| a.profile != "Default")
+                    || !model.space_routing.rules.is_empty()
             });
 
         let (field_bg, field_hover_bg, pill_bg, primary_disabled_bg, primary_disabled_fg, dashed_sk) =
@@ -580,7 +581,7 @@ impl KeyExt for ProfileOptionRow {
 impl Component for ProfileOptionRow {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let editing = self.state;
         let name = self.name.clone();
@@ -648,7 +649,7 @@ struct DraftIconPickerPopover {
 impl Component for DraftIconPickerPopover {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut active_tab_svg = use_state(|| false);
         let search_query = use_state(String::new);
         let search_a11y = use_hook(AccessibilityId::new_unique);
@@ -883,7 +884,7 @@ impl KeyExt for DraftIconTile {
 impl Component for DraftIconTile {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let mut hovered = use_state(|| false);
         let editing = self.state;
         let value = self.value.clone();
@@ -960,7 +961,7 @@ impl Component for SpaceIconPickerOverlay {
         };
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let current_icon = core
             .model()
             .read()

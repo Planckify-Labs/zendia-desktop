@@ -36,7 +36,7 @@ use crate::ui::panels::{
     resolve_open_dock_panels, try_use_dock_state,
 };
 use crate::ui::spaces::{SpaceSwipeMode, SpaceTextureOverlay, try_use_space_editing_state};
-use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
+use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion};
 use crate::ui::vim::statusline::try_use_vim_statusline_state;
 use crate::ui::webchat::WebChatPanel;
 use freya::animation::*;
@@ -110,7 +110,9 @@ impl WindowShell {
 impl Component for WindowShell {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        // The theme as the user set it: this shell provides the window's ink surface, and a component sees what it
+        // provides itself, so reading the adapted theme here would let the window's glass chase its own ink.
+        let theme = crate::ui::theme::ink::use_raw_theme();
         let palette = ChromePalette::for_scheme(theme.scheme);
         let is_resizing = use_state(|| false);
         let sidebar_state = try_use_sidebar_state();
@@ -565,6 +567,13 @@ impl Component for WindowShell {
                 overlay,
             )
         };
+        // Everything on the window's glass reads ink solved against what the glass can show (InkSystem.md section 5):
+        // its tint at its alpha over anything at all, since the desktop behind it is never read. Solved against the
+        // space's colours as they will be, not mid-crossfade.
+        let ink_surface = crate::ui::theme::ink::use_optional_ink_surface(
+            crate::ui::theme::ink::window_ink_enabled()
+                .then(|| window_ink_backdrop(base_target_endpoints, mid_stop, overlay_stop)),
+        );
         let window_focused =
             !self.interactive_window_controls || *Platform::get().current_window().is_app_focused.read();
         // A glass window keeps its colour (the space's, or the vim mode's) when another window takes focus: the user
@@ -1482,7 +1491,11 @@ impl Component for WindowShell {
             .height(Size::fill())
             .content(Content::Flex)
             .background(backdrop)
-            .color(palette.text)
+            .color(if ink_surface.enabled {
+                ink_surface.text_colour()
+            } else {
+                palette.text
+            })
             .on_sized(move |e: Event<SizedEventData>| {
                 let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
                 if *shell_area.peek() != next {
@@ -1522,6 +1535,36 @@ impl Component for WindowShell {
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
     }
+}
+
+/// What ink on a window's backdrop can end up on: each of the gradient's colours (and the third stop's overlay over
+/// it) at its alpha, over black and over white when the window is see-through.
+pub fn window_ink_backdrop(
+    endpoints: BackdropEndpoints,
+    mid: Option<Rgba>,
+    overlay: Option<Rgba>,
+) -> crate::ui::liquid_glass::ink::Backdrop {
+    use crate::ui::liquid_glass::ink::{Backdrop, Rgb};
+    use crate::ui::theme::ink::rgb;
+    let alpha = endpoints.start.a as f32 / 255.0;
+    let mut stops = vec![endpoints.start, endpoints.end];
+    stops.extend(mid);
+    let unders: &[Rgb] = if alpha >= 0.999 {
+        &[Rgb::new(0.5, 0.5, 0.5)]
+    } else {
+        &[Rgb::new(0.0, 0.0, 0.0), Rgb::new(1.0, 1.0, 1.0)]
+    };
+    let mut samples = Vec::new();
+    for stop in stops {
+        for under in unders {
+            let seen = under.under(rgb(stop), stop.a as f32 / 255.0);
+            samples.push(seen);
+            if let Some(overlay) = overlay {
+                samples.push(seen.under(rgb(overlay), overlay.a as f32 / 255.0));
+            }
+        }
+    }
+    Backdrop::of(&samples)
 }
 
 /// Whether the main window is glass over the desktop. `ZENDIA_WINDOW_GLASS=0` keeps the old

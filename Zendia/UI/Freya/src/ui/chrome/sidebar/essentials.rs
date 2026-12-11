@@ -582,7 +582,7 @@ pub struct EssentialsPromoCard {
 impl Component for EssentialsPromoCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let accent = theme.rgba(ThemeRole::Accent);
         let is_dark = theme.scheme.is_dark();
 

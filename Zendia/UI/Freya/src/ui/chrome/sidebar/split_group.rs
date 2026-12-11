@@ -36,7 +36,7 @@ impl Component for SplitGroupRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let group_active = self.tabs.iter().any(|tab| Some(tab.id) == self.active_tab);
 
         let divider_color = if theme.scheme.is_dark() {

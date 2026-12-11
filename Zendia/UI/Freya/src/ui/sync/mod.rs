@@ -338,7 +338,7 @@ impl Component for AccountToolbarButton {
         let core = try_use_core();
         let sync_ui = try_use_sync_ui_state();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let feedback = use_interactive_feedback(true);
         let liquid = use_liquid_press(true);
         let mut measured = use_state(|| None::<(f32, f32, f32, f32)>);
@@ -1841,7 +1841,11 @@ impl Component for SyncOverlayLayer {
                 .height(Size::percent(100.0))
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
                 // Only an open popover catches clicks outside it; while it fades out, clicks go through.
-                .interactive(if popover_open { Interactive::Yes } else { Interactive::No })
+                .interactive(if popover_open {
+                    Interactive::Yes
+                } else {
+                    Interactive::No
+                })
                 .on_mouse_down(move |e: Event<MouseEventData>| {
                     e.stop_propagation();
                     if let Some(mut ui) = close_ui {

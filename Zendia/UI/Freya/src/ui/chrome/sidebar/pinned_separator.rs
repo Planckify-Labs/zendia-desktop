@@ -29,7 +29,7 @@ impl Component for PinnedSeparator {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let sidebar_state = try_use_sidebar_state();
         let mut hovered = use_state(|| false);
         let mut clear_hovered = use_state(|| false);

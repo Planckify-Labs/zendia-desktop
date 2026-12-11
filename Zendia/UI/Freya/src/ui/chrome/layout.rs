@@ -317,6 +317,58 @@ pub struct ChromePalette {
 }
 
 impl ChromePalette {
+    /// The chrome's colours inside the nearest ink surface: text and muted text are the theme's solved ink, and plates
+    /// follow the ink's polarity (light plates under dark ink), so a dark space in the light scheme gets the dark
+    /// scheme's plates with its light text. Off glass, the scheme's.
+    pub fn for_theme(theme: &crate::ui::theme::ResolvedTheme) -> Self {
+        use crate::ui::liquid_glass::ink::Polarity;
+        use crate::ui::theme::ink::rgba;
+        let (Some(ink), Some(tones)) = (theme.ink, theme.tones) else {
+            return Self::for_scheme(theme.scheme);
+        };
+        // Plates are layers of the glass's tones, as the reference designs layer white and black: translucent ink for
+        // pills and hover, a deeper well of the glass's own tone for fields, a raised plate for the selected tab.
+        let ink_layer = |alpha: f32| rgba(tones.primary).with_alpha(alpha).to_color();
+        let glass_layer = |alpha: f32| rgba(tones.glass).with_alpha(alpha).to_color();
+        let base = Self {
+            text: theme.colors.text.to_color(),
+            text_muted: theme.colors.text_muted.to_color(),
+            ..Self::for_scheme(theme.scheme)
+        };
+        match ink.polarity {
+            // Dark glass: pale layers lift, the glass's own deep tone sinks a well.
+            Polarity::Light => Self {
+                surface_pill: ink_layer(0.12),
+                surface_pill_hover: ink_layer(0.18),
+                urlbar_bg: glass_layer(0.45),
+                urlbar_focus_bg: glass_layer(0.7),
+                urlbar_border: ink_layer(0.12),
+                tab_selected_bg: ink_layer(0.17),
+                tab_selected_border: ink_layer(0.22),
+                tab_hover_bg: ink_layer(0.08),
+                tab_press_bg: ink_layer(0.13),
+                divider: ink_layer(0.14),
+                page_card_border: ink_layer(0.1),
+                ..base
+            },
+            // Light glass: the glass's pale tone raises a plate, deep layers sink.
+            Polarity::Dark => Self {
+                surface_pill: ink_layer(0.07),
+                surface_pill_hover: ink_layer(0.11),
+                urlbar_bg: ink_layer(0.07),
+                urlbar_focus_bg: glass_layer(0.92),
+                urlbar_border: ink_layer(0.08),
+                tab_selected_bg: glass_layer(0.8),
+                tab_selected_border: glass_layer(0.95),
+                tab_hover_bg: glass_layer(0.4),
+                tab_press_bg: glass_layer(0.6),
+                divider: ink_layer(0.1),
+                page_card_border: ink_layer(0.1),
+                ..base
+            },
+        }
+    }
+
     pub fn for_scheme(scheme: ResolvedScheme) -> Self {
         match scheme {
             ResolvedScheme::Dark => Self {
@@ -433,7 +485,13 @@ mod tests {
         assert_eq!(ids(&multi_slots.top_bar_center), vec!["builtin.url_bar"]);
         assert_eq!(
             ids(&multi_slots.top_bar_end),
-            vec!["zendia.agents", "zendia.chat", "zendia.webchat", "builtin.account", "builtin.app_menu"]
+            vec![
+                "zendia.agents",
+                "zendia.chat",
+                "zendia.webchat",
+                "builtin.account",
+                "builtin.app_menu"
+            ]
         );
         assert!(multi_slots.sidebar_url_bar.is_empty());
         assert_eq!(

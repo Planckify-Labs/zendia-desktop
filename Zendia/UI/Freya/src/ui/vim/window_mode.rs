@@ -365,7 +365,7 @@ impl Component for PaneChip {
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .color(theme.rgba(ThemeRole::Text).with_alpha(0.85).to_color())
+                                .color(theme.faded(ThemeRole::Text, 0.85))
                                 .max_lines(1)
                                 .text_overflow(TextOverflow::Ellipsis),
                         )

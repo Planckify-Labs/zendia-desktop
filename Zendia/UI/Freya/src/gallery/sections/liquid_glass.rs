@@ -35,6 +35,7 @@ use crate::ui::theme::{ResolvedScheme, use_theme};
 use freya::prelude::*;
 
 mod icon_test;
+mod ink;
 mod physics;
 
 #[derive(Clone, PartialEq)]
@@ -276,6 +277,8 @@ impl Component for LiquidGlassSection {
                 .into_element(),
             // How glass moves: springs, gesture physics, morphing, a sheet.
             "physics" => physics::Physics { site }.into_element(),
+            // Text and icons on the window's glass, before and after the ink system, for every theme swatch.
+            "ink" => ink::InkDemo { site }.into_element(),
             // Fixed, capsule and concentric corners.
             "shapes" => ShapesDemo { site }.into_element(),
             // The Tab Bar page.

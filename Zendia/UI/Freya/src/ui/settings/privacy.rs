@@ -929,7 +929,7 @@ impl Component for RadioOptionRow {
         let outer_border = if self.selected {
             theme.color(ThemeRole::Accent)
         } else {
-            theme.rgba(ThemeRole::Text).with_alpha(0.32).to_color()
+            theme.faded(ThemeRole::Text, 0.32)
         };
 
         liquid.attach(

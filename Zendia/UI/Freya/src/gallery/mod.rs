@@ -337,9 +337,9 @@ impl App for GalleryApp {
                     }
                     // The runtime saves the page (it owns the Hub adapter); nothing to draw here.
                     ViewRequest::SavePage { .. }
-                | ViewRequest::ReaderSaveSimplified { .. }
-                | ViewRequest::PrintRender { .. }
-                | ViewRequest::PrintOutput { .. } => {}
+                    | ViewRequest::ReaderSaveSimplified { .. }
+                    | ViewRequest::PrintRender { .. }
+                    | ViewRequest::PrintOutput { .. } => {}
                     ViewRequest::TranslationPanelOpen { tab_id, auto_opened } => {
                         menu_state.close_all();
                         address_bar_state.open_translation_panel(*tab_id, *auto_opened);
@@ -684,7 +684,15 @@ impl App for GalleryApp {
                     .height(Size::fill())
                     .content(Content::Flex)
                     .child(header)
-                    .child(rect().width(Size::fill()).height(Size::flex(1.0)).child(body))
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::flex(1.0))
+                            .child(match GlassStageSpec::from_env() {
+                                Some(spec) => GlassStage { spec, body }.into_element(),
+                                None => body,
+                            }),
+                    )
                     .child(command_log_bar),
             )
             .child(MenuLayer)
@@ -854,5 +862,62 @@ impl Component for CommandLogBar {
                 });
                 rect().width(Size::fill()).spacing(theme.spacing.xs).children(rows)
             }))
+    }
+}
+
+/// A section shown on window glass, for checking ink on any glass and desktop (InkSystem.md section 11):
+/// `ZENDIA_GALLERY_GLASS=#rrggbb[,alpha]` lays that coat (alpha defaults to the window glass's at the default
+/// transparency) over `ZENDIA_GALLERY_DESKTOP=black|white` (black by default), and makes it an ink surface, as the main
+/// window is.
+#[derive(Clone, Copy, PartialEq)]
+struct GlassStageSpec {
+    coat: crate::ui::theme::Rgba,
+    alpha: f32,
+    desktop_white: bool,
+}
+
+impl GlassStageSpec {
+    fn from_env() -> Option<Self> {
+        let value = std::env::var("ZENDIA_GALLERY_GLASS").ok()?;
+        let (hex, alpha) = match value.split_once(',') {
+            Some((hex, alpha)) => (hex.to_string(), alpha.trim().parse::<f32>().ok()?),
+            None => (
+                value.clone(),
+                0.3 + 0.62 * crate::ui::liquid_glass::appearance::DEFAULT_TINTING,
+            ),
+        };
+        Some(Self {
+            coat: crate::ui::theme::Rgba::from_hex(hex.trim())?,
+            alpha,
+            desktop_white: std::env::var("ZENDIA_GALLERY_DESKTOP").is_ok_and(|d| d == "white"),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct GlassStage {
+    spec: GlassStageSpec,
+    body: Element,
+}
+
+impl Component for GlassStage {
+    fn render(&self) -> impl IntoElement {
+        let spec = self.spec;
+        let backdrop =
+            crate::ui::liquid_glass::ink::Backdrop::coat(&[crate::ui::theme::ink::rgb(spec.coat)], spec.alpha);
+        let surface = crate::ui::theme::ink::use_ink_surface(backdrop);
+        let desktop = if spec.desktop_white { Color::WHITE } else { Color::BLACK };
+        rect()
+            .width(Size::fill())
+            .height(Size::fill())
+            .background(desktop)
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .background(spec.coat.with_alpha(spec.alpha).to_color())
+                    .color(surface.text_colour())
+                    .child(self.body.clone()),
+            )
     }
 }

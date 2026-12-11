@@ -21,8 +21,8 @@ pub mod key_label;
 pub mod liquid;
 pub mod list_nav;
 pub mod list_row;
-pub mod morph_popup;
 pub mod loading;
+pub mod morph_popup;
 pub mod overlay;
 pub mod panel;
 pub mod picker;
@@ -51,8 +51,8 @@ pub use list_nav::{
     first_selectable, last_selectable, moved_index, page_step_selectable, scroll_item_into_view, step_selectable,
 };
 pub use list_row::ListRow;
-pub use morph_popup::MorphPopup;
 pub use loading::{IndeterminateBar, Spinner};
+pub use morph_popup::MorphPopup;
 pub use overlay::{AnchoredPopover, ConfirmationCard, Toast};
 pub use panel::{GlassPanel, Pill};
 pub use picker::{PickerGrid, PickerItem, PickerList};

@@ -1460,7 +1460,7 @@ impl Component for EffortSlider {
             );
 
         // Layer 2: Unfilled stop dots (`zendia.css:3005-3024`)
-        let unfilled_dot_color = theme.rgba(ThemeRole::TextMuted).with_alpha(0.55).to_color();
+        let unfilled_dot_color = theme.faded(ThemeRole::TextMuted, 0.55);
         let mut unfilled_stops = rect()
             .layer(Layer::Relative(1))
             .position(Position::new_absolute().top(0.0).left(0.0))

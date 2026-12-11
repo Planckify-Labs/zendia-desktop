@@ -193,7 +193,7 @@ impl Component for SidebarFrame {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
         let space_editing = try_use_space_editing_state();
@@ -1645,7 +1645,7 @@ impl Component for SidebarPinnedExtensionTile {
 
         let core = use_core();
         let theme = use_theme();
-        let palette = ChromePalette::for_scheme(theme.scheme);
+        let palette = ChromePalette::for_theme(&theme);
         let menu_state = crate::ui::chrome::menus::try_use_menu_state();
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);

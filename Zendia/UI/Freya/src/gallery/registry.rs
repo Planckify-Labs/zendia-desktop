@@ -117,6 +117,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "How glass moves: a spring tuned by duration and bounce, a flickable tab bar and slider that rubber-band and stretch with speed, a menu morphing out of its button, badges splitting and absorbed, and a sheet dragged between heights.",
             },
             GalleryStateSpec {
+                id: "ink",
+                label: "Ink",
+                description: "Text and icons on the window's glass over a white window, a black terminal and a wallpaper, for every swatch of the space theme picker: today's ink above, the ink system's below, with the contrast each role reaches.",
+            },
+            GalleryStateSpec {
                 id: "icons",
                 label: "Icon test",
                 description: "One filled, rounded icon at every size: solid, duotone, on a glass button, made of glass, and with a glass back, over pages and wallpapers, with the glass's settings to tune.",

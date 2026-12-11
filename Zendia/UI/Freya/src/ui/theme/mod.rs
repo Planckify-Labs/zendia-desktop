@@ -9,6 +9,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod data;
+pub mod ink;
 pub mod motion;
 
 /// Paint levels for UI drawn above the page.
@@ -36,7 +37,7 @@ use freya::prelude::*;
 /// Freya context wrapper carrying the reactive resolved theme.
 #[derive(Clone, PartialEq)]
 pub struct ThemeContext {
-    theme: State<ResolvedTheme>,
+    pub(crate) theme: State<ResolvedTheme>,
 }
 
 impl ThemeContext {
@@ -64,6 +65,7 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
     }
 
     use_provide_context(|| ThemeContext { theme });
+    use_provide_context(|| ink::RawTheme(theme));
     // Every piece of glass in the window takes the theme's light or dark material (LiquidGlassPort.md).
     let scheme = theme.read().scheme;
     crate::ui::liquid_glass::use_provide_glass_tokens(glass_tokens_for(scheme));
@@ -104,13 +106,26 @@ pub fn glass_tokens_for(scheme: ResolvedScheme) -> crate::ui::liquid_glass::Glas
 #[allow(dead_code)]
 pub fn use_provide_theme_state(theme: State<ResolvedTheme>) {
     use_provide_context(|| ThemeContext { theme });
+    use_provide_context(|| ink::RawTheme(theme));
 }
 
 /// Reads the current [`ResolvedTheme`] from Freya context, falling back to the default dark Tokyonight theme when no
 /// provider is installed.
 pub fn use_theme() -> ResolvedTheme {
-    match try_consume_context::<ThemeContext>() {
+    let theme = match try_consume_context::<ThemeContext>() {
         Some(ctx) => ctx.state().read().clone(),
         None => ResolvedTheme::default(),
+    };
+    // Inside glass, the theme's text and accent roles are its ink (InkSystem.md section 6): the nearest glass or ink
+    // surface says what's behind, and the theme as the user set it is solved against that.
+    match crate::ui::liquid_glass::content::try_use_ink() {
+        Some(ink) if theme.ink != Some(ink) => {
+            let raw = match try_consume_context::<ink::RawTheme>() {
+                Some(raw) => raw.0.read().clone(),
+                None => theme,
+            };
+            ink::adapted_for(&raw, &ink)
+        }
+        _ => theme,
     }
 }

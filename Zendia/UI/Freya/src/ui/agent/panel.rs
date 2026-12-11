@@ -2531,7 +2531,7 @@ impl Component for StepRowView {
                     .width(Size::fill())
                     .text(detail.clone())
                     .font_size(11.0)
-                    .color(theme.rgba(ThemeRole::TextMuted).with_alpha(0.75).to_color())
+                    .color(theme.faded(ThemeRole::TextMuted, 0.75))
                     .max_lines(2)
                     .text_overflow(TextOverflow::Ellipsis),
             );
@@ -4376,7 +4376,7 @@ impl Component for ComposerModelChip {
         let text_col = if self.expanded || fb.is_hovered() {
             theme.color(ThemeRole::Text)
         } else {
-            theme.rgba(ThemeRole::Text).with_alpha(0.90).to_color()
+            theme.faded(ThemeRole::Text, 0.90)
         };
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let tip = if self.text_only {
