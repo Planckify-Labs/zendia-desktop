@@ -83,7 +83,7 @@ Everything else is in this document, including features the old fork had switche
 ## What is left
 
 As of 2026-12-11. Everything else in this document is ported on Linux. The live suites in `.rport/run-all-live.sh`
-under `.rport/qa-ublock` (26) all pass. **30 older suites are gone**: they were untracked files in the `ladybird-rp-*`
+under `.rport/qa-ublock` (31) all pass. **30 older suites are gone**: they were untracked files in the `ladybird-rp-*`
 worktrees removed on 2026-12-10 (import, notifications and location, developer tools, fullscreen, gestures, media
 and PiP on quit, windows, web chat, translation, IME, accessibility, Reader View, profiles, the updater, packaging,
 web chat drops, drag and drop, and their gallery click tests). The runner reports them as missing; their features
@@ -141,7 +141,7 @@ These are the user's to make; everything else in this document can start. Each l
 | --- | --- | --- |
 | 1 | Native developer tools in Freya, beyond upstream's Firefox-client approach ([Developer tools](#developer-tools)) | Upstream's way first; native panels only if wanted later |
 | 2 | Several accounts per web chat site ([Web chat Ask](#web-chat-ask), `FreyaUIPort.md`) | One account per site, the browser's own, until the engine has cookie partitions |
-| 3 | A Zendia share server, or "Copy link" only ([Services](#services)) | — |
+| 3 | A Zendia share server, or "Copy link" only ([Services](#services)) | **Decided (2026-12-11): no share server**; sharing copies the real address |
 | 4 | Zen mods ([Zen features with no plan](#zen-features-with-no-plan), `FreyaUIPort.md`) | **Decided (user, 2026-12-10): not ported**, neither the mods nor the marketplace |
 | 5 | Settings Ladybird's `about:settings` already has (search, privacy, DNS): link to it, or draw natively ([Settings](#settings)) | Draw natively |
 | 6 | Firefox's AI features ([Firefox's AI features](#firefoxs-ai-features)) | Don't port; the agent and web chat cover them |
@@ -149,7 +149,8 @@ These are the user's to make; everything else in this document can start. Each l
 
 Status (2026-12-10): 1, 5, 6 and 7 were taken as recommended and built that way (DevTools upstream's way, Settings
 drawn natively, no AI features, form history on with a switch). 4 is decided: Zen mods are not ported (user,
-2026-12-10). 2 and 3 are still open: the share service stays a stub link, and there is one web chat account per site.
+2026-12-10). 3 was settled on 2026-12-11 (no share server: sharing copies the address). 2 is still open: there is one web chat
+account per site.
 
 Already decided (user, 2026-12-06): only the CAPTCHA subagent and Boosts are excluded; UI translations wait (English
 only); Firefox account sign-in reuses Firefox desktop's client first and registers Zendia's own with Mozilla later;
