@@ -777,13 +777,8 @@ impl Component for PageArea {
             }
         }
 
-        let share_receive_overlay = zendia_browser_core::share::parse_share_url(&active_tab_url).map(|_| {
-            crate::ui::share::ShareReceiveOverlay {
-                preview: zendia_browser_core::share::sample_share_preview(&active_tab_url),
-                host_tab_id: active_tab,
-            }
-            .into_element()
-        });
+        // NB: Zen's share links get no preview card: without a share server there is nothing true to show (the card
+        //     showed a sample space), so the link's own page loads (`ShareReceiveOverlay` stays in the gallery).
 
         let media_button = {
             let now = core.model().read().media_hover.clone();
@@ -912,7 +907,6 @@ impl Component for PageArea {
             .child(content)
             .maybe_child((!in_dom_fullscreen).then_some(drop_overlay).flatten())
             .maybe_child((!in_dom_fullscreen).then_some(WindowModeOverlay { area: size }))
-            .maybe_child((!in_dom_fullscreen).then_some(share_receive_overlay).flatten())
             .maybe_child(glance_layer)
             .child(RegionPickerOverlay)
             .maybe_child((!in_dom_fullscreen).then_some(media_button).flatten())

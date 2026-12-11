@@ -108,6 +108,20 @@ void ask(Infrastructure::Request const& request, Stage stage, Optional<HTML::Cro
     }
 }
 
+void ask_embedder(Infrastructure::Request const& request, StringView stage, Optional<HTML::CrossProcessId> navigable_id, JsonObject const& details, Function<void(JsonObject)> on_answer)
+{
+    if (!s_host) {
+        on_answer({});
+        return;
+    }
+    auto token = s_next_token++;
+    waiting().set(token, move(on_answer));
+    if (!s_host->report_stage(request, token, stage, navigable_id, details)) {
+        if (auto answer = waiting().take(token); answer.has_value())
+            (*answer)({});
+    }
+}
+
 void notify(Infrastructure::Request const& request, Stage stage, Optional<HTML::CrossProcessId> navigable_id, JsonObject const& details)
 {
     if (is_interested(stage) && s_host)

@@ -239,6 +239,14 @@ pub trait TabSource: Send + Sync {
     ) -> CommandResult {
         Ok(())
     }
+    /// Gives the engine the answer to an HTTP login it asked for (`http_auth::engine_answer`).
+    fn answer_http_auth(&self, _view_id: u64, _answer_id: u64, _answer: &str) {}
+    /// Asks the engine for the passkeys it keeps; it answers with `feed_stored_passkeys`.
+    fn load_passkeys(&self) {}
+    /// Asks the engine to remove a passkey it keeps (by credential id); it answers with the list after it.
+    fn remove_passkey(&self, _id: &str) {}
+    /// Gives the engine the user's answer in a passkey ceremony (`passkeys.rs`).
+    fn answer_passkey(&self, _view_id: u64, _answer: crate::passkeys::PasskeyEngineAnswer) {}
     /// Tells the page the open colour picker's colour is now `rgba`.
     fn update_color_picker(&self, _tab_id: TabId, _rgba: [u8; 4]) -> CommandResult {
         Ok(())

@@ -155,9 +155,14 @@ impl StubBackend {
                 | AutomationResponse::MediaSnapshot { .. }
                 | AutomationResponse::PipHover { .. }
                 | AutomationResponse::PipHoverEnd
+                | AutomationResponse::PrintRequested
                 | AutomationResponse::PipVideoGone
                 | AutomationResponse::HorizontalScrollability { .. }
                 | AutomationResponse::PageSerialized { .. }
+                | AutomationResponse::PrintSnapshot { .. }
+                | AutomationResponse::PdfPrintCapture { .. }
+                | AutomationResponse::PdfPrintPage { .. }
+                | AutomationResponse::PrintLayout { .. }
                 | AutomationResponse::DownloadLinkClick { .. }
                 | AutomationResponse::GlanceOpen { .. }
                 | AutomationResponse::GlanceEscape { .. }
@@ -649,6 +654,17 @@ impl StubBackend {
                     page_dark,
                 }));
             }
+            AutomationResponse::PrintRequested => {
+                let already = self
+                    .lock_state()
+                    .model
+                    .print_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.tab_id == tab_id);
+                if !already {
+                    let _ = self.open_print_dialog(Some(tab_id));
+                }
+            }
             AutomationResponse::PipHoverEnd => {
                 if self
                     .lock_state()
@@ -776,7 +792,11 @@ impl StubBackend {
             }
             AutomationResponse::PipVideoGone
             | AutomationResponse::HorizontalScrollability { .. }
-            | AutomationResponse::PageSerialized { .. } => {}
+            | AutomationResponse::PageSerialized { .. }
+            | AutomationResponse::PrintSnapshot { .. }
+            | AutomationResponse::PdfPrintCapture { .. }
+            | AutomationResponse::PdfPrintPage { .. }
+            | AutomationResponse::PrintLayout { .. } => {}
             AutomationResponse::GlanceLinkBox { x, y, width, height } => {
                 self.record_glance_link_box(tab_id, crate::split::GlanceOrigin { x, y, width, height });
             }

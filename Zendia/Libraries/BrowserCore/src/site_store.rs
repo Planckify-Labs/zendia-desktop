@@ -52,7 +52,7 @@ pub fn record_from_sites<'a>(
         extension_order: extension_order.iter().map(|id| id.0.clone()).collect(),
     };
     for info in sites {
-        let stored: Vec<StoredPermission> = info
+        let mut stored: Vec<StoredPermission> = info
             .permissions
             .iter()
             .filter(|perm| is_core_stored(perm.kind) && perm.state != PermissionState::Prompt)
@@ -61,11 +61,37 @@ pub fn record_from_sites<'a>(
                 state: perm.state.as_str().to_string(),
             })
             .collect();
+        stored.extend(info.open_schemes.iter().map(|scheme| StoredPermission {
+            kind: format!(
+                "{}{SCHEME_SEPARATOR}{scheme}",
+                SitePermissionKind::OpenProtocolHandler.as_str()
+            ),
+            state: PermissionState::Allow.as_str().to_string(),
+        }));
         if !stored.is_empty() {
             record.sites.insert(info.origin.clone(), stored);
         }
     }
     record
+}
+
+/// Separates a kind from the scheme it is for, as Firefox names its `open-protocol-handler^<scheme>` permissions. A
+/// build that does not know such entries skips them.
+const SCHEME_SEPARATOR: char = '^';
+
+/// The link schemes `origin` may always open in their apps (`open_protocol_handler^<scheme>` entries).
+pub fn open_schemes_for(record: &SiteStoreRecord, origin: &str) -> Vec<String> {
+    let prefix = format!("{}{SCHEME_SEPARATOR}", SitePermissionKind::OpenProtocolHandler.as_str());
+    record
+        .sites
+        .get(origin)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.state == PermissionState::Allow.as_str())
+        .filter_map(|entry| entry.kind.strip_prefix(&prefix))
+        .filter(|scheme| !scheme.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether the core, not the engine, keeps `kind`'s decisions.

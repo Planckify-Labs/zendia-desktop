@@ -186,6 +186,7 @@ impl Component for PageSurface {
                     .page_dialogs
                     .get(&tab_id)
                     .is_some_and(|dialog| dialog.kind.is_modal())
+                    || model.http_auth_prompts.contains_key(&tab_id)
                     || model
                         .tab_crash_overlays
                         .get(&tab_id)
@@ -485,6 +486,7 @@ impl Component for PageSurface {
                         e.delta_x,
                         e.delta_y,
                         gesture_phase_from_touch(e.phase),
+                        &core,
                     )
                 } else {
                     0
@@ -520,6 +522,15 @@ impl Component for PageSurface {
                 }
                 let model = core.model().peek();
                 if page_blocked(&model) {
+                    keymap.consume_key_up(e.code);
+                    return;
+                }
+                // An open passkey prompt takes the keys (Return picks, Escape cancels), unless it is offered for the
+                // page's field the user is typing in.
+                if dialog_tab
+                    .and_then(|tab| model.passkey_prompts.get(&tab))
+                    .is_some_and(|prompt| prompt.open && !prompt.leaves_keyboard_to_page())
+                {
                     keymap.consume_key_up(e.code);
                     return;
                 }

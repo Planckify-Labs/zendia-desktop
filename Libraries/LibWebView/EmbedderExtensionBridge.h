@@ -42,6 +42,8 @@ class WEBVIEW_API EmbedderExtensionBridge final : public Weakable<EmbedderExtens
 
 public:
     static NonnullOwnPtr<EmbedderExtensionBridge> create(int socket_fd);
+    // Zendia: the UI process's fetch host goes in at startup, so its HTTP logins need no extension server.
+    static void install_fetch_host();
     ~EmbedderExtensionBridge();
 
     bool is_connected() const { return m_fd >= 0; }
@@ -52,7 +54,7 @@ public:
     ByteBuffer serve_resource(URL::URL const& url, StringView initiator_origin);
 
     // JSON array of content-script programs matching a document.
-    String content_script_programs(StringView url, bool is_top_frame);
+    String content_script_programs(StringView url, bool is_top_frame, bool incognito);
 
     struct ContextInitResult {
         bool ok { false };

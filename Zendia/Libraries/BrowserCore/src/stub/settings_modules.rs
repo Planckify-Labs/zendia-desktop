@@ -116,6 +116,10 @@ pub(crate) fn parse_command(name: &str, args: &[(String, String)]) -> Result<Opt
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
             enabled: parse_bool_arg(name, args, "enabled", true)?,
         })),
+        "extension.set_private_allowed" => Ok(Some(Command::ExtensionSetPrivateAllowed {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+            allowed: parse_bool_arg(name, args, "allowed", true)?,
+        })),
         "extension.set_toolbar_pinned" => Ok(Some(Command::ExtensionSetToolbarPinned {
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
             pinned: parse_bool_arg(name, args, "pinned", true)?,
@@ -360,6 +364,20 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
             arguments: vec![
                 ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension id"),
                 ArgumentSchema::new("enabled", ArgumentType::Bool, true, "Whether the extension is enabled"),
+            ],
+        },
+        CommandDescriptor {
+            name: "extension.set_private_allowed".to_string(),
+            title: "Run Extension in Private Windows".to_string(),
+            description: "Allow or forbid an installed WebExtension in private windows".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension id"),
+                ArgumentSchema::new(
+                    "allowed",
+                    ArgumentType::Bool,
+                    true,
+                    "Whether it runs in private windows",
+                ),
             ],
         },
         CommandDescriptor {
@@ -1086,6 +1104,21 @@ impl StubBackend {
                     enabled: next,
                 })
             }
+            Command::ExtensionSetPrivateAllowed { extension_id, allowed } => {
+                if let Some(source) = self.current_extension_source() {
+                    return source.set_private_allowed(&extension_id, allowed);
+                }
+                let extensions = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let Some(ext) = state.model.extensions.iter_mut().find(|e| e.id == extension_id) else {
+                        return Err(CommandError::Failed(format!("unknown extension `{}`", extension_id.0)));
+                    };
+                    ext.private_allowed = allowed && ext.can_run_in_private;
+                    state.model.extensions.clone()
+                };
+                self.bus.publish(Event::ExtensionsChanged { extensions });
+                Ok(())
+            }
             Command::ExtensionSetEnabled { extension_id, enabled } => {
                 if let Some(source) = self.current_extension_source() {
                     return source.set_enabled(&extension_id, enabled);
@@ -1507,6 +1540,42 @@ impl StubBackend {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn private_windows_show_only_extensions_allowed_in_them() {
+        let core = StubBackend::new();
+        let ext = crate::modules::sample_extensions().remove(0);
+        let id = ext.id.clone();
+        {
+            let mut state = core.state.lock().unwrap();
+            state.model.extensions = vec![ext];
+            sync_module_contributions(&mut state.model);
+        }
+        let shows = |core: &StubBackend| {
+            let model = core.model();
+            (
+                model.extension_shows_here(&id),
+                model.toolbar_items_here().len() == model.contributions.toolbar_items.len(),
+            )
+        };
+        assert_eq!(shows(&core), (true, true));
+        core.invoke(Command::from_name_and_args("window.new_private", &[]).unwrap())
+            .unwrap();
+        assert!(core.model().is_private_window());
+        assert_eq!(shows(&core), (true, true), "allowed in private windows");
+        core.invoke(Command::ExtensionSetPrivateAllowed {
+            extension_id: id.clone(),
+            allowed: false,
+        })
+        .unwrap();
+        assert!(!core.model().extension_shows_here(&id));
+        let model = core.model();
+        assert!(!model.toolbar_items_here().iter().any(|item| matches!(
+            &item.source,
+            crate::contributions::ContributionSource::Extension { extension_id } if extension_id == id.as_str()
+        )));
+    }
+
     use super::*;
     use crate::BrowserCore;
     use crate::modules::{SAMPLE_EXTENSION_ID, SAMPLE_PLUGIN_ID};

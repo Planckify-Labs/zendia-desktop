@@ -76,6 +76,9 @@ FETCH_API Host* host();
 // Reports a stage and waits for the browser process: `on_answer` gets its answer ({} to go on). `navigable_id` is the
 // frame the request is made in, or the frame a navigation request loads into.
 FETCH_API void ask(Infrastructure::Request const&, Stage, Optional<HTML::CrossProcessId> navigable_id, JsonObject const& details, Function<void(JsonObject)> on_answer);
+// Zendia: asks the embedder of the page the request is made in, whatever extensions care about, under a stage name
+// of its own (such as "zendiaHttpAuth"); `on_answer` gets {} when no page or embedder answers.
+FETCH_API void ask_embedder(Infrastructure::Request const&, StringView stage, Optional<HTML::CrossProcessId> navigable_id, JsonObject const& details, Function<void(JsonObject)> on_answer);
 // Reports a stage nothing can be changed at.
 FETCH_API void notify(Infrastructure::Request const&, Stage, Optional<HTML::CrossProcessId> navigable_id, JsonObject const& details);
 

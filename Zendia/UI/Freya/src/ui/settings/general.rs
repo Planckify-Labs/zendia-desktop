@@ -13,8 +13,8 @@ use crate::ui::kit::use_liquid_press;
 use crate::ui::kit::{Icon, IconSize, Spinner};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsCheckboxRow, section_heading_with_action, settings_card, settings_group_section,
-    subsection_heading,
+    SettingsButton, SettingsCheckboxRow, SettingsDropdownRow, section_heading_with_action, settings_card,
+    settings_group_section, subsection_heading,
 };
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -33,11 +33,105 @@ fn set_bool(core: &crate::ui::core_view::CoreView, key: &str, value: bool) {
     });
 }
 
+/// Firefox's "Homepage and new windows" as an address: new windows and Alt+Home open it; empty is the address bar.
+fn home_page_row(
+    core: &crate::ui::core_view::CoreView,
+    theme: &crate::ui::theme::ResolvedTheme,
+    mut input: State<String>,
+    saved: &str,
+) -> Element {
+    let well = theme.rgba(ThemeRole::Text).with_alpha(0.07).to_color();
+    let mut save = {
+        let core = core.clone();
+        move |raw: String| {
+            core.invoke_or_log(Command::SettingsSet {
+                key: "general.home_page".to_string(),
+                value: raw.clone(),
+            });
+            input.set(zendia_browser_core::settings::normalize_home_page(&raw));
+        }
+    };
+    let mut save_button = save.clone();
+    let mut save_current = save.clone();
+    let current_core = core.clone();
+    let changed = input.read().trim() != saved;
+    rect()
+        .width(Size::fill())
+        .padding(Gaps::new(0.0, 4.0, 0.0, 4.0))
+        .spacing(6.0)
+        .child(
+            label()
+                .text("Home page")
+                .font_size(13.0)
+                .font_weight(FontWeight::MEDIUM)
+                .color(theme.color(ThemeRole::Text)),
+        )
+        .child(
+            label()
+                .text("New windows and Alt+Home open it. Leave it empty to open the address bar, as Zen does.")
+                .font_size(12.0)
+                .color(theme.color(ThemeRole::TextMuted)),
+        )
+        .child(
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .content(Content::Flex)
+                .spacing(8.0)
+                .child(
+                    rect().width(Size::flex(1.0)).font_size(13.0).child(
+                        TextField::new(input)
+                            .placeholder("Address bar (no home page)")
+                            .width(Size::fill())
+                            .background(well)
+                            .focus_background(well)
+                            .border(theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(), 1.0)
+                            .focus_border(theme.color(ThemeRole::Accent), 1.5)
+                            .corner_radius(CornerRadius::new_all(8.0))
+                            .padding(Gaps::new(6.0, 10.0, 6.0, 10.0))
+                            .on_submit(move |raw: String| save(raw)),
+                    ),
+                )
+                .child(
+                    SettingsButton::new("Save", move |_| save_button(input.peek().clone()))
+                        .primary(changed)
+                        .disabled(!changed)
+                        .key("home-page-save"),
+                )
+                .child(
+                    SettingsButton::new("Use Current Page", move |_| {
+                        let url = current_core
+                            .model()
+                            .read()
+                            .active_tab()
+                            .map(|tab| tab.url.clone())
+                            .filter(|url| {
+                                url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:")
+                            });
+                        if let Some(url) = url {
+                            save_current(url);
+                        }
+                    })
+                    .key("home-page-current"),
+                ),
+        )
+        .into_element()
+}
+
 impl Component for GeneralGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
         let mut new_word = use_state(String::new);
+        let mut home_input = use_state({
+            let core = core.clone();
+            move || core.model().read().settings.home_page.clone()
+        });
+        let mut home_seen = use_state({
+            let core = core.clone();
+            move || core.model().read().settings.home_page.clone()
+        });
 
         let (settings, db_state, import_state, sc_state, updater_state, update_status, profile_state) = {
             let model = core.model().read();
@@ -51,6 +145,12 @@ impl Component for GeneralGroup {
                 model.profile_manager.clone(),
             )
         };
+
+        // The home page changed elsewhere (Reset section, sync): the field shows it.
+        if *home_seen.peek() != settings.home_page {
+            home_seen.set(settings.home_page.clone());
+            home_input.set(settings.home_page.clone());
+        }
 
         let is_dark = theme.scheme == ResolvedScheme::Dark;
         let text_fg = theme.color(ThemeRole::Text);
@@ -138,6 +238,34 @@ impl Component for GeneralGroup {
             )
             .description("Start where you left off: your windows, spaces and tabs come back.")
             .into_element(),
+            home_page_row(&core, &theme, home_input, &settings.home_page),
+            {
+                let new_tab_core = core.clone();
+                SettingsDropdownRow::new(
+                    "New tabs open",
+                    if settings.new_tab_opens_home {
+                        "home"
+                    } else {
+                        "address_bar"
+                    },
+                    vec![
+                        ("address_bar".to_string(), "Address bar".to_string()),
+                        ("home".to_string(), "Home page".to_string()),
+                    ],
+                    move |value| {
+                        new_tab_core.invoke_or_log(Command::SettingsSet {
+                            key: "general.new_tab_page".to_string(),
+                            value,
+                        });
+                    },
+                )
+                .description(if settings.home_page.is_empty() {
+                    "Set a home page first; until then new tabs open the address bar, as in Zen."
+                } else {
+                    "Ctrl+T and the new tab button open the address bar, or your home page."
+                })
+                .into_element()
+            },
             db_row.into_element(),
         ];
         if let Some(err) = &db_state.last_error {

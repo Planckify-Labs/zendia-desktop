@@ -664,6 +664,14 @@ impl ServerState {
                     .host_event("setActionPinned", &json!({ "extensionId": ext_id, "pinned": pinned }));
                 self.shared.borrow_mut().ui_dirty = true;
             }
+            "set_private_allowed" => {
+                let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
+                let allowed = frame.json.get("allowed").and_then(Value::as_bool).unwrap_or(false);
+                if self.dispatcher.set_private_allowed(ext_id, allowed) {
+                    self.push_network_interest();
+                    self.push_ui_state();
+                }
+            }
             "set_enabled" => {
                 let ext_id = frame
                     .json
@@ -936,6 +944,7 @@ impl ServerState {
             "content_script_programs" => {
                 let url = frame.json.get("url").and_then(Value::as_str).unwrap_or("");
                 let is_top_frame = frame.json.get("isTopFrame").and_then(Value::as_bool).unwrap_or(true);
+                let incognito = frame.json.get("incognito").and_then(Value::as_bool).unwrap_or(false);
                 let programs = if self.dispatcher.extension_for_url(url).is_some() {
                     Value::Array(Vec::new())
                 } else {
@@ -943,7 +952,11 @@ impl ServerState {
                     if let Some(arr) = list.as_array_mut() {
                         arr.retain(|entry| {
                             let ext_id = entry.get("extensionId").and_then(Value::as_str).unwrap_or("");
-                            !self.disabled_ids.contains(ext_id)
+                            // The store bridge is no extension; an extension runs in a private document only when allowed.
+                            let private_ok = !incognito
+                                || ext_id == webext::store::STORE_BRIDGE_KEY
+                                || self.dispatcher.private_allowed(ext_id);
+                            !self.disabled_ids.contains(ext_id) && private_ok
                         });
                     }
                     list
@@ -2691,8 +2704,16 @@ fn install_files_into_dispatcher(
             files,
         },
     );
+    // Firefox runs no extension in private windows until the user allows it. The old Zendia allowed uBlock, which
+    // Zendia installs itself, so it blocks there from the start.
+    if id == UBLOCK_ID {
+        dispatcher.default_private_allowed(&id, true);
+    }
     Ok(id)
 }
+
+/// uBlock Origin, which the Shield installs (`zendia_browser_core::ublock::UBLOCK_ID`).
+const UBLOCK_ID: &str = "uBlock0@raymondhill.net";
 
 fn now_ms() -> i64 {
     SystemTime::now()

@@ -1724,6 +1724,8 @@ enum class AuthenticationHandled {
 };
 
 // https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch
+static Optional<HTML::CrossProcessId> extension_request_navigable(Infrastructure::Request const&);
+
 static void process_http_network_or_cache_response(Infrastructure::FetchParams const& fetch_params, NonnullRefPtr<Infrastructure::Request> http_request, NonnullRefPtr<Infrastructure::Response> response, NonnullRefPtr<PendingResponse> returned_pending_response, IsAuthenticationFetch is_authentication_fetch, IsNewConnectionFetch is_new_connection_fetch, HTTP::Cookie::IncludeCredentials include_credentials, AuthenticationHandled authentication_handled = AuthenticationHandled::No)
 {
     auto request = fetch_params.request();
@@ -1759,6 +1761,42 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
         return false;
     };
 
+    // AD-HOC (Zendia): A request that cannot prompt the user (an image, a script, a fetch of the page) is answered
+    //         with a login that the user gave this session for its realm, as other browsers send it. The embedder
+    //         answers it at once, without asking; with none, the response that asked for authentication stays the
+    //         response. A request that already sent one goes no further.
+    if (response->status() == 401
+        && http_request->response_tainting() != Infrastructure::Request::ResponseTainting::CORS
+        && include_credentials == HTTP::Cookie::IncludeCredentials::Yes
+        && !request->traversable_for_user_prompts().has<HTML::CrossProcessId>()
+        && is_authentication_fetch == IsAuthenticationFetch::No
+        && !http_request->header_list()->contains("Authorization"sv)
+        && request->body().has<Empty>()
+        && !fetch_params.is_canceled()
+        && www_authenticate_has_credential_based_scheme()) {
+        JsonObject details;
+        details.set("url"sv, request->current_url().serialize());
+        details.set("origin"sv, request->current_url().origin().serialize());
+        details.set("method"sv, MUST(String::from_byte_string(request->method())));
+        details.set("challenge"sv, String::from_utf8_with_replacement_character(response->header_list()->get("WWW-Authenticate"sv).value_or({})));
+        details.set("retry"sv, false);
+        details.set("silent"sv, true);
+        ExtensionHooks::ask_embedder(*request, "zendiaHttpAuth"sv, extension_request_navigable(*request), details, [fetch_params = NonnullRefPtr { fetch_params }, response, returned_pending_response](JsonObject answer) {
+            auto authorization = answer.get_string("authorization"sv);
+            if (fetch_params->is_canceled() || !authorization.has_value() || authorization->is_empty()) {
+                returned_pending_response->resolve(response);
+                return;
+            }
+            fetch_params->discard_response_body(*response);
+            fetch_params->request()->header_list()->set(HTTP::Header::isomorphic_encode("Authorization"sv, *authorization));
+            auto pending_response = http_network_or_cache_fetch(*fetch_params, IsAuthenticationFetch::Yes);
+            pending_response->when_loaded([returned_pending_response](NonnullRefPtr<Infrastructure::Response> response) {
+                returned_pending_response->resolve(response);
+            });
+        });
+        return;
+    }
+
     if (response->status() == 401
         && http_request->response_tainting() != Infrastructure::Request::ResponseTainting::CORS
         && include_credentials == HTTP::Cookie::IncludeCredentials::Yes
@@ -1782,7 +1820,9 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
         }
 
         // 3. If request’s use-URL-credentials flag is unset or isAuthenticationFetch is true, then:
-        if (!request->use_url_credentials() || is_authentication_fetch == IsAuthenticationFetch::Yes) {
+        // AD-HOC (Zendia): A URL without credentials has none to try first, so the user is asked at once rather than
+        //         after a second request that cannot succeed.
+        if (!request->use_url_credentials() || is_authentication_fetch == IsAuthenticationFetch::Yes || !request->current_url().includes_credentials()) {
             // 1. If fetchParams is canceled, then return the appropriate network error for fetchParams.
             if (fetch_params.is_canceled()) {
                 fetch_params.discard_response_body(*response);
@@ -1810,13 +1850,46 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
                 report_network_phase(fetch_params, Engine::NetworkPhase::AuthRequired, response.ptr());
             }
 
-            // FIXME: 2. Let username and password be the result of prompting the end user for a username and password,
-            //           respectively, in request’s window.
-            // FIXME: 3. Set the username given request’s current URL and username.
-            // FIXME: 4. Set the password given request’s current URL and password.
-            fetch_params.discard_response_body(*response);
-            dbgln("Fetch: Username/password prompt is not implemented. Aborting the request.");
-            returned_pending_response->resolve(Infrastructure::Response::aborted_network_error());
+            // 2. Let username and password be the result of prompting the end user for a username and password,
+            //    respectively, in request’s window.
+            // 3. Set the username given request’s current URL and username.
+            // 4. Set the password given request’s current URL and password.
+            // AD-HOC (Zendia): The embedder prompts the user, or answers from the logins it keeps, and gives the
+            //         `Authorization` value itself, so that it can answer a Digest challenge too. Fetching then runs
+            //         again with it, as step 4 below does with the credentials of the URL. When the user cancels,
+            //         the response that asked for authentication is the response, as it is in other browsers.
+            JsonObject details;
+            details.set("url"sv, request->current_url().serialize());
+            details.set("origin"sv, request->current_url().origin().serialize());
+            details.set("method"sv, MUST(String::from_byte_string(request->method())));
+            details.set("challenge"sv, String::from_utf8_with_replacement_character(response->header_list()->get("WWW-Authenticate"sv).value_or({})));
+            details.set("retry"sv, http_request->header_list()->contains("Authorization"sv));
+            details.set("navigation"sv, request->mode() == Infrastructure::Request::Mode::Navigate);
+            ExtensionHooks::ask_embedder(*request, "zendiaHttpAuth"sv, extension_request_navigable(*request), details, [fetch_params = NonnullRefPtr { fetch_params }, response, returned_pending_response](JsonObject answer) {
+                if (fetch_params->is_canceled()) {
+                    fetch_params->discard_response_body(*response);
+                    returned_pending_response->resolve(Infrastructure::Response::appropriate_network_error(*fetch_params));
+                    return;
+                }
+                auto authorization = answer.get_string("authorization"sv);
+                if (!authorization.has_value() || authorization->is_empty()) {
+                    // The user cancelled: the response that asked is the response. With nobody to ask, the request
+                    // ends as it did before there was a prompt.
+                    if (answer.get_bool("cancelled"sv).value_or(false)) {
+                        returned_pending_response->resolve(response);
+                    } else {
+                        fetch_params->discard_response_body(*response);
+                        returned_pending_response->resolve(Infrastructure::Response::aborted_network_error());
+                    }
+                    return;
+                }
+                fetch_params->discard_response_body(*response);
+                fetch_params->request()->header_list()->set(HTTP::Header::isomorphic_encode("Authorization"sv, *authorization));
+                auto pending_response = http_network_or_cache_fetch(*fetch_params, IsAuthenticationFetch::Yes);
+                pending_response->when_loaded([returned_pending_response](NonnullRefPtr<Infrastructure::Response> response) {
+                    returned_pending_response->resolve(response);
+                });
+            });
             return;
         }
 

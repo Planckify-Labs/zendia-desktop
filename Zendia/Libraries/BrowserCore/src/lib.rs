@@ -15,6 +15,7 @@
 
 pub mod accessibility;
 pub mod address_bar;
+pub mod results_learner;
 pub mod agent;
 pub mod agent_source;
 pub mod autofill;
@@ -58,7 +59,10 @@ pub mod onboarding;
 pub mod page_actions;
 pub mod page_dialog;
 pub mod page_load;
+pub mod http_auth;
+pub mod passkeys;
 pub mod passwords;
+pub mod print;
 pub mod permissions;
 pub mod picker;
 pub mod pip;

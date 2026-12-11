@@ -1425,12 +1425,12 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
             GalleryStateSpec {
                 id: "create-empty",
                 label: "Create · Empty",
-                description: "Sidebar space creation form in its initial empty state with dashed icon button, Default profile, and Theme... button.",
+                description: "Sidebar space creation form in its initial empty state with dashed icon button and Theme... button.",
             },
             GalleryStateSpec {
                 id: "create-filled",
                 label: "Create · Filled",
-                description: "Space creation form filled with name, sparkles icon, Work profile, and live custom gradient backdrop.",
+                description: "Space creation form filled with name, sparkles icon, and live custom gradient backdrop (the container row stays hidden until containers isolate).",
             },
             GalleryStateSpec {
                 id: "gradient-empty",
@@ -1579,6 +1579,26 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "datetime",
                 label: "Date and Time",
                 description: "<input type=datetime-local>: calendar, time and Done.",
+            },
+            GalleryStateSpec {
+                id: "print",
+                label: "Print",
+                description: "The print dialog: the preview of the sheets, Save to PDF, orientation, pages, colour, More settings.",
+            },
+            GalleryStateSpec {
+                id: "print-printer",
+                label: "Print · Printer",
+                description: "Printing to a CUPS printer: copies and landscape.",
+            },
+            GalleryStateSpec {
+                id: "http-auth",
+                label: "HTTP Login",
+                description: "A site behind Basic or Digest authentication asks to sign in: username, password, remember it, over a page on an insecure connection.",
+            },
+            GalleryStateSpec {
+                id: "http-auth-retry",
+                label: "HTTP Login · Wrong",
+                description: "The server refused the login: asked again with the username kept and the error.",
             },
             GalleryStateSpec {
                 id: "tips",
@@ -1861,6 +1881,56 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "system-denied",
                 label: "System Denied",
                 description: "OS-level permission denied notice with single OK action.",
+            },
+            GalleryStateSpec {
+                id: "passkey-accounts",
+                label: "Passkey Sign-in",
+                description: "Passkey prompt grown out of the address bar's passkey button: the site's passkeys, a security key set apart below.",
+            },
+            GalleryStateSpec {
+                id: "passkey-create",
+                label: "Passkey Create",
+                description: "Create a passkey: where to keep it (this device, or a security key or phone).",
+            },
+            GalleryStateSpec {
+                id: "passkey-none",
+                label: "No Passkey",
+                description: "The site has no passkey here: how to sign in another way, OK only.",
+            },
+            GalleryStateSpec {
+                id: "passkey-security-key",
+                label: "Security Key",
+                description: "Touch your security key: rings spread out from the key while the browser waits.",
+            },
+            GalleryStateSpec {
+                id: "passkey-qr",
+                label: "Phone QR",
+                description: "Scan the QR code with a phone, or touch a security key.",
+            },
+            GalleryStateSpec {
+                id: "passkey-new-pin",
+                label: "New PIN",
+                description: "Choose a PIN for the passkeys Zendia keeps: typed twice, Continue once they match.",
+            },
+            GalleryStateSpec {
+                id: "passkey-wrong-pin",
+                label: "Wrong PIN",
+                description: "PIN of your passkeys after a wrong one, with the error under the field.",
+            },
+            GalleryStateSpec {
+                id: "passkey-message",
+                label: "Passkey Message",
+                description: "The ceremony cannot go on: the security key has no passkey for the site.",
+            },
+            GalleryStateSpec {
+                id: "passkey-waiting",
+                label: "Passkey Waiting",
+                description: "An option was picked: the step dims and takes no input until the engine's next step.",
+            },
+            GalleryStateSpec {
+                id: "passkey-folded",
+                label: "Passkey Folded",
+                description: "A press outside folded the prompt into the address bar's passkey button.",
             },
             GalleryStateSpec {
                 id: "notif-toasts",
@@ -2670,7 +2740,6 @@ fn format_command_detail(command: &Command) -> String {
         Command::SiteBookmarkToggle { tab_id }
         | Command::SiteScreenshot { tab_id }
         | Command::SiteShare { tab_id }
-        | Command::SiteEditStyle { tab_id }
         | Command::SiteReaderModeToggle { tab_id } => format!("tab={tab_id:?}"),
         Command::SettingsSetSearchEngine { name, search_url } => format!("{name} ({search_url})"),
         Command::SpaceSwitch { space_id } => format!("space={}", space_id.0),

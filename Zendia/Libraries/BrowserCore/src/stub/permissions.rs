@@ -419,7 +419,9 @@ impl StubBackend {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let mut updated = Vec::new();
                     for info in state.model.site_info.values_mut() {
-                        if info.permission_state(permission) != PermissionState::Prompt {
+                        let schemes =
+                            permission == SitePermissionKind::OpenProtocolHandler && !info.open_schemes.is_empty();
+                        if info.permission_state(permission) != PermissionState::Prompt || schemes {
                             info.set_permission(permission, PermissionState::Prompt);
                             updated.push(info.clone());
                         }

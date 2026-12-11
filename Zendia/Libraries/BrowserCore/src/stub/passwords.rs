@@ -175,7 +175,7 @@ impl StubBackend {
     }
 
     /// Changes the logins with `change`, saves and tells the views.
-    fn change_logins(&self, change: impl FnOnce(&mut Logins)) -> CommandResult {
+    pub(super) fn change_logins(&self, change: impl FnOnce(&mut Logins)) -> CommandResult {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.logins_runtime.key.is_none() {
@@ -257,7 +257,7 @@ impl StubBackend {
         Ok(counts)
     }
 
-    fn base_domain(&self, host: &str) -> String {
+    pub(super) fn base_domain(&self, host: &str) -> String {
         self.current_tab_source()
             .and_then(|source| source.base_domain(host))
             .unwrap_or_else(|| passwords::naive_base_domain(host))

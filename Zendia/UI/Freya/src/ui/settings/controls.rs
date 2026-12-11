@@ -421,6 +421,8 @@ pub struct SettingsDropdownRow {
     pub selected_value: String,
     pub options: Vec<(String, String)>,
     pub on_select: EventHandler<String>,
+    /// The button's width, for a narrow column (the print dialog's); otherwise 220 to 320.
+    pub trigger_width: Option<f32>,
     key: DiffKey,
 }
 
@@ -443,8 +445,14 @@ impl SettingsDropdownRow {
             selected_value: selected_value.into(),
             options,
             on_select: on_select.into(),
+            trigger_width: None,
             key: DiffKey::None,
         }
+    }
+
+    pub fn trigger_width(mut self, width: f32) -> Self {
+        self.trigger_width = Some(width);
+        self
     }
 
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -630,8 +638,11 @@ impl Component for SettingsDropdownRow {
                                 .a11y_focusable(true)
                                 .a11y_role(AccessibilityRole::ComboBox)
                                 .a11y_alt(format!("{}: {}", self.title, current_label))
-                                .min_width(Size::px(220.0))
-                                .max_width(Size::px(320.0))
+                                .maybe(self.trigger_width.is_some(), |el| {
+                                    el.width(Size::px(self.trigger_width.unwrap_or_default()))
+                                })
+                                .min_width(Size::px(self.trigger_width.unwrap_or(220.0)))
+                                .max_width(Size::px(self.trigger_width.unwrap_or(320.0)))
                                 .min_height(Size::px(32.0))
                                 .padding(Gaps::new(6.0, 10.0, 6.0, 12.0))
                                 .corner_radius(CornerRadius::new_all(5.0))
@@ -682,7 +693,8 @@ impl Component for SettingsDropdownRow {
             )
             .child(
                 PopupPresence::anchored(is_open, origin)
-                    .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                    // NB: Above the dialog or panel it opens in, which can be on the popup level itself.
+                    .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
                     .on_escape(move |_| open.set(false))
                     .on_backdrop_mouse_down(move |_| open.set(false))
                     .on_global_key_down(on_popup_key_down)

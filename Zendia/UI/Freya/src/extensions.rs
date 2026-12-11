@@ -26,7 +26,7 @@ use zendia_browser_core::commands::{Command, CommandError, CommandResult};
 use zendia_browser_core::contributions::ContributionId;
 use zendia_browser_core::extension_source::ExtensionSource;
 use zendia_browser_core::history::HistoryClearRange;
-use zendia_browser_core::model::{BrowserModel, ServiceStatus, Tab, TabId, TabKind, TabMoveTarget};
+use zendia_browser_core::model::{BrowserModel, ServiceStatus, Tab, TabId, TabKind, TabMoveTarget, WindowId};
 use zendia_browser_core::modules::{
     ExtensionCommand, ExtensionContextMenuItem, ExtensionIcon, ExtensionId, ExtensionInfo, ExtensionInstall,
     ExtensionInstallStage, ExtensionPrompt, ExtensionPromptDetail, ExtensionPromptSubject,
@@ -504,27 +504,22 @@ impl ExtensionAdapter {
 
     fn build_browser_state_json(&self) -> Value {
         let model = self.core.model();
-        let window_id: i64 = model.windows.first().map(|w| w.id.0 as i64).unwrap_or(1);
-        let active_tab = model.active_tab;
-
-        let tabs: Vec<Value> = model
-            .tabs
+        // Every window with its own tabs, private ones marked incognito, as cgx-webext reads them.
+        let windows: Vec<Value> = model
+            .windows
             .iter()
-            .enumerate()
-            .map(|(index, tab)| tab_to_json(tab, index, window_id, active_tab, &self.hub_adapter))
+            .map(|window| {
+                let tabs: Vec<Value> = window_tabs(&model, window.id)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, tab)| tab_to_json(tab, index, &model, &self.hub_adapter))
+                    .collect();
+                window_to_json(&model, window, Some(tabs))
+            })
             .collect();
-
-        // cgx-webext reads a window's tabs from the window itself.
         json!({
-            "windows": [{
-                "id": window_id,
-                "focused": true,
-                "incognito": false,
-                "type": "normal",
-                "state": "normal",
-                "tabs": tabs,
-            }],
-            "lastFocusedWindowId": window_id,
+            "windows": windows,
+            "lastFocusedWindowId": focused_window_id(&model),
         })
     }
 
@@ -554,8 +549,6 @@ impl ExtensionAdapter {
     }
 
     fn dispatch_host_call(&self, extension_id: &str, function: &str, args: &Value) -> Result<Value, String> {
-        let window_id: i64 = self.core.model().windows.first().map(|w| w.id.0 as i64).unwrap_or(1);
-
         match function {
             "host.tabs.create" => {
                 let url = args
@@ -573,12 +566,7 @@ impl ExtensionAdapter {
                 }
                 self.push_browser_state();
                 let model = self.core.model();
-                let tab_json = model
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, t)| t.id == tab_id)
-                    .map(|(i, t)| tab_to_json(t, i, window_id, model.active_tab, &self.hub_adapter))
+                let tab_json = tab_json_of(&model, tab_id, &self.hub_adapter)
                     .unwrap_or_else(|| json!({ "id": self.extension_tab_id_of(tab_id) }));
                 Ok(tab_json)
             }
@@ -619,12 +607,7 @@ impl ExtensionAdapter {
                 }
                 self.push_browser_state();
                 let model = self.core.model();
-                let tab_json = model
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, t)| t.id == target_id)
-                    .map(|(i, t)| tab_to_json(t, i, window_id, model.active_tab, &self.hub_adapter))
+                let tab_json = tab_json_of(&model, target_id, &self.hub_adapter)
                     .unwrap_or_else(|| json!({ "id": self.extension_tab_id_of(target_id) }));
                 Ok(tab_json)
             }
@@ -693,12 +676,7 @@ impl ExtensionAdapter {
                     .map_err(|e| e.to_string())?;
                 self.push_browser_state();
                 let model = self.core.model();
-                let tab_json = model
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, t)| t.id == new_id)
-                    .map(|(i, t)| tab_to_json(t, i, window_id, model.active_tab, &self.hub_adapter))
+                let tab_json = tab_json_of(&model, new_id, &self.hub_adapter)
                     .unwrap_or_else(|| json!({ "id": self.extension_tab_id_of(new_id) }));
                 Ok(tab_json)
             }
@@ -730,14 +708,7 @@ impl ExtensionAdapter {
                 let model = self.core.model();
                 let moved: Vec<Value> = ids
                     .iter()
-                    .filter_map(|id| {
-                        model
-                            .tabs
-                            .iter()
-                            .enumerate()
-                            .find(|(_, t)| t.id == *id)
-                            .map(|(i, t)| tab_to_json(t, i, window_id, model.active_tab, &self.hub_adapter))
-                    })
+                    .filter_map(|id| tab_json_of(&model, *id, &self.hub_adapter))
                     .collect();
                 Ok(Value::Array(moved))
             }
@@ -787,31 +758,28 @@ impl ExtensionAdapter {
                 let model = self.core.model();
                 let tab_values: Vec<Value> = opened
                     .iter()
-                    .filter_map(|id| {
-                        model
-                            .tabs
-                            .iter()
-                            .enumerate()
-                            .find(|(_, t)| t.id == *id)
-                            .map(|(i, t)| tab_to_json(t, i, window_id, model.active_tab, &self.hub_adapter))
-                    })
+                    .filter_map(|id| tab_json_of(&model, *id, &self.hub_adapter))
                     .collect();
-                Ok(json!({
-                    "id": window_id,
-                    "focused": true,
-                    "incognito": false,
-                    "type": "normal",
-                    "state": "normal",
-                    "tabs": tab_values,
-                }))
+                let window = opened
+                    .first()
+                    .and_then(|id| model.window_for_tab(*id))
+                    .or(model.focused_window)
+                    .and_then(|id| model.window(id));
+                Ok(match window {
+                    Some(window) => window_to_json(&model, window, Some(tab_values)),
+                    None => json!({ "id": 1, "focused": true, "incognito": false, "type": "normal", "state": "normal",
+                                    "tabs": tab_values }),
+                })
             }
-            "host.windows.update" => Ok(json!({
-                "id": window_id,
-                "focused": true,
-                "incognito": false,
-                "type": "normal",
-                "state": "normal",
-            })),
+            "host.windows.update" => {
+                let model = self.core.model();
+                let wanted = args.get("windowId").and_then(Value::as_u64);
+                let window = wanted
+                    .and_then(|id| model.windows.iter().find(|w| w.id.0 == id))
+                    .or_else(|| model.focused_window.and_then(|id| model.window(id)))
+                    .or(model.windows.first());
+                Ok(window.map_or(Value::Null, |window| window_to_json(&model, window, None)))
+            }
             "host.windows.remove" => Ok(Value::Null),
             "host.action.openPopup" => {
                 let ext_id = ExtensionId::new(extension_id.to_string());
@@ -986,6 +954,16 @@ impl ExtensionSource for ExtensionAdapter {
             "enabled": enabled,
         }))
         .map_err(|e| CommandError::Failed(format!("set_enabled failed: {e}")))
+    }
+
+    fn set_private_allowed(&self, extension_id: &ExtensionId, allowed: bool) -> CommandResult {
+        let conn = self.connection()?;
+        conn.send_event(json!({
+            "op": "set_private_allowed",
+            "extensionId": extension_id.as_str(),
+            "allowed": allowed,
+        }))
+        .map_err(|e| CommandError::Failed(format!("set_private_allowed failed: {e}")))
     }
 
     fn set_toolbar_pinned(&self, extension_id: &ExtensionId, pinned: bool) -> CommandResult {
@@ -1190,21 +1168,60 @@ fn tab_for_extension_id(model: &BrowserModel, id: u64) -> Option<TabId> {
     model.tab_by_view_id(id).map(|tab| tab.id)
 }
 
-fn tab_to_json(
-    tab: &Tab,
-    index: usize,
-    window_id: i64,
-    active_tab: Option<TabId>,
-    hub_adapter: &HubTabAdapter,
+/// The tabs of `window_id` in sidebar order: each tab is in the one window that owns it.
+fn window_tabs(model: &BrowserModel, window_id: WindowId) -> Vec<&Tab> {
+    model
+        .tabs
+        .iter()
+        .filter(|tab| model.window_for_tab(tab.id) == Some(window_id))
+        .collect()
+}
+
+fn focused_window_id(model: &BrowserModel) -> i64 {
+    model
+        .focused_window
+        .or_else(|| model.windows.first().map(|w| w.id))
+        .map_or(1, |id| id.0 as i64)
+}
+
+/// A window as cgx-webext reads it: a private one is incognito.
+fn window_to_json(
+    model: &BrowserModel,
+    window: &zendia_browser_core::model::Window,
+    tabs: Option<Vec<Value>>,
 ) -> Value {
-    let active = active_tab == Some(tab.id);
+    let mut value = json!({
+        "id": window.id.0 as i64,
+        "focused": focused_window_id(model) == window.id.0 as i64,
+        "incognito": window.is_private,
+        "type": "normal",
+        "state": "normal",
+    });
+    if let Some(tabs) = tabs {
+        value["tabs"] = Value::Array(tabs);
+    }
+    value
+}
+
+/// `tab_id` as cgx-webext reads it, in its window.
+fn tab_json_of(model: &BrowserModel, tab_id: TabId, hub_adapter: &HubTabAdapter) -> Option<Value> {
+    let window_id = model.window_for_tab(tab_id)?;
+    let tabs = window_tabs(model, window_id);
+    let index = tabs.iter().position(|tab| tab.id == tab_id)?;
+    Some(tab_to_json(tabs[index], index, model, hub_adapter))
+}
+
+fn tab_to_json(tab: &Tab, index: usize, model: &BrowserModel, hub_adapter: &HubTabAdapter) -> Value {
+    let window = model.window_for_tab(tab.id).and_then(|id| model.window(id));
+    let active = window.is_some_and(|w| w.active_tab == Some(tab.id));
+    let incognito = window.is_some_and(|w| w.is_private) || model.private_tabs.contains(&tab.id);
     let zoom = tab
         .view_id
         .map(|vid| hub_adapter.view_capabilities(vid).zoom_level as f64)
         .unwrap_or(1.0);
     json!({
         "id": extension_tab_id(tab),
-        "windowId": window_id,
+        "windowId": window.map_or(1, |w| w.id.0 as i64),
         "index": index,
         "url": tab.url,
         "title": tab.title,
@@ -1214,7 +1231,7 @@ fn tab_to_json(
         "audible": tab.is_audible,
         "muted": tab.is_muted,
         "status": if tab.is_loading { "loading" } else { "complete" },
-        "incognito": false,
+        "incognito": incognito,
         "zoomFactor": zoom,
     })
 }
@@ -1346,6 +1363,8 @@ fn parse_ui_snapshot(snapshot: &Value) -> (Vec<ExtensionInfo>, Vec<ExtensionComm
                 toolbar_item_id: ContributionId::new(format!("ext.{id_str}")),
                 command: "extension.invoke_action".to_string(),
                 store: item.get("store").and_then(Value::as_str).map(str::to_string),
+                private_allowed: item.get("privateAllowed").and_then(Value::as_bool).unwrap_or(false),
+                can_run_in_private: item.get("canRunInPrivate").and_then(Value::as_bool).unwrap_or(true),
             });
         }
     }

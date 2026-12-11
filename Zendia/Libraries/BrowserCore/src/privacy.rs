@@ -204,6 +204,51 @@ fn unix_local_midnight_secs(now_secs: i64) -> Option<i64> {
     }
 }
 
+/// How far local time is ahead of UTC now, in seconds (0 where it cannot be read).
+pub fn local_utc_offset_secs() -> i64 {
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Tm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+            tm_gmtoff: isize,
+            tm_zone: *const std::ffi::c_char,
+        }
+        unsafe extern "C" {
+            fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let mut tm = Tm {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+            tm_gmtoff: 0,
+            tm_zone: std::ptr::null(),
+        };
+        // SAFETY: `localtime_r` writes into our stack `Tm` and keeps no pointer to it.
+        if !unsafe { localtime_r(&now, &mut tm) }.is_null() {
+            return tm.tm_gmtoff as i64;
+        }
+    }
+    0
+}
+
 /// Which categories are selected in the Clear Recent History / Clear Data / Clear on Shutdown dialogs.
 ///
 /// Field names and defaults match Firefox 160's `sanitize_v2.xhtml` (`privacy.clearHistory.*`,

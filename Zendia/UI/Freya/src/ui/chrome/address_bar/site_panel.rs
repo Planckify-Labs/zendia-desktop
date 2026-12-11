@@ -81,7 +81,9 @@ impl Component for SiteDataPanelOverlay {
 
         let (site_info, extensions) = {
             let model = core.model().read();
-            (model.active_site_info(), model.site_extensions.clone())
+            let mut extensions = model.site_extensions.clone();
+            extensions.retain(|item| item.extension_id().is_none_or(|id| model.extension_shows_here(&id)));
+            (model.active_site_info(), extensions)
         };
 
         let root_size = *Platform::get().current_window().root_size.read();

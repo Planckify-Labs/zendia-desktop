@@ -17,6 +17,7 @@ pub mod private_window;
 pub mod sidebar;
 pub mod toasts;
 pub mod toolbar;
+pub mod toolbar_customizer;
 pub mod update_prompt;
 pub mod window;
 

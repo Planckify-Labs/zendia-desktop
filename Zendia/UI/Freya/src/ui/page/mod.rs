@@ -20,6 +20,7 @@ pub mod media_button;
 pub mod overlay;
 pub mod page_area;
 pub mod page_dialog;
+pub mod print_dialog;
 pub mod page_tips;
 pub mod pip_toggle;
 pub mod reader_view;

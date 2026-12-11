@@ -490,6 +490,10 @@ impl StubBackend {
                             changed = true;
                         }
                     }
+                    if !info.open_schemes.is_empty() {
+                        info.open_schemes.clear();
+                        changed = true;
+                    }
                     if !info.tracking_protection_enabled {
                         info.tracking_protection_enabled = true;
                         changed = true;

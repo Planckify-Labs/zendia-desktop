@@ -1104,6 +1104,13 @@ impl Component for LocationBar {
 
         // The key of a page's password prompt (or the card of its address or card prompt): it opens the prompt
         // again after it was folded away, and the Picture-in-Picture toggle shown while a video plays on this tab.
+        let passkey_prompt = {
+            let model = core.model().read();
+            model
+                .active_tab
+                .and_then(|tab| model.passkey_prompts.get(&tab))
+                .map(|prompt| (prompt.open, prompt.is_message()))
+        };
         let (password_prompt_open, autofill_prompt, show_pip_btn, pip_active, active_tab_id, tr_enabled, tab_tr) = {
             let model = core.model().read();
             let tab = model.active_tab;
@@ -1360,6 +1367,55 @@ impl Component for LocationBar {
                     })),
             )
         });
+
+        // The passkey prompt of a ceremony the page started: it opens the prompt again after it was folded away.
+        let passkey_core = core.clone();
+        let passkey_button = (!floating_open)
+            .then_some(passkey_prompt)
+            .flatten()
+            .map(|(open, is_message)| {
+                let tip = if open {
+                    "Hide the passkey prompt"
+                } else {
+                    "Show the passkey prompt"
+                };
+                KitTooltip::new(tip).child(
+                    Pressable::new(999.0).hover(palette.surface_pill_hover).child(
+                        rect()
+                            .a11y_focusable(true)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(tip)
+                            .width(Size::px(22.0))
+                            .height(Size::px(22.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(if open {
+                                palette.surface_pill_hover
+                            } else {
+                                theme.rgba(ThemeRole::Accent).with_alpha(0.11).to_color()
+                            })
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                if let Some(state) = addr_state {
+                                    let mut anchor = state.passkey_anchor;
+                                    anchor.set_if_modified(AnchorRect::from_area(e.area));
+                                }
+                            })
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                passkey_core.invoke_or_log(Command::PasskeyPromptShow {
+                                    tab_id: None,
+                                    open: !open,
+                                });
+                            })
+                            .child(
+                                Icon::new(if is_message { "warning" } else { "passkey" })
+                                    .size(IconSize::Regular)
+                                    .role(ThemeRole::Accent),
+                            ),
+                    ),
+                )
+            });
 
         let perm_core = core.clone();
         let permission_anchor_icon = (!floating_open)
@@ -1716,6 +1772,7 @@ impl Component for LocationBar {
                     .maybe_child(reader_button)
                     .maybe_child(pip_button)
                     .maybe_child(password_key)
+                    .maybe_child(passkey_button)
                     .maybe_child(shield_button)
                     .maybe_child(site_button)
                     .maybe_child(urlbar_hint_badge),

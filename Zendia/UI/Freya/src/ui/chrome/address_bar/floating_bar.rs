@@ -369,6 +369,8 @@ impl Component for FloatingAddressBarCard {
         let current_filter = self.filter.map(|f| *f.read()).unwrap_or(AddressBarFilter::All);
         let mut last_query = use_state(|| query_text.clone());
         let mut last_suggest_key = use_state(|| (query_text.clone(), current_filter));
+        // Every action the bar showed while you typed, for the results learner when you pick a result.
+        let mut seen_actions = use_state(Vec::<String>::new);
         let suggest_seq = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
 
         if self.fetch_suggestions && !is_actions && !is_download_url {
@@ -423,6 +425,22 @@ impl Component for FloatingAddressBarCard {
         } else {
             address_results.len()
         };
+        let newly_seen: Vec<String> = address_results
+            .iter()
+            .filter(|result| matches!(result.kind, AddressBarResultKind::Action { .. }))
+            .map(|result| result.id.clone())
+            .filter(|id| !seen_actions.peek().contains(id))
+            .collect();
+        if !newly_seen.is_empty() {
+            seen_actions.write().extend(newly_seen);
+        }
+        let record_choice = move |core: &CoreView, used: Option<String>| {
+            let mut seen_state = seen_actions;
+            let seen = std::mem::take(&mut *seen_state.write());
+            if used.is_some() || !seen.is_empty() {
+                core.invoke_or_log(Command::AddressBarRecordChoice { used, seen });
+            }
+        };
 
         let mut highlighted = self.highlighted;
         if *last_query.peek() != query_text {
@@ -462,6 +480,8 @@ impl Component for FloatingAddressBarCard {
                         execute_palette_item(&core, item);
                     }
                 } else if let Some(result) = address_results.get(idx) {
+                    let used = matches!(result.kind, AddressBarResultKind::Action { .. }).then(|| result.id.clone());
+                    record_choice(&core, used);
                     execute_address_bar_result(&core, result, new_tab);
                 }
                 if !keep_open && let Some(close) = &on_close {
@@ -497,6 +517,7 @@ impl Component for FloatingAddressBarCard {
                 } else if !is_actions {
                     let typed = query.peek().clone();
                     if !typed.trim().is_empty() {
+                        record_choice(&core, None);
                         core.invoke_or_log(Command::AddressBarSubmit { input: typed, new_tab });
                         if let Some(close) = &on_close {
                             close.call(());

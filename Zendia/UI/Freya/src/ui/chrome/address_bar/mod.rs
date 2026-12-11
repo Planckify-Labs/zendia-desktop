@@ -12,6 +12,7 @@ pub mod bookmark_panel;
 pub mod clear_data_dialog;
 pub mod floating_bar;
 pub mod identity_popup;
+pub mod passkey_prompt;
 pub mod password_prompt;
 pub mod permission_prompt;
 pub mod sharing_popover;
@@ -43,6 +44,7 @@ impl Component for AddressBarLayer {
             .child(SiteDataPanelOverlay)
             .child(bookmark_panel::BookmarkPanelOverlay)
             .child(password_prompt::PasswordPromptOverlay)
+            .child(passkey_prompt::PasskeyPromptOverlay)
             .child(permission_prompt::PermissionPromptOverlay)
             .child(sharing_popover::SharingPopoverOverlay)
             .child(autofill_prompt::AutofillPromptOverlay)

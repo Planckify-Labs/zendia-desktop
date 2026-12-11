@@ -609,6 +609,9 @@ pub struct Glass {
     material: Option<GlassMaterial>,
     tune: GlassTune,
     backdrop: Option<GlassBackdrop>,
+    /// Frost what the window drew under it, not the picture behind the window: for glass laid over other glass (a
+    /// submenu opened back over its menu), whose rows the picture does not hold and would show through sharp.
+    frosts_ui: bool,
     scale: (f32, f32),
     padding: Gaps,
     press: Option<super::press::Press>,
@@ -702,6 +705,7 @@ impl Glass {
             material: None,
             tune: GlassTune::default(),
             backdrop: None,
+            frosts_ui: false,
             scale: (1.0, 1.0),
             padding: Gaps::new_all(0.0),
             press: None,
@@ -794,6 +798,12 @@ impl Glass {
 
     pub fn tune(mut self, tune: GlassTune) -> Self {
         self.tune = tune;
+        self
+    }
+
+    /// Frosts what the window drew under it (its backdrop filter) instead of the picture behind the window.
+    pub fn frosts_ui(mut self, frosts_ui: bool) -> Self {
+        self.frosts_ui = frosts_ui;
         self
     }
 
@@ -953,7 +963,11 @@ impl Component for Glass {
         let appearance = use_glass_appearance();
         let container = use_container_corner();
         let provided = try_use_glass_backdrop();
-        let backdrop = self.backdrop.clone().or(provided);
+        let backdrop = if self.frosts_ui {
+            None
+        } else {
+            self.backdrop.clone().or(provided)
+        };
         let motion = !appearance.reduce_motion;
         let own_press = use_press(self.interactive && self.press.is_none(), motion);
         let owned = self.press.is_some();
@@ -999,6 +1013,10 @@ impl Component for Glass {
             .unwrap_or_else(|| GlassMaterial::of(&tokens, self.variant, self.tint));
         material.tint.a *= self.clarity;
         material = self.tune.apply(material);
+        // Glass frosting the window's own UI only frosts it: bent along the rim, that UI's text would read sharp there.
+        if self.frosts_ui {
+            material.refraction = false;
+        }
         // Pressed, interactive glass takes the active glass at once, and lets it go over 200ms.
         if self.interactive && self.tint.is_none() && self.material.is_none() {
             let active = match self.variant {

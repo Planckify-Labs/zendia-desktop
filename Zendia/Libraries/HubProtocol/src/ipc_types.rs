@@ -76,6 +76,40 @@ wire_enum!(WebView_ContentBlockingState: u8 { Unavailable, Disabled, SiteDisable
 wire_enum!(WebView_FileDownloader_DownloadStatus: u8 { InProgress, Paused, Completed, Canceled, Failed });
 wire_enum!(WebView_IsPrivate: u8 { No, Yes });
 wire_enum!(WebView_PermissionDecision: u8 { Allow, AllowOnce, Block });
+wire_enum!(WebView_PasskeyChoiceKind: u8 {
+    Account,
+    AccountOrSecurityKey,
+    AccountForFormControl,
+    Authenticator,
+    OtherWaysToSignIn,
+    OtherWaysToCreate,
+    PasskeysNotRead,
+});
+wire_enum!(WebView_SecurityKeyPromptKind: u8 { SignIn, CreatePasskey });
+wire_enum!(WebView_PhonePromptState: u8 {
+    ShowsQRCode,
+    BluetoothIsOff,
+    BluetoothIsNotAllowed,
+    NoBluetooth,
+    Connecting,
+    WaitingForUser,
+});
+wire_enum!(WebView_PinPromptReason: u8 {
+    SecurityKeyRequired,
+    SecurityKeyWrong,
+    NewBrowserPin,
+    BrowserPinRequired,
+    BrowserPinWrong,
+});
+wire_enum!(WebView_PasskeyMessage: u8 {
+    SecurityKeyHasNoPasskey,
+    SecurityKeyAlreadyHasPasskey,
+    SecurityKeyPinBlocked,
+    SecurityKeyNotSupported,
+    PhoneHasNoPasskey,
+    PhoneAlreadyHasPasskey,
+    PhoneNotSupported,
+});
 wire_enum!(WebView_PermissionPromptKind: u8 { Question, SystemDeniedNotice });
 wire_enum!(WebView_TabIndicator: u8 { PlayingAudio, UsingLocation, UsingMicrophone, UsingCamera });
 wire_enum!(WebView_ViewImplementation_WebContentCrashReason: i32 { ProcessCrash, RejectedIPC, ExceededMemoryLimit });

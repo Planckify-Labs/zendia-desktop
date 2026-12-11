@@ -756,6 +756,8 @@ impl StubBackend {
                 state.model.tab_zoom.remove(&tid);
                 state.model.page_dialogs.remove(&tid);
                 state.model.password_prompts.remove(&tid);
+                state.model.passkey_prompts.remove(&tid);
+                state.model.http_auth_prompts.remove(&tid);
                 state.model.autofill_prompts.remove(&tid);
                 state.model.tab_sharing.remove(&tid);
                 state.model.tab_microphone_in_use.remove(&tid);

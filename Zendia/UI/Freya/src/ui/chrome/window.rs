@@ -207,7 +207,7 @@ impl Component for WindowShell {
                 active_app,
                 swipe_target_space,
                 swipe_target_app,
-                model.contributions.toolbar_items.clone(),
+                model.toolbar_items_here(),
                 model.vim_mode_enabled,
                 model.input_mode,
                 model.focus.toolbar_from_sidebar,

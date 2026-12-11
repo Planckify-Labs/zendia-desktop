@@ -336,7 +336,10 @@ impl App for GalleryApp {
                         devtools_modals.open_webcompat();
                     }
                     // The runtime saves the page (it owns the Hub adapter); nothing to draw here.
-                    ViewRequest::SavePage { .. } | ViewRequest::ReaderSaveSimplified { .. } => {}
+                    ViewRequest::SavePage { .. }
+                | ViewRequest::ReaderSaveSimplified { .. }
+                | ViewRequest::PrintRender { .. }
+                | ViewRequest::PrintOutput { .. } => {}
                     ViewRequest::TranslationPanelOpen { tab_id, auto_opened } => {
                         menu_state.close_all();
                         address_bar_state.open_translation_panel(*tab_id, *auto_opened);

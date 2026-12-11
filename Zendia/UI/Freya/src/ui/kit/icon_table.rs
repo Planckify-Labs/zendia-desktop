@@ -1235,6 +1235,30 @@ pub const ICON_TABLE: &[IconEntry] = &[
         ],
     },
     IconEntry {
+        name: "passkey",
+        meaning: "A passkey: signing in without a password",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/passkey.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/passkey.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/passkey.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/passkey.svg"),
+        ],
+    },
+    IconEntry {
+        name: "security-key",
+        meaning: "A security key (a USB or NFC key you touch to sign in)",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/security-key.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/security-key.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/security-key.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/security-key.svg"),
+        ],
+    },
+    IconEntry {
         name: "address-card",
         meaning: "A saved address for filling forms",
         duotone: false,

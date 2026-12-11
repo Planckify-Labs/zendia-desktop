@@ -40,6 +40,7 @@ view_enqueue_mouse_event
 view_enqueue_pinch_event
 view_enqueue_drag_event
 view_load
+view_load_html
 view_set_window_size
 view_set_system_visibility_state
 view_set_user_style
@@ -83,6 +84,11 @@ view_find_in_page_next_match
 view_find_in_page_previous_match
 view_find_in_page_end
 view_answer_permission_request
+view_answer_passkey_choice
+view_answer_pin
+zendia_load_passkeys
+zendia_remove_passkey
+zendia_answer_http_auth
 view_did_show_permission_prompt
 view_set_site_permission
 view_reset_site_permissions
@@ -231,6 +237,14 @@ view_selected_text
 view_find_in_page
 view_request_permission
 view_cancel_permission_prompt
+view_request_passkey_choice
+view_request_security_key_prompt
+view_update_phone_prompt
+view_dismiss_passkey_prompt
+view_request_pin
+view_show_passkey_message
+zendia_passkeys_loaded
+zendia_http_auth_requested
 view_tab_indicator_change
 view_web_content_crashed
 view_embedder_reply

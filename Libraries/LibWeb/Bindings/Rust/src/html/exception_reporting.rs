@@ -300,12 +300,6 @@ pub(crate) fn report_an_exception(
 ) {
     let realm = global.shape().realm();
 
-    // AD-HOC (cgx-webext): An error of a browser extension's world is the extension's, and fires in that world only, as
-    //                      in Chrome. It must not reach the page's `error` handlers, which would learn what extensions run.
-    if crate::bindings::environment_settings_object::is_extension_realm(realm) {
-        return;
-    }
-
     // NB: Whatever comes out of an aborted script is no error of its own.
     if vm.interrupt_requested() {
         return;

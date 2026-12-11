@@ -18,6 +18,11 @@ pub trait ExtensionSource: Send + Sync {
     /// Enables or disables an installed extension.
     fn set_enabled(&self, extension_id: &ExtensionId, enabled: bool) -> CommandResult;
 
+    /// Allows or forbids an extension in private windows.
+    fn set_private_allowed(&self, _extension_id: &ExtensionId, _allowed: bool) -> CommandResult {
+        Ok(())
+    }
+
     /// Pins or unpins an extension's button on the browser toolbar.
     fn set_toolbar_pinned(&self, extension_id: &ExtensionId, pinned: bool) -> CommandResult;
 

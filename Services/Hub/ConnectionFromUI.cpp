@@ -18,6 +18,7 @@
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CookieJar.h>
+#include <LibWebView/AuthenticatorManager.h>
 #include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/CrashReportStore.h>
 #include <LibWebView/DefaultBrowser.h>
@@ -177,6 +178,12 @@ void ConnectionFromUI::view_answer_pin(u64 view_id, u64 answer_id, Optional<Stri
 {
     if (auto* view = find_view(view_id))
         view->did_get_pin(answer_id, move(pin));
+}
+
+void ConnectionFromUI::zendia_answer_http_auth(u64 view_id, u64 answer_id, String answer_json)
+{
+    if (auto* view = find_view(view_id))
+        view->did_get_http_auth(answer_id, move(answer_json));
 }
 
 void ConnectionFromUI::active_view_changed(Optional<u64> view_id)
@@ -1791,6 +1798,51 @@ void ConnectionFromUI::zendia_clear_browsing_data(u64 request_id, String options
 Messages::HubServer::ZendiaImportCookiesResponse ConnectionFromUI::zendia_import_cookies(String cookies_json)
 {
     return { Application::the().zendia_import_cookies(cookies_json) };
+}
+
+void ConnectionFromUI::zendia_send_passkeys(u64 request_id, Optional<bool> removed)
+{
+    auto& manager = WebView::AuthenticatorManager::the();
+    auto stored_passkeys = manager.platform_passkeys();
+    JsonArray passkeys;
+    for (auto const& passkey : stored_passkeys.has_value() ? stored_passkeys->span() : ReadonlySpan<WebView::AuthenticatorManager::StoredPasskey> {}) {
+        JsonObject entry;
+        entry.set("id"sv, passkey.id);
+        entry.set("site"sv, passkey.rp_id);
+        entry.set("account"sv, passkey.account.to_utf8());
+        if (passkey.creation_time.has_value())
+            entry.set("created"sv, passkey.creation_time->milliseconds_since_epoch());
+        if (passkey.last_used_time.has_value())
+            entry.set("lastUsed"sv, passkey.last_used_time->milliseconds_since_epoch());
+        passkeys.must_append(move(entry));
+    }
+    JsonObject data;
+    data.set("available"sv, manager.has_platform_passkeys());
+    data.set("failed"sv, !stored_passkeys.has_value());
+    data.set("passkeys"sv, move(passkeys));
+    if (removed.has_value())
+        data.set("removed"sv, *removed);
+    async_zendia_passkeys_loaded(request_id, data.serialized());
+}
+
+void ConnectionFromUI::zendia_load_passkeys(u64 request_id)
+{
+    // NB: The user opened the settings to see the passkeys, so the platform can ask them to open what keeps them.
+    WebView::AuthenticatorManager::the().open_platform_passkeys([weak_this = make_weak_ptr<ConnectionFromUI>(), request_id] {
+        if (auto self = weak_this.strong_ref())
+            self->zendia_send_passkeys(request_id, {});
+    });
+}
+
+void ConnectionFromUI::zendia_remove_passkey(u64 request_id, String id)
+{
+    WebView::AuthenticatorManager::the().open_platform_passkeys([weak_this = make_weak_ptr<ConnectionFromUI>(), request_id, id = move(id)] {
+        auto self = weak_this.strong_ref();
+        if (!self)
+            return;
+        auto removed = WebView::AuthenticatorManager::the().remove_platform_passkey(id);
+        self->zendia_send_passkeys(request_id, removed);
+    });
 }
 
 void ConnectionFromUI::zendia_watch_network(u64 view_id, bool enabled)

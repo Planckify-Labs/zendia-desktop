@@ -171,6 +171,7 @@ impl PageHubSink for LiveHubSink {
             },
             device_pixel_ratio,
         });
+        crate::hub_adapter::flush_pending_viewport_fullscreen(view_id);
     }
 
     fn set_visible(&self, view_id: u64, visible: bool) {

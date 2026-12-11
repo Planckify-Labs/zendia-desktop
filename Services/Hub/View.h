@@ -45,6 +45,7 @@ public:
     void did_get_permission_answer(u64 answer_id, Web::Permissions::PromptOutcome);
     void did_get_passkey_choice(u64 answer_id, Optional<u32> index);
     void did_get_pin(u64 answer_id, Optional<String> pin);
+    void did_get_http_auth(u64 answer_id, String answer_json);
 
     Gfx::IntSize screen_size() const;
 
@@ -102,6 +103,8 @@ private:
     HashMap<u64, WebView::PermissionPromptCallback> m_pending_permission_answers;
     HashMap<u64, WebView::PasskeyChoiceCallback> m_pending_passkey_choices;
     HashMap<u64, Function<void(Optional<String>)>> m_pending_pins;
+    // Zendia: the HTTP logins the UI is asked for (zendia_http_auth_requested).
+    HashMap<u64, Function<void(String)>> m_pending_http_auths;
     u64 m_next_answer_id { 1 };
 };
 

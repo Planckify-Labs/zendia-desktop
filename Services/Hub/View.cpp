@@ -187,6 +187,12 @@ void View::did_get_pin(u64 answer_id, Optional<String> pin)
         (*on_pin)(move(pin));
 }
 
+void View::did_get_http_auth(u64 answer_id, String answer_json)
+{
+    if (auto on_answer = m_pending_http_auths.take(answer_id); on_answer.has_value())
+        (*on_answer)(move(answer_json));
+}
+
 // NB: The UI may keep the tab, such as when the user sees it after all. It then stays as it is.
 void View::did_request_discard()
 {
@@ -308,6 +314,19 @@ void View::forward_callbacks_to_ui(bool is_tab)
             m_pending_passkey_choices.set(answer_id, move(on_choice));
             push_state_to_ui();
             ui->async_view_request_passkey_choice(view_id(), answer_id, kind, rp_id, options);
+        };
+
+        // Zendia: an HTTP login the page's request needs.
+        on_zendia_http_auth = [this](String const& details_json, Function<void(String)> on_answer) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui) {
+                on_answer("{}"_string);
+                return;
+            }
+            auto answer_id = m_next_answer_id++;
+            m_pending_http_auths.set(answer_id, move(on_answer));
+            push_state_to_ui();
+            ui->async_zendia_http_auth_requested(view_id(), answer_id, details_json);
         };
 
         on_request_date_picker = [this](auto const&... arguments) {

@@ -214,6 +214,8 @@ private:
     virtual void zendia_browsing_data_cleared(u64, bool) override { }
     virtual void zendia_network_event(u64, String) override { }
     virtual void zendia_network_body(u64, u64, ByteBuffer) override { }
+    virtual void zendia_passkeys_loaded(u64, String) override { }
+    virtual void zendia_http_auth_requested(u64, u64, String) override { }
     virtual void view_leave_tooltip_area(u64 view_id) override;
     virtual void view_content_blocking_change(u64 view_id, WebView::ContentBlockingSnapshot snapshot) override;
     virtual void view_request_alert(u64 view_id, Utf16String message) override;

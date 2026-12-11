@@ -483,6 +483,9 @@ pub struct SiteInfo {
     /// Kinds the active tab is using right now without a stored decision (a microphone capture, for instance); the
     /// fork lists them as allowed rows.
     pub in_use: Vec<SitePermissionKind>,
+    /// The link schemes (`mailto`, `zoommtg`) the site may always open in their apps without asking, as Firefox keeps
+    /// them: one choice per site and scheme ("Always allow <site> to open <scheme> links").
+    pub open_schemes: Vec<String>,
 }
 
 impl SiteInfo {
@@ -503,6 +506,7 @@ impl SiteInfo {
             reader_mode_available: false,
             reader_mode_active: false,
             in_use: Vec::new(),
+            open_schemes: Vec::new(),
         }
     }
 
@@ -523,7 +527,38 @@ impl SiteInfo {
                 });
             }
         }
+        // The schemes the site may open show as one "Open applications" row; changing it forgets them.
+        if !self.open_schemes.is_empty()
+            && !rows
+                .iter()
+                .any(|row| row.kind == SitePermissionKind::OpenProtocolHandler)
+        {
+            rows.push(SitePermission {
+                kind: SitePermissionKind::OpenProtocolHandler,
+                state: PermissionState::Allow,
+            });
+        }
         rows
+    }
+
+    /// Whether the site may open links of `scheme` in their app without asking: it may open every scheme, or the user
+    /// chose "Always allow" for this one.
+    pub fn may_open_scheme(&self, scheme: &str) -> bool {
+        self.permission_state(SitePermissionKind::OpenProtocolHandler) == PermissionState::Allow
+            || self
+                .open_schemes
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
+    }
+
+    /// Remembers "Always allow this site to open `scheme` links". Returns whether it was new.
+    pub fn allow_scheme(&mut self, scheme: &str) -> bool {
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme.is_empty() || self.open_schemes.contains(&scheme) {
+            return false;
+        }
+        self.open_schemes.push(scheme);
+        true
     }
 
     /// Returns the effective state for `kind` (`Prompt` when unset).
@@ -537,6 +572,9 @@ impl SiteInfo {
 
     /// Updates or inserts `kind` to `state`. Setting `Prompt` removes the explicit override.
     pub fn set_permission(&mut self, kind: SitePermissionKind, state: PermissionState) {
+        if kind == SitePermissionKind::OpenProtocolHandler && state != PermissionState::Allow {
+            self.open_schemes.clear();
+        }
         if let Some(existing) = self.permissions.iter_mut().find(|perm| perm.kind == kind) {
             if state == PermissionState::Prompt {
                 self.permissions.retain(|perm| perm.kind != kind);

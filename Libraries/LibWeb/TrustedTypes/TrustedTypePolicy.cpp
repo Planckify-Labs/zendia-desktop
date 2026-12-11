@@ -192,7 +192,9 @@ WebIDL::ExceptionOr<Utf16String> get_trusted_type_compliant_string(TrustedTypeNa
     // AD-HOC (cgx-webext): The page's Trusted Types policy governs the page's script. The content scripts of a browser
     //                      extension run in a world of their own, which is governed by the extension's policy: they set
     //                      innerHTML and script URLs on pages that require trusted types, in Chrome and in Firefox.
-    if (auto* current_realm = JS::VM::the().current_realm(); current_realm && Internals::ExtensionWorld::is_extension_realm(*current_realm)) {
+    //                      The parser prepares inline scripts with no script running, and so with no current realm.
+    auto& vm = JS::VM::the();
+    if (auto* current_realm = vm.has_running_execution_context() ? vm.current_realm() : nullptr; current_realm && Internals::ExtensionWorld::is_extension_realm(*current_realm)) {
         return input.visit(
             [](auto const& value) {
                 return value->to_string();

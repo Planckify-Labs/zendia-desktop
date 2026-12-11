@@ -52,6 +52,8 @@ pub struct AddressBarViewState {
     pub site_panel_anchor: State<AnchorRect>,
     /// The address bar's key, which the password prompt grows out of.
     pub password_anchor: State<AnchorRect>,
+    /// The address bar's passkey button, which the passkey prompt grows out of.
+    pub passkey_anchor: State<AnchorRect>,
     /// The address bar's permission prompt icon, which the permission doorhanger grows out of.
     pub permission_anchor: State<AnchorRect>,
     /// The address bar's "in use" device indicator, which the sharing popover grows out of.
@@ -366,6 +368,13 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
         height: 24.0,
     });
 
+    let passkey_anchor = use_state(|| AnchorRect {
+        x: 152.0,
+        y: 44.0,
+        width: 24.0,
+        height: 24.0,
+    });
+
     let permission_anchor = use_state(|| AnchorRect {
         x: 152.0,
         y: 44.0,
@@ -402,6 +411,7 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
         site_panel_open,
         site_panel_anchor,
         password_anchor,
+        passkey_anchor,
         permission_anchor,
         sharing_anchor,
         sharing_popover_open,

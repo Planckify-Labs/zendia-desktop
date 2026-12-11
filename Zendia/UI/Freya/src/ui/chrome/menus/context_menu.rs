@@ -19,6 +19,7 @@ use crate::ui::kit::{
     max_popup_height, moved_index, scroll_item_into_view,
 };
 use crate::ui::kit::{SelectionPlate, surface_glass, use_last_some};
+use crate::ui::liquid_glass::GlassTune;
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, use_theme};
 use crate::ui::webchat::chat_site_logo;
@@ -44,6 +45,14 @@ const ASK_SITE_BUTTON_STRIDE: f32 = 28.0;
 
 /// How tall the strip with its scroll arrow is at each end of a menu that scrolls.
 const MENU_SCROLL_CUE: f32 = 18.0;
+
+/// The frost of a submenu over its menu: enough that the rows under it melt into colour.
+const COVERING_MENU_BLUR: f32 = 32.0;
+
+/// How many layers each open menu level sits above the one it opened from: more than a menu uses inside itself (its
+/// glass lifts its content, and the rows lift their plates and text), so a deeper level paints over all of the levels
+/// under it.
+const MENU_LEVEL_LAYER_STEP: i16 = 64;
 
 /// A glass menu's corners: concentric around its rows' (6px) at its 5px padding, rounded a little further.
 pub(crate) const MENU_GLASS_RADIUS: f32 = 12.0;
@@ -705,6 +714,7 @@ impl Component for ContextMenuCard {
             let mut prev_origin = root_origin;
             let mut prev_width = 0.0f32;
             let mut positioned = Vec::with_capacity(levels.len());
+            let mut placed: Vec<((f32, f32), (f32, f32))> = Vec::with_capacity(levels.len());
 
             for (depth, level) in levels.into_iter().enumerate() {
                 let origin = if depth == 0 {
@@ -720,10 +730,22 @@ impl Component for ContextMenuCard {
                 };
                 prev_origin = origin;
                 prev_width = level.clamped_size.0;
+                let size = level.clamped_size;
+                // Levels touch along their shared edge by a few pixels on purpose; only a real overlap counts.
+                let covers_menu = placed.iter().any(|(o, s)| {
+                    let overlap_x = (origin.0 + size.0).min(o.0 + s.0) - origin.0.max(o.0);
+                    let overlap_y = (origin.1 + size.1).min(o.1 + s.1) - origin.1.max(o.1);
+                    overlap_x > 12.0 && overlap_y > 12.0
+                });
+                placed.push((origin, size));
 
                 positioned.push(
                     rect()
                         .key(("ctx-pos", depth))
+                        // Each level paints above the levels it opened from: Freya paints by tree depth, so without
+                        // its own layer a submenu laid over the menu (no room beside it) let that menu's rows show
+                        // through on top of its own.
+                        .layer(Layer::Relative(depth as i16 * MENU_LEVEL_LAYER_STEP))
                         .position(Position::new_global().left(origin.0).top(origin.1))
                         .child(ContextMenuLevelCard {
                             shown: self.shown,
@@ -738,6 +760,7 @@ impl Component for ContextMenuCard {
                             on_close: self.on_close.clone(),
                             on_pick_site: self.on_pick_site.clone(),
                             on_pick_language: self.on_pick_language.clone(),
+                            covers_menu,
                             key: DiffKey::from(&format!("ctx-level-{depth}")),
                         }),
                 );
@@ -767,6 +790,7 @@ impl Component for ContextMenuCard {
                         on_close: self.on_close.clone(),
                         on_pick_site: self.on_pick_site.clone(),
                         on_pick_language: self.on_pick_language.clone(),
+                        covers_menu: false,
                         key: DiffKey::from(&format!("ctx-level-{depth}")),
                     };
                     if depth == 0 {
@@ -811,6 +835,10 @@ struct ContextMenuLevelCard {
     on_close: Option<EventHandler<()>>,
     on_pick_site: Option<EventHandler<ChatSiteId>>,
     on_pick_language: Option<EventHandler<String>>,
+    /// The level lies over another open level (a submenu with no room beside its parent opens back over the menu):
+    /// its glass frosts what the window drew under it, that menu included, rather than only the picture behind the
+    /// window, through which the menu's rows would read sharp.
+    covers_menu: bool,
     key: DiffKey,
 }
 
@@ -1024,13 +1052,27 @@ impl Component for ContextMenuLevelCard {
         rect()
             .a11y_role(AccessibilityRole::Menu)
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .child(
-                surface_glass(MENU_GLASS_RADIUS)
+            .child({
+                let glass = surface_glass(MENU_GLASS_RADIUS)
                     .shown(self.shown)
-                    .width(Size::px(est_width))
-                    .padding(Gaps::new_all(5.0))
-                    .child(body),
-            )
+                    .width(Size::px(est_width));
+                if self.covers_menu {
+                    // Still glass: it frosts the menu under it as it frosts the page, hard enough that its rows melt
+                    // into colour instead of reading through.
+                    glass
+                        .frosts_ui(true)
+                        .tune(GlassTune {
+                            blur: Some(COVERING_MENU_BLUR),
+                            saturate: Some(1.9),
+                            rim_shine: Some(0.5),
+                            ..GlassTune::default()
+                        })
+                        .padding(Gaps::new_all(5.0))
+                        .child(body)
+                } else {
+                    glass.padding(Gaps::new_all(5.0)).child(body)
+                }
+            })
     }
 
     fn render_key(&self) -> DiffKey {

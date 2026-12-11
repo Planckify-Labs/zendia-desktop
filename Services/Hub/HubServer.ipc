@@ -360,4 +360,11 @@ endpoint HubServer
     zendia_watch_network(u64 view_id, bool enabled) =|
     // Zendia: cookies imported from another browser's profile (see WebView::Application::zendia_import_cookies).
     zendia_import_cookies(String cookies_json) => (u64 imported)
+    // Zendia: the passkeys of the built-in authenticator for its settings window, as about:settings lists them. The
+    // answer is zendia_passkeys_loaded with the request id; removing one answers the same way, with the list after it.
+    zendia_load_passkeys(u64 request_id) =|
+    zendia_remove_passkey(u64 request_id, String id) =|
+    // Zendia: the answer to zendia_http_auth_requested: JSON with the `Authorization` value ("authorization"), or {}
+    // when the user cancelled.
+    zendia_answer_http_auth(u64 view_id, u64 answer_id, String answer_json) =|
 }

@@ -108,6 +108,80 @@ fn base_prompt(tab_id: TabId, host: &str, kind: PermissionPromptKind) -> Permiss
     }
 }
 
+/// The passkey prompt's step each passkey state shows.
+fn passkey_fixture_step(state_id: &str) -> Option<zendia_browser_core::passkeys::PasskeyStep> {
+    use zendia_browser_core::passkeys::*;
+    let accounts = |kind| PasskeyStep::Choice {
+        answer_id: 1,
+        kind,
+        options: vec![
+            "ana.lima@example.org".to_string(),
+            "ana (work)".to_string(),
+            "Security key".to_string(),
+        ],
+    };
+    // A QR code's corner finders and a scatter of modules: enough to look like one.
+    let qr = {
+        let size = 25;
+        let mut modules = vec![0u8; size * size];
+        for y in 0..size {
+            for x in 0..size {
+                let finder = |fx: usize, fy: usize| {
+                    let (dx, dy) = (x.wrapping_sub(fx), y.wrapping_sub(fy));
+                    dx < 7
+                        && dy < 7
+                        && (dx == 0 || dx == 6 || dy == 0 || dy == 6 || (2..=4).contains(&dx) && (2..=4).contains(&dy))
+                };
+                let in_finder_zone = (x < 8 && y < 8) || (x >= size - 8 && y < 8) || (x < 8 && y >= size - 8);
+                let dark = if in_finder_zone {
+                    finder(0, 0) || finder(size - 7, 0) || finder(0, size - 7)
+                } else {
+                    (x * 7 + y * 13 + x * y) % 5 < 2
+                };
+                modules[y * size + x] = u8::from(dark);
+            }
+        }
+        QrCode::from_modules(modules)
+    };
+    Some(match state_id {
+        "passkey-accounts" | "passkey-folded" | "passkey-waiting" => accounts(PasskeyChoiceKind::AccountOrSecurityKey),
+        "passkey-create" => PasskeyStep::Choice {
+            answer_id: 1,
+            kind: PasskeyChoiceKind::Authenticator,
+            options: vec!["Zendia on this device".to_string(), "Security key or phone".to_string()],
+        },
+        "passkey-none" => PasskeyStep::Choice {
+            answer_id: 1,
+            kind: PasskeyChoiceKind::Account,
+            options: Vec::new(),
+        },
+        "passkey-security-key" => PasskeyStep::SecurityKey {
+            answer_id: 1,
+            kind: SecurityKeyPromptKind::SignIn,
+            qr_code: None,
+            phone: PhonePromptState::ShowsQrCode,
+        },
+        "passkey-qr" => PasskeyStep::SecurityKey {
+            answer_id: 1,
+            kind: SecurityKeyPromptKind::CreatePasskey,
+            qr_code: qr,
+            phone: PhonePromptState::ShowsQrCode,
+        },
+        "passkey-new-pin" => PasskeyStep::Pin {
+            answer_id: 1,
+            reason: PinPromptReason::NewBrowserPin,
+        },
+        "passkey-wrong-pin" => PasskeyStep::Pin {
+            answer_id: 1,
+            reason: PinPromptReason::BrowserPinWrong,
+        },
+        "passkey-message" => PasskeyStep::Message {
+            message: PasskeyMessage::SecurityKeyHasNoPasskey,
+        },
+        _ => return None,
+    })
+}
+
 fn build_fixture_model(state_id: &str) -> BrowserModel {
     let mut model = super::gallery_sample_model();
     model.layout.toolbar_layout = ToolbarLayout::Single;
@@ -123,6 +197,24 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
             tab.url = url.to_string();
         }
     };
+
+    if let Some(step) = passkey_fixture_step(state_id) {
+        set_active_site(&mut model, "Example Mail — Sign in", "https://mail.example.org/login");
+        let waiting = state_id == "passkey-waiting";
+        model.passkey_prompts.insert(
+            active_tab,
+            zendia_browser_core::passkeys::PasskeyPrompt {
+                tab_id: active_tab,
+                view_id: active_tab.0,
+                rp_id: "mail.example.org".to_string(),
+                step,
+                seq: 1,
+                open: state_id != "passkey-folded",
+                waiting,
+            },
+        );
+        return model;
+    }
 
     match state_id {
         "notif-prompt-open" => {

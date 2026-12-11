@@ -271,6 +271,10 @@ private:
     virtual void zendia_clear_browsing_data(u64 request_id, String options_json) override;
     virtual void zendia_watch_network(u64 view_id, bool enabled) override;
     virtual Messages::HubServer::ZendiaImportCookiesResponse zendia_import_cookies(String cookies_json) override;
+    virtual void zendia_load_passkeys(u64 request_id) override;
+    virtual void zendia_remove_passkey(u64 request_id, String id) override;
+    virtual void zendia_answer_http_auth(u64 view_id, u64 answer_id, String answer_json) override;
+    void zendia_send_passkeys(u64 request_id, Optional<bool> removed);
 };
 
 }

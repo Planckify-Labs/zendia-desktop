@@ -23,7 +23,7 @@ use freya::animation::*;
 use freya::prelude::*;
 use hub_protocol::{Web_DevicePixelPoint, Web_EventResult};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -38,10 +38,17 @@ use zendia_browser_core::model::TabId;
 const FREYA_TOUCHPAD_SPEED: f64 = 2.0;
 /// Maximum pending wheel events kept waiting for `view_finish_handling_mouse_event`.
 const MAX_PENDING_WHEELS: usize = 128;
+/// First `input_id` of a touchpad wheel step. Drag events count their ids from 1 on the same views, and the Hub's
+/// `view_release_input` names an id without its kind, so wheel steps keep a range of their own.
+const WHEEL_INPUT_ID_BASE: u64 = 1 << 48;
 /// Fallback settle pause for unphased pixel-scroll sources that never send `TouchPhase::Ended`.
 const UNPHASED_SETTLE_DELAY: Duration = Duration::from_millis(260);
 /// Maximum wait for an Automation World horizontal-scrollability probe before falling back to raw `Web_EventResult`.
 const SCROLLABILITY_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
+/// How long a step may wait for its answer before the answered steps after it go ahead without it.
+const ANSWER_WAIT_LIMIT_MS: u64 = 1000;
+/// How long the end of a gesture may wait for its answer before the swipe settles without it.
+const GESTURE_END_ANSWER_LIMIT: Duration = Duration::from_millis(1500);
 /// Spring settle duration when the swipe indicator returns or commits off-screen.
 const INDICATOR_SETTLE_DURATION: Duration = Duration::from_millis(220);
 
@@ -110,6 +117,13 @@ struct PendingWheelStep {
     timestamp_ms: u64,
 }
 
+/// A sent wheel step, with the engine's answer once it came.
+#[derive(Clone, Copy, Debug)]
+struct PendingWheel {
+    step: PendingWheelStep,
+    answer: Option<Web_EventResult>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwipeSettleKind {
     Committed,
@@ -147,7 +161,8 @@ pub struct PageGestureState {
     indicator: State<Option<SwipeIndicatorSnapshot>>,
     tracker: Rc<RefCell<SwipeNavigationTracker>>,
     pinch: Rc<RefCell<PinchZoomTracker>>,
-    pending_wheels: Rc<RefCell<HashMap<u64, PendingWheelStep>>>,
+    /// Sent steps by `input_id`, which counts up, so the first entry is the oldest step still to apply.
+    pending_wheels: Rc<RefCell<BTreeMap<u64, PendingWheel>>>,
     probe_state: Rc<RefCell<ProbeState>>,
     prober: Option<HorizontalScrollProber>,
     next_input_id: Rc<Cell<u64>>,
@@ -155,6 +170,8 @@ pub struct PageGestureState {
     settle_seq: Rc<Cell<u64>>,
     unphased_gen: Rc<Cell<u64>>,
     gesture_is_phased: Rc<Cell<bool>>,
+    /// Motion of steps the page merged into a later step (answered `Dropped`), owed to the next step it answers.
+    coalesced_motion: Rc<Cell<(f64, f64)>>,
     start_instant: Instant,
 }
 
@@ -171,14 +188,15 @@ pub fn use_provide_page_gestures(prober: Option<HorizontalScrollProber>) -> Page
         indicator,
         tracker: Rc::new(RefCell::new(SwipeNavigationTracker::new())),
         pinch: Rc::new(RefCell::new(PinchZoomTracker::new())),
-        pending_wheels: Rc::new(RefCell::new(HashMap::new())),
+        pending_wheels: Rc::new(RefCell::new(BTreeMap::new())),
         probe_state: Rc::new(RefCell::new(ProbeState::Idle)),
         prober,
-        next_input_id: Rc::new(Cell::new(1)),
+        next_input_id: Rc::new(Cell::new(WHEEL_INPUT_ID_BASE)),
         next_probe_id: Rc::new(Cell::new(1)),
         settle_seq: Rc::new(Cell::new(1)),
         unphased_gen: Rc::new(Cell::new(0)),
         gesture_is_phased: Rc::new(Cell::new(false)),
+        coalesced_motion: Rc::new(Cell::new((0.0, 0.0))),
         start_instant: Instant::now(),
     });
     use_provide_context(|| state.clone());
@@ -207,9 +225,11 @@ impl PageGestureState {
         freya_delta_x: f64,
         freya_delta_y: f64,
         phase: GesturePhase,
+        core: &CoreView,
     ) -> u64 {
         let input_id = self.next_input_id.get();
-        self.next_input_id.set(input_id.wrapping_add(1).max(1));
+        self.next_input_id
+            .set(input_id.wrapping_add(1).max(WHEEL_INPUT_ID_BASE));
         let timestamp_ms = self.now_ms();
         let finger_dx = freya_delta_x / FREYA_TOUCHPAD_SPEED;
         let finger_dy = freya_delta_y / FREYA_TOUCHPAD_SPEED;
@@ -245,33 +265,103 @@ impl PageGestureState {
             phase,
             timestamp_ms,
         };
-        let mut pending = self.pending_wheels.borrow_mut();
-        if pending.len() >= MAX_PENDING_WHEELS
-            && let Some(&oldest) = pending.keys().min()
         {
-            pending.remove(&oldest);
+            let mut pending = self.pending_wheels.borrow_mut();
+            if pending.len() >= MAX_PENDING_WHEELS {
+                pending.pop_first();
+            }
+            pending.insert(input_id, PendingWheel { step, answer: None });
         }
-        pending.insert(input_id, step);
+        // The end of a gesture must settle the swipe even if its answer is lost, or the indicator stays up for good.
+        if matches!(phase, GesturePhase::Ended | GesturePhase::Cancelled) {
+            let me = self.clone();
+            let core = core.clone();
+            spawn(async move {
+                timer(GESTURE_END_ANSWER_LIMIT).await;
+                me.give_up_on_answers_through(input_id, &core);
+            });
+        }
         input_id
     }
 
     /// Handles `view_finish_handling_mouse_event` from the Hub for a `MouseWheel` event.
     pub fn on_wheel_finished(&self, view_id: u64, input_id: u64, result: Web_EventResult, core: &CoreView) {
+        self.answer_step(view_id, input_id, result, core);
+    }
+
+    /// Handles the Hub's `view_release_input`. The compositor answers nothing for a wheel step it consumed whole (the end
+    /// of a gesture that starts a fling, or a step that interrupts momentum), so a step released while still waiting
+    /// for its answer was handled without the page; without this the end of a swipe never arrives.
+    pub fn on_input_released(&self, view_id: u64, input_id: u64, core: &CoreView) {
+        self.answer_step(view_id, input_id, Web_EventResult::Handled, core);
+    }
+
+    fn answer_step(&self, view_id: u64, input_id: u64, result: Web_EventResult, core: &CoreView) {
         if input_id == 0 {
             return;
         }
-        let step = {
+        {
             let mut pending = self.pending_wheels.borrow_mut();
-            let matches = pending.get(&input_id).is_some_and(|s| s.ctx.view_id == view_id);
-            if matches { pending.remove(&input_id) } else { None }
-        };
-        let Some(step) = step else {
-            return;
-        };
+            match pending.get_mut(&input_id) {
+                Some(entry) if entry.step.ctx.view_id == view_id && entry.answer.is_none() => {
+                    entry.answer = Some(result);
+                }
+                _ => return,
+            }
+        }
+        self.apply_answered_steps(core);
+    }
 
-        // Respect `Cancelled`, `Accepted`, and `Dropped` immediately; only buffer/disambiguate `Handled` while a
-        // horizontal-scrollability probe for this gesture is in flight.
-        if result == Web_EventResult::Handled {
+    /// Applies answered steps in the order they were sent. Answers come out of order: the compositor releases the end
+    /// of a gesture it consumed at once, while the page may still be answering the steps before it. Applied early, the
+    /// end would settle the swipe and the late steps would start a new one that no end ever settles.
+    fn apply_answered_steps(&self, core: &CoreView) {
+        loop {
+            let (step, answer) = {
+                let mut pending = self.pending_wheels.borrow_mut();
+                let Some(head) = pending.first_entry() else {
+                    return;
+                };
+                let answer = match head.get().answer {
+                    Some(answer) => answer,
+                    None => {
+                        let waited_ms = self.now_ms().saturating_sub(head.get().step.timestamp_ms);
+                        let later_answered = pending.values().any(|entry| entry.answer.is_some());
+                        if waited_ms <= ANSWER_WAIT_LIMIT_MS || !later_answered {
+                            return;
+                        }
+                        Web_EventResult::Dropped
+                    }
+                };
+                let Some((_, head)) = pending.pop_first() else {
+                    return;
+                };
+                (head.step, answer)
+            };
+            self.apply_answer(step, answer, core);
+        }
+    }
+
+    /// Settles the gesture ending at `input_id` when its steps' answers are overdue, as if the page dropped them.
+    fn give_up_on_answers_through(&self, input_id: u64, core: &CoreView) {
+        {
+            let mut pending = self.pending_wheels.borrow_mut();
+            if !pending.contains_key(&input_id) {
+                return;
+            }
+            for (_, entry) in pending.range_mut(..=input_id) {
+                entry.answer.get_or_insert(Web_EventResult::Dropped);
+            }
+        }
+        self.apply_answered_steps(core);
+    }
+
+    fn apply_answer(&self, step: PendingWheelStep, result: Web_EventResult, core: &CoreView) {
+        let view_id = step.ctx.view_id;
+
+        // Respect `Cancelled` and `Accepted` immediately; buffer `Handled` (to disambiguate it) and `Dropped` (to keep
+        // the order of steps) while a horizontal-scrollability probe for this gesture is in flight.
+        if matches!(result, Web_EventResult::Handled | Web_EventResult::Dropped) {
             let mut arm_timeout_for: Option<u64> = None;
             let buffered = {
                 let mut probe = self.probe_state.borrow_mut();
@@ -388,14 +478,34 @@ impl PageGestureState {
         wheel_result_from_hub(result)
     }
 
-    fn dispatch_wheel_step(&self, step: PendingWheelStep, result: WheelHandlingResult, core: &CoreView) {
+    fn dispatch_wheel_step(&self, mut step: PendingWheelStep, result: WheelHandlingResult, core: &CoreView) {
         match step.phase {
-            GesturePhase::Started => self.gesture_is_phased.set(true),
+            GesturePhase::Started => {
+                self.gesture_is_phased.set(true);
+                self.coalesced_motion.set((0.0, 0.0));
+            }
             GesturePhase::Ended | GesturePhase::Cancelled => {
                 self.gesture_is_phased.set(false);
+                self.coalesced_motion.set((0.0, 0.0));
                 *self.probe_state.borrow_mut() = ProbeState::Idle;
             }
             GesturePhase::Moved | GesturePhase::Momentum => {}
+        }
+
+        // WebContent merges wheel steps that queue up while it is busy into the latest one and answers the earlier ones
+        // `Dropped`. The page saw their motion as part of the later step, so the swipe moves by it then too.
+        if matches!(step.phase, GesturePhase::Started | GesturePhase::Moved) {
+            let (owed_dx, owed_dy) = self.coalesced_motion.get();
+            if result == WheelHandlingResult::Dropped {
+                self.coalesced_motion
+                    .set((owed_dx + step.finger_dx, owed_dy + step.finger_dy));
+                step.finger_dx = 0.0;
+                step.finger_dy = 0.0;
+            } else {
+                self.coalesced_motion.set((0.0, 0.0));
+                step.finger_dx += owed_dx;
+                step.finger_dy += owed_dy;
+            }
         }
 
         let outcome = self.tracker.borrow_mut().on_wheel_finished(
@@ -431,6 +541,7 @@ impl PageGestureState {
         self.pending_wheels.borrow_mut().clear();
         *self.probe_state.borrow_mut() = ProbeState::Idle;
         self.gesture_is_phased.set(false);
+        self.coalesced_motion.set((0.0, 0.0));
         let outcome = self.tracker.borrow_mut().cancel();
         if let SwipeOutcome::Cancelled { .. } = outcome {
             self.begin_settle(SwipeSettleKind::Cancelled);

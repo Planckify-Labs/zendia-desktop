@@ -183,9 +183,15 @@ impl StubBackend {
                 Ok(())
             }
             TabAction::WindowClose => self.request_window_close(None),
-            TabAction::WindowNew => self
-                .open_window(crate::windows::WindowKind::Normal, None, tab_source.as_ref())
-                .map(|_| ()),
+            TabAction::WindowNew => {
+                // New windows open the home page, when there is one (Firefox's "Homepage and new windows").
+                let home = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    Some(state.model.settings.home_page.clone()).filter(|home| !home.is_empty())
+                };
+                self.open_window(crate::windows::WindowKind::Normal, home, tab_source.as_ref())
+                    .map(|_| ())
+            }
             TabAction::WindowNewBlank => self
                 .open_window(crate::windows::WindowKind::Blank, None, tab_source.as_ref())
                 .map(|_| ()),
@@ -200,8 +206,7 @@ impl StubBackend {
                 self.request_view(ViewRequest::SavePage { tab_id });
                 Ok(())
             }
-            // Ladybird cannot print yet (no paged layout, no print message in the Hub): RemainingPort "Print".
-            TabAction::PagePrint => Ok(()),
+            TabAction::PagePrint => self.open_print_dialog(None),
         }
     }
 
@@ -889,6 +894,47 @@ enum RelativeClose {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_home_page_opens_in_new_windows_new_tabs_and_with_alt_home() {
+        let core = StubBackend::new();
+        let set = |key: &str, value: &str| {
+            core.invoke(Command::SettingsSet {
+                key: key.into(),
+                value: value.into(),
+            })
+            .unwrap();
+        };
+        // No home page: Alt+Home opens the address bar and a new tab does too (Zen).
+        let tabs = core.model().tabs.len();
+        core.invoke(Command::NavigationHome).unwrap();
+        core.invoke(Command::from_name_and_args("address_bar.open", &[("new_tab".into(), "true".into())]).unwrap())
+            .unwrap();
+        assert_eq!(core.model().tabs.len(), tabs, "the address bar opens; no tab yet");
+
+        set("general.home_page", "example.org/start");
+        assert_eq!(core.model().settings.home_page, "https://example.org/start");
+        core.invoke(Command::NavigationHome).unwrap();
+        assert_eq!(core.model().active_tab().unwrap().url, "https://example.org/start");
+
+        set("general.new_tab_page", "home");
+        core.invoke(Command::from_name_and_args("address_bar.open", &[("new_tab".into(), "true".into())]).unwrap())
+            .unwrap();
+        assert_eq!(core.model().tabs.len(), tabs + 1);
+        assert_eq!(core.model().active_tab().unwrap().url, "https://example.org/start");
+
+        core.invoke(Command::from_name_and_args("window.new", &[]).unwrap())
+            .unwrap();
+        assert_eq!(core.model().active_tab().unwrap().url, "https://example.org/start");
+        core.invoke(Command::from_name_and_args("window.new_private", &[]).unwrap())
+            .unwrap();
+        assert_ne!(
+            core.model().active_tab().map(|tab| tab.url.clone()).unwrap_or_default(),
+            "https://example.org/start",
+            "private windows do not open the home page"
+        );
+    }
+
     use super::*;
     use crate::model::ThemeScheme;
     use crate::session::{SessionSnapshot, SessionSpaceRecord, SessionTabRecord};

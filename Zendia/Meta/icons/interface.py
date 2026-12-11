@@ -823,6 +823,27 @@ def key(g):
     ]
 
 
+@icon("passkey", "A passkey: signing in without a password")
+def passkey(g):
+    return [
+        P(g.circle(9.4, 7.4, 4.2)),
+        P(g.path("M2.5 19.6c0-3.6 3-6.2 6.9-6.2 1.3 0 2.5.3 3.5.8v6.6h-9.2a1.2 1.2 0 0 1-1.2-1.2z")),
+        P(g.circle(18, 12.6, 3.4)),
+        H(g.circle(18, 12, 1.1)),
+        L(g.line((18, 16), (18, 21.2)) + g.line((18, 19.2), (20, 19.2))),
+    ]
+
+
+@icon("security-key", "A security key (a USB or NFC key you touch to sign in)")
+def security_key(g):
+    return [
+        P(g.rect(9, 2.5, 6, 5, (1.2, 1.2, 0, 0))),
+        H(g.rect(10.6, 3.8, 1, 1.8, 0.3, snap=False) + g.rect(12.4, 3.8, 1, 1.8, 0.3, snap=False)),
+        P(g.rect(6.5, 7, 11, 14.5, 3.4)),
+        H(g.circle(12, 14.2, 2.6)),
+    ]
+
+
 @icon("address-card", "A saved address for filling forms")
 def address_card(g):
     return [

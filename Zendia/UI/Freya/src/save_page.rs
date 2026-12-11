@@ -176,6 +176,11 @@ fn run(adapter: &HubTabAdapter, core: &StubBackend, tab_id: TabId) -> Result<Opt
         if file_name.contains('/') || file_name.contains("..") {
             continue;
         }
+        // A stylesheet the page rewrote to point at the saved files is written as it is: it is no download.
+        if let Some(content) = resource.content {
+            std::fs::write(folder.join(file_name), content).map_err(|error| error.to_string())?;
+            continue;
+        }
         // Every download goes through the download manager.
         let _ = core.invoke(Command::DownloadAdd {
             url: resource.url,

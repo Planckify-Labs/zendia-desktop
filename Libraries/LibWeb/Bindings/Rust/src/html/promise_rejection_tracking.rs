@@ -103,11 +103,6 @@ pub(crate) fn host_promise_rejection_tracker(vm: &Vm, promise: Gc<Promise>, oper
         ScriptOrModule::Module(module) if module.host_defined().is_some() => module.realm(),
         _ => vm.current_realm().expect("a promise is rejected or handled in a realm"),
     };
-    // AD-HOC (cgx-webext): The promises of a browser extension's world are the extension's: the page's
-    //                      unhandledrejection handlers do not hear about them.
-    if crate::bindings::environment_settings_object::is_extension_realm(script_realm) {
-        return;
-    }
     let settings_object = settings_object_of_realm(vm, script_realm);
 
     // 5. Let global be settingsObject's global object.

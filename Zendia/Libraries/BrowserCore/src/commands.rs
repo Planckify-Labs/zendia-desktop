@@ -162,6 +162,39 @@ pub enum Command {
         tab_id: Option<TabId>,
         color: String,
     },
+    /// Signs in to the tab's HTTP login prompt with `login` (username, password), or cancels it (`None`); `remember`
+    /// saves the login with the passwords.
+    HttpAuthAnswer {
+        tab_id: Option<TabId>,
+        login: Option<(String, String)>,
+        remember: bool,
+    },
+    /// Changes a setting of the print dialog: destination, copies, paper, orientation, pages, scale, margins,
+    /// backgrounds, headers_footers, simplify.
+    PrintSet {
+        key: String,
+        value: String,
+    },
+    /// Prints (or saves as PDF) what the print dialog shows.
+    PrintRun,
+    /// Closes the print dialog.
+    PrintCancel,
+    /// Lists the passkeys the browser keeps (Settings → Passwords).
+    PasskeysLoad,
+    /// Removes a passkey the browser keeps, by its credential id.
+    PasskeyRemove {
+        id: String,
+    },
+    /// Opens (or folds) a tab's passkey prompt.
+    PasskeyPromptShow {
+        tab_id: Option<TabId>,
+        open: bool,
+    },
+    /// Answers a tab's passkey prompt: picks an option, gives the PIN, or leaves it (Cancel, Escape, OK).
+    PasskeyPromptAnswer {
+        tab_id: Option<TabId>,
+        action: crate::passkeys::PasskeyPromptAction,
+    },
     /// Opens the saved logins (Library → Passwords).
     PasswordsOpen,
     /// Answers a tab's save address or card prompt.
@@ -374,9 +407,6 @@ pub enum Command {
     SiteShare {
         tab_id: Option<TabId>,
     },
-    SiteEditStyle {
-        tab_id: Option<TabId>,
-    },
     SiteReaderModeToggle {
         tab_id: Option<TabId>,
     },
@@ -468,6 +498,30 @@ pub enum Command {
     },
     NavigationStop {
         tab_id: Option<TabId>,
+    },
+    /// Goes to the home page in the active tab (Alt+Home), or opens the address bar when there is none.
+    NavigationHome,
+    /// Opens Customize Toolbar (the app menu's More Tools).
+    ToolbarCustomize,
+    /// Closes Customize Toolbar.
+    ToolbarCustomizeClose,
+    /// Puts a toolbar button on or takes it off.
+    ToolbarItemSetVisible {
+        item_id: String,
+        visible: bool,
+    },
+    /// Moves a toolbar button `delta` places within its area (negative: towards the start).
+    ToolbarItemMove {
+        item_id: String,
+        delta: i32,
+    },
+    /// Puts every toolbar button back where it was.
+    ToolbarReset,
+    /// An address bar session ended with a result picked: `used` is the action picked, if the result was one, and
+    /// `seen` every action the bar showed meanwhile (Zen's results learner).
+    AddressBarRecordChoice {
+        used: Option<String>,
+        seen: Vec<String>,
     },
     NavigationLoadUrl {
         tab_id: Option<TabId>,
@@ -2038,6 +2092,11 @@ pub enum Command {
         extension_id: ExtensionId,
         enabled: bool,
     },
+    /// Allows or forbids an extension in private windows (Firefox's "Run in Private Windows").
+    ExtensionSetPrivateAllowed {
+        extension_id: ExtensionId,
+        allowed: bool,
+    },
     /// Pins or unpins an extension's contributed toolbar button.
     ExtensionSetToolbarPinned {
         extension_id: ExtensionId,
@@ -2400,6 +2459,14 @@ impl Command {
             Self::DndDrop { .. } => "dnd.drop",
             Self::TabClose { .. } => "tab.close",
             Self::PageDialogAnswer { .. } => "page.dialog.answer",
+            Self::HttpAuthAnswer { .. } => "http_auth.answer",
+            Self::PrintSet { .. } => "print.set",
+            Self::PrintRun => "print.run",
+            Self::PrintCancel => "print.cancel",
+            Self::PasskeysLoad => "passkeys.load",
+            Self::PasskeyRemove { .. } => "passkey.remove",
+            Self::PasskeyPromptShow { .. } => "passkey.prompt.show",
+            Self::PasskeyPromptAnswer { .. } => "passkey.prompt.answer",
             Self::PasswordsOpen => "passwords.open",
             Self::AutofillPromptAnswer { .. } => "autofill.prompt.answer",
             Self::AutofillPromptShow { .. } => "autofill.prompt.show",
@@ -2455,7 +2522,6 @@ impl Command {
             Self::SiteBookmarkToggle { .. } => "site.bookmark.toggle",
             Self::SiteScreenshot { .. } => "site.screenshot",
             Self::SiteShare { .. } => "site.share",
-            Self::SiteEditStyle { .. } => "site.edit_style",
             Self::SiteReaderModeToggle { .. } => "site.reader_mode.toggle",
             Self::SiteGetExtensions { .. } => "site.get_extensions",
             Self::PageInfoOpen { .. } => "page_info.open",
@@ -2479,6 +2545,13 @@ impl Command {
             Self::NavigationForward { .. } => "navigation.forward",
             Self::NavigationHistoryStep { .. } => "navigation.history_step",
             Self::NavigationReload { .. } => "navigation.reload",
+            Self::NavigationHome => "navigation.home",
+            Self::ToolbarCustomize => "toolbar.customize",
+            Self::ToolbarCustomizeClose => "toolbar.customize_close",
+            Self::ToolbarItemSetVisible { .. } => "toolbar.item.set_visible",
+            Self::ToolbarItemMove { .. } => "toolbar.item.move",
+            Self::ToolbarReset => "toolbar.reset",
+            Self::AddressBarRecordChoice { .. } => "address_bar.record_choice",
             Self::NavigationStop { .. } => "navigation.stop",
             Self::NavigationLoadUrl { .. } => "navigation.load_url",
             Self::SpaceSwitch { .. } => "space.switch",
@@ -2941,6 +3014,7 @@ impl Command {
             Self::PluginRestart { .. } => "plugin.restart",
             Self::ExtensionToggle { .. } => "extension.toggle",
             Self::ExtensionSetEnabled { .. } => "extension.set_enabled",
+            Self::ExtensionSetPrivateAllowed { .. } => "extension.set_private_allowed",
             Self::ExtensionSetToolbarPinned { .. } => "extension.set_toolbar_pinned",
             Self::ExtensionInvokeAction { .. } | Self::ExtensionInvokeActionFromKeyboard { .. } => {
                 "extension.invoke_action"
@@ -3103,6 +3177,45 @@ impl Command {
                 },
                 username: find_arg(args, "username").map(str::to_string),
                 password: find_arg(args, "password").map(str::to_string),
+            }),
+            "print.set" => Ok(Self::PrintSet {
+                key: parse_required_string_arg(name, args, "key")?,
+                value: find_arg(args, "value").unwrap_or_default().to_string(),
+            }),
+            "print.run" => Ok(Self::PrintRun),
+            "print.cancel" => Ok(Self::PrintCancel),
+            "http_auth.answer" => Ok(Self::HttpAuthAnswer {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                login: find_arg(args, "username").map(|username| {
+                    (
+                        username.to_string(),
+                        find_arg(args, "password").unwrap_or_default().to_string(),
+                    )
+                }),
+                remember: parse_bool_arg(name, args, "remember", false)?,
+            }),
+            "passkeys.load" => Ok(Self::PasskeysLoad),
+            "passkey.remove" => Ok(Self::PasskeyRemove {
+                id: parse_required_string_arg(name, args, "id")?,
+            }),
+            "passkey.prompt.show" => Ok(Self::PasskeyPromptShow {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                open: parse_bool_arg(name, args, "open", true)?,
+            }),
+            "passkey.prompt.answer" => Ok(Self::PasskeyPromptAnswer {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                action: match (find_arg(args, "choose"), find_arg(args, "pin")) {
+                    (Some(_), _) => crate::passkeys::PasskeyPromptAction::Choose(
+                        parse_required_u64_arg(name, args, "choose")?.try_into().map_err(|_| {
+                            CommandError::InvalidArgument {
+                                command: name.to_string(),
+                                message: "choose is out of range".to_string(),
+                            }
+                        })?,
+                    ),
+                    (None, Some(pin)) => crate::passkeys::PasskeyPromptAction::Pin(pin.to_string()),
+                    (None, None) => crate::passkeys::PasskeyPromptAction::Leave,
+                },
             }),
             "password.prompt.show" => Ok(Self::PasswordPromptShow {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
@@ -3298,9 +3411,6 @@ impl Command {
             "site.share" => Ok(Self::SiteShare {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
-            "site.edit_style" => Ok(Self::SiteEditStyle {
-                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
-            }),
             "site.reader_mode.toggle" => Ok(Self::SiteReaderModeToggle {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
@@ -3400,6 +3510,35 @@ impl Command {
             "navigation.reload" => Ok(Self::NavigationReload {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
                 bypass_cache: parse_bool_arg(name, args, "bypass_cache", false)?,
+            }),
+            "navigation.home" => Ok(Self::NavigationHome),
+            "toolbar.customize" => Ok(Self::ToolbarCustomize),
+            "toolbar.customize_close" => Ok(Self::ToolbarCustomizeClose),
+            "toolbar.item.set_visible" => Ok(Self::ToolbarItemSetVisible {
+                item_id: parse_required_string_arg(name, args, "item_id")?,
+                visible: parse_bool_arg(name, args, "visible", true)?,
+            }),
+            "toolbar.item.move" => Ok(Self::ToolbarItemMove {
+                item_id: parse_required_string_arg(name, args, "item_id")?,
+                delta: parse_required_string_arg(name, args, "delta")?.parse().map_err(|_| {
+                    CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: "delta must be a whole number".to_string(),
+                    }
+                })?,
+            }),
+            "toolbar.reset" => Ok(Self::ToolbarReset),
+            "address_bar.record_choice" => Ok(Self::AddressBarRecordChoice {
+                used: args
+                    .iter()
+                    .find(|(key, _)| key == "used")
+                    .map(|(_, value)| value.clone())
+                    .filter(|value| !value.is_empty()),
+                seen: parse_required_string_arg(name, args, "seen")?
+                    .split('\n')
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+                    .collect(),
             }),
             "navigation.stop" => Ok(Self::NavigationStop {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
@@ -5916,6 +6055,79 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             ],
         },
         CommandDescriptor {
+            name: "print.set".to_string(),
+            title: "Change Print Setting".to_string(),
+            description: "Change a setting of the open print dialog".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "key",
+                    ArgumentType::String,
+                    true,
+                    "destination, copies, paper, orientation, pages, scale, margins, backgrounds, headers_footers or simplify",
+                ),
+                ArgumentSchema::new("value", ArgumentType::String, false, "The new value"),
+            ],
+        },
+        CommandDescriptor {
+            name: "print.run".to_string(),
+            title: "Print From the Print Dialog".to_string(),
+            description: "Print, or save as PDF, what the print dialog shows".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "print.cancel".to_string(),
+            title: "Close Print Dialog".to_string(),
+            description: "Close the print dialog without printing".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "http_auth.answer".to_string(),
+            title: "Answer Login Prompt".to_string(),
+            description: "Sign in to the site's HTTP login prompt, or cancel it (no username)".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new("username", ArgumentType::String, false, "Username; leave out to cancel"),
+                ArgumentSchema::new("password", ArgumentType::String, false, "Password"),
+                ArgumentSchema::new(
+                    "remember",
+                    ArgumentType::Bool,
+                    false,
+                    "Save the login with the passwords",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "passkeys.load".to_string(),
+            title: "List Passkeys".to_string(),
+            description: "List the passkeys Zendia keeps in your keyring".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "passkey.remove".to_string(),
+            title: "Remove Passkey".to_string(),
+            description: "Remove a passkey Zendia keeps".to_string(),
+            arguments: vec![ArgumentSchema::new("id", ArgumentType::String, true, "Credential id")],
+        },
+        CommandDescriptor {
+            name: "passkey.prompt.show".to_string(),
+            title: "Show Passkey Prompt".to_string(),
+            description: "Open the page's folded passkey prompt".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new("open", ArgumentType::Bool, false, "Open rather than fold"),
+            ],
+        },
+        CommandDescriptor {
+            name: "passkey.prompt.answer".to_string(),
+            title: "Answer Passkey Prompt".to_string(),
+            description: "Pick a passkey or where to keep one, give the PIN, or cancel".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new("choose", ArgumentType::Integer, false, "Index of the option to pick"),
+                ArgumentSchema::new("pin", ArgumentType::String, false, "The PIN asked for"),
+            ],
+        },
+        CommandDescriptor {
             name: "password.prompt.show".to_string(),
             title: "Show Password Prompt".to_string(),
             description: "Open the page's folded password prompt".to_string(),
@@ -6393,12 +6605,6 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
         },
         CommandDescriptor {
-            name: "site.edit_style".to_string(),
-            title: "Customize Site Style".to_string(),
-            description: "Open per-site appearance customization".to_string(),
-            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
-        },
-        CommandDescriptor {
             name: "site.reader_mode.toggle".to_string(),
             title: "Toggle Reader Mode".to_string(),
             description: "Toggle reader view for the active page".to_string(),
@@ -6595,6 +6801,62 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab"),
                 ArgumentSchema::new("bypass_cache", ArgumentType::Bool, false, "Ignore cached resources"),
             ],
+        },
+        CommandDescriptor {
+            name: "address_bar.record_choice".to_string(),
+            title: "Record Address Bar Choice".to_string(),
+            description: "Teach the address bar which actions you use and which you pass over".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("used", ArgumentType::String, false, "The action picked"),
+                ArgumentSchema::new("seen", ArgumentType::String, true, "The actions shown, one per line"),
+            ],
+        },
+        CommandDescriptor {
+            name: "toolbar.customize".to_string(),
+            title: "Customize Toolbar".to_string(),
+            description: "Choose which buttons the toolbar shows, and their order".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "toolbar.customize_close".to_string(),
+            title: "Close Customize Toolbar".to_string(),
+            description: "Close the toolbar customization panel".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "toolbar.item.set_visible".to_string(),
+            title: "Show or Hide Toolbar Button".to_string(),
+            description: "Put a toolbar button on or take it off".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("item_id", ArgumentType::String, true, "Toolbar item id"),
+                ArgumentSchema::new("visible", ArgumentType::Bool, true, "Whether it shows"),
+            ],
+        },
+        CommandDescriptor {
+            name: "toolbar.item.move".to_string(),
+            title: "Move Toolbar Button".to_string(),
+            description: "Move a toolbar button within its area".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("item_id", ArgumentType::String, true, "Toolbar item id"),
+                ArgumentSchema::new(
+                    "delta",
+                    ArgumentType::String,
+                    true,
+                    "Places to move (negative: towards the start)",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "toolbar.reset".to_string(),
+            title: "Restore Default Toolbar".to_string(),
+            description: "Put every toolbar button back where it was".to_string(),
+            arguments: vec![],
+        },
+        CommandDescriptor {
+            name: "navigation.home".to_string(),
+            title: "Go to Home Page".to_string(),
+            description: "Open your home page in this tab, or the address bar when you have none".to_string(),
+            arguments: vec![],
         },
         CommandDescriptor {
             name: "navigation.stop".to_string(),

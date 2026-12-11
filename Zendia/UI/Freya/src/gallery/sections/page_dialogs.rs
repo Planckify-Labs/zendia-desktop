@@ -123,6 +123,53 @@ fn apply_state(gallery_core: &GalleryCore, state: &str) {
         "datetime" => Some(date(DateInputKind::DateTimeLocal, "2026-12-24T18:30", "", "")),
         _ => None,
     };
+    if state == "print" || state == "print-printer" {
+        let mut model = stub.model().clone();
+        crate::print::insert_job(900, crate::print::sample_job(3));
+        let mut settings = zendia_browser_core::print::PrintSettings::default();
+        if state == "print-printer" {
+            settings.destination = zendia_browser_core::print::Destination::Printer("Office_Laser".to_string());
+            settings.copies = 2;
+            settings.orientation = zendia_browser_core::print::Orientation::Landscape;
+        }
+        model.print_dialog = Some(zendia_browser_core::print::PrintDialog {
+            tab_id: TAB,
+            job: 900,
+            settings,
+            status: zendia_browser_core::print::PrintStatus::Ready { sheets: 3 },
+            title: "Example News".to_string(),
+            url: "https://news.example.org/article".to_string(),
+            printers: vec!["Office_Laser".to_string()],
+            pages_error: None,
+            page_count: 3,
+            current_page: 0,
+            has_selection: true,
+        });
+        stub.replace_model(model);
+    }
+    if let Some(retry) = match state {
+        "http-auth" => Some(false),
+        "http-auth-retry" => Some(true),
+        _ => None,
+    } {
+        let mut model = stub.model().clone();
+        model.http_auth_prompts.insert(
+            TAB,
+            zendia_browser_core::http_auth::HttpAuthPrompt {
+                tab_id: TAB,
+                seq: 1,
+                origin: "http://intranet.example.org".to_string(),
+                realm: "Staff directory".to_string(),
+                scheme: zendia_browser_core::http_auth::AuthScheme::Basic,
+                retry,
+                username: if retry { "ana.lima".to_string() } else { String::new() },
+                password: String::new(),
+                insecure: true,
+                offer_save: true,
+            },
+        );
+        stub.replace_model(model);
+    }
     if let Some(kind) = kind {
         let answer_id = matches!(kind, PageDialogKind::BeforeUnload | PageDialogKind::ExternalUrl { .. }).then_some(1);
         let anchor = (!kind.is_modal()).then_some(FIELD);
@@ -227,6 +274,7 @@ impl Component for PageDialogsSection {
                     .child(PageTips::new(Some(VIEW), pointer.clone(), viewport, 1.0))
                     .child(PageDialogLayer::new(TAB, viewport).key(&self.state_id)),
             )
+            .child(crate::ui::page::print_dialog::PrintDialogLayer)
     }
 
     fn render_key(&self) -> DiffKey {

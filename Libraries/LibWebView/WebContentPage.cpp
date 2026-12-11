@@ -5590,7 +5590,7 @@ String WebContentPage::content_script_programs(Web::HTML::CrossProcessId documen
     if (!document.has_value())
         return "[]"_string;
     auto serialized_url = document->url.serialize();
-    return bridge->content_script_programs(serialized_url.bytes_as_string_view(), document->is_top_frame);
+    return bridge->content_script_programs(serialized_url.bytes_as_string_view(), document->is_top_frame, view().is_private() == IsPrivate::Yes);
 }
 
 void WebContentPage::sweep_extension_contexts()
@@ -5623,6 +5623,20 @@ void WebContentPage::extension_contexts_destroyed(Web::HTML::CrossProcessId docu
 
 void WebContentPage::did_report_extension_network_stage(u64 token, String stage, Optional<Web::HTML::CrossProcessId> navigable_id, String details_json)
 {
+    // Zendia: an HTTP login is the embedder's to ask for (see ExtensionHooks::ask_embedder), not the extensions'.
+    if (stage == "zendiaHttpAuth"sv) {
+        if (token == 0)
+            return;
+        if (!displays_tab() || !view().on_zendia_http_auth) {
+            client().async_extension_network_answer(token, "{}"_string);
+            return;
+        }
+        view().on_zendia_http_auth(details_json, [weak_client = client().make_weak_ptr<WebContentClient>(), token](String answer_json) {
+            if (auto client = weak_client.strong_ref())
+                client->async_extension_network_answer(token, answer_json);
+        });
+        return;
+    }
     auto* bridge = Application::extension_bridge();
     auto parsed = JsonValue::from_string(details_json);
     if (!bridge || !bridge->is_connected() || parsed.is_error() || !parsed.value().is_object()) {
@@ -5643,6 +5657,8 @@ void WebContentPage::did_report_extension_network_stage(u64 token, String stage,
         }
     }
     details.set("frameId"sv, frame_id);
+    // Zendia: extensions are told a private window's requests are incognito.
+    details.set("incognito"sv, view().is_private() == IsPrivate::Yes);
     details.set("parentFrameId"sv, parent_frame_id);
 
     bridge->report_network_stage(client(), token, stage.bytes_as_string_view(), is_tab, details);

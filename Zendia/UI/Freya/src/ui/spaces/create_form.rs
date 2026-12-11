@@ -53,13 +53,14 @@ impl Component for SpaceCreationForm {
         let profile_menu_open = *editing.profile_menu_open.read();
         let draft_dots = editing.draft_appearance.read().dots.clone();
 
-        // CRF-02: Show Profile row only when non-default containers/routing are configured (or a non-Default profile is chosen).
-        let show_profile_row = {
-            let model = core.model().read();
-            current_profile != "Default"
-                || model.space_appearances.values().any(|a| a.profile != "Default")
-                || !model.space_routing.rules.is_empty()
-        };
+        // CRF-02 showed the Profile (container) row when containers or routing were set up. The engine has no
+        // cookie and storage partitions per container yet (RemainingPort.md, "Containers"), so a container would
+        // isolate nothing: the row stays hidden until it can. A space's stored container is kept (sync, import).
+        let show_profile_row = false
+            && (current_profile != "Default" || {
+                let model = core.model().read();
+                model.space_appearances.values().any(|a| a.profile != "Default") || !model.space_routing.rules.is_empty()
+            });
 
         let (field_bg, field_hover_bg, pill_bg, primary_disabled_bg, primary_disabled_fg, dashed_sk) =
             match theme.scheme {

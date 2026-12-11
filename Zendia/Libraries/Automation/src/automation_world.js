@@ -2164,6 +2164,15 @@
     watchStart(true);
     initChildFrames(false);
   });
+  // A page's window.print() runs the printing steps, which fire beforeprint: Zendia's print dialog answers it. The
+  // print dialog's own copy of a page never asks.
+  window.addEventListener("beforeprint", event => {
+    // NB: pdf.js dispatches a beforeprint of its own (untrusted) from its Print button, which never reaches the
+    //     native print here: Zendia's dialog prints the PDF from it too.
+    if (document.querySelector('meta[name="zendia-print"]')) return;
+    if (!event.isTrusted && !isPdfViewer()) return;
+    postEvent({ kind: "print_requested" });
+  });
   window.addEventListener("pagehide", () => {
     watchStop();
     watchSent = WATCH_NOTHING;
@@ -5681,6 +5690,18 @@
         case "serialize_page":
           response = serializePage(String(request.files_dir || "files"));
           break;
+        case "serialize_for_print":
+          response = serializeForPrint(!!request.selection_only);
+          break;
+        case "print_layout":
+          response = await printLayout(!!request.backgrounds);
+          break;
+        case "pdf_print_capture":
+          response = await pdfPrintCapture(!!request.render);
+          break;
+        case "pdf_print_page":
+          response = pdfPrintPage(Number(request.index || 0));
+          break;
         case "can_horizontal_scroll":
           response = checkHorizontalScroll(
             Number(request.probe_id || 0),
@@ -5724,9 +5745,85 @@
       resources.push({ url: absolute, path });
       return path;
     };
+    // Resources inside stylesheets (backgrounds, fonts, imports) are saved too, as Firefox saves them: a stylesheet
+    // the page can read becomes a file of its own whose url()s point at the saved copies, beside them in the folder.
+    const sheetFiles = new Map();
+    const inFolder = path => path.slice(filesDir.length + 1);
+    const rewriteCss = (css, base, fromFolder) => {
+      const local = raw => {
+        if (/^(data|blob|about):/i.test(raw) || raw.startsWith("#")) return null;
+        const path = localFor(new URL(raw, base).href);
+        return path ? encodeURI(fromFolder ? inFolder(path) : path) : null;
+      };
+      const safe = raw => {
+        try {
+          return local(raw);
+        } catch (error) {
+          return null;
+        }
+      };
+      // Imports first, kept aside so that the url() pass leaves them alone: a saved sheet's import points at its file,
+      // any other at its address.
+      const imports = [];
+      const withoutImports = css.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")\s;]+)\1\s*\)?/g, (match, quote, url) => {
+        let absolute = null;
+        try {
+          absolute = new URL(url, base).href;
+        } catch (error) {
+          return match;
+        }
+        const sheet = sheetFiles.get(absolute);
+        imports.push('@import url("' + (sheet ? encodeURI(fromFolder ? inFolder(sheet) : sheet) : absolute) + '")');
+        return "\u0000" + (imports.length - 1) + "\u0000";
+      });
+      return withoutImports
+        .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (match, quote, url) => {
+          const path = safe(url.trim());
+          return path ? 'url("' + path + '")' : match;
+        })
+        .replace(/\u0000(\d+)\u0000/g, (match, index) => imports[Number(index)]);
+    };
+    // A readable sheet (same site or CORS) and the sheets it imports, deepest first; `null` if it cannot be read.
+    const saveSheet = sheet => {
+      if (!sheet || !sheet.href) return null;
+      if (sheetFiles.has(sheet.href)) return sheetFiles.get(sheet.href);
+      let rules;
+      try {
+        rules = Array.from(sheet.cssRules);
+      } catch (error) {
+        return null;
+      }
+      for (const rule of rules) {
+        if (rule.styleSheet) saveSheet(rule.styleSheet);
+      }
+      count += 1;
+      let name = sheet.href.split(/[?#]/)[0].split("/").pop() || "style.css";
+      name = name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80) || "style.css";
+      if (!/\.css$/i.test(name)) name += ".css";
+      const path = filesDir + "/" + count + "-" + name;
+      sheetFiles.set(sheet.href, path);
+      seen.set(sheet.href, path);
+      const css = rewriteCss(rules.map(rule => rule.cssText).join("\n"), sheet.href, true);
+      resources.push({ url: sheet.href, path, content: css });
+      return path;
+    };
+    for (const link of doc.querySelectorAll('link[rel~="stylesheet" i][href]')) saveSheet(link.sheet);
+    for (const style of doc.querySelectorAll("style")) {
+      try {
+        for (const rule of Array.from(style.sheet ? style.sheet.cssRules : [])) {
+          if (rule.styleSheet) saveSheet(rule.styleSheet);
+        }
+      } catch (error) {}
+    }
     // Zendia's own helpers (hint overlays, reader overlay, PiP styles) are not part of the page.
     clone.querySelectorAll('[id^="__zendia"], [id^="zendia-"]').forEach(el => el.remove());
     clone.querySelectorAll("base").forEach(el => el.remove());
+    clone.querySelectorAll("style").forEach(el => {
+      el.textContent = rewriteCss(el.textContent || "", doc.baseURI, false);
+    });
+    clone.querySelectorAll("[style]").forEach(el => {
+      el.setAttribute("style", rewriteCss(el.getAttribute("style"), doc.baseURI, false));
+    });
     const attributes = [
       ["img", "src"],
       ["script", "src"],
@@ -5758,6 +5855,294 @@
       url: doc.URL,
       text: doc.body ? doc.body.innerText : "",
       resources,
+    };
+  }
+
+  // Printing: a static copy of the document to load into the print view (Firefox prints a static clone too).
+  function serializeForPrint(selectionOnly) {
+    const doc = document;
+    const selection = window.getSelection();
+    const hasSelection = !!selection && selection.rangeCount > 0 && !selection.isCollapsed &&
+      String(selection).trim().length > 0;
+    const absolute = (raw, base) => {
+      try {
+        return new URL(raw, base).href;
+      } catch (error) {
+        return raw;
+      }
+    };
+    const withAbsoluteUrls = (css, base) =>
+      css
+        .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (match, quote, url) =>
+          /^(data|blob|about):/i.test(url) ? match : "url(" + quote + absolute(url, base) + quote + ")")
+        .replace(/@import\s+(['"])([^'"]+)\1/g, (match, quote, url) => "@import " + quote + absolute(url, base) + quote);
+    const live = Array.from(doc.querySelectorAll("*"));
+    const clone = doc.documentElement.cloneNode(true);
+    // NB: The copy's elements come in the same order as the document's (the root first), so each is its live one's.
+    const copies = [clone, ...clone.querySelectorAll("*")];
+    const sheets = [];
+    const sheetOf = el => {
+      if (el.tagName === "STYLE") return { css: el.textContent || "", base: doc.baseURI };
+      try {
+        const rules = el.sheet && el.sheet.cssRules;
+        if (!rules) return null;
+        return { css: Array.from(rules, rule => rule.cssText).join("\n"), base: el.sheet.href || doc.baseURI };
+      } catch (error) {
+        return null;
+      }
+    };
+    // Content in open shadow roots (web components) goes along as declarative shadow DOM, with the stylesheets the
+    // roots adopted; cloneNode leaves it out.
+    const shadowRoots = [];
+    const collectShadowRoots = root => root.querySelectorAll("*").forEach(el => {
+      if (el.shadowRoot) {
+        shadowRoots.push(el.shadowRoot);
+        collectShadowRoots(el.shadowRoot);
+      }
+    });
+    collectShadowRoots(doc);
+    const adoptedCss = root => Array.from(root.adoptedStyleSheets || [], sheet => {
+      try {
+        return Array.from(sheet.cssRules, rule => rule.cssText).join("\n");
+      } catch (error) {
+        return "";
+      }
+    }).join("\n");
+    // No script runs in the copy, inside shadow content (template contents, nested) included.
+    const stripScripts = root => {
+      root.querySelectorAll("script, noscript").forEach(el => el.remove());
+      root.querySelectorAll("*").forEach(el => {
+        for (const attribute of Array.from(el.attributes)) {
+          if (/^on/i.test(attribute.name)) el.removeAttribute(attribute.name);
+        }
+      });
+      root.querySelectorAll("template").forEach(template => stripScripts(template.content));
+    };
+    const shadowHtml = root => {
+      let html;
+      try {
+        html = root.getHTML({ serializableShadowRoots: true, shadowRoots });
+      } catch (error) {
+        html = root.innerHTML;
+      }
+      const css = adoptedCss(root);
+      return (css ? "<style>" + css + "</style>" : "") + html;
+    };
+    live.forEach((el, index) => {
+      const copy = copies[index];
+      if (!copy || copy.tagName !== el.tagName) return;
+      const tag = el.tagName;
+      if (el.shadowRoot) {
+        const template = doc.createElement("template");
+        template.setAttribute("shadowrootmode", "open");
+        template.innerHTML = shadowHtml(el.shadowRoot);
+        stripScripts(template.content);
+        copy.insertBefore(template, copy.firstChild);
+      }
+      if (tag === "INPUT") {
+        const type = (el.type || "").toLowerCase();
+        if (type === "checkbox" || type === "radio") {
+          if (el.checked) copy.setAttribute("checked", "");
+          else copy.removeAttribute("checked");
+        } else if (type !== "password" && type !== "file") {
+          copy.setAttribute("value", el.value);
+        }
+      } else if (tag === "TEXTAREA") {
+        copy.textContent = el.value;
+      } else if (tag === "SELECT") {
+        Array.from(el.options).forEach((option, i) => {
+          const copied = copy.options && copy.options[i];
+          if (!copied) return;
+          if (option.selected) copied.setAttribute("selected", "");
+          else copied.removeAttribute("selected");
+        });
+      } else if (tag === "CANVAS") {
+        try {
+          const img = doc.createElement("img");
+          img.src = el.toDataURL();
+          for (const attribute of ["class", "id", "style", "width", "height"]) {
+            if (el.hasAttribute(attribute)) img.setAttribute(attribute, el.getAttribute(attribute));
+          }
+          copy.replaceWith(img);
+        } catch (error) {
+          // A canvas with pictures of other sites cannot be read; it prints empty.
+        }
+      } else if (tag === "IMG") {
+        if (el.currentSrc) copy.setAttribute("src", el.currentSrc);
+        copy.removeAttribute("srcset");
+        copy.removeAttribute("loading");
+      } else if (tag === "STYLE" || (tag === "LINK" && /(^|\s)stylesheet(\s|$)/i.test(el.rel || ""))) {
+        const sheet = sheetOf(el);
+        if (sheet) {
+          const placeholder = doc.createElement("style");
+          placeholder.setAttribute("data-zendia-print-sheet", String(sheets.length));
+          if (el.hasAttribute("media")) placeholder.setAttribute("data-zendia-print-media", el.getAttribute("media"));
+          sheets.push(withAbsoluteUrls(sheet.css, sheet.base));
+          copy.replaceWith(placeholder);
+        } else if (tag === "LINK") {
+          copy.setAttribute("href", absolute(el.getAttribute("href"), doc.baseURI));
+          if (el.hasAttribute("media")) {
+            copy.setAttribute("data-zendia-print-media", el.getAttribute("media"));
+            copy.removeAttribute("media");
+          }
+        }
+      }
+    });
+    // The copy is not the page: no scripts run in it, and Zendia's own helpers are not printed.
+    clone.querySelectorAll("script, noscript, base").forEach(el => el.remove());
+    clone.querySelectorAll('[id^="__zendia"], [id^="zendia-"]').forEach(el => el.remove());
+    clone.querySelectorAll("*").forEach(el => {
+      for (const attribute of Array.from(el.attributes)) {
+        if (/^on/i.test(attribute.name)) el.removeAttribute(attribute.name);
+      }
+    });
+    if (selectionOnly && hasSelection) {
+      // "Print selection only": the page's styles, with only the selected content in its body.
+      const body = clone.querySelector("body") || clone.appendChild(doc.createElement("body"));
+      body.replaceChildren();
+      for (let i = 0; i < selection.rangeCount; i += 1) body.appendChild(selection.getRangeAt(i).cloneContents());
+      body.querySelectorAll("script, noscript").forEach(el => el.remove());
+      body.querySelectorAll("*").forEach(el => {
+        for (const attribute of Array.from(el.attributes)) {
+          if (/^on/i.test(attribute.name)) el.removeAttribute(attribute.name);
+        }
+      });
+    }
+    const head = clone.querySelector("head") || clone.insertBefore(doc.createElement("head"), clone.firstChild);
+    const documentAdopted = adoptedCss(doc);
+    if (documentAdopted) {
+      const placeholder = doc.createElement("style");
+      placeholder.setAttribute("data-zendia-print-sheet", String(sheets.length));
+      sheets.push(withAbsoluteUrls(documentAdopted, doc.baseURI));
+      head.appendChild(placeholder);
+    }
+    const base = doc.createElement("base");
+    base.setAttribute("href", doc.baseURI);
+    head.insertBefore(base, head.firstChild);
+    const type = doc.doctype;
+    const doctype = type ? "<!DOCTYPE " + type.name + ">\n" : "";
+    return {
+      kind: "print_snapshot",
+      html: doctype + clone.outerHTML,
+      title: doc.title || "",
+      url: doc.URL,
+      sheets,
+      has_selection: hasSelection,
+      scroll_fraction: (() => {
+        const root = doc.scrollingElement || doc.documentElement;
+        const range = root.scrollHeight - window.innerHeight;
+        return range > 0 ? Math.min(1, Math.max(0, window.scrollY / range)) : 0;
+      })(),
+    };
+  }
+
+  // Printing a PDF tab, as Firefox prints through pdf.js: each page as pdf.js draws it, at the width of the paper.
+  let pdfPrintPages = null;
+  function isPdfViewer() {
+    return !!(document.getElementById("viewerContainer") && document.getElementById("printButton"));
+  }
+  const pause = ms => new Promise(done => setTimeout(done, ms));
+  async function pdfPrintCapture(render) {
+    if (!isPdfViewer()) return { kind: "pdf_print_capture", pages: 0 };
+    const deadline = Date.now() + 60000;
+    while (!document.querySelector("#viewer .page") && Date.now() < deadline) await pause(100);
+    const pageCount = document.querySelectorAll("#viewer .page").length;
+    if (!render) return { kind: "pdf_print_capture", pages: pageCount };
+    const container = document.getElementById("viewerContainer");
+    const select = document.getElementById("scaleSelect");
+    const before = { scale: select ? select.value : null, top: container.scrollTop, left: container.scrollLeft };
+    const setScale = async value => {
+      if (!select || select.value === value) return;
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await pause(800);
+    };
+    pdfPrintPages = [];
+    try {
+      await setScale("page-width");
+      for (const page of Array.from(document.querySelectorAll("#viewer .page"))) {
+        container.scrollTop = page.offsetTop;
+        const until = Date.now() + 30000;
+        let canvas = null;
+        while (Date.now() < until) {
+          canvas = page.querySelector("canvas");
+          // NB: pdf.js marks the page data-loaded when it starts drawing, and takes loadingIcon off it when done.
+          if (canvas && canvas.width > 0 && page.getAttribute("data-loaded") === "true" && !page.classList.contains("loadingIcon")) break;
+          await pause(100);
+        }
+        if (!canvas || !canvas.width) throw new Error("A page of the PDF could not be drawn for printing");
+        await pause(120);
+        const copy = document.createElement("canvas");
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        const context = copy.getContext("2d");
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, copy.width, copy.height);
+        context.drawImage(canvas, 0, 0, copy.width, copy.height);
+        pdfPrintPages.push(copy.toDataURL("image/png"));
+      }
+    } finally {
+      // The user's view of the PDF comes back as it was.
+      if (before.scale !== null) await setScale(before.scale);
+      container.scrollTop = before.top;
+      container.scrollLeft = before.left;
+    }
+    return { kind: "pdf_print_capture", pages: pdfPrintPages.length };
+  }
+  function pdfPrintPage(index) {
+    return { kind: "pdf_print_page", png: (pdfPrintPages && pdfPrintPages[index]) || "" };
+  }
+
+  // Printing, in the print view: ready to be pictured, and where its pages must break.
+  async function printLayout(backgrounds) {
+    const doc = document;
+    // A PDF's pages are drawn by the copy's own script; they take as long as the PDF needs.
+    const pdfDeadline = Date.now() + 120000;
+    while (doc.documentElement.hasAttribute("data-zendia-pdf-pending") && Date.now() < pdfDeadline) {
+      await new Promise(done => setTimeout(done, 100));
+    }
+    const deadline = Date.now() + 8000;
+    const settle = promise => Promise.race([promise, new Promise(done => setTimeout(done, Math.max(0, deadline - Date.now())))]);
+    await settle(Promise.all(Array.from(doc.images, img =>
+      img.complete ? null : new Promise(done => { img.addEventListener("load", done); img.addEventListener("error", done); }))));
+    if (doc.fonts && doc.fonts.ready) await settle(doc.fonts.ready);
+    const breaks = [];
+    const all = Array.from(doc.querySelectorAll("*"));
+    for (const el of all) {
+      const style = getComputedStyle(el);
+      if (!backgrounds) {
+        const adjust = style.printColorAdjust || style.webkitPrintColorAdjust || "";
+        if (adjust !== "exact") {
+          el.style.setProperty("background-color", "transparent", "important");
+          el.style.setProperty("background-image", "none", "important");
+          el.style.setProperty("box-shadow", "none", "important");
+          // Text that was light on a background now on white paper is darkened, as Firefox does, so it reads.
+          const rgb = (style.color.match(/[\d.]+/g) || []).map(Number);
+          if (rgb.length >= 3) {
+            const luminance = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+            if (luminance > 0.6) el.style.setProperty("color", "#1f1f1f", "important");
+          }
+        }
+      }
+      const forced = value => /^(page|always|left|right|recto|verso)$/.test(value || "");
+      if (forced(style.breakBefore) || forced(style.pageBreakBefore) || forced(style.breakAfter) || forced(style.pageBreakAfter)) {
+        const box = el.getBoundingClientRect();
+        if (forced(style.breakBefore) || forced(style.pageBreakBefore)) breaks.push(box.top + window.scrollY);
+        if (forced(style.breakAfter) || forced(style.pageBreakAfter)) breaks.push(box.bottom + window.scrollY);
+      }
+    }
+    if (!backgrounds) {
+      doc.documentElement.style.setProperty("background", "white", "important");
+      if (doc.body) doc.body.style.setProperty("background-color", "transparent", "important");
+    }
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const root = doc.documentElement;
+    return {
+      kind: "print_layout",
+      width: Math.max(root.scrollWidth, doc.body ? doc.body.scrollWidth : 0),
+      height: Math.max(root.scrollHeight, doc.body ? doc.body.scrollHeight : 0),
+      breaks: breaks.filter(y => y > 0),
+      marker: (doc.querySelector('meta[name="zendia-print"]') || {}).content || "",
     };
   }
 

@@ -4,10 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Share link confirmation data model, payload construction, and stub share link generation.
-//!
-//! Covers sharing the current page (and spaces/folders), persisting the optional sharer display name and
-//! "Don't ask me again" preference, and formatting the stub share link until a real share service is wired up.
+//! What sharing copies (a page's address, or a folder's or space's pages; there is no share server), and the share
+//! confirmation's data model.
 
 use crate::commands::{ArgumentSchema, ArgumentType, Command, CommandDescriptor, CommandError};
 use crate::model::{BrowserModel, FolderId, SpaceId, TabId};
@@ -161,14 +159,25 @@ pub fn normalize_display_name(raw: &str) -> String {
     raw.trim().chars().take(SHARE_NAME_MAX_LEN).collect()
 }
 
-/// Produces a deterministic stub share URL for a confirmed share action.
-pub fn stub_share_link(title: &str, url: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in title.bytes().chain(std::iter::once(b'|')).chain(url.bytes()) {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
+/// What sharing copies, as there is no share server: a page's own address, or a folder's or space's pages as a
+/// Markdown list (`- [title](url)`), with how many there are and the toast that says so.
+pub fn shared_text(model: &BrowserModel, payload: &SharePayload) -> (String, &'static str) {
+    let list = |tabs: Vec<&crate::model::Tab>| -> String {
+        tabs.into_iter()
+            .filter(|tab| is_shareable_url(&tab.url))
+            .map(|tab| format!("- {}", crate::markdown::link(&tab.display_title(), &tab.url)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    match &payload.target {
+        ShareTarget::Folder { folder_id, .. } => (list(model.folder_tabs(*folder_id)), "Links copied"),
+        ShareTarget::Space { space_id, .. } => {
+            let mut tabs = model.pinned_tabs_in_space(*space_id);
+            tabs.extend(model.normal_tabs_in_space(*space_id));
+            (list(tabs), "Links copied")
+        }
+        _ => (payload.url.clone(), "Link copied"),
     }
-    format!("https://share.zendia.app/s/{:08x}", (hash & 0xffff_ffff) as u32)
 }
 
 /// Kind of shared collection represented by an incoming share link preview.
@@ -435,16 +444,6 @@ mod tests {
     }
 
     #[test]
-    fn stub_share_link_is_deterministic_and_url_shaped() {
-        let a = stub_share_link("Docs", "https://zendia.local/docs");
-        let b = stub_share_link("Docs", "https://zendia.local/docs");
-        let c = stub_share_link("Other", "https://zendia.local/other");
-        assert_eq!(a, b);
-        assert_ne!(a, c);
-        assert!(a.starts_with("https://share.zendia.app/s/"));
-    }
-
-    #[test]
     fn shareable_url_accepts_http_and_https_only() {
         assert!(is_shareable_url("https://example.org/page"));
         assert!(is_shareable_url("http://127.0.0.1:8782/"));
@@ -453,55 +452,51 @@ mod tests {
     }
 
     #[test]
-    fn stub_share_open_and_confirm_flow_updates_model_and_copies_link() {
+    fn sharing_copies_the_real_address_or_the_pages_of_a_space() {
         use crate::BrowserCore;
-        use crate::events::{Event, ViewRequest};
+        use crate::events::Event;
         use crate::stub::StubBackend;
 
         let core = StubBackend::new();
-        let sub = core.subscribe();
-        let mut replica = core.model();
+        let copied = |core: &StubBackend, command: Command| {
+            let sub = core.subscribe();
+            core.invoke(command).unwrap();
+            std::iter::from_fn(|| sub.try_recv().ok()).find_map(|event| match event {
+                Event::ClipboardCopyRequested { text } => Some(text),
+                _ => None,
+            })
+        };
+        let model = core.model();
+        let page = model.active_tab().unwrap().url.clone();
+        assert!(is_shareable_url(&page));
+        let text = copied(
+            &core,
+            Command::ShareOpen {
+                tab_id: None,
+                space_id: None,
+                folder_id: None,
+            },
+        );
+        assert_eq!(
+            text.as_deref(),
+            Some(page.as_str()),
+            "the page's own address, no made-up link"
+        );
 
-        core.invoke(Command::ShareOpen {
-            tab_id: None,
-            space_id: None,
-            folder_id: None,
-        })
+        let space = model.active_space;
+        let list = copied(
+            &core,
+            Command::ShareOpen {
+                tab_id: None,
+                space_id: space,
+                folder_id: None,
+            },
+        )
         .unwrap();
-        let ev = sub.try_recv().unwrap();
-        assert!(matches!(
-            ev,
-            Event::ViewRequested {
-                request: ViewRequest::ShareConfirmOpen { .. },
-                ..
-            }
-        ));
-
-        core.invoke(Command::ShareConfirm {
-            display_name: "Alex".to_string(),
-            dont_ask_again: true,
-            url: Some("https://zendia.local/docs".to_string()),
-            title: Some("Zendia Docs".to_string()),
-        })
-        .unwrap();
-
-        let mut copied_link = None;
-        let mut saw_close = false;
-        while let Ok(ev) = sub.try_recv() {
-            replica.apply_event(&ev);
-            match ev {
-                Event::ClipboardCopyRequested { text } => copied_link = Some(text),
-                Event::ViewRequested {
-                    request: ViewRequest::ShareConfirmClose,
-                    ..
-                } => saw_close = true,
-                _ => {}
-            }
-        }
-        assert!(copied_link.is_some_and(|l| l.starts_with("https://share.zendia.app/s/")));
-        assert!(saw_close);
-        assert_eq!(replica.share.display_name, "Alex");
-        assert!(replica.share.dont_ask_again);
+        assert!(
+            list.lines().count() >= 1 && list.lines().all(|line| line.starts_with("- [")),
+            "{list}"
+        );
     }
 
     #[test]

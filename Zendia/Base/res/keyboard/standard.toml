@@ -137,6 +137,18 @@ keys = ["<C-S-c>", "<D-S-c>"]
 command = "address_bar.copy_current_url"
 description = "Copy current URL"
 
+[[bindings]]
+# NB: Zen's `zen-copy-url-markdown`.
+keys = ["<C-S-A-c>", "<D-S-A-c>"]
+command = "yank.url_markdown"
+description = "Copy current URL as Markdown"
+
+[[bindings]]
+# NB: Firefox's Home key (`goHome`).
+keys = ["<A-Home>", "<D-S-h>"]
+command = "navigation.home"
+description = "Go to home page"
+
 # Developer tools, source view, and Task Manager.
 [[bindings]]
 keys = ["<F12>", "<C-S-i>", "<D-A-i>", "<D-S-i>"]

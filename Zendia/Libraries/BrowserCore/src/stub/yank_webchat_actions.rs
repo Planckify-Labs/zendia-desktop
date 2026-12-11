@@ -145,7 +145,7 @@ impl StubBackend {
                         .and_then(|tid| state.model.tab(tid))
                         .or_else(|| state.model.active_tab())
                         .filter(|tab| !tab.url.is_empty())
-                        .map(|tab| format!("[{}]({})", tab.display_title(), tab.url))
+                        .map(|tab| crate::markdown::link(&tab.display_title(), &tab.url))
                 };
                 if let Some(text) = md {
                     self.record_yank(&text);
@@ -411,6 +411,37 @@ impl StubBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standard_shortcut_copies_the_tab_as_a_markdown_link() {
+        let key = zendia_keymap::KeySequence::parse("<C-S-A-c>").unwrap();
+        let profile = zendia_keymap::Profile::standard();
+        let binding = profile
+            .bindings
+            .iter()
+            .find(|binding| binding.keys == key)
+            .expect("Ctrl+Alt+Shift+C is bound");
+        let command = Command::from_name_and_args(&binding.invocation.command, &[]).unwrap();
+
+        let core = StubBackend::new();
+        {
+            let mut state = core.state.lock().unwrap();
+            let active = state.model.active_tab.unwrap();
+            let tab = state.model.tabs.iter_mut().find(|tab| tab.id == active).unwrap();
+            tab.title = "Notes [draft]".to_string();
+            tab.url = "https://example.com/a (1)".to_string();
+        }
+        let sub = core.subscribe();
+        core.invoke(command).unwrap();
+        let copied = std::iter::from_fn(|| sub.try_recv().ok()).find_map(|event| match event {
+            Event::ClipboardCopyRequested { text } => Some(text),
+            _ => None,
+        });
+        assert_eq!(
+            copied.as_deref(),
+            Some(r"[Notes \[draft\]](https://example.com/a%20%281%29)")
+        );
+    }
 
     #[test]
     fn yank_history_and_webchat_select_open_pickers() {

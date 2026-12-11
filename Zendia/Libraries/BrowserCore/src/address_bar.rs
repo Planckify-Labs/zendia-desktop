@@ -1361,6 +1361,15 @@ pub fn query_address_bar_filtered(
 
     // 5. Inline quick actions (matching ZenUBActionsProvider: >= 3 chars, non-protocol, high score),
     //    including dynamic workspace-switch ("Focus on <Space>") and extension actions.
+    let url_heuristic = matches!(
+        results.first().map(|r| &r.kind),
+        Some(AddressBarResultKind::NavigateUrl { .. })
+    );
+    // An address typed stays the result Enter goes to; a learned action leads only over a search.
+    let mut prioritized_action = url_heuristic;
+    // Actions keep their own places, as Zen's suggested indexes: right after the first result, lower for actions
+    // passed over, whatever else fills the list.
+    let mut placed_actions: Vec<(usize, AddressBarResult)> = Vec::new();
     if trimmed.len() >= 3 && parse_explicit_scheme(trimmed).is_none() {
         let mut action_matches: Vec<(i32, AddressBarResult)> = Vec::new();
         for entry in &model.contributions.palette_entries {
@@ -1417,14 +1426,33 @@ pub fn query_address_bar_filtered(
                 ));
             }
         }
-        action_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-        for (_, item) in action_matches.into_iter().take(2) {
-            secondary.push(item);
+        // What the bar learned (Zen's results learner): actions you use come first, as the result Enter runs, and
+        // actions you keep passing over sink.
+        let learner = &model.results_learner;
+        action_matches.sort_by(|a, b| {
+            learner
+                .score(&b.1.id)
+                .cmp(&learner.score(&a.1.id))
+                .then_with(|| b.0.cmp(&a.0))
+                .then_with(|| a.1.title.cmp(&b.1.title))
+        });
+        for (_, mut item) in action_matches.into_iter().take(2) {
+            if learner.prioritized(&item.id) && !prioritized_action {
+                item.heuristic = true;
+                prioritized_action = true;
+                if let Some(search) = results.first_mut() {
+                    search.heuristic = false;
+                }
+                results.insert(0, item);
+                continue;
+            }
+            let place = 1 + learner.sink(&item.id) as usize + placed_actions.len();
+            placed_actions.push((place, item));
         }
     }
 
     secondary.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
-    let remaining = max_results.saturating_sub(results.len());
+    let remaining = max_results.saturating_sub(results.len() + placed_actions.len());
 
     // Merge remote search suggestions following Firefox's muxing rules:
     // - Only when the heuristic wasn't a direct URL navigation, suggestions are enabled (and allowed for private tabs),
@@ -1434,10 +1462,7 @@ pub fn query_address_bar_filtered(
     let active_is_private = model.active_tab.is_some_and(|id| model.private_tabs.contains(&id));
     let allow_suggestions = model.settings.search_suggestions_enabled
         && (!active_is_private || model.settings.search_suggestions_in_private)
-        && !matches!(
-            results.first().map(|r| &r.kind),
-            Some(AddressBarResultKind::NavigateUrl { .. })
-        );
+        && !url_heuristic;
     let remote = if allow_suggestions {
         matching_remote_suggestions(model, trimmed)
     } else {
@@ -1479,6 +1504,10 @@ pub fn query_address_bar_filtered(
         let local_slots = remaining.saturating_sub(taken_remote.len());
         results.extend(taken_remote);
         results.extend(secondary.into_iter().take(local_slots));
+    }
+    for (place, item) in placed_actions {
+        let at = place.min(results.len());
+        results.insert(at, item);
     }
     results
 }
@@ -2147,6 +2176,61 @@ mod tests {
     use super::*;
     use crate::commands::builtin_command_descriptors;
     use crate::stub::sample_model;
+
+    #[test]
+    fn actions_sit_after_the_first_result_whatever_the_suggestions() {
+        let mut model = sample_model(true);
+        model.search_suggestions = SearchSuggestionsState {
+            query: "settings".into(),
+            engine_name: model.search_engine.name.clone(),
+            items: (0..8).map(|i| format!("settings {i}")).collect(),
+            last_low_results_query: None,
+        };
+        let ids = |model: &BrowserModel| -> Vec<String> {
+            query_address_bar(model, "settings", None, 10)
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        let neutral = ids(&model);
+        assert_eq!(neutral.len(), 10);
+        assert_eq!(neutral[1], "action:zen.action.settings", "{neutral:?}");
+        for _ in 0..3 {
+            model
+                .results_learner
+                .record(None, &["action:zen.action.settings".to_string()]);
+        }
+        assert_eq!(ids(&model)[4], "action:zen.action.settings", "three places lower");
+    }
+
+    #[test]
+    fn learned_actions_lead_and_passed_over_ones_sink() {
+        let mut model = sample_model(true);
+        let actions = |model: &BrowserModel, query: &str| -> Vec<(String, bool)> {
+            query_address_bar(model, query, None, 12)
+                .into_iter()
+                .map(|r| (r.id, r.heuristic))
+                .collect()
+        };
+        let before = actions(&model, "settings");
+        assert!(before[0].0.starts_with("search:"), "{before:?}");
+        let settings_id = before
+            .iter()
+            .map(|(id, _)| id.clone())
+            .find(|id| id == "action:zen.action.settings")
+            .expect("the Settings action matches");
+        model.results_learner.record(Some(&settings_id), std::slice::from_ref(&settings_id));
+        let after = actions(&model, "settings");
+        assert_eq!(
+            after[0],
+            (settings_id.clone(), true),
+            "the learned action is what Enter runs"
+        );
+        assert!(after.iter().filter(|(_, heuristic)| *heuristic).count() == 1);
+        // A typed address stays first.
+        let url = actions(&model, "settings.example.org");
+        assert!(url[0].0.starts_with("url:"), "{url:?}");
+    }
 
     #[test]
     fn palette_lists_each_title_once() {

@@ -752,6 +752,9 @@ public:
     Function<void(String const&)> on_zendia_network_event;
     Function<void(u64, ByteBuffer const&)> on_zendia_network_body;
     void set_zendia_network_watch(bool);
+    // Zendia: a request of the page needs an HTTP login (Basic or Digest). The details are JSON (url, origin, method,
+    // challenge, retry, navigation); the answer is JSON with the `Authorization` value ("authorization"), or {}.
+    Function<void(String const& details_json, Function<void(String)> on_answer)> on_zendia_http_auth;
     // Zendia: a drag started in the page (see Page::page_did_start_drag).
     Function<void(Vector<String> const&, Vector<String> const&)> on_start_drag;
     Function<void()> on_leave_tooltip_area;

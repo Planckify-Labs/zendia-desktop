@@ -612,6 +612,29 @@ pub enum AutomationRequest {
     SerializePage {
         files_dir: String,
     },
+    /// Printing: the document as a static copy to print (no scripts, the current form values, canvases as pictures,
+    /// readable stylesheets inlined with their addresses made absolute), loaded into a hidden print view.
+    SerializeForPrint {
+        /// Only what is selected ("Print selection only").
+        #[serde(default)]
+        selection_only: bool,
+    },
+    /// Printing a PDF tab: how many pages the PDF viewer (pdf.js) shows (0 when the tab is not the viewer); with
+    /// `render`, it also scrolls to each page, lets pdf.js draw it, and keeps its picture (done in a hidden copy
+    /// of the tab, so the user's view does not move).
+    PdfPrintCapture {
+        #[serde(default)]
+        render: bool,
+    },
+    /// Printing a PDF tab: page `index` (0-based) of the last capture, as a PNG data URL.
+    PdfPrintPage {
+        index: u32,
+    },
+    /// Printing, in the print view: waits for its images and fonts, drops backgrounds unless `backgrounds` (as
+    /// paper does, but for `print-color-adjust: exact`), and measures the document and its forced page breaks.
+    PrintLayout {
+        backgrounds: bool,
+    },
     /// Installs the Firefox Accounts WebChannel bridge (`WebChannelMessageToChrome`) strictly on `allowed_origin`.
     InstallWebChannel {
         allowed_origin: String,
@@ -649,14 +672,18 @@ fn default_volume_one() -> f32 {
     1.0
 }
 
-/// An answer from the Automation World.
 /// One subresource of a page saved with [`AutomationRequest::SerializePage`]: fetch `url` into `path` (relative to
-/// the saved file's folder).
+/// the saved file's folder), or write `content` there instead when the page gave it (a stylesheet whose `url()`s now
+/// point at the saved files).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SavedResource {
     pub url: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
+
+/// An answer from the Automation World.
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1040,6 +1067,8 @@ pub enum AutomationResponse {
     },
     /// Unsolicited: pointer left the hovered PiP-eligible video.
     PipHoverEnd,
+    /// Unsolicited: the page called `window.print()` (its `beforeprint` fired).
+    PrintRequested,
     /// Unsolicited: the video currently in Picture-in-Picture was emptied or removed from the DOM.
     PipVideoGone,
     /// Answer to [`AutomationRequest::CanHorizontalScroll`].
@@ -1054,6 +1083,39 @@ pub enum AutomationResponse {
         url: String,
         text: String,
         resources: Vec<SavedResource>,
+    },
+    /// Answer to [`AutomationRequest::SerializeForPrint`]. Each `<style data-zendia-print-sheet="N"></style>` in
+    /// `html` stands for `sheets[N]`, and each `data-zendia-print-media` attribute for a `media` attribute, so that
+    /// their media queries can be read as on paper before the copy loads.
+    PrintSnapshot {
+        html: String,
+        title: String,
+        url: String,
+        sheets: Vec<String>,
+        /// Text is selected on the page.
+        #[serde(default)]
+        has_selection: bool,
+        /// How far down the page the user was reading, 0 to 1 ("Current page").
+        #[serde(default)]
+        scroll_fraction: f64,
+    },
+    /// Answer to [`AutomationRequest::PdfPrintCapture`].
+    PdfPrintCapture {
+        pages: u32,
+    },
+    /// Answer to [`AutomationRequest::PdfPrintPage`].
+    PdfPrintPage {
+        png: String,
+    },
+    /// Answer to [`AutomationRequest::PrintLayout`], in CSS pixels.
+    PrintLayout {
+        width: f64,
+        height: f64,
+        /// Where a page must break (`break-before: page` and the like), from the top.
+        breaks: Vec<f64>,
+        /// The print copy's `<meta name="zendia-print">`, so a blank document that has not loaded it yet is told apart.
+        #[serde(default)]
+        marker: String,
     },
     /// Unsolicited Content -> Chrome WebChannel message (`WebChannelMessageToChrome`) from a verified FxA origin.
     WebChannelToChrome {
@@ -1491,6 +1553,7 @@ mod field_event_tests {
                 resources: vec![SavedResource {
                     url: "https://a.test/a.png".to_string(),
                     path: "Page_files/1-a.png".to_string(),
+                    content: None,
                 }],
             }
         );

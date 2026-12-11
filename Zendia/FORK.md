@@ -24,16 +24,16 @@ Script contexts for the Automation World, plugin page scripts and extension cont
 Trusted Types, error reporting and timers. Since the 2026-12-10 merge a world is upstream's own kind of world
 (`Bindings::create_a_realm_of_wrapper_world_for_window`, `WrapperWorld::Type::Extension`), with the window's settings
 object. LibWeb's C++ can no longer run script for a result, wrap an object or call a callback, so
-`Bindings/Rust/src/html/zendia_worlds.rs` exports those for `ExtensionWorld`. Upstream moved the VM's host hooks,
-exception reporting and promise rejection tracking to Rust, so their extension checks are in the Rust bindings, which
-ask C++ through `web_internals_is_extension_host_defined` (`ExtensionWorld.cpp`).
+`Bindings/Rust/src/html/zendia_worlds.rs` exports those for `ExtensionWorld`. Upstream moved the VM's host hooks to
+Rust, so their extension checks are in the Rust bindings, which ask C++ through `web_internals_is_extension_host_defined`
+(`ExtensionWorld.cpp`). Errors and promise rejections of a world fire in that world only upstream since 2026-12-09
+(`a32b8164bc8`), so Zendia's own checks there were dropped on 2026-12-11 (they kept the events from the extension's
+world too).
 
 - `Libraries/LibFetch/ContentSecurityPolicy/FetchIntegration.cpp`
 - `Libraries/LibWeb/Bindings/Rust/src/bindings/environment_settings_object.rs`
-- `Libraries/LibWeb/Bindings/Rust/src/html/exception_reporting.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/host_hooks.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/mod.rs`
-- `Libraries/LibWeb/Bindings/Rust/src/html/promise_rejection_tracking.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/zendia_worlds.rs`
 - `Libraries/LibWeb/CMakeLists.txt`
 - `Libraries/LibWeb/DOM/Document.cpp`
@@ -57,6 +57,10 @@ Extension origins, CORS-free extension fetches, and the hook for declarativeNetR
 Fetching lives in `LibFetch` since upstream's 2026-11-29 split and knows no pages, so it asks extensions through
 `Fetch::ExtensionHooks`, whose host each process installs: WebContent's (`Loader/ExtensionNetwork.cpp`) reports through
 the request's page, the UI process's (`EmbedderExtensionBridge.cpp`) for the navigations it now fetches itself.
+
+Two LibWeb tests fail by design: `Text/input/wpt-import/url/url-origin.any.html` and `url/a-element-origin.html` each
+expect the origin of `chrome-extension://x:0` to be `null`, where Zendia gives extension pages a tuple origin, as Chrome
+does.
 
 - `Libraries/LibFetch/CMakeLists.txt`
 - `Libraries/LibFetch/Fetch/Fetching/ExtensionHooks.cpp`
@@ -177,6 +181,56 @@ imports (Firefox's own profile migrator copies them) go into the engine's cookie
 `zendia_engine_settings`, `zendia_set_engine_setting` (DNS over HTTPS/TLS, Global Privacy Control, the content blocker
 and its per-site switch), `zendia_estimate_browsing_data` and `zendia_clear_browsing_data` with their answers: Zendia's
 native settings use the engine settings and the clearing that Ladybird's `about:settings` uses, with the same JSON.
+
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `UI/Qt/HubConnection.h`
+
+### Private windows' requests marked for extensions (seam)
+
+The extension stage details that `WebContentPage` and the UI process's fetch host give the embedder say whether the
+view is private (`incognito`), as webRequest reports it. Asking for a document's content scripts says it too, so an
+extension that is not allowed in private windows runs none there (`EmbedderExtensionBridge::content_script_programs`).
+
+- `Libraries/LibWebView/EmbedderExtensionBridge.cpp`
+- `Libraries/LibWebView/EmbedderExtensionBridge.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+
+### HTTP logins asked of Zendia (seam)
+
+Where Fetch's HTTP-network-or-cache fetch aborted a 401 ("Username/password prompt is not implemented"), it now asks
+the embedder through `ExtensionHooks::ask_embedder` (stage `zendiaHttpAuth`) with the challenge, method and URL, and
+fetches again with the `Authorization` value it answers, or keeps the 401 response. A URL without credentials asks at
+once instead of first retrying with none, and a request that cannot prompt (no traversable) asks silently, which
+Zendia answers only with a login of this session. Navigations are fetched in the Hub, whose fetch host is now installed
+at startup (`EmbedderExtensionBridge::install_fetch_host`) and hands the stage to the view; subresources go through
+WebContent's existing extension-stage message to `WebContentPage`. The view asks the UI with
+`zendia_http_auth_requested` and resumes with `zendia_answer_http_auth`.
+
+- `Libraries/LibFetch/Fetch/Fetching/ExtensionHooks.cpp`
+- `Libraries/LibFetch/Fetch/Fetching/ExtensionHooks.h`
+- `Libraries/LibFetch/Fetch/Fetching/Fetching.cpp`
+- `Libraries/LibWebView/EmbedderExtensionBridge.cpp`
+- `Libraries/LibWebView/EmbedderExtensionBridge.h`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Services/Hub/Application.cpp`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `Services/Hub/View.cpp`
+- `Services/Hub/View.h`
+- `UI/Qt/HubConnection.h`
+
+### Passkeys for Zendia's settings window (seam)
+
+`zendia_load_passkeys` and `zendia_remove_passkey`, answered by `zendia_passkeys_loaded`: Settings → Passwords lists the
+passkeys of the engine's built-in authenticator and removes them, as `about:settings` does
+(`AuthenticatorManager::platform_passkeys`, `remove_platform_passkey`), with the same JSON. The prompts of the
+ceremonies themselves are upstream's messages (`view_request_passkey_choice` and the rest), unchanged.
 
 - `Services/Hub/ConnectionFromUI.cpp`
 - `Services/Hub/ConnectionFromUI.h`

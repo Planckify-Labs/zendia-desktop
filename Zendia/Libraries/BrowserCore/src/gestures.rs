@@ -6,7 +6,7 @@
 
 //! Touchpad gesture state machines for history swipe navigation and pinch-to-zoom.
 //!
-//! Thresholds, velocity physics, twitch tolerance, and indicator metrics follow Firefox 160's
+//! Thresholds, velocity physics, and indicator metrics follow Firefox 160's
 //! `SwipeTracker.cpp` (`widget.swipe.*`), `browser-gestureSupport.js` (`browser.swipe.navigation-icon-*`),
 //! and `firefox.js` (`browser.gesture.pinch.*`), while rendering and spring motion live in Freya.
 
@@ -19,8 +19,14 @@ pub const SWIPE_WHOLE_PAGE_PIXEL_SIZE: f64 = 200.0;
 pub const SWIPE_SUCCESS_THRESHOLD: f64 = 0.25;
 /// Weight (in seconds) of finger velocity in commit evaluation (`widget.swipe.success-velocity-contribution`).
 pub const SWIPE_SUCCESS_VELOCITY_CONTRIBUTION: f64 = 0.05;
-/// Reverse-velocity threshold above which lifting aborts the swipe (`widget.swipe.velocity-twitch-tolerance`).
-pub const SWIPE_VELOCITY_TWITCH_TOLERANCE: f64 = 1e-7;
+/// Normalized distance the fingers must turn back toward the edge (8 px) to call off a swipe, or turn out again to
+/// resume it. Firefox aborts on any backward velocity at lift (`widget.swipe.velocity-twitch-tolerance`), which a
+/// resting finger's jitter trips; turning back by a distance is a decision the indicator can show.
+pub const SWIPE_REVERSE_DISARM: f64 = 8.0 / SWIPE_WHOLE_PAGE_PIXEL_SIZE;
+/// How far past [`SWIPE_SUCCESS_THRESHOLD`] a swipe goes (10 px), however far the fingers travel.
+pub const SWIPE_MAX_OVERSHOOT: f64 = 10.0 / SWIPE_WHOLE_PAGE_PIXEL_SIZE;
+/// How far below [`SWIPE_SUCCESS_THRESHOLD`] a ready swipe stays ready (4 px), so the indicator does not flicker.
+pub const SWIPE_READY_HYSTERESIS: f64 = 4.0 / SWIPE_WHOLE_PAGE_PIXEL_SIZE;
 
 /// Edge indicator horizontal start offset (`browser.swipe.navigation-icon-start-position`: `-40 px`).
 pub const SWIPE_NAV_ICON_START_POS: f32 = -40.0;
@@ -191,34 +197,132 @@ enum TrackerMode {
         last_time_ms: u64,
     },
     /// Actively tracking a horizontal history swipe.
-    Swiping {
-        tab_id: TabId,
-        view_id: u64,
-        direction: SwipeDirection,
-        can_go_back: bool,
-        can_go_forward: bool,
-        amount: f64,
-        velocity: f64,
-        last_time_ms: u64,
-    },
+    Swiping(Swipe),
 }
 
-/// Evaluates whether a swipe at `(amount, velocity)` for `direction` succeeds according to Firefox's `SwipeTracker`.
-pub fn compute_swipe_success(amount: f64, velocity: f64, direction: SwipeDirection) -> bool {
-    let target = direction.target_sign();
-    if velocity * target < -SWIPE_VELOCITY_TWITCH_TOLERANCE {
-        return false;
+/// A horizontal history swipe in progress.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Swipe {
+    tab_id: TabId,
+    view_id: u64,
+    direction: SwipeDirection,
+    can_go_back: bool,
+    can_go_forward: bool,
+    /// Signed normalized amount, within [`allowed_range`].
+    amount: f64,
+    /// Smoothed signed finger velocity in amounts per second.
+    velocity: f64,
+    last_time_ms: u64,
+    /// False once the fingers turned back toward the edge by [`SWIPE_REVERSE_DISARM`], true again once they turned
+    /// out by as much.
+    heading_out: bool,
+    /// Progress where the fingers last turned: the furthest point while heading out, the nearest while heading back.
+    turn_progress: f64,
+    /// Releasing the fingers now navigates, as the indicator shows.
+    ready: bool,
+}
+
+impl Swipe {
+    /// Distance toward the navigation, `0.0` at the edge.
+    fn progress(&self) -> f64 {
+        self.amount * self.direction.target_sign()
     }
-    (amount * target + velocity * target * SWIPE_SUCCESS_VELOCITY_CONTRIBUTION) >= SWIPE_SUCCESS_THRESHOLD
+
+    fn advance(&mut self, finger_dx: f64, timestamp_ms: u64) {
+        let dt_ms = timestamp_ms.saturating_sub(self.last_time_ms);
+        let delta_amount = finger_dx / SWIPE_WHOLE_PAGE_PIXEL_SIZE;
+        let (min_amount, max_amount) = allowed_range(self.can_go_back, self.can_go_forward, self.direction);
+        self.amount = (self.amount + delta_amount).clamp(min_amount, max_amount);
+        let inst_vel = if dt_ms > 0 {
+            let dt_secs = (dt_ms as f64 / 1000.0).clamp(0.004, 0.15);
+            delta_amount / dt_secs
+        } else {
+            self.velocity
+        };
+        self.velocity = if dt_ms > VELOCITY_STALE_MS {
+            inst_vel
+        } else {
+            self.velocity * (1.0 - VELOCITY_SMOOTHING) + inst_vel * VELOCITY_SMOOTHING
+        };
+        self.last_time_ms = timestamp_ms;
+
+        let progress = self.progress();
+        if self.heading_out {
+            self.turn_progress = self.turn_progress.max(progress);
+            if self.turn_progress - progress >= SWIPE_REVERSE_DISARM {
+                self.heading_out = false;
+                self.turn_progress = progress;
+            }
+        } else {
+            self.turn_progress = self.turn_progress.min(progress);
+            if progress - self.turn_progress >= SWIPE_REVERSE_DISARM {
+                self.heading_out = true;
+                self.turn_progress = progress;
+            }
+        }
+        self.update_ready();
+    }
+
+    fn update_ready(&mut self) {
+        // Readiness holds a little below the threshold so the indicator does not flicker while the fingers rest on it.
+        let threshold = if self.ready {
+            SWIPE_SUCCESS_THRESHOLD - SWIPE_READY_HYSTERESIS
+        } else {
+            SWIPE_SUCCESS_THRESHOLD
+        };
+        self.ready = self.heading_out && self.progress() >= threshold;
+    }
+
+    /// Whether lifting the fingers at `timestamp_ms` navigates: when the indicator shows ready, or on a quick flick
+    /// toward the navigation (`widget.swipe.success-velocity-contribution`). Fingers that turned back never navigate.
+    fn succeeds_on_release(&self, timestamp_ms: u64) -> bool {
+        if !self.heading_out {
+            return false;
+        }
+        if self.ready {
+            return true;
+        }
+        // Fingers that rested before lifting have no velocity left.
+        if timestamp_ms.saturating_sub(self.last_time_ms) > VELOCITY_STALE_MS {
+            return false;
+        }
+        let velocity = self.velocity * self.direction.target_sign();
+        velocity > 0.0 && self.progress() + velocity * SWIPE_SUCCESS_VELOCITY_CONTRIBUTION >= SWIPE_SUCCESS_THRESHOLD
+    }
+
+    fn indicator(&self) -> SwipeIndicatorState {
+        SwipeIndicatorState::from_amount(self.tab_id, self.view_id, self.direction, self.amount, self.ready)
+    }
+
+    fn committed(&self) -> SwipeOutcome {
+        SwipeOutcome::Committed {
+            tab_id: self.tab_id,
+            view_id: self.view_id,
+            direction: self.direction,
+        }
+    }
+
+    fn cancelled(&self) -> SwipeOutcome {
+        SwipeOutcome::Cancelled {
+            tab_id: self.tab_id,
+            view_id: self.view_id,
+            direction: self.direction,
+        }
+    }
 }
 
 /// Stateful touchpad swipe-to-navigate tracker driven by engine-answered `MouseWheel` events.
 ///
 /// Sign convention: `finger_dx > 0.0` means two fingers moved rightward (pulling Back from the left edge);
 /// `finger_dx < 0.0` means two fingers moved leftward (pulling Forward from the right edge).
+///
+/// Every swipe the tracker shows ends in [`SwipeOutcome::Committed`] or [`SwipeOutcome::Cancelled`], so the indicator
+/// never outlives it.
 #[derive(Clone, Debug)]
 pub struct SwipeNavigationTracker {
     mode: TrackerMode,
+    /// The current gesture came with a `Started` phase, so it lasts until `Ended` however long the fingers rest.
+    phased: bool,
 }
 
 impl Default for SwipeNavigationTracker {
@@ -231,47 +335,22 @@ impl SwipeNavigationTracker {
     pub fn new() -> Self {
         Self {
             mode: TrackerMode::Idle,
+            phased: false,
         }
     }
 
     /// Currently active visual indicator state, if a swipe is in progress.
     pub fn active_indicator(&self) -> Option<SwipeIndicatorState> {
-        match self.mode {
-            TrackerMode::Swiping {
-                tab_id,
-                view_id,
-                direction,
-                amount,
-                velocity,
-                ..
-            } => {
-                let will_navigate = compute_swipe_success(amount, velocity, direction);
-                Some(SwipeIndicatorState::from_amount(
-                    tab_id,
-                    view_id,
-                    direction,
-                    amount,
-                    will_navigate,
-                ))
-            }
+        match &self.mode {
+            TrackerMode::Swiping(swipe) => Some(swipe.indicator()),
             _ => None,
         }
     }
 
     /// Cancels any active swipe (e.g. on tab switch, tab close, or window blur).
     pub fn cancel(&mut self) -> SwipeOutcome {
-        let prev = std::mem::replace(&mut self.mode, TrackerMode::Idle);
-        match prev {
-            TrackerMode::Swiping {
-                tab_id,
-                view_id,
-                direction,
-                ..
-            } => SwipeOutcome::Cancelled {
-                tab_id,
-                view_id,
-                direction,
-            },
+        match std::mem::replace(&mut self.mode, TrackerMode::Idle) {
+            TrackerMode::Swiping(swipe) => swipe.cancelled(),
             _ => SwipeOutcome::None,
         }
     }
@@ -286,52 +365,69 @@ impl SwipeNavigationTracker {
         result: WheelHandlingResult,
         timestamp_ms: u64,
     ) -> SwipeOutcome {
+        match phase {
+            GesturePhase::Started => self.phased = true,
+            GesturePhase::Ended | GesturePhase::Cancelled => self.phased = false,
+            GesturePhase::Moved | GesturePhase::Momentum => {}
+        }
+
         if !ctx.enabled || ctx.in_glance {
             return self.cancel();
         }
 
-        // Start a fresh gesture if explicitly started or after a long pause (unphased sources).
-        let timed_out = match self.mode {
-            TrackerMode::Pending { last_time_ms, .. }
-            | TrackerMode::Blocked { last_time_ms }
-            | TrackerMode::Swiping { last_time_ms, .. } => timestamp_ms.saturating_sub(last_time_ms) > GESTURE_GAP_MS,
-            TrackerMode::Idle => false,
-        };
-        if timed_out && phase != GesturePhase::Ended && phase != GesturePhase::Cancelled {
-            self.mode = TrackerMode::Idle;
-        }
-
+        // A swipe this step replaces still has to spring its indicator away, unless the step shows a new one.
+        let mut discarded = SwipeOutcome::None;
         match phase {
             GesturePhase::Cancelled => return self.cancel(),
             GesturePhase::Ended => return self.finish_gesture(timestamp_ms),
-            GesturePhase::Momentum => {
-                // Kinetic coasting after fingers lift never starts or updates a history swipe.
-                return SwipeOutcome::None;
-            }
-            GesturePhase::Started => {
-                if !matches!(self.mode, TrackerMode::Idle) {
-                    // Cleanly terminate any stale gesture before starting the new one.
-                    self.mode = TrackerMode::Idle;
-                }
+            // Kinetic coasting after fingers lift never starts or updates a history swipe.
+            GesturePhase::Momentum => return SwipeOutcome::None,
+            // Cleanly terminate any stale gesture before starting the new one.
+            GesturePhase::Started => discarded = self.cancel(),
+            // Sources without phases have no end: a pause between steps ends the gesture.
+            GesturePhase::Moved if !self.phased && self.paused_since_last_step(timestamp_ms) => {
+                discarded = self.cancel()
             }
             GesturePhase::Moved => {}
         }
 
+        let outcome = self.track_step(ctx, finger_dx, finger_dy, result, timestamp_ms, &mut discarded);
+        match outcome {
+            SwipeOutcome::None => discarded,
+            outcome => outcome,
+        }
+    }
+
+    fn paused_since_last_step(&self, timestamp_ms: u64) -> bool {
+        let last_time_ms = match &self.mode {
+            TrackerMode::Pending { last_time_ms, .. } | TrackerMode::Blocked { last_time_ms } => *last_time_ms,
+            TrackerMode::Swiping(swipe) => swipe.last_time_ms,
+            TrackerMode::Idle => return false,
+        };
+        timestamp_ms.saturating_sub(last_time_ms) > GESTURE_GAP_MS
+    }
+
+    fn track_step(
+        &mut self,
+        ctx: SwipeContext,
+        finger_dx: f64,
+        finger_dy: f64,
+        result: WheelHandlingResult,
+        timestamp_ms: u64,
+        discarded: &mut SwipeOutcome,
+    ) -> SwipeOutcome {
+        // A step without motion (the start or end marker of a phased gesture) scrolled nothing, whatever the compositor
+        // answered for it, so only a page that cancelled it claims the gesture.
+        let has_motion = finger_dx != 0.0 || finger_dy != 0.0;
+        let page_took_gesture = match result {
+            WheelHandlingResult::Handled => has_motion,
+            WheelHandlingResult::Cancelled => true,
+            WheelHandlingResult::Accepted | WheelHandlingResult::Dropped => false,
+        };
+
         // If the page scrolled or cancelled the wheel event, lock this entire gesture to the page.
-        if matches!(result, WheelHandlingResult::Handled | WheelHandlingResult::Cancelled) {
-            let outcome = match self.mode {
-                TrackerMode::Swiping {
-                    tab_id,
-                    view_id,
-                    direction,
-                    ..
-                } => SwipeOutcome::Cancelled {
-                    tab_id,
-                    view_id,
-                    direction,
-                },
-                _ => SwipeOutcome::None,
-            };
+        if page_took_gesture {
+            let outcome = self.cancel();
             self.mode = TrackerMode::Blocked {
                 last_time_ms: timestamp_ms,
             };
@@ -343,32 +439,18 @@ impl SwipeNavigationTracker {
         }
 
         // Switching target view/tab mid-gesture resets state.
-        match self.mode {
-            TrackerMode::Pending { view_id, .. } | TrackerMode::Swiping { view_id, .. } if view_id != ctx.view_id => {
-                let _ = self.cancel();
-            }
+        match &self.mode {
+            TrackerMode::Pending { view_id, .. } if *view_id != ctx.view_id => *discarded = self.cancel(),
+            TrackerMode::Swiping(swipe) if swipe.view_id != ctx.view_id => *discarded = self.cancel(),
             _ => {}
         }
 
-        match self.mode {
-            TrackerMode::Blocked { .. } => {
-                self.mode = TrackerMode::Blocked {
-                    last_time_ms: timestamp_ms,
-                };
+        match &mut self.mode {
+            TrackerMode::Blocked { last_time_ms } => {
+                *last_time_ms = timestamp_ms;
                 SwipeOutcome::None
             }
             TrackerMode::Idle => {
-                if finger_dx == 0.0 && finger_dy == 0.0 {
-                    // Zero-delta `Started` event: enter Pending and wait for actual motion.
-                    self.mode = TrackerMode::Pending {
-                        tab_id: ctx.tab_id,
-                        view_id: ctx.view_id,
-                        travel_x: 0.0,
-                        travel_y: 0.0,
-                        last_time_ms: timestamp_ms,
-                    };
-                    return SwipeOutcome::None;
-                }
                 self.mode = TrackerMode::Pending {
                     tab_id: ctx.tab_id,
                     view_id: ctx.view_id,
@@ -376,60 +458,27 @@ impl SwipeNavigationTracker {
                     travel_y: 0.0,
                     last_time_ms: timestamp_ms,
                 };
+                if finger_dx == 0.0 && finger_dy == 0.0 {
+                    // Zero-delta `Started` event: wait in Pending for actual motion.
+                    return SwipeOutcome::None;
+                }
                 self.advance_pending(ctx, finger_dx, finger_dy, timestamp_ms)
             }
             TrackerMode::Pending { .. } => self.advance_pending(ctx, finger_dx, finger_dy, timestamp_ms),
-            TrackerMode::Swiping {
-                tab_id,
-                view_id,
-                direction,
-                can_go_back,
-                can_go_forward,
-                amount,
-                velocity,
-                last_time_ms,
-            } => {
-                let dt_ms = timestamp_ms.saturating_sub(last_time_ms);
-                let delta_amount = finger_dx / SWIPE_WHOLE_PAGE_PIXEL_SIZE;
-                let (min_amount, max_amount) = allowed_range(can_go_back, can_go_forward, direction);
-                let next_amount = (amount + delta_amount).clamp(min_amount, max_amount);
-                let inst_vel = if dt_ms > 0 {
-                    let dt_secs = (dt_ms as f64 / 1000.0).clamp(0.004, 0.15);
-                    delta_amount / dt_secs
-                } else {
-                    velocity
-                };
-                let next_velocity = if dt_ms > VELOCITY_STALE_MS {
-                    inst_vel
-                } else {
-                    velocity * (1.0 - VELOCITY_SMOOTHING) + inst_vel * VELOCITY_SMOOTHING
-                };
-                self.mode = TrackerMode::Swiping {
-                    tab_id,
-                    view_id,
-                    direction,
-                    can_go_back,
-                    can_go_forward,
-                    amount: next_amount,
-                    velocity: next_velocity,
-                    last_time_ms: timestamp_ms,
-                };
-                let will_navigate = compute_swipe_success(next_amount, next_velocity, direction);
-                SwipeOutcome::Updated(SwipeIndicatorState::from_amount(
-                    tab_id,
-                    view_id,
-                    direction,
-                    next_amount,
-                    will_navigate,
-                ))
+            TrackerMode::Swiping(swipe) => {
+                swipe.advance(finger_dx, timestamp_ms);
+                SwipeOutcome::Updated(swipe.indicator())
             }
         }
     }
 
     /// Settles an unphased gesture after an idle pause (for sources that do not deliver `Ended`).
     pub fn settle_if_idle(&mut self, now_ms: u64) -> SwipeOutcome {
-        match self.mode {
-            TrackerMode::Swiping { last_time_ms, .. } if now_ms.saturating_sub(last_time_ms) >= GESTURE_GAP_MS => {
+        if self.phased {
+            return SwipeOutcome::None;
+        }
+        match &self.mode {
+            TrackerMode::Swiping(swipe) if now_ms.saturating_sub(swipe.last_time_ms) >= GESTURE_GAP_MS => {
                 self.finish_gesture(now_ms)
             }
             _ => SwipeOutcome::None,
@@ -503,7 +552,7 @@ impl SwipeNavigationTracker {
         } else {
             0.0
         };
-        self.mode = TrackerMode::Swiping {
+        let mut swipe = Swipe {
             tab_id,
             view_id,
             direction,
@@ -512,59 +561,31 @@ impl SwipeNavigationTracker {
             amount,
             velocity,
             last_time_ms: timestamp_ms,
+            heading_out: true,
+            turn_progress: amount * direction.target_sign(),
+            ready: false,
         };
-        let will_navigate = compute_swipe_success(amount, velocity, direction);
-        SwipeOutcome::Updated(SwipeIndicatorState::from_amount(
-            tab_id,
-            view_id,
-            direction,
-            amount,
-            will_navigate,
-        ))
+        swipe.update_ready();
+        self.mode = TrackerMode::Swiping(swipe);
+        SwipeOutcome::Updated(swipe.indicator())
     }
 
     fn finish_gesture(&mut self, timestamp_ms: u64) -> SwipeOutcome {
-        let prev = std::mem::replace(&mut self.mode, TrackerMode::Idle);
-        match prev {
-            TrackerMode::Swiping {
-                tab_id,
-                view_id,
-                direction,
-                amount,
-                velocity,
-                last_time_ms,
-                ..
-            } => {
-                // If the fingers rested motionless before lifting, zero out stale velocity so only distance counts.
-                let effective_velocity = if timestamp_ms.saturating_sub(last_time_ms) > VELOCITY_STALE_MS {
-                    0.0
-                } else {
-                    velocity
-                };
-                if compute_swipe_success(amount, effective_velocity, direction) {
-                    SwipeOutcome::Committed {
-                        tab_id,
-                        view_id,
-                        direction,
-                    }
-                } else {
-                    SwipeOutcome::Cancelled {
-                        tab_id,
-                        view_id,
-                        direction,
-                    }
-                }
-            }
+        match std::mem::replace(&mut self.mode, TrackerMode::Idle) {
+            TrackerMode::Swiping(swipe) if swipe.succeeds_on_release(timestamp_ms) => swipe.committed(),
+            TrackerMode::Swiping(swipe) => swipe.cancelled(),
             _ => SwipeOutcome::None,
         }
     }
 }
 
 fn allowed_range(can_go_back: bool, can_go_forward: bool, direction: SwipeDirection) -> (f64, f64) {
-    // Match `SwipeTracker::ClampToAllowedRange`: stay within [0, 1] for Back and [-1, 0] for Forward.
+    // Like `SwipeTracker::ClampToAllowedRange`, the swipe stays on its own side of the edge, but it stops just past the
+    // threshold, where the indicator stops moving: turning back then moves the indicator back at once.
+    let max = SWIPE_SUCCESS_THRESHOLD + SWIPE_MAX_OVERSHOOT;
     match direction {
-        SwipeDirection::Back => (0.0, if can_go_back { 1.0 } else { 0.0 }),
-        SwipeDirection::Forward => (if can_go_forward { -1.0 } else { 0.0 }, 0.0),
+        SwipeDirection::Back => (0.0, if can_go_back { max } else { 0.0 }),
+        SwipeDirection::Forward => (if can_go_forward { -max } else { 0.0 }, 0.0),
     }
 }
 
@@ -781,9 +802,10 @@ mod tests {
         tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Accepted, 0);
         tracker.on_wheel_finished(c, 15.0, 0.0, GesturePhase::Moved, WheelHandlingResult::Accepted, 10);
         let outcome = tracker.on_wheel_finished(c, 15.0, 0.0, GesturePhase::Moved, WheelHandlingResult::Accepted, 20);
+        // The indicator shows the distance only; the flick's speed carries it at the lift.
         assert!(matches!(
             outcome,
-            SwipeOutcome::Updated(ind) if ind.will_navigate && ind.direction == SwipeDirection::Back
+            SwipeOutcome::Updated(ind) if !ind.will_navigate && ind.direction == SwipeDirection::Back
         ));
 
         assert_eq!(
@@ -804,8 +826,8 @@ mod tests {
         tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Accepted, 0);
         tracker.on_wheel_finished(c, 40.0, 0.0, GesturePhase::Moved, WheelHandlingResult::Accepted, 100);
         tracker.on_wheel_finished(c, 30.0, 0.0, GesturePhase::Moved, WheelHandlingResult::Accepted, 200);
-        // Fingers twitch backward (-10px quickly) just before lifting: amount is still 0.30 >= 0.25,
-        // but velocity is negative, so twitch tolerance aborts and clamps display below ready.
+        // Fingers turn back (-10px) just before lifting: amount is still 0.30 >= 0.25, but turning back by 8px calls
+        // the swipe off, and the indicator shows it is no longer ready.
         let outcome = tracker.on_wheel_finished(c, -10.0, 0.0, GesturePhase::Moved, WheelHandlingResult::Accepted, 210);
         assert!(matches!(
             outcome,
@@ -850,6 +872,136 @@ mod tests {
         );
         assert_eq!(
             tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Ended, WheelHandlingResult::Accepted, 240),
+            SwipeOutcome::None
+        );
+    }
+
+    fn drag(tracker: &mut SwipeNavigationTracker, c: SwipeContext, dx: f64, steps: u64, t0: u64) -> SwipeOutcome {
+        let mut last = SwipeOutcome::None;
+        for step in 1..=steps {
+            last = tracker.on_wheel_finished(
+                c,
+                dx,
+                0.0,
+                GesturePhase::Moved,
+                WheelHandlingResult::Accepted,
+                t0 + step * 10,
+            );
+        }
+        last
+    }
+
+    fn is_ready(outcome: SwipeOutcome) -> bool {
+        matches!(outcome, SwipeOutcome::Updated(ind) if ind.will_navigate)
+    }
+
+    #[test]
+    fn resting_then_turning_back_calls_off_the_swipe() {
+        let mut tracker = SwipeNavigationTracker::new();
+        let c = ctx(true, false);
+        let cancelled = SwipeOutcome::Cancelled {
+            tab_id: TabId(7),
+            view_id: 70,
+            direction: SwipeDirection::Back,
+        };
+
+        tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Accepted, 0);
+        assert!(is_ready(drag(&mut tracker, c, 8.0, 10, 0)));
+        // The fingers rest well past the pause that ends a gesture without phases, then head back.
+        let back = drag(&mut tracker, c, -4.0, 3, 600);
+        assert!(matches!(back, SwipeOutcome::Updated(ind) if !ind.will_navigate));
+        assert_eq!(
+            tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Ended, WheelHandlingResult::Accepted, 700),
+            cancelled
+        );
+        assert!(tracker.active_indicator().is_none());
+
+        // Changing their mind again: out, back, then out past the threshold once more navigates.
+        tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Accepted, 1000);
+        assert!(is_ready(drag(&mut tracker, c, 8.0, 10, 1000)));
+        assert!(!is_ready(drag(&mut tracker, c, -4.0, 4, 1200)));
+        assert!(is_ready(drag(&mut tracker, c, 4.0, 4, 1300)));
+        assert!(matches!(
+            tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Ended, WheelHandlingResult::Accepted, 1400),
+            SwipeOutcome::Committed { .. }
+        ));
+    }
+
+    #[test]
+    fn readiness_does_not_flicker_at_the_threshold() {
+        let mut tracker = SwipeNavigationTracker::new();
+        let c = ctx(true, false);
+        tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Accepted, 0);
+        // 51px is just past the 50px threshold.
+        assert!(is_ready(drag(&mut tracker, c, 5.1, 10, 0)));
+        // A resting finger jitters a pixel or two either way.
+        for (i, dx) in [-1.0, 1.5, -2.0, 1.0, -1.5, 2.0].into_iter().enumerate() {
+            let t = 200 + i as u64 * 10;
+            let outcome = tracker.on_wheel_finished(c, dx, 0.0, GesturePhase::Moved, WheelHandlingResult::Accepted, t);
+            assert!(is_ready(outcome), "jitter step {i} lost readiness");
+        }
+    }
+
+    #[test]
+    fn a_new_gesture_springs_away_the_indicator_of_an_unfinished_one() {
+        let mut tracker = SwipeNavigationTracker::new();
+        let c = ctx(true, false);
+        tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Accepted, 0);
+        assert!(is_ready(drag(&mut tracker, c, 8.0, 10, 0)));
+        // The end of that gesture never came; the next gesture is vertical, so it shows nothing of its own.
+        assert_eq!(
+            tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Accepted, 2000),
+            SwipeOutcome::Cancelled {
+                tab_id: TabId(7),
+                view_id: 70,
+                direction: SwipeDirection::Back,
+            }
+        );
+        assert_eq!(
+            tracker.on_wheel_finished(c, 0.0, 10.0, GesturePhase::Moved, WheelHandlingResult::Handled, 2010),
+            SwipeOutcome::None
+        );
+        assert!(tracker.active_indicator().is_none());
+    }
+
+    #[test]
+    fn handled_start_marker_without_motion_does_not_block_swipe() {
+        let mut tracker = SwipeNavigationTracker::new();
+        let c = ctx(true, false);
+
+        // The compositor answers the zero-delta start of a touchpad gesture as handled; it scrolled nothing.
+        assert_eq!(
+            tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Handled, 0),
+            SwipeOutcome::None
+        );
+        let mut last = None;
+        for step in 1..=6 {
+            let outcome = tracker.on_wheel_finished(
+                c,
+                10.0,
+                0.0,
+                GesturePhase::Moved,
+                WheelHandlingResult::Accepted,
+                step * 100,
+            );
+            if let SwipeOutcome::Updated(ind) = outcome {
+                last = Some(ind);
+            }
+        }
+        assert!(last.is_some_and(|ind| ind.will_navigate));
+        assert_eq!(
+            tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Ended, WheelHandlingResult::Handled, 620),
+            SwipeOutcome::Committed {
+                tab_id: TabId(7),
+                view_id: 70,
+                direction: SwipeDirection::Back,
+            }
+        );
+
+        // A page that cancels even the motionless start still claims the gesture.
+        tracker.on_wheel_finished(c, 0.0, 0.0, GesturePhase::Started, WheelHandlingResult::Cancelled, 1000);
+        assert_eq!(
+            tracker.on_wheel_finished(c, 60.0, 0.0, GesturePhase::Moved, WheelHandlingResult::Accepted, 1020),
             SwipeOutcome::None
         );
     }

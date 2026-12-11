@@ -132,6 +132,25 @@ pub fn parse_inline(text: &str, partial: bool) -> Vec<MdInline> {
     nodes
 }
 
+/// A Markdown link to `url` with `title` as its text (the URL when there is no title), as Zen's "Copy URL as Markdown"
+/// writes it. Brackets in the title and parentheses and spaces in the URL are escaped, so the link stays one link.
+pub fn link(title: &str, url: &str) -> String {
+    let title = title.trim();
+    let text = if title.is_empty() { url } else { title };
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '[' | ']') {
+            escaped.push('\\');
+        }
+        escaped.push(match ch {
+            '\n' | '\r' => ' ',
+            other => other,
+        });
+    }
+    let target = url.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+    format!("[{escaped}]({target})")
+}
+
 /// Returns `Some(href)` only for safe `http:`, `https:`, and `mailto:` URLs.
 pub fn safe_href(href: &str) -> Option<String> {
     let trimmed = href.trim();
@@ -883,6 +902,22 @@ fn read_emphasis<'a>(text: &'a str, start: usize, partial: bool) -> Option<(Inli
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn link_escapes_title_and_url() {
+        assert_eq!(
+            link("Rust (book)", "https://example.com/a"),
+            "[Rust (book)](https://example.com/a)"
+        );
+        assert_eq!(
+            link("a [b] \\ c", "https://x.test/p(1) q"),
+            "[a \\[b\\] \\\\ c](https://x.test/p%281%29%20q)"
+        );
+        assert_eq!(link("  ", "https://x.test/"), "[https://x.test/](https://x.test/)");
+        let parsed = parse_inline(&link("a ] b", "https://x.test/(y)"), false);
+        assert!(matches!(parsed.as_slice(), [MdInline::Link { .. }]), "{parsed:?}");
+    }
+
     use super::*;
 
     #[test]

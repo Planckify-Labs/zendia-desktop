@@ -407,6 +407,12 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                 page_gestures.on_wheel_finished(view_id, input_id, result, &core_view);
                             }
                         }
+                        WindowInboxMsg::InputReleased { view_id, input_id } => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                page_gestures.on_input_released(view_id, input_id, &core_view);
+                            }
+                        }
                         WindowInboxMsg::HorizontalScrollability {
                             view_id,
                             probe_id,
@@ -1146,7 +1152,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     devtools_modals.open_webcompat();
                 }
                 // The runtime saves the page (it owns the Hub adapter); nothing to draw here.
-                ViewRequest::SavePage { .. } | ViewRequest::ReaderSaveSimplified { .. } => {}
+                ViewRequest::SavePage { .. }
+                | ViewRequest::ReaderSaveSimplified { .. }
+                | ViewRequest::PrintRender { .. }
+                | ViewRequest::PrintOutput { .. } => {}
                 ViewRequest::ShortcutsOpen => {
                     menu_state.close_all();
                     address_bar_state.close();
@@ -1966,6 +1975,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                     dx,
                                     dy,
                                     gesture_phase_from_touch(phase),
+                                    &core_view,
                                 );
                                 let dpr = rect.device_pixel_ratio;
                                 let local_pt = Web_DevicePixelPoint {
@@ -2452,6 +2462,8 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         .child(crate::ui::devtools::DevToolsModalLayer)
         .child(AddressBarLayer)
         .child(crate::ui::page::screenshot::ScreenshotOverlay)
+        .child(crate::ui::page::print_dialog::PrintDialogLayer)
+        .child(crate::ui::chrome::toolbar_customizer::ToolbarCustomizerLayer)
         .child(VimPickerOverlay)
         .child(MediaPreviewOverlay)
         .child(crate::ui::downloads::DownloadDetailsLayer)

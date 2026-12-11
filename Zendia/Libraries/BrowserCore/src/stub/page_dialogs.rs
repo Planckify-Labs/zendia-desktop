@@ -13,7 +13,7 @@ use crate::page_dialog::{
     DialogContext, DialogRequest, PageDialog, PageDialogAnswer, PageDialogKind, PageDialogOffer, PageDialogOpen,
     dialog_site, parse_color_hex,
 };
-use crate::site_info::{PermissionState, SitePermissionKind, origin_for_url};
+use crate::site_info::{PermissionState, SiteInfo, SitePermissionKind, origin_for_url};
 use std::time::Instant;
 
 impl StubBackend {
@@ -40,18 +40,19 @@ impl StubBackend {
             };
             let in_panel = state.model.tab(tab_id).is_none();
             let site = dialog_site(&url);
-            let permission = |kind| {
-                state
-                    .model
-                    .site_info
-                    .get(&origin_for_url(&url))
-                    .map_or(PermissionState::Prompt, |info| info.permission_state(kind))
+            let site_info = state.model.site_info.get(&origin_for_url(&url));
+            let permission = |kind| site_info.map_or(PermissionState::Prompt, |info| info.permission_state(kind));
+            let may_open_scheme = match &kind {
+                PageDialogKind::ExternalUrl { scheme, .. } => {
+                    site_info.is_some_and(|info| info.may_open_scheme(scheme))
+                }
+                _ => false,
             };
             let context = DialogContext {
                 // NB: A panel's page is in view whenever it can ask.
                 tab_is_active: in_panel || state.model.active_tab == Some(tab_id),
                 may_focus_tab: permission(SitePermissionKind::FocusTabByPrompt) == PermissionState::Allow,
-                may_open_scheme: permission(SitePermissionKind::OpenProtocolHandler) == PermissionState::Allow,
+                may_open_scheme,
                 blocked_from_opening: permission(SitePermissionKind::OpenProtocolHandler) == PermissionState::Block,
             };
             let request = DialogRequest {
@@ -287,9 +288,13 @@ impl StubBackend {
         };
         self.bus.publish(Event::PageDialogChanged { tab_id, dialog: None });
         if answer.checked && !url.is_empty() {
+            if let (PageDialogOffer::AlwaysOpenScheme, true, PageDialogKind::ExternalUrl { scheme, .. }) =
+                (dialog.offer, answer.accepted, &dialog.kind)
+            {
+                self.allow_site_scheme(&url, scheme);
+            }
             let remembered = match dialog.offer {
                 PageDialogOffer::AllowFocusTab => Some(SitePermissionKind::FocusTabByPrompt),
-                PageDialogOffer::AlwaysOpenScheme if answer.accepted => Some(SitePermissionKind::OpenProtocolHandler),
                 _ => None,
             };
             if let Some(kind) = remembered {
@@ -304,6 +309,33 @@ impl StubBackend {
             Some(source) => source.answer_page_dialog(&dialog, &answer),
             None => Ok(()),
         }
+    }
+}
+
+impl StubBackend {
+    /// "Always allow <site> to open <scheme> links": kept with the core's site settings, for this scheme only.
+    fn allow_site_scheme(&self, url: &str, scheme: &str) {
+        let (info, store) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let entry = state
+                .model
+                .site_info
+                .entry(origin_for_url(url))
+                .or_insert_with(|| SiteInfo::for_url(url));
+            if !entry.allow_scheme(scheme) {
+                return;
+            }
+            let info = entry.clone();
+            let record =
+                crate::site_store::record_from_sites(state.model.site_info.values(), &state.model.extension_order);
+            (info, state.site_store_path.clone().map(|path| (path, record)))
+        };
+        if let Some((path, record)) = store
+            && let Err(error) = crate::site_store::save_site_store_to(&path, &record)
+        {
+            eprintln!("zendia: failed to save site-settings.json: {error}");
+        }
+        self.bus.publish(Event::SiteInfoUpdated { info });
     }
 }
 
@@ -322,6 +354,87 @@ mod tests {
 
     fn first_tab(core: &StubBackend) -> TabId {
         core.model().tabs[0].id
+    }
+
+    #[test]
+    fn always_allow_covers_one_scheme_of_one_site_and_is_kept() {
+        let core = StubBackend::new();
+        let dir = std::env::temp_dir().join(format!("zendia-open-schemes-{}", std::process::id()));
+        let path = dir.join("site-settings.json");
+        core.apply_site_store(Some(path.clone()), Default::default());
+        let tab = first_tab(&core);
+        let url = core.model().tabs[0].url.clone();
+        let link = |scheme: &str| PageDialogKind::ExternalUrl {
+            url: format!("{scheme}:someone"),
+            scheme: scheme.into(),
+            application: "App".into(),
+        };
+        assert_eq!(core.feed_page_dialog(tab, link("mailto"), Some(1), None, None), None);
+        core.invoke(Command::PageDialogAnswer {
+            tab_id: Some(tab),
+            accepted: true,
+            text: None,
+            color: None,
+            checked: true,
+        })
+        .unwrap();
+        let accepted = Some(PageDialogAnswer {
+            accepted: true,
+            ..PageDialogAnswer::default()
+        });
+        assert_eq!(
+            core.feed_page_dialog(tab, link("mailto"), Some(2), None, None),
+            accepted,
+            "mailto: no longer asks"
+        );
+        assert_eq!(
+            core.feed_page_dialog(tab, link("zoommtg"), Some(3), None, None),
+            None,
+            "another scheme still asks"
+        );
+        core.invoke(Command::PageDialogAnswer {
+            tab_id: Some(tab),
+            accepted: false,
+            text: None,
+            color: None,
+            checked: false,
+        })
+        .unwrap();
+
+        // Kept in site-settings.json, and back after a restart.
+        let record = crate::site_store::load_site_store_from(&path).unwrap();
+        let origin = origin_for_url(&url);
+        assert_eq!(
+            crate::site_store::open_schemes_for(&record, &origin),
+            vec!["mailto".to_string()]
+        );
+        let restarted = StubBackend::new();
+        restarted.apply_site_store(Some(path.clone()), record);
+        let restarted_tab = first_tab(&restarted);
+        assert_eq!(
+            restarted.feed_page_dialog(restarted_tab, link("mailto"), Some(4), None, None),
+            accepted
+        );
+
+        // The site panel shows it as "Open applications: Allowed"; asking again forgets it.
+        let info = restarted.model().site_info.get(&origin).cloned().unwrap();
+        assert!(
+            info.visible_permissions()
+                .iter()
+                .any(|row| row.kind == SitePermissionKind::OpenProtocolHandler && row.state == PermissionState::Allow)
+        );
+        restarted
+            .invoke(Command::SitePermissionSet {
+                origin: Some(url.clone()),
+                permission: SitePermissionKind::OpenProtocolHandler,
+                state: PermissionState::Prompt,
+            })
+            .unwrap();
+        assert_eq!(
+            restarted.feed_page_dialog(restarted_tab, link("mailto"), Some(5), None, None),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

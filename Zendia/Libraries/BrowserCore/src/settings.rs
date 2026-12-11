@@ -354,6 +354,15 @@ pub struct BrowserSettings {
     pub ctrl_tab_cycle_by_attribute: bool,
     pub select_recently_used_on_close: bool,
     pub continue_where_left_off: bool,
+    /// The home page (`browser.startup.homepage`): what new windows and Alt+Home open. Empty: the address bar, as Zen
+    /// opens it for new tabs and windows.
+    pub home_page: String,
+    /// New tabs open the home page instead of the address bar (Firefox's "New tabs" choice).
+    pub new_tab_opens_home: bool,
+    /// Toolbar buttons the user took off (Customize Toolbar), by contribution id.
+    pub toolbar_hidden: Vec<String>,
+    /// Toolbar buttons in the order the user put them, by contribution id; the rest keep their own order after them.
+    pub toolbar_order: Vec<String>,
     pub restore_pinned_tabs_on_startup: bool,
     pub separate_essentials_per_container: bool,
     pub pinned_tab_close_behavior: PinnedTabCloseBehavior,
@@ -550,6 +559,10 @@ impl Default for BrowserSettings {
             select_recently_used_on_close: true,
             // The old Zendia restored the previous session at every start (`browser.startup.page = 3`).
             continue_where_left_off: true,
+            home_page: String::new(),
+            new_tab_opens_home: false,
+            toolbar_hidden: Vec::new(),
+            toolbar_order: Vec::new(),
             restore_pinned_tabs_on_startup: false,
             separate_essentials_per_container: true,
             pinned_tab_close_behavior: PinnedTabCloseBehavior::ResetUnloadSwitch,
@@ -1629,6 +1642,15 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["search", "suggestions", "private", "incognito"]),
         SettingEntry::new(
+            "general.new_tab_page",
+            SettingsGroupId::General,
+            "Startup",
+            "New tabs open",
+            "The address bar, as in Zen, or your home page. New windows and Alt+Home open the home page when there is one.",
+            SettingControl::Choice(vec![opt("address_bar", "Address bar"), opt("home", "Home page")]),
+        )
+        .keywords(&["home", "homepage", "new tab", "new window", "start page"]),
+        SettingEntry::new(
             "default_browser.always_check",
             SettingsGroupId::General,
             "Startup",
@@ -2002,6 +2024,14 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
 /// Reads the current string value of a choice setting from `model`.
 pub fn setting_choice_value(model: &BrowserModel, key: &str) -> Option<String> {
     match key {
+        "general.new_tab_page" => Some(
+            if model.settings.new_tab_opens_home {
+                "home"
+            } else {
+                "address_bar"
+            }
+            .to_string(),
+        ),
         "search.default_engine" => Some(model.search_engine.name.clone()),
         "privacy.history_mode" => Some(model.settings.history_mode.as_str().to_string()),
         "privacy.https_only_mode" => Some(model.settings.https_only_mode.as_str().to_string()),
@@ -2346,6 +2376,14 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         "search.suggestions_enabled" => settings.search_suggestions_enabled = bool_val(value)?,
         "search.suggestions_in_private" => settings.search_suggestions_in_private = bool_val(value)?,
         "default_browser.always_check" => settings.check_default_browser = bool_val(value)?,
+        "general.home_page" => settings.home_page = normalize_home_page(value),
+        "general.new_tab_page" => {
+            settings.new_tab_opens_home = match value {
+                "home" => true,
+                "address_bar" => false,
+                other => return Err(format!("unknown new tab page `{other}`")),
+            }
+        }
         "migration.bookmarks_as_pinned_folders" => settings.migration_bookmarks_as_pinned_folders = bool_val(value)?,
         "spellcheck.enabled" => settings.spellcheck_default = if bool_val(value)? { 1 } else { 0 },
         "translations.enabled" => settings.translations_enabled = bool_val(value)?,
@@ -2491,11 +2529,26 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
     Ok(())
 }
 
+/// The home page as typed, read as the address bar reads an address (`localhost` and IP addresses get `http://`,
+/// other hosts `https://`); blank means none.
+pub fn normalize_home_page(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match crate::address_bar::classify_location_input(trimmed, &crate::address_bar::SearchEngine::default()) {
+        Some(crate::address_bar::LocationInputKind::Url { normalized_url, .. }) => normalized_url,
+        _ => format!("https://{trimmed}"),
+    }
+}
+
 /// Resets the settings belonging to `group` inside [`BrowserSettings`] back to defaults.
 pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: SettingsGroupId) {
     let defaults = BrowserSettings::default();
     match group {
         SettingsGroupId::General => {
+            settings.home_page = defaults.home_page;
+            settings.new_tab_opens_home = defaults.new_tab_opens_home;
             settings.check_default_browser = defaults.check_default_browser;
             settings.migration_bookmarks_as_pinned_folders = defaults.migration_bookmarks_as_pinned_folders;
             settings.spellcheck_default = defaults.spellcheck_default;

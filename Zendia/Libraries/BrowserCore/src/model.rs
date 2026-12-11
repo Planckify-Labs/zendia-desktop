@@ -1283,6 +1283,16 @@ pub struct BrowserModel {
     pub logins_breached: BTreeMap<String, String>,
     /// The save or update prompt of each tab.
     pub password_prompts: BTreeMap<TabId, crate::passwords::PasswordPrompt>,
+    /// The open print dialog.
+    pub print_dialog: Option<crate::print::PrintDialog>,
+    /// Customize Toolbar is open.
+    pub toolbar_customizer_open: bool,
+    /// The HTTP login prompt (Basic and Digest) of each tab.
+    pub http_auth_prompts: BTreeMap<TabId, crate::http_auth::HttpAuthPrompt>,
+    /// The passkeys the browser keeps, once Settings asked for them.
+    pub stored_passkeys: Option<crate::passkeys::StoredPasskeys>,
+    /// The passkey prompt of each tab in a WebAuthn ceremony.
+    pub passkey_prompts: BTreeMap<TabId, crate::passkeys::PasskeyPrompt>,
     /// The list under the focused login field (or form field: addresses, cards, form history).
     pub login_dropdown: Option<crate::passwords::LoginDropdown>,
     /// Tabs of private windows: their visits, logins and sessions are never kept.
@@ -1445,6 +1455,8 @@ pub struct BrowserModel {
     pub tab_content_blocking: BTreeMap<TabId, TabContentBlocking>,
     /// Live remote search suggestions for the floating address bar.
     pub search_suggestions: SearchSuggestionsState,
+    /// What the address bar learned of the actions you use and pass over (Zen's results learner).
+    pub results_learner: crate::results_learner::ResultsLearner,
     /// User-configured custom search engines (mirrored with Hub's `searchEngine.custom`).
     pub custom_search_engines: Vec<SearchEngine>,
     /// Most recent debug page dump `(title, body)` returned by Hub.
@@ -1517,6 +1529,15 @@ pub struct PageFlash {
     pub tab_id: TabId,
     pub rects: Vec<zendia_automation::ViewportRect>,
     pub kind: PageFlashKind,
+}
+
+/// Puts the buttons the user ordered before every other button of their area.
+const TOOLBAR_ORDER_BASE: i32 = 1_000_000;
+
+/// Toolbar buttons Customize Toolbar cannot take off: without them the address bar and the menu (and from it,
+/// Customize Toolbar itself) would be out of reach.
+pub fn toolbar_item_is_fixed(id: &str) -> bool {
+    matches!(id, "builtin.url_bar" | "builtin.app_menu")
 }
 
 impl BrowserModel {
@@ -1972,6 +1993,44 @@ impl BrowserModel {
             .is_some_and(|window| window.is_private)
     }
 
+    /// The toolbar items as the user customized them (Customize Toolbar): the ones taken off are not visible, and the
+    /// ones put in order come in that order in their area, before the rest.
+    pub fn customized_toolbar_items(&self) -> Vec<ToolbarItem> {
+        let settings = &self.settings;
+        let mut items = self.contributions.toolbar_items.clone();
+        for item in &mut items {
+            let id = item.id.as_str();
+            if settings.toolbar_hidden.iter().any(|hidden| hidden == id) && !toolbar_item_is_fixed(id) {
+                item.visible = false;
+            }
+            if let Some(position) = settings.toolbar_order.iter().position(|ordered| ordered == id) {
+                item.order = position as i32 - TOOLBAR_ORDER_BASE;
+            }
+        }
+        items
+    }
+
+    /// Whether an extension shows in this window: in a private window only those allowed to run there do, as in Firefox.
+    pub fn extension_shows_here(&self, extension_id: &ExtensionId) -> bool {
+        !self.is_private_window()
+            || self
+                .extensions
+                .iter()
+                .any(|ext| &ext.id == extension_id && ext.private_allowed)
+    }
+
+    /// The window's toolbar items: [`Self::extension_shows_here`] decides for extension buttons.
+    pub fn toolbar_items_here(&self) -> Vec<ToolbarItem> {
+        let mut items = self.customized_toolbar_items();
+        items.retain(|item| match &item.source {
+            crate::contributions::ContributionSource::Extension { extension_id } => {
+                self.extension_shows_here(&ExtensionId::new(extension_id.clone()))
+            }
+            _ => true,
+        });
+        items
+    }
+
     /// Whether this snapshot represents an unsynced blank window.
     pub fn is_blank_window(&self) -> bool {
         self.current_window_kind().is_blank()
@@ -2394,6 +2453,8 @@ impl BrowserModel {
                 self.page_loads.remove(tab_id);
                 self.page_dialogs.remove(tab_id);
                 self.password_prompts.remove(tab_id);
+                self.passkey_prompts.remove(tab_id);
+                self.http_auth_prompts.remove(tab_id);
                 self.autofill_prompts.remove(tab_id);
                 if self.login_dropdown.as_ref().is_some_and(|d| d.tab_id == *tab_id) {
                     self.login_dropdown = None;
@@ -2885,6 +2946,56 @@ impl BrowserModel {
                 }
                 true
             }
+            Event::ToolbarCustomizerChanged { open } => {
+                if self.toolbar_customizer_open == *open {
+                    return false;
+                }
+                self.toolbar_customizer_open = *open;
+                true
+            }
+            Event::PrintDialogChanged { dialog } => {
+                if self.print_dialog == *dialog {
+                    return false;
+                }
+                self.print_dialog = dialog.clone();
+                true
+            }
+            Event::HttpAuthPromptChanged { tab_id, prompt } => {
+                match prompt {
+                    Some(prompt) => {
+                        self.http_auth_prompts.insert(*tab_id, prompt.clone());
+                    }
+                    None => {
+                        if self.http_auth_prompts.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::StoredPasskeysChanged { passkeys } => {
+                if self.stored_passkeys.as_ref() == Some(passkeys) {
+                    return false;
+                }
+                self.stored_passkeys = Some(passkeys.clone());
+                true
+            }
+            Event::PasskeyPromptChanged { tab_id, prompt } => {
+                match prompt {
+                    Some(prompt) => {
+                        if self.passkey_prompts.get(tab_id) == Some(prompt) {
+                            return false;
+                        }
+                        self.passkey_prompts.insert(*tab_id, prompt.clone());
+                    }
+                    None => {
+                        if self.passkey_prompts.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
             Event::LoginDropdownChanged { dropdown } => {
                 if self.login_dropdown == *dropdown {
                     return false;
@@ -3311,6 +3422,13 @@ impl BrowserModel {
                         }
                     }
                 }
+                true
+            }
+            Event::ResultsLearnerChanged { learner } => {
+                if self.results_learner == *learner {
+                    return false;
+                }
+                self.results_learner = learner.clone();
                 true
             }
             Event::SearchSuggestionsChanged { suggestions } => {

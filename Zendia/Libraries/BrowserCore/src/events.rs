@@ -264,6 +264,28 @@ pub enum Event {
         tab_id: TabId,
         prompt: Option<crate::autofill::AutofillPrompt>,
     },
+    /// The print dialog opened, changed or closed (`None`).
+    PrintDialogChanged {
+        dialog: Option<crate::print::PrintDialog>,
+    },
+    /// Customize Toolbar opened or closed.
+    ToolbarCustomizerChanged {
+        open: bool,
+    },
+    /// A tab's HTTP login prompt appeared or went away (`None`).
+    HttpAuthPromptChanged {
+        tab_id: TabId,
+        prompt: Option<crate::http_auth::HttpAuthPrompt>,
+    },
+    /// The engine listed the passkeys it keeps (Settings asked, or one was removed).
+    StoredPasskeysChanged {
+        passkeys: crate::passkeys::StoredPasskeys,
+    },
+    /// A tab's passkey prompt appeared, took its next step, folded or went away (`None`).
+    PasskeyPromptChanged {
+        tab_id: TabId,
+        prompt: Option<crate::passkeys::PasskeyPrompt>,
+    },
     /// A tab's password prompt appeared, changed (folded, edited) or went away (`None`).
     PasswordPromptChanged {
         tab_id: TabId,
@@ -568,6 +590,10 @@ pub enum Event {
     /// Remote search suggestions for the address bar changed.
     SearchSuggestionsChanged {
         suggestions: SearchSuggestionsState,
+    },
+    /// What the address bar learned of the actions you use changed.
+    ResultsLearnerChanged {
+        learner: crate::results_learner::ResultsLearner,
     },
     /// Custom search engines list changed.
     CustomSearchEnginesChanged {
@@ -941,6 +967,19 @@ pub enum ViewRequest {
     ShortcutsOpen,
     /// "Save Page As…" for `tab_id`: the UI asks where, serializes the page and saves it with its files.
     SavePage { tab_id: TabId },
+    /// Render `tab_id`'s page for the print dialog's `settings` (its preview and sheets), as job `job`.
+    PrintRender {
+        tab_id: TabId,
+        job: u64,
+        settings: crate::print::PrintSettings,
+    },
+    /// Save job `job`'s sheets as a PDF, or send them to the printer, as `settings` say.
+    PrintOutput {
+        job: u64,
+        settings: crate::print::PrintSettings,
+        title: String,
+        url: String,
+    },
     /// Open (or reuse) the frameless always-on-top Picture-in-Picture window for `pip_view_id`.
     PipWindowOpen {
         pip_view_id: u64,

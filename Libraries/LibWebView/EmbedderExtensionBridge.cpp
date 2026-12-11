@@ -369,7 +369,7 @@ ByteBuffer EmbedderExtensionBridge::serve_resource(URL::URL const& url, StringVi
     return buffer;
 }
 
-String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_top_frame)
+String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_top_frame, bool incognito)
 {
     if (m_fd < 0)
         return "[]"_string;
@@ -377,6 +377,8 @@ String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_
     req.set("op"sv, "content_script_programs"sv);
     req.set("url"sv, MUST(String::from_utf8(url)));
     req.set("isTopFrame"sv, is_top_frame);
+    // AD-HOC (Zendia): Extensions not allowed in private windows get no content scripts there.
+    req.set("incognito"sv, incognito);
 
     auto reply = send_sync(req);
     if (!reply.has_value() || !reply->json.get_bool("ok"sv).value_or(false))
@@ -532,6 +534,8 @@ static bool set_extension_frame_details(EmbedderExtensionBridge& bridge, Canonic
         parent_frame_id = parent && !parent->is_top_level_traversable() ? static_cast<i64>(parent->id().local_id) : 0;
     }
     details.set("frameId"sv, frame_id);
+    // Zendia: extensions are told a private window's requests are incognito.
+    details.set("incognito"sv, view->is_private() == IsPrivate::Yes);
     details.set("parentFrameId"sv, parent_frame_id);
     return is_tab;
 }
@@ -569,6 +573,23 @@ class UIProcessExtensionFetchHost final : public Web::Fetch::ExtensionHooks::Hos
 public:
     virtual bool report_stage(Web::Fetch::Infrastructure::Request const& request, u64 token, StringView stage, Optional<Web::HTML::CrossProcessId> navigable_id, JsonObject const& details) override
     {
+        // Zendia: an HTTP login of a navigation is asked of the view it loads into, not of the extensions.
+        if (stage == "zendiaHttpAuth"sv) {
+            if (!navigable_id.has_value()) {
+                if (auto const& target = request.extension_navigation_target(); target.has_value())
+                    navigable_id = target->navigable_id;
+            }
+            auto navigable = navigable_id.has_value() ? find_navigable_in_any_view(*navigable_id) : Optional<CanonicalNavigable const&> {};
+            if (!navigable.has_value())
+                return false;
+            auto view = navigable->top_level_traversable().view();
+            if (!view.has_value() || !view->on_zendia_http_auth)
+                return false;
+            view->on_zendia_http_auth(details.serialized(), [token](String answer_json) {
+                Web::Fetch::ExtensionHooks::did_receive_answer(token, answer_json);
+            });
+            return true;
+        }
         auto* bridge = Application::extension_bridge();
         if (!bridge || !bridge->is_connected())
             return false;
@@ -629,6 +650,11 @@ static UIProcessExtensionFetchHost s_ui_process_extension_fetch_host;
 static void install_ui_process_extension_fetch_host()
 {
     Web::Fetch::ExtensionHooks::set_host(&s_ui_process_extension_fetch_host);
+}
+
+void EmbedderExtensionBridge::install_fetch_host()
+{
+    install_ui_process_extension_fetch_host();
 }
 
 bool EmbedderExtensionBridge::is_background_view(u64 view_id) const

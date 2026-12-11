@@ -23,6 +23,7 @@ pub mod page_a11y;
 pub mod page_style;
 pub mod passwords;
 pub mod runtime;
+pub mod print;
 pub mod save_page;
 pub mod settings;
 pub mod sync_adapter;

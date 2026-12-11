@@ -673,6 +673,8 @@ impl Component for ExtensionCard {
         let eid_remove = self.extension.id.clone();
         let core_en = core.clone();
         let core_pin = core.clone();
+        let core_private = core.clone();
+        let eid_private = self.extension.id.clone();
         let core_act = core.clone();
         let core_opt = core.clone();
         let core_reload = core.clone();
@@ -879,7 +881,28 @@ impl Component for ExtensionCard {
                         })
                         .disabled(!ext.enabled)
                         .key("pin-ext-toolbar"),
-                    ),
+                    )
+                    .child({
+                        // Firefox's "Run in Private Windows": without it the extension does not see private windows,
+                        // their tabs or their requests, and runs nothing in them.
+                        let row = SettingsToggleRow::new(
+                            "Run in private windows",
+                            ext.private_allowed && ext.can_run_in_private,
+                            move |next| {
+                                core_private.invoke_or_log(Command::ExtensionSetPrivateAllowed {
+                                    extension_id: eid_private.clone(),
+                                    allowed: next,
+                                });
+                            },
+                        )
+                        .disabled(!ext.can_run_in_private)
+                        .key("ext-run-in-private");
+                        if ext.can_run_in_private {
+                            row.description("It can see what you do in private windows")
+                        } else {
+                            row.description("This extension does not run in private windows")
+                        }
+                    }),
             )
             .child(divider())
             .child(

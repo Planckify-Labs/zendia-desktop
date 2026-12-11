@@ -65,13 +65,16 @@ mod managing;
 mod media;
 mod notifications;
 pub use media::MediaPlaybackUpdate;
+mod http_auth;
 mod onboarding;
 mod page_actions;
 mod page_dialogs;
 mod page_layouts;
+mod passkeys;
 mod passwords;
 mod permissions;
 mod pickers;
+mod print;
 mod privacy;
 mod profiles;
 mod reader;
@@ -171,6 +174,14 @@ struct StubState {
     site_store_path: Option<std::path::PathBuf>,
     /// The rules page dialogs follow per tab (blocking, suppression while closing).
     page_dialog_rules: crate::page_dialog::PageDialogs,
+    /// Numbers the passkey prompts' steps (`passkeys.rs`).
+    passkey_seq: u64,
+    /// The session's HTTP logins and the requests waiting for one (`http_auth.rs`).
+    http_auth: http_auth::HttpAuthState,
+    /// Counts the print dialog's renders; the settings it closed with, for the next one; its last sheet count.
+    print_job: u64,
+    print_settings: Option<crate::print::PrintSettings>,
+    print_last_sheets: Option<usize>,
     /// The password manager's store and what pages' login forms reported.
     logins_runtime: passwords::LoginsRuntime,
     /// The browsing history in the profile; `None` keeps the model's history in memory only (gallery, tests).
@@ -378,6 +389,11 @@ impl StubBackend {
                 captcha_watch: crate::captcha::CaptchaWatchService::default(),
                 site_store_path: None,
                 page_dialog_rules: Default::default(),
+                passkey_seq: 0,
+                http_auth: Default::default(),
+                print_job: 0,
+                print_settings: None,
+                print_last_sheets: None,
                 logins_runtime: Default::default(),
                 history_store: None,
                 autofill_runtime: Default::default(),
@@ -2025,6 +2041,24 @@ impl StubBackend {
         Ok((origin_for_url(&url), url))
     }
 
+    /// Applies a Customize Toolbar change: the settings keep it, and the toolbar redraws from them.
+    fn change_toolbar(&self, change: impl FnOnce(&mut crate::model::BrowserModel)) -> CommandResult {
+        let settings = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            change(&mut state.model);
+            state.model.settings.clone()
+        };
+        self.bus.publish(Event::BrowserSettingsChanged { settings });
+        Ok(())
+    }
+
+    /// The home page, when new tabs open it (Firefox's "New tabs: Home page") rather than the address bar.
+    fn home_page_for_new_tabs(&self) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let settings = &state.model.settings;
+        (settings.new_tab_opens_home && !settings.home_page.is_empty()).then(|| settings.home_page.clone())
+    }
+
     fn handle_address_bar_submit(
         &self,
         input: String,
@@ -2267,6 +2301,15 @@ impl StubBackend {
         Ok(())
     }
 
+    /// Takes what the address bar learned in an earlier session (`address-bar-learner.json`).
+    pub fn apply_results_learner(&self, learner: crate::results_learner::ResultsLearner) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .results_learner = learner;
+    }
+
     /// Takes the core's own site decisions from `site-settings.json`, and where to save them from now on.
     pub fn apply_site_store(&self, path: Option<std::path::PathBuf>, record: crate::site_store::SiteStoreRecord) {
         let updated: Vec<SiteInfo> = {
@@ -2282,7 +2325,8 @@ impl StubBackend {
             let mut updated = Vec::new();
             for origin in record.sites.keys() {
                 let permissions = crate::site_store::permissions_for(&record, origin);
-                if permissions.is_empty() {
+                let schemes = crate::site_store::open_schemes_for(&record, origin);
+                if permissions.is_empty() && schemes.is_empty() {
                     continue;
                 }
                 let entry = state
@@ -2292,6 +2336,9 @@ impl StubBackend {
                     .or_insert_with(|| SiteInfo::for_url(origin));
                 for perm in permissions {
                     entry.set_permission(perm.kind, perm.state);
+                }
+                for scheme in schemes {
+                    entry.allow_scheme(&scheme);
                 }
                 updated.push(entry.clone());
             }
@@ -3726,22 +3773,20 @@ impl StubBackend {
                     self.show_toast("This page cannot be shared.".to_string(), None, None);
                     return Ok(());
                 }
-                if skip_confirm {
-                    let link = share::stub_share_link(&payload.title, &payload.url);
-                    eprintln!(
-                        "zendia: stub share.open (dont_ask_again=true) — title={:?} url={:?} name={:?} link={}",
-                        payload.title, payload.url, payload.initial_name, link
-                    );
-                    self.bus.publish(Event::ClipboardCopyRequested { text: link });
-                    self.show_toast_with_description(
-                        "Share link copied!".to_string(),
-                        Some("Expires in 30 days".to_string()),
-                        None,
-                        Some(6000),
-                    );
-                } else {
-                    self.request_view(ViewRequest::ShareConfirmOpen { payload });
+                // There is no share server: the page's address (or a folder's or space's pages) is what is shared,
+                // so it is copied at once, with nothing to confirm (Zen's dialog named a link its server kept).
+                let _ = skip_confirm;
+                let (text, toast) = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    share::shared_text(&state.model, &payload)
+                };
+                if text.is_empty() {
+                    self.show_toast("There is nothing here to share.".to_string(), None, None);
+                    return Ok(());
                 }
+                self.record_yank(&text);
+                self.bus.publish(Event::ClipboardCopyRequested { text });
+                self.show_toast(toast.to_string(), None, None);
                 Ok(())
             }
             Command::ShareConfirm {
@@ -3764,19 +3809,11 @@ impl StubBackend {
                         url.filter(|u| !u.trim().is_empty()).unwrap_or(fallback.url),
                     )
                 };
-                let link = share::stub_share_link(&resolved_title, &resolved_url);
-                eprintln!(
-                    "zendia: stub share.confirm — title={:?} url={:?} name={:?} dont_ask={} link={}",
-                    resolved_title, resolved_url, clean_name, settings.dont_ask_again, link
-                );
+                // No share server: the address itself is what is shared.
+                let _ = resolved_title;
                 self.bus.publish(Event::ShareSettingsChanged { settings });
-                self.bus.publish(Event::ClipboardCopyRequested { text: link });
-                self.show_toast_with_description(
-                    "Share link copied!".to_string(),
-                    Some("Expires in 30 days".to_string()),
-                    None,
-                    Some(6000),
-                );
+                self.bus.publish(Event::ClipboardCopyRequested { text: resolved_url });
+                self.show_toast("Link copied".to_string(), None, None);
                 self.request_view(ViewRequest::ShareConfirmClose);
                 Ok(())
             }
@@ -5740,6 +5777,14 @@ impl BrowserCore for StubBackend {
             command @ (Command::PageDialogAnswer { .. } | Command::PageDialogColor { .. }) => {
                 self.handle_page_dialog_command(command)
             }
+            command @ (Command::PasskeyPromptShow { .. }
+            | Command::PasskeyPromptAnswer { .. }
+            | Command::PasskeysLoad
+            | Command::PasskeyRemove { .. }) => self.handle_passkey_command(command),
+            command @ Command::HttpAuthAnswer { .. } => self.handle_http_auth_command(command),
+            command @ (Command::PrintSet { .. } | Command::PrintRun | Command::PrintCancel) => {
+                self.handle_print_command(command)
+            }
             command @ (Command::PasswordsOpen
             | Command::PasswordPromptAnswer { .. }
             | Command::PasswordPromptShow { .. }
@@ -5840,6 +5885,104 @@ impl BrowserCore for StubBackend {
             Command::LocationFocus => {
                 self.request_view(ViewRequest::LocationFocus);
                 Ok(())
+            }
+            Command::AddressBarOpen {
+                new_tab: true,
+                initial_query: None,
+                ..
+            } if self.home_page_for_new_tabs().is_some() => self.invoke(Command::TabNew {
+                url: self.home_page_for_new_tabs(),
+                after: None,
+                activate: true,
+            }),
+            Command::AddressBarRecordChoice { used, seen } => {
+                let learner = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.results_learner.record(used.as_deref(), &seen);
+                    state.model.results_learner.clone()
+                };
+                if let Some(path) = crate::results_learner::learner_profile_path()
+                    && let Err(error) = crate::results_learner::save_learner(&path, &learner)
+                {
+                    eprintln!("zendia: failed to save address-bar-learner.json: {error}");
+                }
+                self.bus.publish(Event::ResultsLearnerChanged { learner });
+                Ok(())
+            }
+            Command::ToolbarCustomize => {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .model
+                    .toolbar_customizer_open = true;
+                self.bus.publish(Event::ToolbarCustomizerChanged { open: true });
+                Ok(())
+            }
+            Command::ToolbarCustomizeClose => {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .model
+                    .toolbar_customizer_open = false;
+                self.bus.publish(Event::ToolbarCustomizerChanged { open: false });
+                Ok(())
+            }
+            Command::ToolbarItemSetVisible { item_id, visible } => self.change_toolbar(|model| {
+                let hidden = &mut model.settings.toolbar_hidden;
+                hidden.retain(|id| *id != item_id);
+                if !visible && !crate::model::toolbar_item_is_fixed(&item_id) {
+                    hidden.push(item_id.clone());
+                }
+            }),
+            Command::ToolbarItemMove { item_id, delta } => self.change_toolbar(|model| {
+                let items = model.customized_toolbar_items();
+                let Some(item) = items.iter().find(|item| item.id.as_str() == item_id) else {
+                    return;
+                };
+                let Some(area) = model.layout.toolbar_area_of(item) else {
+                    return;
+                };
+                let mut in_area: Vec<&crate::contributions::ToolbarItem> = items
+                    .iter()
+                    .filter(|other| model.layout.toolbar_area_of(other) == Some(area))
+                    .collect();
+                in_area.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+                let mut ids: Vec<String> = in_area.iter().map(|other| other.id.as_str().to_string()).collect();
+                let Some(from) = ids.iter().position(|id| *id == item_id) else {
+                    return;
+                };
+                let to = (from as i64 + delta as i64).clamp(0, ids.len() as i64 - 1) as usize;
+                let moved = ids.remove(from);
+                ids.insert(to, moved);
+                let order = &mut model.settings.toolbar_order;
+                order.retain(|id| !ids.contains(id));
+                order.extend(ids);
+            }),
+            Command::ToolbarReset => self.change_toolbar(|model| {
+                model.settings.toolbar_hidden.clear();
+                model.settings.toolbar_order.clear();
+            }),
+            Command::NavigationHome => {
+                let home = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .model
+                    .settings
+                    .home_page
+                    .clone();
+                if home.is_empty() {
+                    self.invoke(Command::AddressBarOpen {
+                        new_tab: false,
+                        initial_query: None,
+                        filter: Default::default(),
+                    })
+                } else {
+                    self.invoke(Command::NavigationLoadUrl {
+                        tab_id: None,
+                        input: home,
+                    })
+                }
             }
             Command::AddressBarOpen {
                 new_tab,
@@ -6371,14 +6514,6 @@ impl BrowserCore for StubBackend {
                     self.bus.publish(Event::ClipboardCopyRequested { text: url.clone() });
                     self.record_yank(&url);
                 }
-                Ok(())
-            }
-            Command::SiteEditStyle { tab_id } => {
-                let target = self.resolve_target_tab(tab_id, &name)?;
-                eprintln!(
-                    "zendia: stub site.edit_style for tab {} — appearance editor not connected yet",
-                    target.0
-                );
                 Ok(())
             }
             Command::SiteReaderModeToggle { tab_id } => self.handle_reader_toggle(tab_id),
@@ -7051,6 +7186,7 @@ impl BrowserCore for StubBackend {
             | Command::PluginRestart { .. }
             | Command::ExtensionToggle { .. }
             | Command::ExtensionSetEnabled { .. }
+            | Command::ExtensionSetPrivateAllowed { .. }
             | Command::ExtensionSetToolbarPinned { .. }
             | Command::ExtensionInvokeAction { .. }
             | Command::ExtensionInvokeActionFromKeyboard { .. }
@@ -8477,6 +8613,11 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         logins_locked: false,
         logins_breached: BTreeMap::new(),
         password_prompts: BTreeMap::new(),
+        passkey_prompts: BTreeMap::new(),
+        stored_passkeys: None,
+        http_auth_prompts: BTreeMap::new(),
+        print_dialog: None,
+        toolbar_customizer_open: false,
         login_dropdown: None,
         private_tabs: Default::default(),
         autofill_addresses: Vec::new(),
@@ -8498,6 +8639,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         tab_link_to_highlight: BTreeMap::new(),
         tab_content_blocking: BTreeMap::new(),
         search_suggestions: crate::address_bar::SearchSuggestionsState::default(),
+        results_learner: Default::default(),
         custom_search_engines: Vec::new(),
         last_page_dump: None,
         focused_window: Some(WindowId(1)),
@@ -9310,6 +9452,68 @@ mod tests {
             ),
             Err(CommandError::InvalidArgument { .. })
         ));
+    }
+
+    #[test]
+    fn customize_toolbar_hides_and_orders_buttons_and_restores_them() {
+        let core = StubBackend::new();
+        core.invoke(Command::from_name_and_args("toolbar.customize", &[]).unwrap())
+            .unwrap();
+        assert!(core.model().toolbar_customizer_open);
+        let area_ids = |core: &StubBackend, of: &str| -> Vec<String> {
+            let model = core.model();
+            let items = model.customized_toolbar_items();
+            let area = model
+                .layout
+                .toolbar_area_of(items.iter().find(|i| i.id.as_str() == of).unwrap());
+            let mut list: Vec<_> = items
+                .iter()
+                .filter(|i| i.visible && model.layout.toolbar_area_of(i) == area)
+                .collect();
+            list.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+            list.iter().map(|i| i.id.as_str().to_string()).collect()
+        };
+        let before = area_ids(&core, "builtin.back");
+        let back = before.iter().position(|id| id == "builtin.back").unwrap();
+        core.invoke(Command::ToolbarItemMove {
+            item_id: "builtin.back".into(),
+            delta: 1,
+        })
+        .unwrap();
+        let after = area_ids(&core, "builtin.back");
+        assert_eq!(after.len(), before.len());
+        if back + 1 < before.len() {
+            assert_eq!(after[back + 1], "builtin.back", "{before:?} -> {after:?}");
+        }
+        core.invoke(Command::ToolbarItemSetVisible {
+            item_id: "builtin.reload".into(),
+            visible: false,
+        })
+        .unwrap();
+        assert!(
+            !core
+                .model()
+                .customized_toolbar_items()
+                .iter()
+                .any(|i| i.id.as_str() == "builtin.reload" && i.visible)
+        );
+        core.invoke(Command::ToolbarItemSetVisible {
+            item_id: "builtin.url_bar".into(),
+            visible: false,
+        })
+        .unwrap();
+        assert!(
+            core.model()
+                .customized_toolbar_items()
+                .iter()
+                .any(|i| i.id.as_str() == "builtin.url_bar" && i.visible),
+            "the address bar stays"
+        );
+        core.invoke(Command::ToolbarReset).unwrap();
+        assert_eq!(area_ids(&core, "builtin.back"), before);
+        assert!(core.model().settings.toolbar_hidden.is_empty());
+        core.invoke(Command::ToolbarCustomizeClose).unwrap();
+        assert!(!core.model().toolbar_customizer_open);
     }
 
     #[test]
@@ -10553,7 +10757,6 @@ mod tests {
         core.invoke(Command::SiteShare { tab_id: None }).unwrap();
         assert!(matches!(sub.try_recv().unwrap(), Event::ClipboardCopyRequested { .. }));
         core.invoke(Command::SiteScreenshot { tab_id: None }).unwrap();
-        core.invoke(Command::SiteEditStyle { tab_id: None }).unwrap();
         core.invoke(Command::SiteReaderModeToggle { tab_id: None }).unwrap();
 
         let compact_before = core.model().layout.compact_mode;
@@ -10579,7 +10782,6 @@ mod tests {
             "site.bookmark.toggle",
             "site.screenshot",
             "site.share",
-            "site.edit_style",
             "site.reader_mode.toggle",
             "site.get_extensions",
             "settings.set_search_engine",

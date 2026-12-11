@@ -14,6 +14,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibIPC/Decoder.h>
 #include <LibURL/URL.h>
+#include <LibWebView/EmbedderExtensionBridge.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
@@ -23,6 +24,8 @@ namespace Hub {
 Application::Application(ApplicationHost* host)
     : m_host(host)
 {
+    // Zendia: the Hub fetches navigations itself; their HTTP logins are asked of the UI (see ExtensionHooks).
+    WebView::EmbedderExtensionBridge::install_fetch_host();
 }
 
 void Application::create_platform_arguments(Core::ArgsParser& args_parser)

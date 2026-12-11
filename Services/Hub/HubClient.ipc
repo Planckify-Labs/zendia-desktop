@@ -445,4 +445,10 @@ endpoint HubClient
     // Zendia: a watched view's network events (JSON: type start/response/finish, id, …) and response body bytes.
     zendia_network_event(u64 view_id, String event_json) =|
     zendia_network_body(u64 view_id, u64 request_id, ByteBuffer data) =|
+    // Zendia: answer to zendia_load_passkeys and zendia_remove_passkey (JSON as about:settings' loadPasskeys, and
+    // "removed" for a removal).
+    zendia_passkeys_loaded(u64 request_id, String passkeys_json) =|
+    // Zendia: a request of the view's page needs an HTTP login (JSON: url, origin, method, challenge, retry,
+    // navigation). The UI answers with zendia_answer_http_auth.
+    zendia_http_auth_requested(u64 view_id, u64 answer_id, String details_json) =|
 }

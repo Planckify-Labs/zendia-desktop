@@ -32,6 +32,11 @@ What the material gained for this (`ui/liquid_glass/glass.rs`):
   and a fill inside glass (never glass on glass).
 - Large glass that keeps its scheme over content of the other brightness (a light menu over a black page) thickens
   its tint so what's on it keeps its contrast; Clear glass dims instead.
+- `Glass::frosts_ui(true)`: glass laid over the window's own glass (a context submenu opened back over its menu when
+  there is no room beside it) frosts what the window drew under it through its backdrop filter, without rim
+  refraction, instead of the picture behind the window. That picture does not hold the menu, whose rows would read
+  sharp through the tint (found 2026-12-11). Each context menu level also sits 64 layers above the one it opened
+  from (`MENU_LEVEL_LAYER_STEP`), or the menu's rows would paint over the submenu (paint order is depth).
 
 ### Freya traps met here
 

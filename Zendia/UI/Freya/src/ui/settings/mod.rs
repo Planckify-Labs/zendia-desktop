@@ -137,6 +137,8 @@ impl SettingsWindowHost {
                 core,
                 initial_group: target_group,
                 group_rx: rx,
+                window_id_slot: Arc::clone(&window_id_slot),
+                group_tx_slot: Arc::clone(&group_tx_on_close),
             };
             let config = WindowConfig::new_app(app)
                 // See-through, so the window is glass over the desktop as the main window is.
@@ -178,6 +180,10 @@ struct SettingsOsWindowApp {
     core: Arc<dyn BrowserCore>,
     initial_group: SettingsGroupId,
     group_rx: async_channel::Receiver<SettingsGroupId>,
+    /// The host's record of the open window, cleared when this window goes however it closes: Escape closes it with
+    /// `Platform::close_window`, which runs no `with_on_close`, and a stale id would make Settings never open again.
+    window_id_slot: Arc<Mutex<Option<freya::winit::window::WindowId>>>,
+    group_tx_slot: Arc<Mutex<Option<async_channel::Sender<SettingsGroupId>>>>,
 }
 
 impl App for SettingsOsWindowApp {
@@ -189,6 +195,18 @@ impl App for SettingsOsWindowApp {
         let _text_focus = use_provide_text_focus();
         let mut active_group = use_state(|| self.initial_group);
         let search_query = use_state(String::new);
+        use_drop({
+            let window_id_slot = Arc::clone(&self.window_id_slot);
+            let group_tx_slot = Arc::clone(&self.group_tx_slot);
+            let own_id = Platform::window_id();
+            move || {
+                let mut slot = window_id_slot.lock().unwrap_or_else(|e| e.into_inner());
+                if *slot == Some(own_id) {
+                    *slot = None;
+                    *group_tx_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+            }
+        });
 
         use_hook({
             let rx = self.group_rx.clone();

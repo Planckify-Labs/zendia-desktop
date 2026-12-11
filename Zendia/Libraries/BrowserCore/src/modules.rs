@@ -234,6 +234,10 @@ pub struct ExtensionInfo {
     pub command: String,
     /// The store it was installed from (`chrome`, `firefox`), or `None` for a folder or a file.
     pub store: Option<String>,
+    /// Firefox's "Run in Private Windows": without it, private windows do not exist for the extension.
+    pub private_allowed: bool,
+    /// False when the extension's manifest forbids private windows (`"incognito": "not_allowed"`).
+    pub can_run_in_private: bool,
 }
 
 /// Services surfaced in Zendia's Settings -> Extensions & Services view and service-down indicators.
@@ -505,6 +509,8 @@ pub fn sample_extensions() -> Vec<ExtensionInfo> {
         toolbar_item_id: ContributionId::new(SAMPLE_EXTENSION_TOOLBAR_ID),
         command: "extension.invoke_action".to_string(),
         store: None,
+        private_allowed: true,
+        can_run_in_private: true,
     }]
 }
 

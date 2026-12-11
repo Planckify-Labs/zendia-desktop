@@ -151,6 +151,11 @@ pub enum WindowInboxMsg {
         input_id: u64,
         result: Web_EventResult,
     },
+    /// The Hub let go of an input event the UI sent; a wheel step released unanswered was consumed by the compositor.
+    InputReleased {
+        view_id: u64,
+        input_id: u64,
+    },
     /// Automation World answered a horizontal-scrollability probe for swipe navigation.
     HorizontalScrollability {
         view_id: u64,
@@ -406,6 +411,9 @@ impl BrowserRuntime {
             })
             .unwrap_or_default();
         stub.apply_site_store(site_store_path, site_store);
+        if let Some(path) = zendia_browser_core::results_learner::learner_profile_path() {
+            stub.apply_results_learner(zendia_browser_core::results_learner::load_learner(&path));
+        }
         let bookmark_store_path = zendia_browser_core::bookmark_store::bookmark_store_profile_path();
         let bookmark_store = bookmark_store_path.as_deref().and_then(|path| {
             zendia_browser_core::bookmark_store::load_bookmark_store_from(path).unwrap_or_else(|err| {
@@ -1390,6 +1398,29 @@ impl BrowserRuntime {
                 ViewRequest::SavePage { tab_id } => {
                     crate::save_page::save_page(Arc::clone(&self.hub_adapter), Arc::clone(&self.core), *tab_id);
                 }
+                ViewRequest::PrintRender { tab_id, job, settings } => {
+                    crate::print::render(
+                        Arc::clone(&self.hub_adapter),
+                        Arc::clone(&self.core),
+                        *tab_id,
+                        *job,
+                        settings.clone(),
+                    );
+                }
+                ViewRequest::PrintOutput {
+                    job,
+                    settings,
+                    title,
+                    url,
+                } => {
+                    crate::print::output(
+                        Arc::clone(&self.core),
+                        *job,
+                        settings.clone(),
+                        title.clone(),
+                        url.clone(),
+                    );
+                }
                 ViewRequest::ReaderSaveSimplified {
                     html, suggested_name, ..
                 } => {
@@ -2024,7 +2055,13 @@ impl BrowserRuntime {
             HubMessage::ViewExitFullscreenWindow(client::ViewExitFullscreenWindow { view_id }) => {
                 self.core.feed_view_exit_fullscreen_request(view_id);
             }
-            HubMessage::ViewReleaseInput(_) => {}
+            HubMessage::ViewReleaseInput(client::ViewReleaseInput { view_id, input_id }) => {
+                // NB: Events sent without an id (keys, most mouse events) are released as 0; nothing waits on those.
+                if input_id != 0 {
+                    // Only the window that recorded `input_id` acts on it.
+                    self.broadcast_msg(|| WindowInboxMsg::InputReleased { view_id, input_id });
+                }
+            }
             HubMessage::ViewOpenNewView(client::ViewOpenNewView {
                 view_id,
                 new_view_id,
@@ -2297,6 +2334,59 @@ impl BrowserRuntime {
             }
             HubMessage::ViewCancelPermissionPrompt(client::ViewCancelPermissionPrompt { view_id, request }) => {
                 adapter.on_cancel_permission_prompt(view_id, &request);
+            }
+            HubMessage::ViewRequestPasskeyChoice(client::ViewRequestPasskeyChoice {
+                view_id,
+                answer_id,
+                kind,
+                rp_id,
+                options,
+            }) => {
+                let step = crate::hub_adapter::passkey_choice_step(answer_id, kind, &options);
+                adapter.on_passkey_step(view_id, &rp_id, step);
+            }
+            HubMessage::ViewRequestSecurityKeyPrompt(client::ViewRequestSecurityKeyPrompt {
+                view_id,
+                answer_id,
+                kind,
+                rp_id,
+                qr_code,
+            }) => {
+                let step = crate::hub_adapter::passkey_security_key_step(answer_id, kind, qr_code);
+                adapter.on_passkey_step(view_id, &rp_id, step);
+            }
+            HubMessage::ViewUpdatePhonePrompt(client::ViewUpdatePhonePrompt { view_id, state }) => {
+                adapter.on_passkey_phone_state(view_id, state);
+            }
+            HubMessage::ViewDismissPasskeyPrompt(client::ViewDismissPasskeyPrompt { view_id }) => {
+                adapter.on_passkey_dismiss(view_id);
+            }
+            HubMessage::ViewRequestPin(client::ViewRequestPin {
+                view_id,
+                answer_id,
+                reason,
+                rp_id,
+            }) => {
+                let step = crate::hub_adapter::passkey_pin_step(answer_id, reason);
+                adapter.on_passkey_step(view_id, &rp_id, step);
+            }
+            HubMessage::ZendiaHttpAuthRequested(client::ZendiaHttpAuthRequested {
+                view_id,
+                answer_id,
+                details_json,
+            }) => {
+                adapter.on_http_auth_requested(view_id, answer_id, details_json.as_str().unwrap_or_default());
+            }
+            HubMessage::ZendiaPasskeysLoaded(client::ZendiaPasskeysLoaded { passkeys_json, .. }) => {
+                adapter.on_passkeys_loaded(passkeys_json.as_str().unwrap_or_default());
+            }
+            HubMessage::ViewShowPasskeyMessage(client::ViewShowPasskeyMessage {
+                view_id,
+                message,
+                rp_id,
+            }) => {
+                let step = crate::hub_adapter::passkey_message_step(message);
+                adapter.on_passkey_step(view_id, &rp_id, step);
             }
             HubMessage::NotificationShow(client::NotificationShow {
                 id,

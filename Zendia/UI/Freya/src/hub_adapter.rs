@@ -7,13 +7,19 @@
 //! Thin adapter bridging Ladybird's Hub messages and the browser core's tab model and commands.
 
 mod devtools;
+mod http_auth;
 mod media;
 mod notifications_geo;
 mod page_requests;
+mod passkeys;
 mod platform_extras;
 mod translation;
 
 pub use page_requests::{date_kind, rgba_of};
+pub use passkeys::{
+    choice_step as passkey_choice_step, message_step as passkey_message_step, pin_step as passkey_pin_step,
+    security_key_step as passkey_security_key_step,
+};
 
 use crate::hub::{self, startup};
 use hub_protocol::ipc_types::hub_server::messages as server;
@@ -148,6 +154,31 @@ type WebChannelMessageSink = Arc<dyn Fn(u64, String, String, String, Option<Stri
 
 /// Bridges the Hub IPC connection to [`StubBackend`]: forwards core tab/navigation commands to the Hub and translates
 /// Hub view events into core tab updates.
+/// Fullscreen states waiting for their view's next viewport size ([`TabSource::set_view_is_fullscreen`]).
+fn pending_viewport_fullscreen() -> &'static Mutex<HashMap<u64, bool>> {
+    static PENDING: std::sync::OnceLock<Mutex<HashMap<u64, bool>>> = std::sync::OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Sends `view_id`'s waiting fullscreen state, if there is one: after its new viewport size, or when the wait ends.
+pub fn flush_pending_viewport_fullscreen(view_id: u64) {
+    let Some(is_fullscreen) = pending_viewport_fullscreen()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&view_id)
+    else {
+        return;
+    };
+    hub::connection().post_or_log(server::ViewSetIsFullscreen {
+        view_id,
+        is_fullscreen: if is_fullscreen {
+            Web_ViewportIsFullscreen::Yes
+        } else {
+            Web_ViewportIsFullscreen::No
+        },
+    });
+}
+
 pub struct HubTabAdapter {
     core: Arc<StubBackend>,
     viewport: Mutex<ViewportState>,
@@ -1064,6 +1095,8 @@ impl HubTabAdapter {
         self.core.feed_tab_load_crashed(tab_id);
         // NB: Whatever the crashed page asked has nobody left to answer.
         self.core.feed_page_dialogs_dropped(tab_id);
+        self.core.feed_passkey_prompt_dropped(tab_id);
+        self.core.feed_http_auth_view_gone(view_id, tab_id);
     }
 
     /// Returns a snapshot of cached media/capture/URL state for `view_id`.
@@ -1178,6 +1211,71 @@ impl HubTabAdapter {
         self.record_capabilities(view_id, &created.state);
         load_in_hub(view_id, URL_URL::from_serialization(url.to_string()));
         Some(view_id)
+    }
+
+    /// Creates a hidden view that loads `html` at `width_css` × `height_css` CSS pixels and `dpr` device pixels each:
+    /// the print dialog's copy of a page, laid out at the paper's width.
+    pub fn create_print_view(&self, html: String, width_css: f64, height_css: f64, dpr: f64) -> Option<u64> {
+        let hub = hub::connection();
+        let created = match hub.send_sync(server::CreateView {
+            request: Hub_NewViewRequest {
+                is_private: WebView_IsPrivate::No,
+                device_pixel_ratio: dpr,
+                maximum_frames_per_second: page_frame_rate(),
+                display_id: None,
+                high_dynamic_range_headroom: None,
+                // NB: Paper is light: the copy is drawn in the light scheme whatever the window's is.
+                system_theme: crate::page_style::system_theme(),
+                screen_rects: None,
+                owner_view_id: None,
+                websites_prefer_dark: false,
+                is_tab: false,
+            },
+        }) {
+            Ok(created) => created,
+            Err(error) => {
+                eprintln!("zendia: Unable to create the print view: {error}");
+                return None;
+            }
+        };
+        let view_id = created.view_id;
+        self.auxiliary_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id);
+        self.set_up_view(view_id, false);
+        self.set_print_view_size(view_id, width_css, height_css, dpr);
+        // NB: A view that is not visible does not render, and the print copy must be pictured.
+        hub.post_or_log(server::ViewSetSystemVisibilityState {
+            view_id,
+            visibility_state: Web_HTML_VisibilityState::Visible,
+        });
+        self.record_capabilities(view_id, &created.state);
+        hub.post_or_log(server::ViewLoadHtml {
+            view_id,
+            html: libipc_rust::wire::ByteString(html.into_bytes()),
+        });
+        Some(view_id)
+    }
+
+    pub fn set_print_view_size(&self, view_id: u64, width_css: f64, height_css: f64, dpr: f64) {
+        hub::connection().post_or_log(server::ViewSetViewport {
+            view_id,
+            size: Web_DevicePixelSize {
+                width: (width_css * dpr).round() as i32,
+                height: (height_css * dpr).round() as i32,
+            },
+            device_pixel_ratio: dpr,
+        });
+    }
+
+    /// Takes the print copy away.
+    pub fn destroy_print_view(&self, view_id: u64) {
+        self.auxiliary_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        hub::connection().post_or_log(server::DestroyView { view_id });
     }
 
     /// Activates or deactivates a hidden dictation view.
@@ -1643,6 +1741,9 @@ impl HubTabAdapter {
             .remove(&view_id);
         self.dismiss_permission_prompts_for_view(view_id);
         self.core.feed_page_dialogs_dropped(TabId(view_id));
+        self.core.feed_passkey_prompt_dropped(self.tab_id_for_view(view_id));
+        self.core
+            .feed_http_auth_view_gone(view_id, self.tab_id_for_view(view_id));
         self.agent_ui_views
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -2263,6 +2364,25 @@ fn editing_key_event(
 }
 
 impl TabSource for HubTabAdapter {
+    fn answer_passkey(&self, view_id: u64, answer: zendia_browser_core::passkeys::PasskeyEngineAnswer) {
+        passkeys::send_passkey_answer(view_id, answer);
+    }
+
+    fn answer_http_auth(&self, view_id: u64, answer_id: u64, answer: &str) {
+        http_auth::send_http_auth_answer(view_id, answer_id, answer);
+    }
+
+    fn load_passkeys(&self) {
+        hub::connection().post_or_log(server::ZendiaLoadPasskeys { request_id: 0 });
+    }
+
+    fn remove_passkey(&self, id: &str) {
+        hub::connection().post_or_log(server::ZendiaRemovePasskey {
+            request_id: 0,
+            id: libipc_rust::wire::Utf8String::from(id),
+        });
+    }
+
     fn answer_page_dialog(
         &self,
         dialog: &zendia_browser_core::page_dialog::PageDialog,
@@ -3224,13 +3344,16 @@ impl TabSource for HubTabAdapter {
     }
 
     fn set_view_is_fullscreen(&self, view_id: u64, is_fullscreen: bool) {
-        hub::connection().post_or_log(server::ViewSetIsFullscreen {
-            view_id,
-            is_fullscreen: if is_fullscreen {
-                Web_ViewportIsFullscreen::Yes
-            } else {
-                Web_ViewportIsFullscreen::No
-            },
+        // The page goes on with its fullscreen steps (`fullscreenchange`, the promise) once it hears this, and reads
+        // its size then: upstream sends it with the new viewport size. The page area takes its new size a frame or
+        // two later, so this waits for that size and goes right after it (or after a moment, if it does not change).
+        pending_viewport_fullscreen()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id, is_fullscreen);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            flush_pending_viewport_fullscreen(view_id);
         });
     }
 

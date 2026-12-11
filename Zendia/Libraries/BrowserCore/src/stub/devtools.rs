@@ -1568,7 +1568,7 @@ mod tests {
 
     #[test]
     fn every_in_scope_menu_item_parses_to_a_typed_command() {
-        const OUT_OF_SCOPE: &[&str] = &["toolbar.customize", "page.look_up"];
+        const OUT_OF_SCOPE: &[&str] = &["page.look_up"];
 
         fn collect_commands(items: &[ResolvedMenuItem], out: &mut Vec<(String, Vec<(String, String)>)>) {
             for item in items {

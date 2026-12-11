@@ -286,6 +286,7 @@ impl Component for PasswordsGroup {
                     .into_element(),
             ]))
             .child(settings_group_section(exception_rows))
+            .child(PasskeysSection)
             .child(settings_group_section(primary_rows))
             .child(settings_group_section(vec![
                 subsection_heading("Autofill", None),
@@ -308,5 +309,111 @@ impl Component for PasswordsGroup {
                 )
                 .into_element(),
             ]))
+    }
+}
+
+/// The passkeys Zendia keeps (the engine's built-in authenticator, in the keyring), each with Remove. Removing them
+/// all is also how a forgotten passkey PIN is replaced: with none kept, the next passkey asks for a new PIN.
+#[derive(Clone, PartialEq)]
+struct PasskeysSection;
+
+impl Component for PasskeysSection {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        // NB: Opening the group reads them; the keyring can ask the user to unlock it.
+        let load_core = core.clone();
+        use_hook(move || load_core.invoke_or_log(Command::PasskeysLoad));
+        let list = core.model().read().stored_passkeys.clone().unwrap_or_default();
+        let muted = |text: &str| {
+            label()
+                .text(text.to_string())
+                .font_size(12.5)
+                .color(theme.color(ThemeRole::TextMuted))
+                .into_element()
+        };
+        let mut rows = vec![subsection_heading(
+            "Passkeys",
+            Some("Passkeys sign you in without a password. Zendia keeps them in your keyring, behind their PIN."),
+        )];
+        if list.loading && list.passkeys.is_empty() {
+            rows.push(muted("Reading your passkeys\u{2026}"));
+        } else if list.failed {
+            let retry = core.clone();
+            rows.push(muted(
+                "Zendia could not read your passkeys. The keyring that keeps them can be locked.",
+            ));
+            rows.push(
+                SettingsButton::new("Try Again", move |_| {
+                    retry.invoke_or_log(Command::PasskeysLoad);
+                })
+                .into_element(),
+            );
+        } else if !list.available && !list.loading {
+            rows.push(muted(
+                "This system has no keyring (Secret Service) for Zendia to keep passkeys in.",
+            ));
+        } else if list.passkeys.is_empty() {
+            rows.push(muted("No passkeys saved."));
+        }
+        if list.remove_failed {
+            rows.push(
+                label()
+                    .text("That passkey could not be removed.")
+                    .font_size(12.0)
+                    .color(theme.color(ThemeRole::Danger))
+                    .into_element(),
+            );
+        }
+        for passkey in list.passkeys {
+            let remove_core = core.clone();
+            let id = passkey.id.clone();
+            let dates = passkey.dates();
+            rows.push(
+                rect()
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
+                    .spacing(10.0)
+                    .child(
+                        crate::ui::kit::Icon::new("passkey")
+                            .size(crate::ui::kit::IconSize::Regular)
+                            .role(ThemeRole::TextMuted),
+                    )
+                    .child(
+                        rect()
+                            .width(Size::flex(1.0))
+                            .spacing(2.0)
+                            .child(
+                                label()
+                                    .width(Size::fill())
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .text(if passkey.account.is_empty() {
+                                        passkey.site.clone()
+                                    } else {
+                                        format!("{} \u{2014} {}", passkey.site, passkey.account)
+                                    })
+                                    .font_size(13.0)
+                                    .color(theme.color(ThemeRole::Text)),
+                            )
+                            .maybe_child((!dates.is_empty()).then(|| {
+                                label()
+                                    .text(dates)
+                                    .font_size(11.5)
+                                    .color(theme.color(ThemeRole::TextMuted))
+                            })),
+                    )
+                    .child(
+                        SettingsButton::new("Remove", move |_| {
+                            remove_core.invoke_or_log(Command::PasskeyRemove { id: id.clone() });
+                        })
+                        .danger(true),
+                    )
+                    .into_element(),
+            );
+        }
+        settings_group_section(rows)
     }
 }

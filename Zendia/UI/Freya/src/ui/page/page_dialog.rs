@@ -65,12 +65,14 @@ impl Component for PageDialogLayer {
         let core = use_core();
         let theme = use_theme();
         let reduce_motion = use_glass_appearance().reduce_motion;
-        let (dialog, favicon, active, zoom) = {
+        let (dialog, http_auth, favicon, active, zoom) = {
             let model = core.model().read();
             let dialog = model.page_dialogs.get(&self.tab_id).cloned();
+            let http_auth = model.http_auth_prompts.get(&self.tab_id).cloned();
             let tab = model.tab(self.tab_id);
             (
                 dialog,
+                http_auth,
                 tab.map(|tab| (tab.favicon_image.clone(), tab.favicon.clone())),
                 model.effective_keyed_tab() == Some(self.tab_id) || model.active_tab == Some(self.tab_id),
                 model.zoom_for_tab(self.tab_id),
@@ -80,23 +82,27 @@ impl Component for PageDialogLayer {
         let picker = dialog.filter(|dialog| !dialog.kind.is_modal());
         let shown_modal = use_last_some(&modal);
         let shown_picker = use_last_some(&picker);
+        // NB: An HTTP login waits behind a script dialog of the same page, which answers first.
+        let http_auth = http_auth.filter(|_| modal.is_none());
+        let shown_http_auth = use_last_some(&http_auth);
+        let any_modal = modal.is_some() || http_auth.is_some();
 
         // The page under a card dims as the card comes, on the card's own spring.
-        let mut scrim = use_spring_spec(if modal.is_some() { 1.0 } else { 0.0 }, glass_motion::MORPH_OPEN);
-        let mut scrim_target = use_state(|| modal.is_some());
-        if *scrim_target.peek() != modal.is_some() {
-            scrim_target.set(modal.is_some());
-            let spec = if modal.is_some() {
+        let mut scrim = use_spring_spec(if any_modal { 1.0 } else { 0.0 }, glass_motion::MORPH_OPEN);
+        let mut scrim_target = use_state(|| any_modal);
+        if *scrim_target.peek() != any_modal {
+            scrim_target.set(any_modal);
+            let spec = if any_modal {
                 glass_motion::MORPH_OPEN
             } else {
                 glass_motion::MORPH_CLOSE
             };
             scrim.spec(spec.motion(reduce_motion));
-            scrim.set(if modal.is_some() { 1.0 } else { 0.0 }, false, None);
+            scrim.set(if any_modal { 1.0 } else { 0.0 }, false, None);
         }
         let scrim_strength = scrim.value().clamp(0.0, 1.0);
 
-        if shown_modal.is_none() && shown_picker.is_none() && scrim_strength <= 0.01 {
+        if shown_modal.is_none() && shown_picker.is_none() && shown_http_auth.is_none() && scrim_strength <= 0.01 {
             return rect().into_element();
         }
 
@@ -119,6 +125,24 @@ impl Component for PageDialogLayer {
                             key: DiffKey::None,
                         }
                         .key(dialog.seq),
+                    ),
+                )
+        });
+
+        let http_auth_card = shown_http_auth.filter(|_| modal.is_none()).map(|prompt| {
+            rect()
+                .width(Size::fill())
+                .cross_align(Alignment::Center)
+                .padding(Gaps::new(CARD_TOP, 16.0, 16.0, 16.0))
+                .child(
+                    PopupPresence::inline(http_auth.is_some()).layer(Layer::Relative(4)).child(
+                        HttpAuthCard {
+                            prompt: prompt.clone(),
+                            favicon: favicon.clone(),
+                            active,
+                            key: DiffKey::None,
+                        }
+                        .key(prompt.seq),
                     ),
                 )
         });
@@ -182,7 +206,7 @@ impl Component for PageDialogLayer {
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
             .layer(Layer::Relative(8))
-            .interactive(if modal.is_some() || picker.is_some() {
+            .interactive(if any_modal || picker.is_some() {
                 Interactive::Yes
             } else {
                 Interactive::No
@@ -193,6 +217,7 @@ impl Component for PageDialogLayer {
             .on_mouse_up(|e: Event<MouseEventData>| e.stop_propagation())
             .on_wheel(|e: Event<WheelEventData>| e.stop_propagation())
             .maybe_child(card)
+            .maybe_child(http_auth_card)
             .maybe_child(picker_el)
             .into_element()
     }
@@ -463,6 +488,210 @@ impl Component for PageDialogCard {
                 .maybe_child(body)
                 .maybe_child(field)
                 .maybe_child(offer)
+                .child(buttons),
+        )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+/// The HTTP login of a page (Basic and Digest): "This site is asking you to sign in", the username and password,
+/// whether to keep the login, Cancel and Sign in, as the old Zendia's (Firefox's) tab-modal prompt has them.
+#[derive(Clone, PartialEq)]
+struct HttpAuthCard {
+    prompt: zendia_browser_core::http_auth::HttpAuthPrompt,
+    favicon: Option<(Option<zendia_browser_core::model::FaviconImage>, Option<String>)>,
+    active: bool,
+    key: DiffKey,
+}
+
+impl KeyExt for HttpAuthCard {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl Component for HttpAuthCard {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let username = use_state(|| self.prompt.username.clone());
+        let password = use_state(|| self.prompt.password.clone());
+        let mut remember = use_state(|| true);
+        let mut show_password = use_state(|| false);
+        let tab_id = self.prompt.tab_id;
+        let offer_save = self.prompt.offer_save;
+        let answer = {
+            let core = core.clone();
+            move |sign_in: bool| {
+                core.invoke_or_log(Command::HttpAuthAnswer {
+                    tab_id: Some(tab_id),
+                    login: sign_in.then(|| (username.peek().clone(), password.peek().clone())),
+                    remember: offer_save && *remember.peek(),
+                });
+            }
+        };
+        let active = self.active;
+        let on_key = {
+            let answer = answer.clone();
+            move |e: Event<KeyboardEventData>| {
+                if !active {
+                    return;
+                }
+                match &e.key {
+                    Key::Named(NamedKey::Enter) => {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        answer(true);
+                    }
+                    Key::Named(NamedKey::Escape) => {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        answer(false);
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        let favicon = self.favicon.clone().map(|(image, icon)| {
+            crate::ui::chrome::sidebar::favicon::TabFavicon::new(image, icon).tile(20.0, 12.0, 5.0)
+        });
+        let header = rect()
+            .width(Size::fill())
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .cross_align(Alignment::Center)
+            .spacing(10.0)
+            .maybe_child(favicon)
+            .child(
+                label()
+                    .width(Size::flex(1.0))
+                    .text("This site is asking you to sign in.")
+                    .font_size(14.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .color(theme.color(ThemeRole::Text)),
+            );
+        let warning = self.prompt.warning().map(|text| {
+            label()
+                .width(Size::fill())
+                .text(text)
+                .font_size(12.5)
+                .color(theme.color(if self.prompt.retry {
+                    ThemeRole::Danger
+                } else {
+                    ThemeRole::Warning
+                }))
+        });
+        let titled = |title: &'static str, field: TextField| {
+            rect()
+                .width(Size::fill())
+                .spacing(4.0)
+                .child(
+                    label()
+                        .text(title)
+                        .font_size(11.5)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                )
+                .child(field)
+        };
+        let field = |state: State<String>| {
+            glass_field(TextField::new(state), &theme)
+                .width(Size::fill())
+                .corner_radius(CornerRadius::new_all(8.0))
+                .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
+        };
+        // NB: The first empty field has the keys, so a filled username leaves them to the password.
+        let password_first = !self.prompt.username.is_empty() && self.prompt.password.is_empty();
+        let user_submit = answer.clone();
+        let pass_submit = answer.clone();
+        let fields = rect()
+            .width(Size::fill())
+            .spacing(10.0)
+            .font_size(13.0)
+            .child(titled(
+                "Username",
+                field(username)
+                    .auto_focus(active && !password_first)
+                    .on_submit(move |_| user_submit(true)),
+            ))
+            .child(titled(
+                "Password",
+                field(password)
+                    .masked(!*show_password.read())
+                    .auto_focus(active && password_first)
+                    .on_submit(move |_| pass_submit(true)),
+            ));
+        let checks = rect()
+            .width(Size::fill())
+            .spacing(6.0)
+            .child(
+                KitCheckbox::new(*show_password.read())
+                    .label("Show password")
+                    .on_toggle(move |on: bool| show_password.set(on)),
+            )
+            .maybe_child(offer_save.then(|| {
+                KitCheckbox::new(*remember.read())
+                    .label("Use Password Manager to remember this password")
+                    .on_toggle(move |on: bool| remember.set(on))
+            }));
+
+        let accent = theme.color(ThemeRole::Accent);
+        let on_accent = theme.color(ThemeRole::TextOnAccent);
+        let decline = answer.clone();
+        let accept = answer.clone();
+        let buttons = rect()
+            .width(Size::fill())
+            .direction(Direction::Horizontal)
+            .main_align(Alignment::End)
+            .spacing(8.0)
+            .child(DialogButton {
+                label: "Cancel".to_string(),
+                primary: false,
+                accent,
+                on_accent,
+                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    decline(false);
+                }),
+                key: DiffKey::from(&"cancel"),
+            })
+            .child(DialogButton {
+                label: "Sign in".to_string(),
+                primary: true,
+                accent,
+                on_accent,
+                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    accept(true);
+                }),
+                key: DiffKey::from(&"accept"),
+            });
+
+        sheet_glass().child(
+            rect()
+                .width(Size::px(CARD_WIDTH))
+                .max_width(Size::percent(100.0))
+                .padding(Gaps::new(16.0, 18.0, 14.0, 18.0))
+                .spacing(12.0)
+                .a11y_role(AccessibilityRole::AlertDialog)
+                .a11y_alt("Sign in")
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_global_key_down(on_key)
+                .child(header)
+                .child(
+                    label()
+                        .width(Size::fill())
+                        .text(self.prompt.message())
+                        .font_size(13.0)
+                        .color(theme.color(ThemeRole::Text)),
+                )
+                .maybe_child(warning)
+                .child(fields)
+                .child(checks)
                 .child(buttons),
         )
     }
