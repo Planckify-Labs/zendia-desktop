@@ -10,3 +10,4 @@ license.workspace = true
 description = "The contract plugins and extensions use to add commands, UI and keymaps"
 
 [dependencies]
+serde_json = "1"

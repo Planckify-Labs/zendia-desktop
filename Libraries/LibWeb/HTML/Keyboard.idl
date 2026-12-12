@@ -1,0 +1,6 @@
+// Zendia: https://wicg.github.io/keyboard-lock/#keyboard-interface
+[Exposed=Window, SecureContext, RustBindings]
+interface Keyboard : EventTarget {
+    [CreatesPromise] Promise<undefined> lock(optional sequence<DOMString> keyCodes = []);
+    undefined unlock();
+};

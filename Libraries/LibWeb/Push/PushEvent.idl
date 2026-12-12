@@ -1,0 +1,13 @@
+// Zendia: https://w3c.github.io/push-api/#pushevent-interface
+[Exposed=ServiceWorker, SecureContext, ImplementedIn=Rust]
+interface PushEvent : ExtendableEvent {
+    constructor(DOMString type, optional PushEventInit eventInitDict = {});
+    readonly attribute PushMessageData? data;
+};
+
+typedef (BufferSource or USVString) PushMessageDataInit;
+
+// https://w3c.github.io/push-api/#pusheventinit-dictionary
+dictionary PushEventInit : ExtendableEventInit {
+    PushMessageDataInit data;
+};

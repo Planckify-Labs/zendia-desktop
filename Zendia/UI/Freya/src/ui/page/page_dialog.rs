@@ -65,14 +65,16 @@ impl Component for PageDialogLayer {
         let core = use_core();
         let theme = use_theme();
         let reduce_motion = use_glass_appearance().reduce_motion;
-        let (dialog, http_auth, favicon, active, zoom) = {
+        let (dialog, http_auth, web_share, favicon, active, zoom) = {
             let model = core.model().read();
             let dialog = model.page_dialogs.get(&self.tab_id).cloned();
             let http_auth = model.http_auth_prompts.get(&self.tab_id).cloned();
+            let web_share = model.web_share_prompts.get(&self.tab_id).cloned();
             let tab = model.tab(self.tab_id);
             (
                 dialog,
                 http_auth,
+                web_share,
                 tab.map(|tab| (tab.favicon_image.clone(), tab.favicon.clone())),
                 model.effective_keyed_tab() == Some(self.tab_id) || model.active_tab == Some(self.tab_id),
                 model.zoom_for_tab(self.tab_id),
@@ -85,7 +87,10 @@ impl Component for PageDialogLayer {
         // NB: An HTTP login waits behind a script dialog of the same page, which answers first.
         let http_auth = http_auth.filter(|_| modal.is_none());
         let shown_http_auth = use_last_some(&http_auth);
-        let any_modal = modal.is_some() || http_auth.is_some();
+        // NB: A share sheet waits behind a script dialog and a login prompt of the same page.
+        let web_share = web_share.filter(|_| modal.is_none() && http_auth.is_none());
+        let shown_web_share = use_last_some(&web_share);
+        let any_modal = modal.is_some() || http_auth.is_some() || web_share.is_some();
 
         // The page under a card dims as the card comes, on the card's own spring.
         let mut scrim = use_spring_spec(if any_modal { 1.0 } else { 0.0 }, glass_motion::MORPH_OPEN);
@@ -102,7 +107,12 @@ impl Component for PageDialogLayer {
         }
         let scrim_strength = scrim.value().clamp(0.0, 1.0);
 
-        if shown_modal.is_none() && shown_picker.is_none() && shown_http_auth.is_none() && scrim_strength <= 0.01 {
+        if shown_modal.is_none()
+            && shown_picker.is_none()
+            && shown_http_auth.is_none()
+            && shown_web_share.is_none()
+            && scrim_strength <= 0.01
+        {
             return rect().into_element();
         }
 
@@ -135,17 +145,41 @@ impl Component for PageDialogLayer {
                 .cross_align(Alignment::Center)
                 .padding(Gaps::new(CARD_TOP, 16.0, 16.0, 16.0))
                 .child(
-                    PopupPresence::inline(http_auth.is_some()).layer(Layer::Relative(4)).child(
-                        HttpAuthCard {
-                            prompt: prompt.clone(),
-                            favicon: favicon.clone(),
-                            active,
-                            key: DiffKey::None,
-                        }
-                        .key(prompt.seq),
-                    ),
+                    PopupPresence::inline(http_auth.is_some())
+                        .layer(Layer::Relative(4))
+                        .child(
+                            HttpAuthCard {
+                                prompt: prompt.clone(),
+                                favicon: favicon.clone(),
+                                active,
+                                key: DiffKey::None,
+                            }
+                            .key(prompt.seq),
+                        ),
                 )
         });
+
+        let web_share_card = shown_web_share
+            .filter(|_| modal.is_none() && http_auth.is_none())
+            .map(|prompt| {
+                rect()
+                    .width(Size::fill())
+                    .cross_align(Alignment::Center)
+                    .padding(Gaps::new(CARD_TOP, 16.0, 16.0, 16.0))
+                    .child(
+                        PopupPresence::inline(web_share.is_some())
+                            .layer(Layer::Relative(4))
+                            .child(
+                                WebShareCard {
+                                    prompt: prompt.clone(),
+                                    favicon: favicon.clone(),
+                                    active,
+                                    key: DiffKey::None,
+                                }
+                                .key(prompt.seq),
+                            ),
+                    )
+            });
 
         let picker_el = shown_picker.map(|dialog| {
             let (width, height) = picker_size(&dialog.kind);
@@ -218,6 +252,7 @@ impl Component for PageDialogLayer {
             .on_wheel(|e: Event<WheelEventData>| e.stop_propagation())
             .maybe_child(card)
             .maybe_child(http_auth_card)
+            .maybe_child(web_share_card)
             .maybe_child(picker_el)
             .into_element()
     }
@@ -305,6 +340,18 @@ impl Component for PageDialogCard {
         let theme = use_theme();
         let initial_text = match &self.dialog.kind {
             PageDialogKind::Prompt { text, .. } => text.clone(),
+            // NB: A link sites handle starts on the application, or on the first site when there is none.
+            PageDialogKind::ExternalUrl {
+                application,
+                web_handlers,
+                ..
+            } if !web_handlers.is_empty() => {
+                if application.is_empty() {
+                    web_handlers[0].url_template.clone()
+                } else {
+                    "system".to_string()
+                }
+            }
             _ => String::new(),
         };
         let mut text = use_state(|| initial_text.clone());
@@ -424,6 +471,84 @@ impl Component for PageDialogCard {
                 .on_submit(move |_| submit(true))
         });
 
+        // A link whose scheme sites handle: the application and each site, one chosen.
+        let choices = match &self.dialog.kind {
+            PageDialogKind::ExternalUrl {
+                application,
+                web_handlers,
+                ..
+            } if !web_handlers.is_empty() => {
+                use crate::ui::kit::{Icon, IconSize};
+                let mut options: Vec<(String, String, &'static str)> = Vec::new();
+                if !application.is_empty() {
+                    options.push(("system".to_string(), application.clone(), "open-app"));
+                }
+                for handler in web_handlers {
+                    options.push((handler.url_template.clone(), handler.name.clone(), "globe"));
+                }
+                let selected = text.read().clone();
+                // The chosen row is marked by glass's gliding plate (LiquidGlassEverywhere.md, "Adding a surface").
+                const CHOICE_ROW_HEIGHT: f32 = 34.0;
+                const CHOICE_ROW_GAP: f32 = 2.0;
+                let selected_index = options.iter().position(|(id, _, _)| *id == selected);
+                let accent = theme.color(ThemeRole::Accent);
+                let lens_tint =
+                    crate::ui::liquid_glass::tokens::rgba(accent.r() as f32, accent.g() as f32, accent.b() as f32, 0.3);
+                let mut list = rect().width(Size::fill()).spacing(CHOICE_ROW_GAP).child(
+                    crate::ui::kit::selection_plate::SelectionPlate::new(
+                        selected_index
+                            .map(|index| (index as f32 * (CHOICE_ROW_HEIGHT + CHOICE_ROW_GAP), CHOICE_ROW_HEIGHT)),
+                        Color::TRANSPARENT,
+                    )
+                    .glass(lens_tint)
+                    .corner_radius(8.0)
+                    .key("handler-plate")
+                    .into_element(),
+                );
+                for (id, name, icon) in options {
+                    let is_selected = selected == id;
+                    let mut pick = text;
+                    let pick_id = id.clone();
+                    list = list.child(
+                        Pressable::new(8.0).width(Size::fill()).child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::px(CHOICE_ROW_HEIGHT))
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .cross_align(Alignment::Center)
+                                .spacing(10.0)
+                                .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .cursor(CursorIcon::Pointer)
+                                .a11y_role(AccessibilityRole::RadioButton)
+                                .a11y_alt(name.clone())
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    pick.set(pick_id.clone());
+                                })
+                                .child(Icon::new(icon).size(IconSize::Regular).role(ThemeRole::Text))
+                                .child(
+                                    label()
+                                        .width(Size::flex(1.0))
+                                        .text(name)
+                                        .font_size(13.0)
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis)
+                                        .color(theme.color(ThemeRole::Text)),
+                                )
+                                .maybe_child(
+                                    is_selected
+                                        .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                                ),
+                        ),
+                    );
+                }
+                Some(list)
+            }
+            _ => None,
+        };
+
         let offer = self.dialog.offer_label().map(|label| {
             KitCheckbox::new(*checked.read())
                 .label(label)
@@ -486,6 +611,7 @@ impl Component for PageDialogCard {
                 })
                 .child(header)
                 .maybe_child(body)
+                .maybe_child(choices)
                 .maybe_child(field)
                 .maybe_child(offer)
                 .child(buttons),
@@ -698,6 +824,304 @@ impl Component for HttpAuthCard {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+/// The share sheet a page opened (`navigator.share`): what it shares (title, text, link, files) and where it can go:
+/// copy, email, a web chat site, or the link's QR code. Closing it tells the page the share was cancelled.
+#[derive(Clone, PartialEq)]
+struct WebShareCard {
+    prompt: zendia_browser_core::web_share::WebSharePrompt,
+    favicon: Option<(Option<zendia_browser_core::model::FaviconImage>, Option<String>)>,
+    active: bool,
+    key: DiffKey,
+}
+
+impl KeyExt for WebShareCard {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl Component for WebShareCard {
+    fn render(&self) -> impl IntoElement {
+        use crate::ui::kit::{Icon, IconSize};
+        use zendia_browser_core::web_share::WebShareTargetKind;
+        let core = use_core();
+        let theme = use_theme();
+        let tab_id = self.prompt.tab_id;
+        let active = self.active;
+        let showing_qr = self.prompt.showing_qr;
+        let on_key = {
+            let core = core.clone();
+            move |e: Event<KeyboardEventData>| {
+                if !active {
+                    return;
+                }
+                match &e.key {
+                    Key::Named(NamedKey::Escape) => {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        core.invoke_or_log(Command::WebShareCancel { tab_id: Some(tab_id) });
+                    }
+                    Key::Named(NamedKey::Enter) if showing_qr => {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        core.invoke_or_log(Command::WebShareChoose {
+                            tab_id: Some(tab_id),
+                            target: "done".to_string(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        let favicon = self.favicon.clone().map(|(image, icon)| {
+            crate::ui::chrome::sidebar::favicon::TabFavicon::new(image, icon).tile(20.0, 12.0, 5.0)
+        });
+        let header = rect()
+            .width(Size::fill())
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .cross_align(Alignment::Center)
+            .spacing(10.0)
+            .maybe_child(favicon)
+            .child(
+                label()
+                    .width(Size::flex(1.0))
+                    .text(self.prompt.heading())
+                    .font_size(14.0)
+                    .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .color(theme.color(ThemeRole::Text)),
+            );
+
+        // What is shared, as the targets will get it.
+        let mut preview = rect().width(Size::fill()).spacing(3.0);
+        if let Some(title) = self.prompt.title.clone().filter(|t| !t.trim().is_empty()) {
+            preview = preview.child(
+                label()
+                    .width(Size::fill())
+                    .text(title)
+                    .font_size(13.0)
+                    .max_lines(2)
+                    .text_overflow(TextOverflow::Ellipsis)
+                    .font_weight(FontWeight::MEDIUM)
+                    .color(theme.color(ThemeRole::Text)),
+            );
+        }
+        if let Some(text) = self.prompt.text.clone().filter(|t| !t.trim().is_empty()) {
+            preview = preview.child(
+                label()
+                    .width(Size::fill())
+                    .text(text)
+                    .font_size(12.5)
+                    .max_lines(3)
+                    .text_overflow(TextOverflow::Ellipsis)
+                    .color(theme.color(ThemeRole::TextMuted)),
+            );
+        }
+        if let Some(url) = self.prompt.url.clone() {
+            preview = preview.child(
+                label()
+                    .width(Size::fill())
+                    .text(url)
+                    .font_size(12.0)
+                    .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis)
+                    .color(theme.color(ThemeRole::Accent)),
+            );
+        }
+        for file in &self.prompt.files {
+            preview = preview.child(
+                rect()
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::Center)
+                    .spacing(6.0)
+                    .child(
+                        Icon::new(if file.is_image() { "image" } else { "document" })
+                            .size(IconSize::Small)
+                            .role(ThemeRole::TextMuted),
+                    )
+                    .child(
+                        label()
+                            .text(format!("{} · {}", file.name, human_size(file.size)))
+                            .font_size(12.0)
+                            .max_lines(1)
+                            .color(theme.color(ThemeRole::TextMuted)),
+                    ),
+            );
+        }
+
+        let accent = theme.color(ThemeRole::Accent);
+        let on_accent = theme.color(ThemeRole::TextOnAccent);
+        let body: Element = if showing_qr {
+            let url = self.prompt.url.clone().unwrap_or_default();
+            let svg = zendia_browser_core::web_share::qr_svg(&url).unwrap_or_default();
+            rect()
+                .width(Size::fill())
+                .cross_align(Alignment::Center)
+                .spacing(8.0)
+                .child(
+                    rect()
+                        .padding(Gaps::new_all(6.0))
+                        .corner_radius(CornerRadius::new_all(12.0))
+                        .background(Color::WHITE)
+                        .a11y_role(AccessibilityRole::Image)
+                        .a11y_alt("QR code of the link")
+                        .child(
+                            SvgViewer::new((("webshare-qr", self.prompt.seq), Bytes::from(svg.into_bytes())))
+                                .width(Size::px(196.0))
+                                .height(Size::px(196.0))
+                                .show_loader(false),
+                        ),
+                )
+                .child(
+                    label()
+                        .text("Scan with a phone to open the link")
+                        .font_size(12.0)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                )
+                .into_element()
+        } else {
+            let mut tiles = rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::wrap_spacing(6.0))
+                .spacing(6.0);
+            for target in &self.prompt.targets {
+                let core = core.clone();
+                let id = target.kind.id();
+                let glyph: Element = match &target.kind {
+                    WebShareTargetKind::WebChat(site) => {
+                        crate::ui::webchat::logos::chat_site_logo(&site.0, 22.0, theme.color(ThemeRole::Text))
+                    }
+                    _ => Icon::new(target.icon.clone())
+                        .size(IconSize::Large)
+                        .role(ThemeRole::Text)
+                        .on_glass(true)
+                        .into_element(),
+                };
+                tiles = tiles.child(
+                    Pressable::new(12.0).child(
+                        rect()
+                            .width(Size::px(88.0))
+                            .padding(Gaps::new(10.0, 4.0, 8.0, 4.0))
+                            .corner_radius(CornerRadius::new_all(12.0))
+                            .cross_align(Alignment::Center)
+                            .spacing(6.0)
+                            .cursor(CursorIcon::Pointer)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(target.label.clone())
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                core.invoke_or_log(Command::WebShareChoose {
+                                    tab_id: Some(tab_id),
+                                    target: id.clone(),
+                                });
+                            })
+                            .child(
+                                rect()
+                                    .width(Size::px(40.0))
+                                    .height(Size::px(40.0))
+                                    .corner_radius(CornerRadius::new_all(20.0))
+                                    // NB: A fill inside the sheet's glass, as the neutral pill's (never glass on glass).
+                                    .background(theme.color(ThemeRole::SurfaceGlass))
+                                    .border(
+                                        Border::new()
+                                            .width(1.0)
+                                            .alignment(BorderAlignment::Inner)
+                                            .fill(theme.glass.outline.to_color()),
+                                    )
+                                    .center()
+                                    .child(glyph),
+                            )
+                            .child(
+                                label()
+                                    .width(Size::fill())
+                                    .text_align(TextAlign::Center)
+                                    .text(target.label.clone())
+                                    .font_size(11.5)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(theme.color(ThemeRole::Text)),
+                            ),
+                    ),
+                );
+            }
+            tiles.into_element()
+        };
+
+        let cancel_core = core.clone();
+        let done_core = core.clone();
+        let buttons = rect()
+            .width(Size::fill())
+            .direction(Direction::Horizontal)
+            .main_align(Alignment::End)
+            .spacing(8.0)
+            .child(DialogButton {
+                label: "Cancel".to_string(),
+                primary: false,
+                accent,
+                on_accent,
+                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    cancel_core.invoke_or_log(Command::WebShareCancel { tab_id: Some(tab_id) });
+                }),
+                key: DiffKey::from(&"cancel"),
+            })
+            .maybe_child(showing_qr.then(|| DialogButton {
+                label: "Done".to_string(),
+                primary: true,
+                accent,
+                on_accent,
+                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    done_core.invoke_or_log(Command::WebShareChoose {
+                        tab_id: Some(tab_id),
+                        target: "done".to_string(),
+                    });
+                }),
+                key: DiffKey::from(&"done"),
+            }));
+
+        sheet_glass().child(
+            rect()
+                .width(Size::px(CARD_WIDTH))
+                .max_width(Size::percent(100.0))
+                .padding(Gaps::new(16.0, 18.0, 14.0, 18.0))
+                .spacing(12.0)
+                .a11y_role(AccessibilityRole::Dialog)
+                .a11y_alt("Share")
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_global_key_down(on_key)
+                .child(header)
+                .child(preview)
+                .child(body)
+                .child(buttons),
+        )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+/// "1.2 MB"
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 

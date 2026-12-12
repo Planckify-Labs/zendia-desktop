@@ -187,6 +187,7 @@ impl Component for PageSurface {
                     .get(&tab_id)
                     .is_some_and(|dialog| dialog.kind.is_modal())
                     || model.http_auth_prompts.contains_key(&tab_id)
+                    || model.web_share_prompts.contains_key(&tab_id)
                     || model
                         .tab_crash_overlays
                         .get(&tab_id)
@@ -587,7 +588,10 @@ impl Component for PageSurface {
                         keymap.consume_key_up(e.code);
                         return;
                     }
-                    if keymap.will_consume_key_down(&e, &model) {
+                    // A fullscreen page that locked the keyboard takes its keys before the browser's shortcuts
+                    // (`navigator.keyboard.lock()`); only a held Escape still leaves.
+                    let locked_by_page = model.fullscreen.page_takes_key(&format!("{:?}", e.code));
+                    if !locked_by_page && keymap.will_consume_key_down(&e, &model) {
                         return;
                     }
                 }

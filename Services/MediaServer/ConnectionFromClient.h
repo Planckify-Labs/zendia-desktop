@@ -113,6 +113,10 @@ private:
     void install_video_presentation_channel(IPC::TransportHandle);
     bool verify_renderer_role();
     PlaybackSession* find_playback_session(u64 session_id);
+
+    // Zendia
+    virtual void zendia_set_decryption_key(u64 session_id, ByteBuffer key_id, ByteBuffer key) override;
+    virtual void zendia_remove_decryption_key(u64 session_id, ByteBuffer key_id) override;
     Media::IncrementallyPopulatedStream* find_media_stream(u64 stream_id);
 
     Role m_role { Role::Renderer };

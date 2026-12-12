@@ -1,0 +1,21 @@
+// Zendia: https://w3c.github.io/encrypted-media/#mediakeystatusmap-interface
+[Exposed=Window, SecureContext, ImplementedIn=Rust]
+interface MediaKeyStatusMap {
+    iterable<BufferSource, MediaKeyStatus>;
+    readonly attribute unsigned long size;
+    boolean has(BufferSource keyId);
+    // FIXME: This should return (MediaKeyStatus or undefined).
+    any get(BufferSource keyId);
+};
+
+// https://w3c.github.io/encrypted-media/#dom-mediakeystatus
+enum MediaKeyStatus {
+    "usable",
+    "expired",
+    "released",
+    "output-restricted",
+    "output-downscaled",
+    "usable-in-future",
+    "status-pending",
+    "internal-error"
+};

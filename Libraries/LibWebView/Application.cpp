@@ -9,6 +9,7 @@
 #include <AK/Debug.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
 #include <AK/Math.h>
 #include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
@@ -41,6 +42,7 @@
 #include <LibRequests/RequestControlClient.h>
 #include <LibURL/InternalURLs.h>
 #include <LibURL/Parser.h>
+#include <LibURL/Site.h>
 #include <LibWebCommon/CSS/PropertyList.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/Statuses.h>
 #include <LibWebCommon/Loader/ContentBlocking.h>
@@ -1324,6 +1326,86 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
     return session;
 }
 
+// Zendia: The stores of a container's session, as the ordinary session's are made at startup, in a folder of its own.
+NonnullRefPtr<BrowsingSession> Application::zendia_container_session(StringView name)
+{
+    if (name.is_empty() || name.equals_ignoring_ascii_case("default"sv))
+        return *m_default_session;
+    // NB: A container is known by its folder's name, kept to lowercase letters, digits and dashes whatever the
+    //     container is called, so two spellings of one name never open its stores twice.
+    StringBuilder folder_name;
+    auto lowercase_name = MUST(String::from_utf8(name)).to_ascii_lowercase();
+    for (auto code_point : lowercase_name.code_points())
+        folder_name.append(is_ascii_alphanumeric(code_point) ? static_cast<char>(code_point) : '-');
+    auto key = MUST(folder_name.to_string());
+    if (auto existing = m_zendia_container_sessions.get(key); existing.has_value())
+        return **existing;
+
+    auto session = BrowsingSession::create(IsPrivate::No);
+    auto directory = LexicalPath::join(profile().paths().data, "Containers"sv, key).string();
+
+    auto make_persistent_stores = [&]() -> ErrorOr<void> {
+        TRY(Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes));
+        auto database = TRY(Database::Database::create(directory, "Ladybird"sv));
+        TRY(database->set_busy_timeout(browsing_database_busy_timeout_ms));
+        if (TRY(CookieJar::migrate_schema(database)) != Database::MigrationOutcome::Success
+            || TRY(HSTSStore::migrate_schema(database)) != Database::MigrationOutcome::Success
+            || TRY(StorageJar::migrate_schema(database)) != Database::MigrationOutcome::Success
+            || TRY(IndexedDBStore::migrate_schema(database)) != Database::MigrationOutcome::Success
+            || TRY(ServiceWorkerStore::migrate_schema(database)) != Database::MigrationOutcome::Success)
+            return Error::from_string_literal("The container's database was made by a newer version");
+        session->cookie_jar = TRY(CookieJar::create(database));
+        session->hsts_store = TRY(HSTSStore::create(database));
+        session->storage_jar = TRY(StorageJar::create(database));
+        session->indexed_db_store = TRY(IndexedDBStore::create(database));
+        auto service_worker_directory = LexicalPath::join(directory, "ServiceWorkers"sv).string();
+        session->service_worker_store = TRY(ServiceWorkerStore::create(database, service_worker_directory));
+        session->service_worker_cache_store = TRY(ServiceWorkerCacheStore::create(database, service_worker_directory));
+        session->file_system_store = TRY(FileSystemStore::create(LexicalPath::join(directory, "FileSystem"sv).string()));
+        return {};
+    };
+    if (m_browser_options.disable_sql_database == DisableSQLDatabase::Yes || make_persistent_stores().is_error()) {
+        // NB: A temporary profile keeps nothing, and neither does a container whose stores could not be opened.
+        session->cookie_jar = CookieJar::create();
+        session->hsts_store = HSTSStore::create();
+        session->storage_jar = StorageJar::create();
+        session->indexed_db_store = nullptr;
+        session->service_worker_store = nullptr;
+        session->service_worker_cache_store = nullptr;
+        if (auto store = FileSystemStore::create_temporary(); !store.is_error())
+            session->file_system_store = store.release_value();
+    }
+    session->blob_url_store = make<BlobURLStore>();
+    session->permission_manager = m_browser_options.disable_sql_database == DisableSQLDatabase::Yes
+        ? PermissionManager::create_for_private_session(*m_default_session->permission_manager)
+        : PermissionManager::create_for_ordinary_session(LexicalPath::join(directory, "Permissions.json"sv).string());
+    session->permission_manager->register_observer(*m_permission_manager_observer);
+    session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
+    if (session->service_worker_store) {
+        session->service_worker_registry->load_stored_registrations();
+        session->service_worker_registry->load_stored_caches();
+    }
+    m_zendia_container_sessions.set(key, session);
+    return session;
+}
+
+Vector<NonnullRefPtr<BrowsingSession>> Application::zendia_container_sessions()
+{
+    // NB: Every container kept with the profile, including those no tab of this run has opened.
+    if (m_browser_options.disable_sql_database == DisableSQLDatabase::No) {
+        auto containers = LexicalPath::join(profile().paths().data, "Containers"sv).string();
+        (void)Core::Directory::for_each_entry(containers, Core::DirIterator::SkipParentAndBaseDir, [&](auto const& entry, auto const&) -> ErrorOr<IterationDecision> {
+            if (entry.type == Core::DirectoryEntry::Type::Directory)
+                (void)zendia_container_session(entry.name);
+            return IterationDecision::Continue;
+        });
+    }
+    Vector<NonnullRefPtr<BrowsingSession>> sessions;
+    for (auto const& entry : m_zendia_container_sessions)
+        sessions.append(entry.value);
+    return sessions;
+}
+
 void Application::did_connect_request_server_client(int client_id, BrowsingSession& session, RequestServer::SiteBinding site_binding)
 {
     m_request_server_client_sessions.set(client_id, session.make_weak_ptr());
@@ -1335,6 +1417,106 @@ void Application::did_disconnect_request_server_client(int client_id)
 {
     m_request_server_client_sessions.remove(client_id);
     m_unrestricted_request_server_clients.remove(client_id);
+}
+
+// Zendia: {"schemes": {"mailto": {"action": "web", "template": "https://mail.example/?to=%s"}, "web+x": {"action": "ask"}}}
+void Application::zendia_set_protocol_handlers(StringView handlers_json)
+{
+    m_zendia_protocol_handling.clear();
+    auto parsed = JsonValue::from_string(handlers_json);
+    if (parsed.is_error() || !parsed.value().is_object())
+        return;
+    auto schemes = parsed.value().as_object().get_object("schemes"sv);
+    if (!schemes.has_value())
+        return;
+    schemes->for_each_member([&](String const& scheme, JsonValue const& value) {
+        if (!value.is_object())
+            return;
+        auto const& entry = value.as_object();
+        auto action = entry.get_string("action"sv);
+        if (action == "web"sv) {
+            auto web_template = entry.get_string("template"sv);
+            if (web_template.has_value() && web_template->contains("%s"sv))
+                m_zendia_protocol_handling.set(scheme.to_ascii_lowercase(), { .web_template = *web_template });
+        } else if (action == "ask"sv) {
+            m_zendia_protocol_handling.set(scheme.to_ascii_lowercase(), {});
+        }
+    });
+}
+
+// NB: A grant is kept as "<top-level site> <site> <private>", sites being what cookies are partitioned by.
+static Utf16String zendia_storage_access_key(Utf16String const& top_level_site, Utf16String const& site, IsPrivate is_private)
+{
+    return Utf16String::formatted("{} {} {}", top_level_site, site, is_private == IsPrivate::Yes ? 1 : 0);
+}
+
+void Application::zendia_ask_ui_for_service_worker(String const& kind, String details_json, Function<void(String)> on_answer)
+{
+    auto answer_id = m_next_zendia_service_worker_answer_id++;
+    m_zendia_service_worker_answers.set(answer_id, move(on_answer));
+    zendia_send_service_worker_request(answer_id, kind, details_json);
+}
+
+void Application::zendia_send_service_worker_request(u64 answer_id, String const&, String const&)
+{
+    // A browser without a UI that holds subscriptions has no Push.
+    zendia_answer_service_worker_request(answer_id, R"({"error":"NotSupportedError","message":"Push is not available"})"_string);
+}
+
+void Application::zendia_answer_service_worker_request(u64 answer_id, String answer_json)
+{
+    if (auto on_answer = m_zendia_service_worker_answers.take(answer_id); on_answer.has_value())
+        (*on_answer)(move(answer_json));
+}
+
+bool Application::zendia_dispatch_push(StringView scope_url, IsPrivate is_private, Optional<ByteBuffer> data)
+{
+    RefPtr<BrowsingSession> session = is_private == IsPrivate::Yes ? m_private_session.strong_ref() : m_default_session;
+    if (!session)
+        return false;
+    return session->service_worker_registry->zendia_dispatch_push(scope_url, move(data));
+}
+
+void Application::zendia_set_storage_access_grants(StringView grants_json)
+{
+    m_zendia_storage_access_grants.clear();
+    auto parsed = JsonValue::from_string(grants_json);
+    if (parsed.is_error() || !parsed.value().is_object())
+        return;
+    auto grants = parsed.value().as_object().get_array("grants"sv);
+    if (!grants.has_value())
+        return;
+    auto site_of = [](Optional<String const&> origin) -> Optional<Utf16String> {
+        if (!origin.has_value())
+            return {};
+        auto url = URL::Parser::basic_parse(*origin);
+        if (!url.has_value() || !url->scheme().is_one_of("http"sv, "https"sv))
+            return {};
+        return URL::Site::serialize_for_partitioning(url->origin());
+    };
+    grants->for_each([&](JsonValue const& value) {
+        if (!value.is_object())
+            return;
+        auto const& grant = value.as_object();
+        auto top = site_of(grant.get_string("top"sv));
+        auto embedded = site_of(grant.get_string("embedded"sv));
+        if (!top.has_value() || !embedded.has_value() || *top == *embedded)
+            return;
+        auto is_private = grant.get_bool("private"sv).value_or(false) ? IsPrivate::Yes : IsPrivate::No;
+        m_zendia_storage_access_grants.set(zendia_storage_access_key(*top, *embedded, is_private));
+    });
+}
+
+bool Application::zendia_has_storage_access(Utf16String const& top_level_site, Utf16String const& site, IsPrivate is_private) const
+{
+    if (m_zendia_storage_access_grants.is_empty())
+        return false;
+    return m_zendia_storage_access_grants.contains(zendia_storage_access_key(top_level_site, site, is_private));
+}
+
+Optional<Application::ZendiaProtocolHandling> Application::zendia_protocol_handling(StringView scheme) const
+{
+    return m_zendia_protocol_handling.get(MUST(String::from_utf8(scheme)).to_ascii_lowercase()).copy();
 }
 
 bool Application::request_server_client_may_use_cookies_in(int client_id, Optional<HTTP::Cookie::PartitionContext> const& context) const
@@ -1810,6 +1992,14 @@ ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPriv
     return web_content_client->open_initial_page_for_new_top_level_traversable();
 }
 
+ErrorOr<NonnullRefPtr<WebContentPage>> Application::zendia_open_page_for_new_tab_in(BrowsingSession& session)
+{
+    if (&session == m_default_session.ptr() || session.is_private() == IsPrivate::Yes)
+        return open_page_for_new_tab(session.is_private());
+    auto web_content_client = TRY(create_web_content_client(session, allocate_page_id()));
+    return web_content_client->open_initial_page_for_new_top_level_traversable();
+}
+
 ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_process_without_page(BrowsingSession& session)
 {
     return create_web_content_client(session, allocate_page_id());
@@ -1817,9 +2007,14 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_process
 
 ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_frame_web_content_process(IsPrivate is_private, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
 {
+    return zendia_launch_child_frame_web_content_process(session_for_new_view(is_private), move(remote_navigables), root_navigable_id, move(initial_history_entry), system_visibility_state);
+}
+
+ErrorOr<Application::ChildFrameWebContentProcess> Application::zendia_launch_child_frame_web_content_process(BrowsingSession& session, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
+{
     auto page_id = allocate_page_id();
     auto initial_document_state_id = initial_history_entry.document_state.id;
-    auto client = TRY(create_web_content_client(session_for_new_view(is_private), page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state));
+    auto client = TRY(create_web_content_client(session, page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state));
     return ChildFrameWebContentProcess {
         .client = move(client),
         .page_id = page_id,
@@ -3107,6 +3302,9 @@ Application::SiteDataUsage Application::clear_site_data(StringView base_domain, 
     clear_session(*m_default_session);
     if (auto private_session = m_private_session.strong_ref())
         clear_session(*private_session);
+    // Zendia: and in every container.
+    for (auto& container_session : zendia_container_sessions())
+        clear_session(*container_session);
     return usage;
 }
 
@@ -3146,15 +3344,20 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         IndexedDBRegistry::the().clear_site_data_since(*m_default_session, options.since);
         m_default_session->service_worker_registry->clear_site_data_since(options.since);
 
-        if (auto private_session = m_private_session.strong_ref()) {
-            private_session->cookie_jar->expire_cookies_accessed_since(options.since);
-            private_session->storage_jar->remove_items_accessed_since(options.since);
-            private_session->hsts_store->remove_policies_observed_since(options.since);
-            if (auto& store = private_session->file_system_store)
+        auto clear_session = [&](BrowsingSession& session) {
+            session.cookie_jar->expire_cookies_accessed_since(options.since);
+            session.storage_jar->remove_items_accessed_since(options.since);
+            session.hsts_store->remove_policies_observed_since(options.since);
+            if (auto& store = session.file_system_store)
                 store->remove_storage_keys_modified_since(options.since);
-            IndexedDBRegistry::the().clear_site_data_since(*private_session, options.since);
-            private_session->service_worker_registry->clear_site_data_since(options.since);
-        }
+            IndexedDBRegistry::the().clear_site_data_since(session, options.since);
+            session.service_worker_registry->clear_site_data_since(options.since);
+        };
+        if (auto private_session = m_private_session.strong_ref())
+            clear_session(*private_session);
+        // Zendia: and every container's.
+        for (auto& container_session : zendia_container_sessions())
+            clear_session(*container_session);
     }
 
     if (did_change_history)

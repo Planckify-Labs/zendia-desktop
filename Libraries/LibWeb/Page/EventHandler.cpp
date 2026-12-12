@@ -35,6 +35,7 @@
 #include <LibWeb/Editing/Internal/Algorithms.h>
 #include <LibWeb/Editing/TextReplacement.h>
 #include <LibWeb/Editing/WritingSuggestionController.h>
+#include <LibWeb/HTML/Keyboard.h>
 #include <LibWeb/HTML/DragDataStore.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventNames.h>
@@ -777,10 +778,13 @@ EventResult EventHandler::handle_mousemove(CSSPixelPoint visual_viewport_positio
         auto delta = visual_viewport_position - *m_mousedown_visual_viewport_position;
 
         if (delta.x().abs() >= DRAG_THRESHOLD || delta.y().abs() >= DRAG_THRESHOLD) {
+            // Zendia: a press in the selection drags the selection's text.
+            if (m_mousedown_preserved_selection) {
+                if (auto selection = document->get_selection(); selection && !selection->is_collapsed())
+                    m_drag_and_drop_event_handler->zendia_set_selection_drag(selection->to_string(), selection->range() ? GC::Ptr<DOM::Node> { selection->range()->start_container() } : nullptr);
+            }
             auto result = handle_drag_and_drop_event(DragEvent::Type::DragStart, visual_viewport_position, screen_position, UIEvents::MouseButton::Primary, buttons, modifiers, {});
-#if defined(AK_OS_MACOS)
             bool should_start_selection_from_preserved_mousedown = m_mousedown_preserved_selection && result != EventResult::Handled;
-#endif
 
             if (result == EventResult::Handled) {
                 m_navigable->page().cursor().request(Gfx::StandardCursor::Drag);
@@ -799,7 +803,6 @@ EventResult EventHandler::handle_mousemove(CSSPixelPoint visual_viewport_positio
             if (!has_committed_root_box())
                 return EventResult::Accepted;
 
-#if defined(AK_OS_MACOS)
             if (should_start_selection_from_preserved_mousedown) {
                 start_selection_from_preserved_mousedown(read, *document);
 
@@ -810,7 +813,6 @@ EventResult EventHandler::handle_mousemove(CSSPixelPoint visual_viewport_positio
                 if (!has_committed_root_box())
                     return EventResult::Accepted;
             }
-#endif
         }
     }
 
@@ -1094,12 +1096,10 @@ EventResult EventHandler::handle_mouseup(CSSPixelPoint visual_viewport_position,
     auto coordinates = compute_mouse_event_coordinates(visual_viewport_position, viewport_position, *layout_node);
     auto dispatched_pointer_up = dispatch_a_pointer_event_for_a_device_that_supports_hover(read, PointerEventType::PointerUp, *node, chrome_widget, coordinates, screen_position, {}, button, buttons, modifiers, click_count);
 
-#if defined(AK_OS_MACOS)
     // INTEROP: Blink, WebKit, and Gecko defer changing a selection clicked for a possible drag until an uncancelled
     //          mouseup. Blink and WebKit clear non-editable selections, while Gecko collapses them to a caret.
     if (m_mousedown_preserved_selection && dispatched_pointer_up.result == PointerEventDispatchResult::RunDefaultActions)
         finish_selection_from_preserved_mousedown(*document, visual_viewport_position);
-#endif
 
     // NB: If the middle button was used to scroll, suppress click and activation behavior.
     auto click_target = target_for_click_event(m_mousedown_target, *node, dispatched_pointer_up.pointer_capture_target);
@@ -2269,8 +2269,15 @@ EventResult EventHandler::handle_keydown(UIEvents::KeyCode key, u32 modifiers, u
         while (auto container_document = topmost_document->container_document())
             topmost_document = *container_document;
 
+        // Zendia: A fullscreen page that locked Escape (navigator.keyboard.lock()) gets it as a key; the browser leaves
+        //         fullscreen on a held Escape instead.
+        auto page_reserved_escape = [&] {
+            auto window = topmost_document->window();
+            return window && window->navigator()->keyboard()->reserves_key("Escape"sv);
+        };
+
         // 1. If document's fullscreen element is not null, then:
-        if (!suggestion_is_showing && topmost_document->fullscreen()) {
+        if (!suggestion_is_showing && topmost_document->fullscreen() && !page_reserved_escape()) {
             // 1. Fully exit fullscreen given document's node navigable's top-level traversable's active document.
             // NB: That document runs the steps in the process holding the top-level traversable, which the chrome
             //     hands the request to.
@@ -3980,12 +3987,10 @@ void EventHandler::run_mousedown_default_actions(Layout::BegunRead const& read, 
     if (user_select == CSS::UserSelect::None)
         return;
 
-#if defined(AK_OS_MACOS)
     if (m_mousedown_target_is_drag_candidate && click_count == 1 && !(modifiers & UIEvents::KeyModifier::Mod_Shift) && selection_contains_position(document, *caret_position)) {
         m_mousedown_preserved_selection = true;
         return;
     }
-#endif
 
     if (!fire_selectstart_event(read, document, visual_viewport_position, caret_position, user_select))
         return;
@@ -4281,7 +4286,6 @@ static bool selection_contains_position(DOM::Document& document, Painting::Caret
     return contains_position.value();
 }
 
-#if defined(AK_OS_MACOS)
 void EventHandler::start_selection_from_preserved_mousedown(Layout::BegunRead const& read, DOM::Document& document)
 {
     m_mousedown_preserved_selection = false;
@@ -4336,7 +4340,6 @@ void EventHandler::finish_selection_from_preserved_mousedown(DOM::Document& docu
         document.set_needs_repaint(Badge<EventHandler> {}, InvalidateDisplayList::PaintCommands);
     }
 }
-#endif
 
 void EventHandler::run_activation_behavior(DOM::Node const& node, unsigned button, unsigned modifiers)
 {
@@ -5362,9 +5365,7 @@ void EventHandler::clear_mousedown_tracking()
     m_mousedown_visual_viewport_position = {};
     m_mousedown_click_count = 0;
     m_mousedown_target_is_drag_candidate = false;
-#if defined(AK_OS_MACOS)
     m_mousedown_preserved_selection = false;
-#endif
 }
 
 void EventHandler::stop_updating_selection()

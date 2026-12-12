@@ -12,6 +12,7 @@
 #include <LibImageDecoderClient/Client.h>
 #include <LibMediaClient/Client.h>
 #include <LibRequests/RequestClient.h>
+#include <LibWeb/ServiceWorker/ZendiaServiceWorker.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/Compositor/CompositorConnection.h>
@@ -482,6 +483,17 @@ void ConnectionFromClient::service_worker_skip_waiting_finished(u64 request_id)
 void ConnectionFromClient::navigation_preload_settled(u64 request_id, Optional<Web::ServiceWorker::ServiceWorkerNavigationPreloadState> state)
 {
     Web::ServiceWorker::navigation_preload_settled(request_id, state);
+}
+
+void ConnectionFromClient::zendia_service_worker_extra_settled(u64 request_id, String answer_json, ByteBuffer bytes)
+{
+    Web::ServiceWorker::zendia_service_worker_request_settled(request_id, answer_json, bytes);
+}
+
+void ConnectionFromClient::zendia_dispatch_service_worker_functional_event(String type, String details_json, ByteBuffer bytes, u64 timeout_ms)
+{
+    if (m_service_worker_host)
+        m_service_worker_host->zendia_dispatch_functional_event(move(type), move(details_json), move(bytes), AK::Duration::from_milliseconds(timeout_ms));
 }
 
 void ConnectionFromClient::cache_storage_operation_finished(u64 request_id, Web::ServiceWorker::CacheStorageResult result)

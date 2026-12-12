@@ -36,6 +36,7 @@ void DragAndDropEventHandler::visit_edges(GC::Cell::Visitor& visitor) const
     visitor.visit(m_immediate_user_selection);
     visitor.visit(m_current_target_element);
     visitor.visit(m_drag_feedback_document);
+    visitor.visit(m_zendia_selection_drag_start_node);
 }
 
 // https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model
@@ -72,12 +73,25 @@ EventResult DragAndDropEventHandler::handle_drag_start(
     // 1. Determine what is being dragged, as follows:
     GC::Ptr<DOM::Node> dragged_node;
 
-    //    FIXME: If the drag operation was invoked on a selection, then it is the selection that is being dragged.
+    //    If the drag operation was invoked on a selection, then it is the selection that is being dragged.
+    // Zendia: a press in the selection asked for this drag (EventHandler).
+    auto selection_text = exchange(m_zendia_selection_drag_text, {});
+    auto selection_start_node = exchange(m_zendia_selection_drag_start_node, nullptr);
+    if (selection_text.has_value() && drag_target) {
+        // 3. If it is a selection that is being dragged, then the source node is the Text node that the user started
+        //    the drag on. If the user did not specify a particular node, then the source node is the first Text node
+        //    containing a part of the selection.
+        // NB: The press is hit-tested to the element; the selection's first Text node within it stands for the node.
+        if (selection_start_node && selection_start_node->is_text() && drag_target->is_inclusive_ancestor_of(*selection_start_node))
+            dragged_node = selection_start_node;
+        else
+            dragged_node = drag_target;
+    }
 
     //    Otherwise, if the drag operation was invoked on a Document, it is the first element, going up the ancestor chain,
     //    starting at the node that the user tried to drag, that has the IDL attribute draggable set to true. If there is
     //    no such element, then nothing is being dragged; return, the drag-and-drop operation is never started.
-    if (drag_target) {
+    else if (drag_target) {
         dragged_node = first_draggable_inclusive_ancestor(*drag_target);
 
         if (!dragged_node)
@@ -135,6 +149,9 @@ EventResult DragAndDropEventHandler::handle_drag_start(
     //        File
     //    The actual data
     //        The file's contents and name.
+    if (selection_text.has_value())
+        m_drag_data_store->add_text("text/plain"_utf16_fly_string, *selection_text);
+
     for (auto& file : files) {
         auto contents = file.take_contents();
         if (contents.is_error()) {

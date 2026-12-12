@@ -767,6 +767,109 @@ impl Component for GeneralGroup {
             settings_card(spell_children),
         ]);
 
+        // =============================================================================================================
+        // Applications: sites that open links of a scheme (navigator.registerProtocolHandler), as Firefox's list.
+        // =============================================================================================================
+        let handlers = core.model().read().protocol_handlers.clone();
+        let mut app_children: Vec<Element> = Vec::new();
+        let schemes = handlers.schemes();
+        if schemes.is_empty() {
+            app_children.push(
+                label()
+                    .width(Size::fill())
+                    .text("No site opens links for you yet. A site such as a webmail can offer to open email links.")
+                    .font_size(12.5)
+                    .color(muted_fg)
+                    .into_element(),
+            );
+        }
+        for scheme in schemes {
+            use zendia_browser_core::protocol_handlers::{SchemeAction, scheme_label};
+            let selected = match handlers.action_for(&scheme) {
+                SchemeAction::Ask => "ask".to_string(),
+                SchemeAction::System => "system".to_string(),
+                SchemeAction::Web(template) => template,
+            };
+            let mut options = vec![
+                ("ask".to_string(), "Always ask".to_string()),
+                ("system".to_string(), "Use the system\u{2019}s application".to_string()),
+            ];
+            for handler in handlers.handlers_for(&scheme) {
+                options.push((handler.url_template.clone(), format!("Use {}", handler.name)));
+            }
+            let choose_core = core.clone();
+            let choose_scheme = scheme.clone();
+            let label_text = scheme_label(&scheme);
+            let mut title = label_text.clone();
+            if let Some(first) = title.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            app_children.push(
+                SettingsDropdownRow::new(
+                    format!("{title} links"),
+                    selected,
+                    options,
+                    move |action: String| {
+                        choose_core.invoke_or_log(Command::ProtocolHandlerSetAction {
+                            scheme: choose_scheme.clone(),
+                            action,
+                        });
+                    },
+                )
+                .description(format!("{scheme}: links"))
+                .into_element(),
+            );
+            for handler in handlers.handlers_for(&scheme) {
+                let remove_core = core.clone();
+                let remove_scheme = scheme.clone();
+                let remove_template = handler.url_template.clone();
+                app_children.push(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(12.0)
+                        .padding(Gaps::new(2.0, 0.0, 2.0, 12.0))
+                        .child(Icon::new("open-app").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                        .child(
+                            rect()
+                                .width(Size::flex(1.0))
+                                .spacing(2.0)
+                                .child(
+                                    label()
+                                        .text(handler.name.clone())
+                                        .font_size(13.0)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .color(text_fg),
+                                )
+                                .child(
+                                    label()
+                                        .text(handler.url_template.clone())
+                                        .font_size(11.5)
+                                        .color(muted_fg)
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
+                        )
+                        .child(SettingsButton::new("Remove", move |_| {
+                            remove_core.invoke_or_log(Command::ProtocolHandlerRemove {
+                                scheme: remove_scheme.clone(),
+                                url_template: remove_template.clone(),
+                            });
+                        }))
+                        .into_element(),
+                );
+            }
+        }
+        let applications_section = settings_group_section(vec![
+            subsection_heading(
+                "Applications",
+                Some("Sites that open links of a kind, such as email links, and what each kind of link opens with."),
+            ),
+            settings_card(app_children),
+        ]);
+
         rect()
             .width(Size::fill())
             .spacing(22.0)
@@ -777,6 +880,7 @@ impl Component for GeneralGroup {
             .child(import_section)
             .child(crate::ui::settings::languages::LanguagesTranslationsSection)
             .child(spell_section)
+            .child(applications_section)
     }
 }
 

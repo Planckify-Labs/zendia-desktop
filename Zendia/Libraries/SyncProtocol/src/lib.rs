@@ -1052,6 +1052,18 @@ pub enum CoreToSync {
     ManageAccountUrl,
     ManageDevicesUrl,
     GetStatus,
+    /// The browser's push subscription for the account (autopush): the device record carries it, so the account
+    /// server can wake this device (incoming Send Tab, another device's sync, the device list changing).
+    SetPushSubscription {
+        endpoint: String,
+        /// The subscription's P-256 public key and auth secret, base64url.
+        public_key: String,
+        auth_key: String,
+    },
+    /// A message the account server pushed, decrypted: `{"command": "fxaccounts:command_received", "data": ...}`.
+    PushReceived {
+        payload: String,
+    },
     SecretResponse {
         request_id: u64,
         value: Option<String>,

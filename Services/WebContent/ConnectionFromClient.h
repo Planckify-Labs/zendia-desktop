@@ -278,6 +278,7 @@ private:
     virtual void set_geolocation_emulated_position(Web::PageId page_id, WebView::GeolocationPositionData, Optional<u16> error_code) override;
     virtual void geolocation_position_response(Web::PageId page_id, u64 request_id, WebView::GeolocationPositionData, Optional<u16> error_code) override;
     virtual void permission_request_completed(Web::PageId page_id, u64 request_id, Web::Permissions::EffectiveState state) override;
+    virtual void zendia_embedder_answered(Web::PageId page_id, u64 request_id, String answer_json) override;
     virtual void notification_shown(Web::PageId page_id, u64 notification_id) override;
     virtual void notification_show_failed(Web::PageId page_id, u64 notification_id) override;
     virtual void notification_clicked(Web::PageId page_id, u64 notification_id) override;
@@ -396,6 +397,7 @@ private:
     virtual void service_worker_registration_update_via_cache_changed(u64 registration_id, Web::ServiceWorker::ServiceWorkerUpdateViaCache update_via_cache) override;
     virtual void service_worker_ready(u64 request_id, Web::ServiceWorker::ServiceWorkerRegistrationSnapshot registration) override;
     virtual void navigation_preload_settled(u64 request_id, Optional<Web::ServiceWorker::ServiceWorkerNavigationPreloadState> state) override;
+    virtual void zendia_service_worker_extra_settled(u64 request_id, String answer_json, ByteBuffer bytes) override;
     virtual void cache_storage_operation_finished(u64 request_id, Web::ServiceWorker::CacheStorageResult result) override;
     virtual void request_service_worker_client_snapshots(Web::PageId page_id, u64 gather_id, Vector<Web::HTML::EnvironmentId> client_ids) override;
     virtual void navigate_service_worker_client(Web::PageId page_id, u64 navigation_id, Web::HTML::EnvironmentId client_id, URL::URL url) override;

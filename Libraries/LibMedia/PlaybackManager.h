@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <LibMedia/CENC.h>
+
 #include <AK/AtomicRefCounted.h>
 #include <AK/Badge.h>
 #include <AK/Debug.h>
@@ -118,6 +120,10 @@ public:
     // Called after data is added, so that the playback state is known to be unsettled before the addition is reported
     // as done.
     void update_whether_playback_state_is_settled();
+
+    // Zendia: the keys the producers decrypt protected media with (Encrypted Media Extensions). The media element
+    // gives them to the MediaKeys it is set to.
+    ContentDecryptionKeys& content_decryption_keys() { return *m_content_decryption_keys; }
 
     void set_volume(double);
     void set_playback_rate(float);
@@ -283,7 +289,7 @@ private:
         VERIFY_NOT_REACHED();
     }
 
-    static DecoderErrorOr<void> prepare_playback_from_demuxer(WeakPlaybackManager const&, NonnullRefPtr<Demuxer> const&, Core::EventLoop&, NonnullRefPtr<AddMediaSourcePromise>&);
+    static DecoderErrorOr<void> prepare_playback_from_demuxer(WeakPlaybackManager const&, NonnullRefPtr<Demuxer> const&, NonnullRefPtr<ContentDecryptionKeys> const&, Core::EventLoop&, NonnullRefPtr<AddMediaSourcePromise>&);
 
     template<typename T, typename... Args>
     void replace_state_handler(Args&&... args);
@@ -315,6 +321,7 @@ private:
     bool m_started { false };
 
     Vector<NonnullRefPtr<Demuxer>> m_demuxers;
+    NonnullRefPtr<ContentDecryptionKeys> m_content_decryption_keys { ContentDecryptionKeys::create() };
 
     struct MediaSourceBeingAdded {
         AddMediaSourcePromise const* promise;

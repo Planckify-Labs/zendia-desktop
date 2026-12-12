@@ -59,6 +59,25 @@ pub struct SpaceRecord {
     pub angle: f32,
     pub opacity: f32,
     pub last_active_tab: Option<usize>,
+    /// The container ("Profile") whose browsing session the space's tabs open in; none for the ordinary session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+}
+
+/// A space's container, as the session keeps it: none for the ordinary session ("Default").
+fn space_container(model: &BrowserModel, space_id: SpaceId) -> Option<String> {
+    let profile = model.space_appearance(space_id).profile;
+    let profile = profile.trim();
+    (!profile.is_empty() && !profile.eq_ignore_ascii_case("default")).then(|| profile.to_string())
+}
+
+/// Gives a restored space its container back.
+fn restore_space_container(model: &mut BrowserModel, space_id: SpaceId, container: &Option<String>) {
+    if let Some(container) = container {
+        let mut appearance = model.space_appearance(space_id);
+        appearance.profile = container.clone();
+        model.space_appearances.insert(space_id, appearance);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -424,6 +443,7 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                                 .copied()
                                 .or(space.last_active_tab)
                                 .and_then(tab_index),
+                            container: space_container(model, space.id),
                         })
                         .collect(),
                     active_space: active_space.and_then(synced_space_index),
@@ -530,6 +550,7 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                         angle: space.gradient.angle_deg,
                         opacity: space.gradient.opacity,
                         last_active_tab: space.last_active_tab.and_then(tab_index),
+                        container: space_container(model, space.id),
                     })
                     .collect(),
                 active_space: window.active_space.and_then(local_space_index),
@@ -568,6 +589,7 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                     angle: space.gradient.angle_deg,
                     opacity: space.gradient.opacity,
                     last_active_tab: space.last_active_tab.and_then(tab_index),
+                    container: space_container(model, space.id),
                 })
                 .collect(),
             active_space: model.active_space.and_then(synced_space_index),
@@ -705,6 +727,9 @@ pub fn restore(
             last_active_tab: record.last_active_tab.and_then(|i| first_tab_ids.get(i).copied()),
         })
         .collect();
+    for (record, id) in first_window.spaces.iter().zip(&synced_space_ids) {
+        restore_space_container(model, *id, &record.container);
+    }
     model.space_owners.clear();
     model.tab_windows.clear();
     model.window_space_last_active.clear();
@@ -889,6 +914,7 @@ pub fn restore(
                             },
                             last_active_tab: None,
                         });
+                        restore_space_container(model, id, &record.container);
                         model.space_owners.insert(id, win_id);
                         id
                     })

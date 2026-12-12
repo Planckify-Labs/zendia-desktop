@@ -11,3 +11,10 @@ pub(crate) mod algorithms;
 pub(crate) mod encrypted_media_extensions;
 pub(crate) mod key_system;
 pub(crate) mod media_key_system_access;
+// Zendia: The Clear Key CDM and the interfaces of a key session.
+pub(crate) mod clear_key;
+pub(crate) mod media_encrypted_event;
+pub(crate) mod media_key_message_event;
+pub(crate) mod media_key_session;
+pub(crate) mod media_key_status_map;
+pub(crate) mod media_keys;

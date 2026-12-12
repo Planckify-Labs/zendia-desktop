@@ -90,6 +90,9 @@ pub struct PersistedAccountMeta {
     pub device_name: String,
     #[serde(default)]
     pub last_command_index: Option<u64>,
+    /// The push subscription the device record carries (`pushCallback`, `pushPublicKey`, `pushAuthKey`).
+    #[serde(default)]
+    pub push_subscription: Option<DevicePushSubscription>,
     #[serde(default)]
     pub last_sync_unix: Option<u64>,
     #[serde(default)]
@@ -540,6 +543,14 @@ pub async fn fetch_avatar_data_url(http: &reqwest::Client, avatar_url: &str) -> 
     Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
 }
 
+/// The browser's push subscription for the account, which the device record carries.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevicePushSubscription {
+    pub endpoint: String,
+    pub public_key: String,
+    pub auth_key: String,
+}
+
 /// Registers or updates this device (`POST <auth_url>/account/device`, Hawk `sessionToken`), advertising E2E
 /// `availableCommands` for Send Tab and Close Tab when `oldsync` keys are available.
 pub async fn register_device(
@@ -549,6 +560,7 @@ pub async fn register_device(
     existing_device_id: Option<&str>,
     device_name: &str,
     secrets: &mut AccountSecrets,
+    push: Option<&DevicePushSubscription>,
 ) -> Result<FxaDeviceRecord> {
     let url = Url::parse(&format!("{}/account/device", endpoints.auth_url.trim_end_matches('/')))
         .context("invalid /account/device URL")?;
@@ -582,6 +594,11 @@ pub async fn register_device(
     });
     if let Some(id) = existing_device_id.filter(|s| !s.is_empty()) {
         payload["id"] = serde_json::Value::String(id.to_string());
+    }
+    if let Some(push) = push {
+        payload["pushCallback"] = serde_json::Value::String(push.endpoint.clone());
+        payload["pushPublicKey"] = serde_json::Value::String(push.public_key.clone());
+        payload["pushAuthKey"] = serde_json::Value::String(push.auth_key.clone());
     }
     let body_bytes = serde_json::to_vec(&payload)?;
     let hawk = derive_fxa_session_hawk(session_token)?;

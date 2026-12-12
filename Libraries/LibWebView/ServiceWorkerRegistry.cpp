@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/JsonArray.h>
 #include <AK/QuickSort.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Process.h>
 #include <LibCore/Timer.h>
 #include <LibHTTP/Header.h>
 #include <LibIPC/TransportHandle.h>
+#include <LibURL/Parser.h>
 #include <LibURL/Site.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/Statuses.h>
@@ -20,6 +22,7 @@
 #include <LibWebView/CanonicalNavigable.h>
 #include <LibWebView/CanonicalWindow.h>
 #include <LibWebView/ServiceWorkerCacheStore.h>
+#include <LibWebView/NotificationManager.h>
 #include <LibWebView/ServiceWorkerRegistry.h>
 #include <LibWebView/ServiceWorkerStore.h>
 #include <LibWebView/WebContentClient.h>
@@ -613,6 +616,9 @@ void ServiceWorkerRegistry::environment_became_execution_ready(Web::HTML::Enviro
         //        responsible event loop, using the DOM manipulation task source, to run the following steps:
         for (auto const& waiting_get : waiting_gets)
             registry->request_clients(waiting_get.agent_id, waiting_get.request_id, waiting_get.client_id, true, true, Web::Bindings::ClientType::All, waiting_get.is_client_navigation);
+
+        // Zendia: the window that a service worker's Clients.openWindow() opened may be this client.
+        registry->zendia_window_client_became_ready(environment_id);
     }
 }
 
@@ -1498,6 +1504,8 @@ void ServiceWorkerRegistry::finish_update(OngoingUpdate ongoing_update)
             .set_of_used_scripts = { *job.script_url },
             .force_bypass_cache_for_import_scripts = job.force_bypass_cache,
             .messages_waiting_for_run = {},
+            .zendia_events_waiting_for_run = {},
+            .zendia_window_interaction_until = {},
             .activate_event_waits_for_run = false,
             .heartbeat_timer = {},
             .unanswered_heartbeat = {},
@@ -1799,6 +1807,7 @@ void ServiceWorkerRegistry::service_worker_did_run(Web::HTML::WorkerAgentId agen
             dispatch_lifecycle_event(*worker, ServiceWorkerLifecycleEvent::Activate);
         for (auto& waiting_message : exchange(worker->messages_waiting_for_run, {}))
             worker->process->async_dispatch_service_worker_message_event(move(waiting_message.source), waiting_message.origin, move(waiting_message.message), lifecycle_event_deadline().to_milliseconds());
+        zendia_send_waiting_events(*worker);
         stop_workers_of_partitions_without_clients();
         return;
     }
@@ -1828,6 +1837,7 @@ void ServiceWorkerRegistry::service_worker_did_run(Web::HTML::WorkerAgentId agen
         for (auto& waiting_message : messages_waiting_for_run)
             worker->process->async_dispatch_service_worker_message_event(move(waiting_message.source), waiting_message.origin, move(waiting_message.message), lifecycle_event_deadline().to_milliseconds());
     }
+    zendia_send_waiting_events(*worker);
 
     // 17. Else, invoke Install algorithm with job, worker, and registration as its arguments.
     install(*worker);
@@ -3139,6 +3149,14 @@ void ServiceWorkerRegistry::service_worker_stopped(ServiceWorkerRecord& worker)
     worker.process = nullptr;
     worker.unanswered_heartbeat = {};
     worker.messages_waiting_for_run.clear();
+    worker.zendia_events_waiting_for_run.clear();
+    m_zendia_window_openings.remove_all_matching([&](ZendiaWindowOpening const& opening) {
+        if (opening.agent_id != worker.agent_id)
+            return false;
+        if (opening.timeout)
+            opening.timeout->stop();
+        return true;
+    });
 
     // A process that runs the worker again numbers its requests from the start, so a reply to a request of the process
     // that stopped must not reach it.
@@ -3939,6 +3957,8 @@ void ServiceWorkerRegistry::load_stored_registrations(Function<bool(Partition co
                                                  .set_of_used_scripts = {},
                                                  .force_bypass_cache_for_import_scripts = false,
                                                  .messages_waiting_for_run = {},
+                                                 .zendia_events_waiting_for_run = {},
+                                                 .zendia_window_interaction_until = {},
                                                  .activate_event_waits_for_run = false,
                                                  .heartbeat_timer = {},
                                                  .unanswered_heartbeat = {},
@@ -4066,6 +4086,328 @@ void ServiceWorkerRegistry::reload_stored_registrations_for_testing(URL::Origin 
 
     load_stored_registrations([&](Partition const& partition) { return is_of_test(partition); });
     m_cache_storage.reload_stored_caches_for_testing([&](Partition const& partition) { return is_of_test(partition); });
+}
+
+// Zendia: The service worker APIs Zendia adds.
+
+static String zendia_error(StringView name, StringView message)
+{
+    JsonObject answer;
+    answer.set("error"sv, name);
+    answer.set("message"sv, message);
+    return answer.serialized();
+}
+
+void ServiceWorkerRegistry::zendia_service_worker_extra(ServiceWorkerClientEnvironment const& client, Optional<Web::HTML::WorkerAgentId> service_worker_agent, Optional<u64> view_id, bool has_activation, u64 request_id, u64 registration_id, String const& kind, String const& details_json, ByteBuffer)
+{
+    auto reply = [connection = client.connection, request_id](String answer) {
+        connection.visit_open_connection([&](auto& process) { process.async_zendia_service_worker_extra_settled(request_id, answer, {}); });
+    };
+    auto parsed = JsonValue::from_string(details_json);
+    auto details = parsed.is_error() || !parsed.value().is_object() ? JsonObject {} : parsed.value().as_object();
+
+    // Clients.openWindow() and WindowClient.focus() are the service worker's own.
+    if (kind == "clients.openWindow"sv || kind == "client.focus"sv) {
+        auto* worker = service_worker_agent.has_value() ? service_worker_of_agent(*service_worker_agent) : nullptr;
+        if (!worker) {
+            reply(zendia_error("InvalidStateError"sv, "Only a service worker opens and focuses windows"sv));
+            return;
+        }
+        // https://w3c.github.io/ServiceWorker/#clients-openwindow
+        // 4. If this's relevant global object's window interaction allowed flag is unset, return a promise rejected
+        //    with an "InvalidAccessError" DOMException.
+        // NB: The worker may interact with windows for a while after the user clicked one of its notifications.
+        if (!worker->zendia_window_interaction_until.has_value() || MonotonicTime::now() > *worker->zendia_window_interaction_until) {
+            reply(zendia_error("InvalidAccessError"sv, "The service worker may only open or focus a window right after the user clicked its notification"sv));
+            return;
+        }
+        if (kind == "clients.openWindow"sv)
+            zendia_open_window(*worker, request_id, details);
+        else
+            zendia_focus_client(*worker, request_id, details);
+        return;
+    }
+
+    // The registration, which only an environment of its partition has an object for.
+    auto* registration = registration_by_id(registration_id);
+    if (registration && partition_of(client.settings, client.has_cross_site_ancestor) != registration->key.partition)
+        registration = nullptr;
+    if (!registration || is_unregistered(*registration)) {
+        reply(zendia_error("InvalidStateError"sv, "The service worker registration is gone"sv));
+        return;
+    }
+
+    if (kind.starts_with_bytes("notification."sv)) {
+        zendia_notification_request(client.connection, *registration, request_id, kind, details);
+        return;
+    }
+
+    if (!kind.starts_with_bytes("push."sv)) {
+        reply(zendia_error("NotSupportedError"sv, "Unknown request"sv));
+        return;
+    }
+
+    // Push is for the site the user visits: a registration of a third-party frame's partition gets none.
+    if (registration->key.partition.has_cross_site_ancestor) {
+        reply(zendia_error("NotAllowedError"sv, "Push is not available in a third-party context"sv));
+        return;
+    }
+
+    // https://w3c.github.io/push-api/#dom-pushmanager-subscribe
+    // 6. If the service worker registration has no active worker, reject promise with an "InvalidStateError"
+    //    DOMException and terminate these steps.
+    if (kind == "push.subscribe"sv && !registration->active_worker.has_value()) {
+        reply(zendia_error("InvalidStateError"sv, "The service worker registration has no active worker"sv));
+        return;
+    }
+
+    // The browser holds the subscriptions, asks for permission and talks to the push service.
+    details.set("registrationId"sv, registration->id);
+    details.set("scope"sv, registration->scope_url.serialize());
+    details.set("origin"sv, registration->key.partition.storage_key.origin.serialize());
+    details.set("private"sv, m_session.is_private() == IsPrivate::Yes);
+    details.set("activation"sv, has_activation);
+    if (view_id.has_value())
+        details.set("viewId"sv, *view_id);
+    Application::the().zendia_ask_ui_for_service_worker(kind, details.serialized(), move(reply));
+}
+
+void ServiceWorkerRegistry::zendia_notification_request(ServiceWorkerClientConnection const& connection, Registration& registration, u64 request_id, StringView kind, JsonObject const& details)
+{
+    auto reply = [&](String answer) {
+        if (request_id == 0)
+            return;
+        connection.visit_open_connection([&](auto& process) { process.async_zendia_service_worker_extra_settled(request_id, answer, {}); });
+    };
+    auto is_private = m_session.is_private();
+    auto const& origin = registration.key.partition.storage_key.origin;
+
+    if (kind == "notification.show"sv) {
+        // https://notifications.spec.whatwg.org/#dom-serviceworkerregistration-shownotification
+        // 3. If this's active worker is null, then return a promise rejected with a TypeError.
+        if (!registration.active_worker.has_value()) {
+            reply(zendia_error("TypeError"sv, "The service worker registration has no active worker"sv));
+            return;
+        }
+        // A registration of a third-party frame's partition would have its notification attributed to the site it is
+        // embedded in.
+        if (registration.key.partition.has_cross_site_ancestor) {
+            reply(zendia_error("TypeError"sv, "Notifications are not available in a third-party context"sv));
+            return;
+        }
+        NotificationManager::the().show_for_service_worker(*this, registration.id, origin, is_private, details);
+        reply("{}"_string);
+        return;
+    }
+
+    if (kind == "notification.get"sv) {
+        auto tag = details.get_string("tag"sv).value_or({});
+        JsonArray notifications;
+        for (auto& notification : NotificationManager::the().service_worker_notifications(*this, registration.id, tag))
+            notifications.must_append(move(notification));
+        JsonObject answer;
+        answer.set("registrationId"sv, registration.id);
+        answer.set("notifications"sv, move(notifications));
+        reply(answer.serialized());
+        return;
+    }
+
+    if (kind == "notification.close"sv) {
+        if (auto id = details.get_u64("id"sv); id.has_value())
+            NotificationManager::the().close_service_worker_notification(*this, registration.id, *id);
+        return;
+    }
+
+    reply(zendia_error("NotSupportedError"sv, "Unknown request"sv));
+}
+
+// https://w3c.github.io/ServiceWorker/#fire-functional-event
+bool ServiceWorkerRegistry::zendia_dispatch_functional_event(Registration& registration, String type, String details_json, ByteBuffer bytes)
+{
+    // 2. Let activeWorker be registration's active worker.
+    // 1. Assert: registration's active worker is not null.
+    if (!registration.active_worker.has_value())
+        return false;
+    auto worker = m_service_workers.get(*registration.active_worker);
+    if (!worker.has_value())
+        return false;
+    auto& service_worker = **worker;
+
+    // 4. If the result of running the Should Skip Event algorithm with eventName and activeWorker is true, then return.
+    if (service_worker.awaited_step != AwaitedStep::Start && should_skip_event(type, service_worker.set_of_event_types_to_handle))
+        return true;
+
+    // 1. Assert: a Start Register job ... (the worker may still be starting)
+    if (service_worker.awaited_step == AwaitedStep::Start) {
+        service_worker.zendia_events_waiting_for_run.append({ move(type), move(details_json), move(bytes) });
+        return true;
+    }
+
+    // 5. If the result of running the Run Service Worker algorithm with activeWorker is failure, then return.
+    if (!run_service_worker(service_worker))
+        return false;
+    if (service_worker.awaited_step == AwaitedStep::Restart) {
+        service_worker.zendia_events_waiting_for_run.append({ move(type), move(details_json), move(bytes) });
+        return true;
+    }
+
+    // 6. Queue a task task to run these substeps (the worker's process does, and ends the event at its deadline).
+    service_worker.process->async_zendia_dispatch_service_worker_functional_event(move(type), move(details_json), move(bytes), lifecycle_event_deadline().to_milliseconds());
+    return true;
+}
+
+void ServiceWorkerRegistry::zendia_send_waiting_events(ServiceWorkerRecord& worker)
+{
+    if (!worker.process)
+        return;
+    for (auto& event : exchange(worker.zendia_events_waiting_for_run, {})) {
+        if (should_skip_event(event.type, worker.set_of_event_types_to_handle))
+            continue;
+        worker.process->async_zendia_dispatch_service_worker_functional_event(move(event.type), move(event.details_json), move(event.bytes), lifecycle_event_deadline().to_milliseconds());
+    }
+}
+
+// https://w3c.github.io/push-api/#receiving-a-push-message
+bool ServiceWorkerRegistry::zendia_dispatch_push(StringView scope_url, Optional<ByteBuffer> data)
+{
+    Registration* registration = nullptr;
+    for (auto& [key, candidate] : m_registration_map) {
+        if (key.serialized_scope_url == scope_url && !key.partition.has_cross_site_ancestor) {
+            registration = candidate.ptr();
+            break;
+        }
+    }
+    if (!registration)
+        return false;
+
+    // 2. Fire a functional event named "push" using PushEvent on registration with data, a new PushMessageData
+    //    whose bytes are the message's, if it has any.
+    JsonObject details;
+    details.set("hasData"sv, data.has_value());
+    return zendia_dispatch_functional_event(*registration, "push"_string, details.serialized(), data.value_or({}));
+}
+
+// https://notifications.spec.whatwg.org/#activating-a-notification
+// https://notifications.spec.whatwg.org/#handle-close-events
+bool ServiceWorkerRegistry::zendia_dispatch_notification_event(ServiceWorkerRegistrationId registration_id, StringView type, JsonObject const& notification)
+{
+    auto* registration = registration_by_id(registration_id);
+    if (!registration || is_unregistered(*registration))
+        return false;
+    if (type == "notificationclick"sv && registration->active_worker.has_value()) {
+        // The user activated the notification: the worker may open or focus a window for a while.
+        if (auto worker = m_service_workers.get(*registration->active_worker); worker.has_value())
+            (*worker)->zendia_window_interaction_until = MonotonicTime::now() + AK::Duration::from_seconds(10);
+    }
+    JsonObject details;
+    details.set("registrationId"sv, registration_id);
+    details.set("notification"sv, notification);
+    details.set("action"sv, ""sv);
+    return zendia_dispatch_functional_event(*registration, MUST(String::from_utf8(type)), details.serialized(), {});
+}
+
+// https://w3c.github.io/ServiceWorker/#clients-openwindow
+void ServiceWorkerRegistry::zendia_open_window(ServiceWorkerRecord& worker, ServiceWorkerRequestId request_id, JsonObject const& details)
+{
+    auto url = URL::Parser::basic_parse(details.get_string("url"sv).value_or({}));
+    if (!url.has_value() || !worker.agent_id.has_value()) {
+        if (worker.process)
+            worker.process->async_zendia_service_worker_extra_settled(request_id, zendia_error("TypeError"sv, "The URL is not valid"sv), {});
+        return;
+    }
+
+    // Opening a window uses up the user's click.
+    worker.zendia_window_interaction_until = {};
+
+    // 7.1. Let newContext be a new top-level browsing context. 7.5. Navigate newContext to url.
+    // NB: The browser opens the URL in a new tab, and the tab's document, once it is ready, is the window client.
+    auto agent_id = *worker.agent_id;
+    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_seconds(20), [this, agent_id, request_id] {
+        auto index = m_zendia_window_openings.find_first_index_if([&](auto const& opening) { return opening.agent_id == agent_id && opening.request_id == request_id; });
+        if (!index.has_value())
+            return;
+        m_zendia_window_openings.remove(*index);
+        // 7.7. If the result of navigating failed, or the window is of another origin, resolve promise with null.
+        if (auto* worker = service_worker_of_agent(agent_id); worker && worker->process)
+            worker->process->async_service_worker_client_navigated(request_id, {}, {});
+    });
+    timeout->start();
+    m_zendia_window_openings.append({ .agent_id = agent_id, .request_id = request_id, .url = *url, .timeout = timeout });
+    Application::the().open_url_in_new_tab_from_notification(*url, Web::PageId {}, nullptr, m_session.is_private());
+}
+
+void ServiceWorkerRegistry::zendia_window_client_became_ready(Web::HTML::EnvironmentId const& environment_id)
+{
+    if (m_zendia_window_openings.is_empty())
+        return;
+
+    // The client must be the document of a top-level window of this session.
+    Optional<URL::URL> creation_url;
+    WebContentClient::for_each_client([&](WebContentClient& client) {
+        if (&client.session() != &m_session)
+            return IterationDecision::Continue;
+        auto decision = IterationDecision::Continue;
+        client.for_each_page([&](WebContentPage& page) {
+            auto settings = page.hosted_environment(environment_id);
+            if (!settings.has_value())
+                return IterationDecision::Continue;
+            auto navigable = page.navigable_of_hosted_environment(environment_id);
+            if (navigable.has_value() && !navigable->parent())
+                creation_url = settings->creation_url();
+            decision = IterationDecision::Break;
+            return IterationDecision::Break;
+        });
+        return decision;
+    });
+    if (!creation_url.has_value())
+        return;
+
+    auto index = m_zendia_window_openings.find_first_index_if([&](auto const& opening) { return opening.url.equals(*creation_url, URL::ExcludeFragment::Yes); });
+    if (!index.has_value())
+        return;
+    auto opening = m_zendia_window_openings.take(*index);
+    if (opening.timeout)
+        opening.timeout->stop();
+
+    // 7.8. Let client be the result of creating a window client with newContext's Window object's environment
+    //      settings object. 7.9. Resolve promise with client.
+    // NB: A window of another origin is no client of the worker's partition, and the promise resolves with null.
+    request_clients(opening.agent_id, opening.request_id, environment_id.to_string(), true, true, Web::Bindings::ClientType::All, true);
+}
+
+// https://w3c.github.io/ServiceWorker/#client-focus
+void ServiceWorkerRegistry::zendia_focus_client(ServiceWorkerRecord& worker, ServiceWorkerRequestId request_id, JsonObject const& details)
+{
+    auto client_id = details.get_string("clientId"sv).value_or({});
+    RefPtr<WebContentPage> page_of_client;
+    WebContentClient::for_each_client([&](WebContentClient& client) {
+        if (&client.session() != &m_session)
+            return IterationDecision::Continue;
+        client.for_each_page([&](WebContentPage& page) {
+            page.for_each_hosted_environment([&](CanonicalEnvironmentSettingsObject const& settings, bool has_cross_site_ancestor) {
+                if (settings.id().to_string() != client_id)
+                    return IterationDecision::Continue;
+                if (partition_of(settings, has_cross_site_ancestor) == worker.partition)
+                    page_of_client = page;
+                return IterationDecision::Break;
+            });
+            return page_of_client ? IterationDecision::Break : IterationDecision::Continue;
+        });
+        return page_of_client ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    if (!page_of_client || !worker.agent_id.has_value()) {
+        if (worker.process)
+            worker.process->async_zendia_service_worker_extra_settled(request_id, zendia_error("TypeError"sv, "The window client is gone"sv), {});
+        return;
+    }
+
+    // 4.1. Let windowClient be the result of running Focus with this's associated service worker client
+    //      (the user agent brings its tab forward).
+    worker.zendia_window_interaction_until = {};
+    Application::the().focus_page_from_notification(*page_of_client);
+
+    // 4.2.1. Resolve promise with windowClient (as it is now).
+    request_clients(*worker.agent_id, request_id, client_id, true, true, Web::Bindings::ClientType::All, true);
 }
 
 }

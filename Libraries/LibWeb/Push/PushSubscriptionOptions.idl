@@ -1,0 +1,7 @@
+// Zendia: https://w3c.github.io/push-api/#pushsubscriptionoptions-interface
+[Exposed=(Window,Worker), SecureContext, ImplementedIn=Rust]
+interface PushSubscriptionOptions {
+    readonly attribute boolean userVisibleOnly;
+    // FIXME: This should be [SameObject] ArrayBuffer?.
+    readonly attribute any applicationServerKey;
+};

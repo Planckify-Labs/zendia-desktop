@@ -126,6 +126,19 @@ constexpr FourCC VP8_SAMPLE_ENTRY { "vp08" };
 constexpr FourCC VP9_SAMPLE_ENTRY { "vp09" };
 constexpr FourCC VP_CONFIGURATION_BOX { "vpcC" };
 constexpr FourCC MPEG4_AUDIO_SAMPLE_ENTRY { "mp4a" };
+
+// Zendia: Common Encryption (ISO/IEC 23001-7).
+constexpr FourCC ENCRYPTED_VIDEO_SAMPLE_ENTRY { "encv" };
+constexpr FourCC ENCRYPTED_AUDIO_SAMPLE_ENTRY { "enca" };
+constexpr FourCC PROTECTION_SCHEME_INFO_BOX { "sinf" };
+constexpr FourCC ORIGINAL_FORMAT_BOX { "frma" };
+constexpr FourCC SCHEME_TYPE_BOX { "schm" };
+constexpr FourCC SCHEME_INFORMATION_BOX { "schi" };
+constexpr FourCC TRACK_ENCRYPTION_BOX { "tenc" };
+constexpr FourCC SAMPLE_ENCRYPTION_BOX { "senc" };
+constexpr FourCC PROTECTION_SYSTEM_SPECIFIC_HEADER_BOX { "pssh" };
+constexpr FourCC CENC_SCHEME { "cenc" };
+constexpr FourCC CBCS_SCHEME { "cbcs" };
 constexpr FourCC ELEMENTARY_STREAM_DESCRIPTOR_BOX { "esds" };
 constexpr FourCC OPUS_SAMPLE_ENTRY { "Opus" };
 constexpr FourCC OPUS_CONFIGURATION_BOX { "dOps" };

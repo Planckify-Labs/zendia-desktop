@@ -13,4 +13,12 @@ interface ServiceWorkerGlobalScope : WorkerGlobalScope {
 
     attribute EventHandler onmessage;
     attribute EventHandler onmessageerror;
+
+    // Zendia: https://w3c.github.io/push-api/#extensions-to-the-serviceworkerglobalscope-interface
+    attribute EventHandler onpush;
+    attribute EventHandler onpushsubscriptionchange;
+
+    // Zendia: https://notifications.spec.whatwg.org/#service-worker-api
+    attribute EventHandler onnotificationclick;
+    attribute EventHandler onnotificationclose;
 };

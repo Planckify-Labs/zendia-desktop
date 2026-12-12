@@ -95,7 +95,8 @@ private:
 };
 
 View::View(InitialState initial_state)
-    : ViewImplementation(initial_state.is_private)
+    : ViewImplementation(initial_state.is_private, initial_state.zendia_container.has_value() ? RefPtr<WebView::BrowsingSession> { Application::the().zendia_container_session(*initial_state.zendia_container) } : nullptr)
+    , m_zendia_container(initial_state.zendia_container)
     , m_system_theme(move(initial_state.system_theme))
     , m_screen_rects(move(initial_state.screen_rects))
     , m_websites_prefer_dark(initial_state.websites_prefer_dark)
@@ -134,6 +135,8 @@ View::InitialState View::initial_state_for_related_view() const
         .owner_view_id = {},
         .websites_prefer_dark = m_websites_prefer_dark,
         .is_tab = true,
+        .scales_frames_to_fit = false,
+        .zendia_container = m_zendia_container,
     };
 }
 
@@ -190,6 +193,12 @@ void View::did_get_pin(u64 answer_id, Optional<String> pin)
 void View::did_get_http_auth(u64 answer_id, String answer_json)
 {
     if (auto on_answer = m_pending_http_auths.take(answer_id); on_answer.has_value())
+        (*on_answer)(move(answer_json));
+}
+
+void View::did_answer_page_request(u64 answer_id, String answer_json)
+{
+    if (auto on_answer = m_pending_page_requests.take(answer_id); on_answer.has_value())
         (*on_answer)(move(answer_json));
 }
 
@@ -327,6 +336,19 @@ void View::forward_callbacks_to_ui(bool is_tab)
             m_pending_http_auths.set(answer_id, move(on_answer));
             push_state_to_ui();
             ui->async_zendia_http_auth_requested(view_id(), answer_id, details_json);
+        };
+
+        // Zendia: what a document of the view asks the browser for (Web Share's sheet, protocol handlers, ...).
+        on_zendia_page_request = [this](String const& kind, String const& details_json, Vector<ByteBuffer> blobs, Function<void(String)> on_answer) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui) {
+                on_answer(R"({"error":"unavailable"})"_string);
+                return;
+            }
+            auto answer_id = m_next_answer_id++;
+            m_pending_page_requests.set(answer_id, move(on_answer));
+            push_state_to_ui();
+            ui->async_zendia_page_request(view_id(), answer_id, kind, details_json, move(blobs));
         };
 
         on_request_date_picker = [this](auto const&... arguments) {

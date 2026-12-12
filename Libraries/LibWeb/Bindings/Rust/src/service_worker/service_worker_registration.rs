@@ -75,6 +75,14 @@ pub(crate) struct ServiceWorkerRegistration {
 
     // https://w3c.github.io/ServiceWorker/#dom-serviceworkerregistration-navigationpreload
     navigation_preload: Cell<Option<Ref<NavigationPreloadManager>>>,
+
+    // Zendia: https://w3c.github.io/push-api/#dom-serviceworkerregistration-pushmanager
+    push_manager: Cell<Option<Ref<crate::push::push_manager::PushManager>>>,
+}
+
+/// Zendia: The dictionary GetNotificationOptions of ServiceWorker/ServiceWorkerRegistration.idl.
+pub(crate) struct GetNotificationOptions {
+    pub(crate) tag: Utf16String,
 }
 
 impl Wrappable for ServiceWorkerRegistration {
@@ -152,6 +160,43 @@ impl ServiceWorkerRegistration {
     }
 
     // https://w3c.github.io/ServiceWorker/#dom-serviceworkerregistration-scope
+    // Zendia: https://w3c.github.io/push-api/#dom-serviceworkerregistration-pushmanager
+    pub(crate) fn push_manager(&self, cx: &mut CallContext) -> WebIdlResult<Ref<crate::push::push_manager::PushManager>> {
+        // The pushManager attribute exposes a PushManager, which has an associated service worker registration
+        // represented by the ServiceWorkerRegistration on which the attribute is exposed.
+        if let Some(manager) = self.push_manager.get() {
+            return Ok(manager);
+        }
+        let manager = crate::push::push_manager::PushManager::create(cx.vm(), self.realm, self.id);
+        self.push_manager.set(Some(manager));
+        Ok(manager)
+    }
+
+    // Zendia: https://notifications.spec.whatwg.org/#dom-serviceworkerregistration-shownotification
+    pub(crate) fn show_notification(
+        &self,
+        cx: &mut CallContext,
+        title: Utf16String,
+        options: crate::notifications_api::notification::NotificationOptions,
+    ) -> WebIdlResult<WebIdlPromise> {
+        crate::notifications_api::notification::Notification::show_for_registration(
+            cx,
+            self.id,
+            self.active.get().is_some(),
+            title,
+            options,
+        )
+    }
+
+    // Zendia: https://notifications.spec.whatwg.org/#dom-serviceworkerregistration-getnotifications
+    pub(crate) fn get_notifications(
+        &self,
+        cx: &mut CallContext,
+        filter: GetNotificationOptions,
+    ) -> WebIdlResult<WebIdlPromise> {
+        crate::notifications_api::notification::Notification::get_for_registration(cx, self.id, &filter.tag)
+    }
+
     pub(crate) fn scope(&self, _: &mut CallContext) -> WebIdlResult<UsvString> {
         // The scope getter steps are to return the service worker registration's serialized scope url.
         Ok(self.scope_url.clone())
@@ -355,6 +400,7 @@ pub(crate) fn get_the_service_worker_registration_object(
         waiting: Cell::new(None),
         active: Cell::new(None),
         navigation_preload: Cell::new(None),
+        push_manager: Cell::new(None),
     });
     registration_object.event_target.set_owner(registration_object);
     REGISTRATION_OBJECTS.with_borrow_mut(|objects| objects.add(vm, registration_object));

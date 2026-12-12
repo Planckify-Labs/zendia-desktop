@@ -22,7 +22,7 @@ PictureInPictureManager& PictureInPictureManager::the()
     return manager;
 }
 
-String PictureInPictureManager::open_window(WebContentPage& requesting_page, CanonicalNavigable& requesting_navigable, CanonicalTraversable& traversable, Gfx::IntSize video_size)
+String PictureInPictureManager::open_window(WebContentPage& requesting_page, CanonicalNavigable& requesting_navigable, CanonicalTraversable& traversable, Gfx::IntSize video_size, bool is_document)
 {
     // A page that already has a window replaces it itself, so only other pages are told that they lost theirs.
     if (auto index = index_of_window_for(requesting_page); index.has_value())
@@ -38,7 +38,9 @@ String PictureInPictureManager::open_window(WebContentPage& requesting_page, Can
         }
     }
 
+    m_opening_document_window = is_document;
     auto window = Application::the().create_picture_in_picture_window(requesting_page, traversable, video_size);
+    m_opening_document_window = false;
     if (!window)
         return {};
     window->act_for_document(requesting_navigable.active_document());

@@ -65,4 +65,8 @@ endpoint WebWorkerClient {
     did_request_service_worker_client_navigation(u64 request_id, String client_id, URL::URL url) =|
     did_request_service_worker_fetch_channel(u64 request_id, Web::HTML::EnvironmentId client_id, u64 service_worker_id) =|
     did_fetch_subresource_with_service_worker(Web::HTML::EnvironmentId client_id, u64 service_worker_id) =|
+
+    // Zendia: a worker's request of the service worker APIs Zendia adds (Push, a registration's notifications,
+    // Clients.openWindow(), WindowClient.focus()).
+    zendia_did_request_service_worker_extra(Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes) =|
 }

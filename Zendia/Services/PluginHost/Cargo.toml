@@ -14,3 +14,7 @@ name = "zendia-plugin-host"
 path = "src/main.rs"
 
 [dependencies]
+# Luau, whose sandbox the plugins run in.
+mlua = { version = "0.10", features = ["luau", "vendored", "serialize"] }
+serde_json = "1"
+zendia-service = { workspace = true }

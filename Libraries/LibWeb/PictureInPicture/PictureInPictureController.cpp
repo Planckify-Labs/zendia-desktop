@@ -13,8 +13,10 @@
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
+#include <LibWeb/HTML/Window.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Page/Page.h>
+#include <LibWeb/PictureInPicture/DocumentPictureInPicture.h>
 #include <LibWeb/PictureInPicture/PictureInPictureController.h>
 #include <LibWeb/PictureInPicture/PictureInPictureEvent.h>
 #include <LibWeb/PictureInPicture/PictureInPicturePlayerDOM.h>
@@ -38,6 +40,16 @@ void PictureInPictureController::visit_edges(Cell::Visitor& visitor)
     visitor.visit(m_pending_operations);
     visitor.visit(m_window_awaiting_open);
     visitor.visit(m_open_window);
+    visitor.visit(m_document_window_awaiting_open);
+    visitor.visit(m_document_window);
+}
+
+void PictureInPictureController::DocumentWindow::visit_edges(GC::Cell::Visitor& visitor)
+{
+    visitor.visit(api);
+    visitor.visit(opener);
+    visitor.visit(traversable);
+    visitor.visit(promise);
 }
 
 void PictureInPictureController::WindowAwaitingOpen::visit_edges(GC::Cell::Visitor& visitor)
@@ -174,6 +186,10 @@ void PictureInPictureController::run_request_steps(Request const& request)
         return;
     }
 
+    // Zendia: a document's window gives way to the video's, as the UI shows one window.
+    if (m_document_window.has_value())
+        close_document_window(WindowIsOpenInUserInterface::No);
+
     // 2. Attempt to associate a Picture-in-Picture window with this.
     // NB: The window shows a page of its own, which the UI process creates along with the window. The UI process lets a
     //     document replace its open window without user activation, as step 7 does, so it is told doc's navigable.
@@ -207,6 +223,30 @@ void PictureInPictureController::run_request_steps(Request const& request)
 
 void PictureInPictureController::did_open_window(Gfx::IntSize window_size)
 {
+    // Zendia: the window of documentPictureInPicture.requestWindow() opened.
+    if (m_document_window_awaiting_open.has_value()) {
+        auto window = m_document_window_awaiting_open.release_value();
+        auto promise = window.promise;
+        window.promise = nullptr;
+        m_document_window = window;
+        if (!window.opener->associated_document().is_fully_active()) {
+            close_document_window(WindowIsOpenInUserInterface::Yes);
+            return;
+        }
+        // AD-HOC: The window shows its initial about:blank document, which never finishes loading the way a navigated
+        //         one does, so it would never be showing. Pages move their content back into the opener from the
+        //         window's pagehide, which unloading fires only for a showing document, as other engines do here.
+        if (auto document = window.traversable->active_document(); document && !document->page_showing())
+            document->set_page_showing(true);
+        // https://wicg.github.io/document-picture-in-picture/#dom-documentpictureinpicture-requestwindow
+        // 17. Queue a global task on the DOM manipulation task source given this's relevant global object to fire an
+        //     event named enter [...]. 18. Return pip traversable's active window.
+        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_settings_object(window.opener), GC::create_function(GC::Heap::the(), GC::captures(window.api, window.traversable, GC::Ref { *promise }), [](auto& api, auto& traversable, auto& promise) {
+            api->did_open_window(traversable, promise);
+        }));
+        return;
+    }
+
     if (!m_window_awaiting_open.has_value())
         return;
 
@@ -356,6 +396,9 @@ void PictureInPictureController::close_window(PictureInPictureWindow& window, Wi
 
 void PictureInPictureController::window_did_resize(Gfx::IntSize window_size)
 {
+    // NB: A document's window is a page of its own, whose viewport resizes it.
+    if (m_document_window.has_value())
+        return;
     if (!m_open_window)
         return;
     m_open_window->set_size(window_size);
@@ -381,6 +424,10 @@ void PictureInPictureController::video_size_did_change(HTML::HTMLVideoElement& v
 
 void PictureInPictureController::window_did_close(bool pause_video)
 {
+    if (m_document_window.has_value()) {
+        close_document_window(WindowIsOpenInUserInterface::No);
+        return;
+    }
     if (!m_open_window)
         return;
     // The user closed the window to stop watching its video, rather than to go back to its tab and watch it there.
@@ -393,8 +440,96 @@ void PictureInPictureController::window_did_close(bool pause_video)
 // AD-HOC: These are the unloading steps from the overhaul proposed in
 //         https://github.com/w3c/picture-in-picture/pull/260. The current text runs the exit algorithm, which throws
 //         when there is no Picture-in-Picture element.
+// Zendia: https://wicg.github.io/document-picture-in-picture/#dom-documentpictureinpicture-requestwindow
+void PictureInPictureController::request_document_window(HTML::Window& opener, Gfx::IntSize size, WebIDL::Promise& promise)
+{
+    auto reject = [&](Utf16String message) {
+        reject_promise_with_invalid_state_error(promise, message);
+    };
+    if (m_window_awaiting_open.has_value() || m_document_window_awaiting_open.has_value()) {
+        reject("A Picture-in-Picture window is already opening"_utf16);
+        return;
+    }
+
+    // 8. If this's last-opened window is not null, close it.
+    // 9. Close any existing picture-in-picture windows.
+    // NB: The UI process shows one window, and replaces any this page has open: a video's leaves Picture-in-Picture.
+    if (m_document_window.has_value())
+        close_document_window(WindowIsOpenInUserInterface::No);
+    if (m_open_window) {
+        auto& video_document = m_open_window->video().document();
+        if (m_open_window->video().is_picture_in_picture_element())
+            run_exit_steps(video_document, nullptr, WindowIsOpenInUserInterface::No);
+        else
+            close_window(*m_open_window, WindowIsOpenInUserInterface::No);
+    }
+
+    // 10. Let pip traversable be the result of creating a new top-level traversable given null and "_blank".
+    // 11.-13. Set pip traversable's active document's mode and origin to this's relevant global object's associated
+    //         Document's, and set its is document picture-in-picture to true.
+    // NB: The UI process creates the window's page with the opener's browsing context, so its document has the
+    //     opener's origin and the opener scripts it, and opens it at the requested size.
+    auto navigable = opener.associated_document().navigable();
+    if (!navigable) {
+        reject("The document has no navigable"_utf16);
+        return;
+    }
+    HTML::WebViewHints hints;
+    hints.picture_in_picture_window = HTML::PictureInPictureWindowHints {
+        .navigable_id = navigable->id(),
+        .video_size = size,
+        .is_document = true,
+    };
+    auto new_web_view = m_page->client().page_did_request_new_web_view(HTML::ActivateTab::No, hints, navigable->id(), {}, HTML::TokenizedFeature::NoOpener::No, opener.associated_document().base_url());
+    if (!new_web_view.page) {
+        reject("Unable to open a Picture-in-Picture window"_utf16);
+        return;
+    }
+    auto traversable = HTML::LocalTraversableNavigable::create_for_new_web_view(move(new_web_view), opener.browsing_context());
+    m_document_window_awaiting_open = DocumentWindow { opener.document_picture_in_picture(), opener, traversable, promise };
+}
+
+bool PictureInPictureController::is_document_window(HTML::Navigable const& navigable) const
+{
+    auto is = [&](Optional<DocumentWindow> const& window) {
+        return window.has_value() && static_cast<HTML::Navigable const*>(window->traversable.ptr()) == &navigable;
+    };
+    return is(m_document_window) || is(m_document_window_awaiting_open);
+}
+
+GC::Ptr<HTML::LocalTraversableNavigable> PictureInPictureController::document_window_opened_by(HTML::Window const& opener) const
+{
+    if (!m_document_window.has_value() || m_document_window->opener.ptr() != &opener)
+        return nullptr;
+    if (m_document_window->traversable->has_been_destroyed() || !m_document_window->traversable->active_document())
+        return nullptr;
+    return m_document_window->traversable;
+}
+
+// https://wicg.github.io/document-picture-in-picture/#close-on-destroy
+// When the opener's document goes, so does its window.
+void PictureInPictureController::close_document_window_of(DOM::Document const& opener_document)
+{
+    if (m_document_window.has_value() && &m_document_window->opener->associated_document() == &opener_document)
+        close_document_window(WindowIsOpenInUserInterface::Yes);
+}
+
+void PictureInPictureController::close_document_window(WindowIsOpenInUserInterface window_is_open_in_user_interface)
+{
+    if (!m_document_window.has_value())
+        return;
+    auto window = m_document_window.release_value();
+    if (!window.traversable->has_been_destroyed())
+        window.traversable->close_top_level_traversable(HTML::LocalTraversableNavigable::PromptToUnload::No);
+    if (window_is_open_in_user_interface == WindowIsOpenInUserInterface::Yes)
+        m_page->client().page_did_exit_picture_in_picture();
+}
+
 void run_unloading_cleanup_steps(DOM::Document& document)
 {
+    // Zendia: a document Picture-in-Picture window closes with its opener's document.
+    document.page().picture_in_picture_controller().close_document_window_of(document);
+
     // 1. If doc's Picture-in-Picture element is null, return.
     auto element = document.picture_in_picture_element();
     if (!element)

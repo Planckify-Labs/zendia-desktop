@@ -109,6 +109,15 @@ pub(crate) fn parse_command(name: &str, args: &[(String, String)]) -> Result<Opt
         "plugin.restart" => Ok(Some(Command::PluginRestart {
             plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
         })),
+        "plugin.run" => Ok(Some(Command::PluginRun {
+            plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
+            name: parse_required_string(name, args, "name")?,
+            args: args
+                .iter()
+                .filter(|(key, _)| key.as_str() != "plugin_id" && key.as_str() != "name")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        })),
         "extension.toggle" => Ok(Some(Command::ExtensionToggle {
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
         })),
@@ -702,6 +711,44 @@ pub fn sync_module_contributions(model: &mut BrowserModel) {
             model.contributions.side_panels.push(panel);
         }
     }
+
+    // Replace only Plugin-sourced palette entries: the commands of the enabled plugins.
+    model
+        .contributions
+        .palette_entries
+        .retain(|entry| !matches!(entry.source, ContributionSource::Plugin { .. }));
+    let plugins_enabled = model.plugins_enabled;
+    for command in &model.plugin_commands {
+        let Some(plugin) = model.plugins.iter().find(|plugin| plugin.id == command.plugin_id) else {
+            continue;
+        };
+        if !plugins_enabled || !plugin.enabled {
+            continue;
+        }
+        model
+            .contributions
+            .palette_entries
+            .push(crate::contributions::PaletteEntry {
+                id: crate::contributions::ContributionId::new(format!("plugin.{}.{}", plugin.id.0, command.name)),
+                title: command.title.clone(),
+                detail: Some(plugin.name.clone()),
+                category: "Plugins".to_string(),
+                icon: Some(if plugin.icon.is_empty() {
+                    "puzzle".to_string()
+                } else {
+                    plugin.icon.clone()
+                }),
+                command: "plugin.run".to_string(),
+                command_args: vec![
+                    ("plugin_id".to_string(), plugin.id.0.clone()),
+                    ("name".to_string(), command.name.clone()),
+                ],
+                shortcut_hint: None,
+                source: ContributionSource::Plugin {
+                    plugin_id: plugin.id.0.clone(),
+                },
+            });
+    }
 }
 
 impl StubBackend {
@@ -714,7 +761,7 @@ impl StubBackend {
         state.live_mode = true;
         state.model.extensions.clear();
         state.model.extension_commands.clear();
-        // PluginHost is still a placeholder: the stub's sample plugins ("Page Notes", "Feed Reader") are not real.
+        // The stub's sample plugins ("Page Notes", "Feed Reader") are not real: the UI process feeds the installed ones.
         state.model.plugins.clear();
         state.model.pending_extension_prompt = None;
         state.model.conversations.clear();
@@ -972,6 +1019,7 @@ impl StubBackend {
                     plugins,
                 });
                 self.bus.publish(Event::ContributionsChanged { contributions });
+                self.notify_plugin_hosts(None);
                 Ok(())
             }
             Command::PluginSetAllEnabled { enabled } => {
@@ -1000,6 +1048,7 @@ impl StubBackend {
                 };
                 self.bus.publish(Event::PluginsChanged { enabled, plugins });
                 self.bus.publish(Event::ContributionsChanged { contributions });
+                self.notify_plugin_hosts(None);
                 Ok(())
             }
             Command::PluginRemove { plugin_id } => {
@@ -1032,6 +1081,7 @@ impl StubBackend {
                     plugins,
                 });
                 self.bus.publish(Event::ContributionsChanged { contributions });
+                self.notify_plugin_hosts(None);
                 Ok(())
             }
             Command::PluginOpenPanel { plugin_id } => {
@@ -1052,6 +1102,37 @@ impl StubBackend {
                 self.bus.publish(Event::ContributionsChanged { contributions });
                 self.request_view(ViewRequest::PanelOpen { panel_id, focus: true });
                 Ok(())
+            }
+            Command::PluginRun { plugin_id, name, args } => {
+                let runnable = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.plugins_enabled
+                        && state
+                            .model
+                            .plugins
+                            .iter()
+                            .any(|plugin| plugin.id == plugin_id && plugin.enabled)
+                        && state
+                            .model
+                            .plugin_commands
+                            .iter()
+                            .any(|command| command.plugin_id == plugin_id && command.name == name)
+                };
+                if !runnable {
+                    return Err(CommandError::Failed(format!(
+                        "plugin `{}` has no command `{name}`",
+                        plugin_id.0
+                    )));
+                }
+                match self.current_tab_source() {
+                    Some(source) => {
+                        source.run_plugin_command(&plugin_id.0, &name, &args);
+                        Ok(())
+                    }
+                    None => Err(CommandError::BackendUnavailable(
+                        "PluginHost is not running".to_string(),
+                    )),
+                }
             }
             Command::PluginRestart { plugin_id } => {
                 let (plugins_enabled, plugins, svc_state, contributions) = {
@@ -1086,6 +1167,7 @@ impl StubBackend {
                     plugins,
                 });
                 self.bus.publish(Event::ContributionsChanged { contributions });
+                self.notify_plugin_hosts(Some(&plugin_id.0));
                 Ok(())
             }
             Command::ExtensionToggle { extension_id } => {
@@ -1471,6 +1553,12 @@ impl StubBackend {
                     source.restart_service()?;
                     self.show_toast("Restarting AgentServer…".to_string(), None, Some(2200));
                     return Ok(());
+                }
+                if service == ServiceId::PluginHost
+                    && let Some(source) = self.current_tab_source()
+                {
+                    // The plugins folder is read again, and every plugin that is on starts afresh.
+                    source.reload_plugins();
                 }
                 self.apply_service_status(service, ServiceStatus::Running);
                 self.show_toast(format!("{} restarted", service_label(service)), None, Some(2200));
@@ -1865,5 +1953,98 @@ mod tests {
             }
         }
         assert!(!closed_split_agent, "split agent panel must stay open on Explorer open");
+    }
+}
+
+// Zendia: the plugins the UI process runs (PluginHost), as it reports them.
+impl StubBackend {
+    /// Tells the UI process which plugins should run, so it starts and stops their hosts.
+    fn notify_plugin_hosts(&self, restart: Option<&str>) {
+        let (enabled, plugins) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            (state.model.plugins_enabled, state.model.plugins.clone())
+        };
+        if let Some(source) = self.current_tab_source() {
+            source.plugins_changed(enabled, &plugins, restart);
+        }
+    }
+
+    fn publish_plugins(&self) {
+        let (plugins_enabled, plugins, contributions) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            sync_module_contributions(&mut state.model);
+            (
+                state.model.plugins_enabled,
+                state.model.plugins.clone(),
+                state.model.contributions.clone(),
+            )
+        };
+        self.bus.publish(Event::PluginsChanged {
+            enabled: plugins_enabled,
+            plugins,
+        });
+        self.bus.publish(Event::ContributionsChanged { contributions });
+    }
+
+    /// The installed plugins (from the profile's `plugins` folder), replacing the list.
+    pub fn feed_installed_plugins(&self, plugins: Vec<crate::modules::PluginInfo>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            // NB: Every plugin starts afresh after this and registers its commands again.
+            state.model.plugin_commands.clear();
+            state.model.plugins = plugins;
+        }
+        self.publish_plugins();
+    }
+
+    /// A running plugin registered a command.
+    pub fn feed_plugin_command(&self, plugin_id: &str, name: &str, title: &str) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let plugin_id = PluginId::new(plugin_id);
+            state
+                .model
+                .plugin_commands
+                .retain(|command| !(command.plugin_id == plugin_id && command.name == name));
+            state.model.plugin_commands.push(crate::modules::PluginCommand {
+                plugin_id,
+                name: name.to_string(),
+                title: title.to_string(),
+            });
+        }
+        self.publish_plugins();
+    }
+
+    /// A running plugin declared its side panel.
+    pub fn feed_plugin_panel(&self, plugin_id: &str, ui: zendia_module_api::ui::UiNode) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(plugin) = state.model.plugins.iter_mut().find(|plugin| plugin.id.0 == plugin_id) else {
+                return;
+            };
+            plugin.panel_id = Some(crate::contributions::SidePanelId::new(format!(
+                "plugin.{plugin_id}.panel"
+            )));
+            plugin.panel_ui = Some(ui);
+        }
+        self.publish_plugins();
+    }
+
+    /// A plugin's host started, stopped or failed. A stopped plugin's commands go with it.
+    pub fn feed_plugin_status(&self, plugin_id: &str, status: PluginStatus) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !matches!(status, PluginStatus::Running) {
+                state
+                    .model
+                    .plugin_commands
+                    .retain(|command| command.plugin_id.0 != plugin_id);
+            }
+            let Some(plugin) = state.model.plugins.iter_mut().find(|plugin| plugin.id.0 == plugin_id) else {
+                return;
+            };
+            plugin.status = status;
+        }
+        self.publish_plugins();
     }
 }

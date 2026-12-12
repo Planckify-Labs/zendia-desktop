@@ -186,6 +186,44 @@ void ConnectionFromUI::zendia_answer_http_auth(u64 view_id, u64 answer_id, Strin
         view->did_get_http_auth(answer_id, move(answer_json));
 }
 
+void ConnectionFromUI::zendia_answer_page_request(u64 view_id, u64 answer_id, String answer_json)
+{
+    if (auto* view = find_view(view_id))
+        view->did_answer_page_request(answer_id, move(answer_json));
+}
+
+void ConnectionFromUI::zendia_set_protocol_handlers(String handlers_json)
+{
+    Application::the().zendia_set_protocol_handlers(handlers_json);
+}
+
+void ConnectionFromUI::zendia_set_storage_access_grants(String grants_json)
+{
+    Application::the().zendia_set_storage_access_grants(grants_json);
+}
+
+void ConnectionFromUI::zendia_answer_service_worker_request(u64 answer_id, String answer_json)
+{
+    WebView::Application::the().zendia_answer_service_worker_request(answer_id, move(answer_json));
+}
+
+void ConnectionFromUI::zendia_dispatch_push(String scope_url, bool is_private, Optional<ByteBuffer> data)
+{
+    WebView::Application::the().zendia_dispatch_push(scope_url, is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No, move(data));
+}
+
+void ConnectionFromUI::zendia_set_display_source(u64 view_id, IPC::File pipewire_remote, u32 node_id)
+{
+    if (auto* view = find_view(view_id))
+        view->zendia_set_display_source(pipewire_remote.take_fd(), node_id);
+}
+
+void ConnectionFromUI::zendia_clear_display_source(u64 view_id)
+{
+    if (auto* view = find_view(view_id))
+        view->zendia_set_display_source(-1, 0);
+}
+
 void ConnectionFromUI::active_view_changed(Optional<u64> view_id)
 {
     Application::the().set_active_view(view_id);
@@ -672,6 +710,17 @@ Messages::HubServer::InitializeResponse ConnectionFromUI::initialize()
 
 Messages::HubServer::CreateViewResponse ConnectionFromUI::create_view(Hub::NewViewRequest request)
 {
+    return zendia_create_view(move(request), {});
+}
+
+Messages::HubServer::ZendiaCreateViewInContainerResponse ConnectionFromUI::zendia_create_view_in_container(Hub::NewViewRequest request, String container)
+{
+    auto response = zendia_create_view(move(request), container.is_empty() ? Optional<String> {} : Optional<String> { move(container) });
+    return { response.view_id(), response.take_state() };
+}
+
+Messages::HubServer::CreateViewResponse ConnectionFromUI::zendia_create_view(Hub::NewViewRequest request, Optional<String> container)
+{
     auto* view = Application::the().create_view_for_new_tab({
         .is_private = request.is_private,
         .device_pixel_ratio = request.device_pixel_ratio,
@@ -683,6 +732,8 @@ Messages::HubServer::CreateViewResponse ConnectionFromUI::create_view(Hub::NewVi
         .owner_view_id = request.owner_view_id,
         .websites_prefer_dark = request.websites_prefer_dark,
         .is_tab = request.is_tab,
+        .scales_frames_to_fit = false,
+        .zendia_container = move(container),
     });
     if (!view) {
         Hub::ViewState state {};

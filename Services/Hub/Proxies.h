@@ -27,7 +27,7 @@ namespace Hub {
 
 class PictureInPictureWindowInUI final : public WebView::PictureInPictureWindow {
 public:
-    PictureInPictureWindowInUI(View&, u64 owner_view_id, Gfx::IntSize video_size, Gfx::IntSize initial_size);
+    PictureInPictureWindowInUI(View&, u64 owner_view_id, Gfx::IntSize video_size, Gfx::IntSize initial_size, bool is_document = false);
     virtual ~PictureInPictureWindowInUI() override;
 
     static PictureInPictureWindowInUI* find(u64 view_id);

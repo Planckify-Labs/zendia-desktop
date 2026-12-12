@@ -50,6 +50,8 @@ set(SOURCES
     MediaTime.cpp
     MonotonicMediaClock.cpp
     PlaybackDebugInfo.cpp
+    CENC.cpp
+    DecryptingDemuxer.cpp
     PlaybackManager.cpp
     PlaybackStates/BufferingStateHandler.cpp
     PlaybackStates/EndedStateHandler.cpp

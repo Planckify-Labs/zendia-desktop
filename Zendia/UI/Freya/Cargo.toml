@@ -23,6 +23,10 @@ name = "zendia-gallery"
 path = "src/bin/gallery.rs"
 
 [dependencies]
+# Touchpad pinch on X11 (XInput 2.4 gestures, which winit does not read).
+x11rb = { version = "0.13", features = ["xinput"] }
+# Gamepads for the Gamepad API (evdev on Linux).
+gilrs = "0.11"
 # The screenshot tool's Copy puts an image on the clipboard, which Freya's text-only clipboard cannot.
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 async-channel = "2.3"

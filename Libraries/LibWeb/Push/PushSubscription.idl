@@ -1,0 +1,19 @@
+// Zendia: https://w3c.github.io/push-api/#pushsubscription-interface
+[Exposed=(Window,Worker), SecureContext, ImplementedIn=Rust]
+interface PushSubscription {
+    readonly attribute USVString endpoint;
+    readonly attribute EpochTimeStamp? expirationTime;
+    [SameObject] readonly attribute PushSubscriptionOptions options;
+    // FIXME: This should return ArrayBuffer?.
+    any getKey(PushEncryptionKeyName name);
+    [NewObject] Promise<boolean> unsubscribe();
+
+    // FIXME: This should return the dictionary PushSubscriptionJSON.
+    object toJSON();
+};
+
+// https://w3c.github.io/push-api/#pushencryptionkeyname-enumeration
+enum PushEncryptionKeyName {
+    "p256dh",
+    "auth"
+};

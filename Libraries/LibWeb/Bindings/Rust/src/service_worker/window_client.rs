@@ -119,6 +119,28 @@ impl WindowClient {
     }
 
     // https://w3c.github.io/ServiceWorker/#client-navigate
+    // Zendia: https://w3c.github.io/ServiceWorker/#client-focus
+    pub(crate) fn focus(&self, cx: &mut CallContext) -> WebIdlResult<WebIdlPromise> {
+        // 1. If this's relevant global object does not have transient activation, return a promise rejected with an
+        //    "InvalidAccessError" DOMException.
+        // 2. Let serviceWorkerEventLoop be the surrounding agent's event loop.
+        // 3. Let promise be a new promise.
+        // 4. Queue a task to run the following steps on this's associated service worker client's responsible event
+        //    loop using the user interaction task source:
+        // NB: The Hub knows whether the worker may interact with windows (for a while after the user clicked one of
+        //     its notifications), brings the client's tab into focus, and answers with the client as it is then.
+        let promise = create_promise(cx.vm(), self.client.realm());
+        crate::service_worker::zendia_requests::ask_for_window_client(
+            cx.vm(),
+            promise,
+            "client.focus",
+            &serde_json::json!({ "clientId": self.client.id_string() }),
+        );
+
+        // 5. Return promise.
+        Ok(promise)
+    }
+
     pub(crate) fn navigate(&self, cx: &mut CallContext, url: UsvString) -> WebIdlResult<WebIdlPromise> {
         let vm = cx.vm();
         let realm = self.client.realm();

@@ -14,3 +14,4 @@
 
 pub mod contributions;
 pub mod ui;
+pub mod ui_json;

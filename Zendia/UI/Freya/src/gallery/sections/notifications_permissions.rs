@@ -105,6 +105,7 @@ fn base_prompt(tab_id: TabId, host: &str, kind: PermissionPromptKind) -> Permiss
         screen_sources: Vec::new(),
         selected_screen_source: None,
         shown_reported: true,
+        detail: None,
     }
 }
 
@@ -290,6 +291,18 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                 },
             ];
             prompt.selected_screen_source = Some("screen-0".to_string());
+            model.permission_prompts.push(prompt);
+        }
+        "protocol-handler-prompt" => {
+            set_active_site(&mut model, "Inbox — Mail", "https://mail.example.org/inbox");
+            let mut prompt = base_prompt(active_tab, "mail.example.org", PermissionPromptKind::ProtocolHandler);
+            prompt.detail = Some("mailto".to_string());
+            model.permission_prompts.push(prompt);
+        }
+        "storage-access-prompt" => {
+            set_active_site(&mut model, "Daily News", "https://news.example.org/today");
+            let mut prompt = base_prompt(active_tab, "news.example.org", PermissionPromptKind::StorageAccess);
+            prompt.detail = Some("comments.example.com".to_string());
             model.permission_prompts.push(prompt);
         }
         "system-denied" => {

@@ -11,6 +11,7 @@
 #include <LibGC/Heap.h>
 #include <LibHTTP/HeaderList.h>
 #include <LibJS/HostClassBuilder.h>
+#include <LibWeb/ServiceWorker/ZendiaServiceWorker.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/Bindings/ServiceWorkerGlobalScope.h>
 #include <LibWeb/Bindings/Wrappable.h>
@@ -442,6 +443,31 @@ void ServiceWorkerHost::dispatch_message_event(Web::ServiceWorker::ServiceWorker
 
         // NB: An extendable event's timed out flag is set after an optional user agent imposed delay if the pending
         //     promises count is greater than zero, which this is.
+        auto timer = Core::Timer::create_single_shot(timeout, [protected_this, event_id] {
+            Web::ServiceWorker::time_out_extended_event(event_id);
+            Core::deferred_invoke([protected_this, event_id] {
+                protected_this->m_extended_event_deadline_timers.remove(event_id);
+            });
+        });
+        timer->start();
+        protected_this->m_extended_event_deadline_timers.set(event_id, move(timer));
+    }));
+}
+
+// Zendia: https://w3c.github.io/ServiceWorker/#fire-functional-event
+void ServiceWorkerHost::zendia_dispatch_functional_event(String type, String details_json, ByteBuffer bytes, AK::Duration timeout)
+{
+    if (!m_global_scope)
+        return;
+
+    // 2. Queue a task task to run these substeps on the event loop of the service worker, using the DOM
+    //    manipulation task source:
+    Web::HTML::queue_global_task(Web::HTML::Task::Source::DOMManipulation, Web::HTML::relevant_settings_object(*m_global_scope), GC::create_function(GC::Heap::the(), GC::captures(NonnullRefPtr { *this }, move(type), move(details_json), move(bytes), timeout), [](auto& protected_this, auto& type, auto& details_json, auto& bytes, auto timeout) {
+        auto event_id = Web::ServiceWorker::zendia_dispatch_functional_event(*protected_this->m_global_scope, type, details_json, bytes, protected_this.ptr(), [](void* ctx, bool has_pending_events) {
+            static_cast<ServiceWorkerHost*>(ctx)->pending_events_changed(has_pending_events);
+        });
+        if (event_id == 0)
+            return;
         auto timer = Core::Timer::create_single_shot(timeout, [protected_this, event_id] {
             Web::ServiceWorker::time_out_extended_event(event_id);
             Core::deferred_invoke([protected_this, event_id] {

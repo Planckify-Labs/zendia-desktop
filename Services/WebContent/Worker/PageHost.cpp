@@ -286,6 +286,11 @@ Web::HubWillReply PageHost::page_did_request_cache_storage_operation(Web::HTML::
     return Web::HubWillReply::Yes;
 }
 
+void PageHost::zendia_request_service_worker_extra(Web::HTML::EnvironmentId const& environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes)
+{
+    m_client.async_zendia_did_request_service_worker_extra(environment_id, request_id, registration_id, move(kind), move(details_json), move(bytes));
+}
+
 void PageHost::page_did_request_navigation_preload(Web::HTML::EnvironmentId const& environment_id, Web::ServiceWorker::ServiceWorkerRequestId request_id, Web::ServiceWorker::ServiceWorkerRegistrationId registration_id, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation operation, ByteString header_value)
 {
     m_client.async_did_request_navigation_preload(environment_id, request_id, registration_id, operation, header_value);

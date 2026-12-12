@@ -351,6 +351,19 @@ impl StubBackend {
                     };
                     let prompt = state.model.permission_prompts.remove(idx);
                     let outcome = resolve_permission_outcome(&prompt, action, prompt.remember);
+                    // NB: A page's own request (a protocol handler, storage access, a screen to share, push) is
+                    //     answered through the page, or the request that waits for it.
+                    if matches!(
+                        prompt.kind,
+                        PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess
+                    ) || state.page_permissions.is_pending(view_id, answer_id)
+                    {
+                        let prompts = state.model.permission_prompts.clone();
+                        drop(state);
+                        self.answer_page_permission_prompt(&prompt, outcome);
+                        self.bus.publish(Event::PermissionPromptsChanged { prompts });
+                        return Ok(());
+                    }
 
                     let mut updated_site = None;
                     let mut save_core_store = false;
@@ -406,6 +419,22 @@ impl StubBackend {
                     eprintln!("zendia: failed to save site-settings.json: {error}");
                 }
                 if let Some(source) = self.current_tab_source() {
+                    // The camera or microphone the user chose goes to the engine with the answer.
+                    if matches!(
+                        outcome,
+                        PermissionAnswerOutcome::AllowAlways | PermissionAnswerOutcome::AllowOnce
+                    ) {
+                        let device = match _prompt.kind {
+                            PermissionPromptKind::Camera | PermissionPromptKind::CameraAndMicrophone => {
+                                _prompt.selected_video_device.clone()
+                            }
+                            PermissionPromptKind::Microphone => _prompt.selected_audio_device.clone(),
+                            _ => None,
+                        };
+                        if let Some(device) = device {
+                            source.choose_permission_prompt_device(view_id, answer_id, &device);
+                        }
+                    }
                     source.answer_permission_prompt(view_id, answer_id, outcome);
                 }
                 self.bus.publish(Event::PermissionPromptsChanged { prompts });
@@ -584,6 +613,7 @@ mod tests {
             screen_sources: Vec::new(),
             selected_screen_source: None,
             shown_reported: false,
+            detail: None,
         }
     }
 

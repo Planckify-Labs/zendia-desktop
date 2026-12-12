@@ -44,6 +44,7 @@
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/TabDiscarder.h>
 #include <LibWebView/TabPerformanceMonitor.h>
+#include <LibURL/Parser.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/UserAgent.h>
 #include <LibWebView/ViewImplementation.h>
@@ -126,8 +127,13 @@ void ViewImplementation::did_leave_owners_tab(Badge<PictureInPictureWindow>)
 }
 
 ViewImplementation::ViewImplementation(IsPrivate is_private)
+    : ViewImplementation(is_private, nullptr)
+{
+}
+
+ViewImplementation::ViewImplementation(IsPrivate is_private, RefPtr<BrowsingSession> session)
     : m_is_private(is_private)
-    , m_session(Application::session_for_new_view(is_private))
+    , m_session(session && is_private == IsPrivate::No ? session.release_nonnull() : Application::session_for_new_view(is_private))
     , m_document_cookie_version_buffer(Core::create_shared_version_buffer())
     , m_view_id(s_view_count++)
 {
@@ -1772,6 +1778,19 @@ void ViewImplementation::send_input_event(size_t index)
         });
 }
 
+void ViewImplementation::zendia_set_display_source(int pipewire_fd, u32 node_id)
+{
+    // Every process hosting a page of the tab gets its own copy; the given descriptor is closed after.
+    HashTable<WebContentClient*> clients;
+    traversable().for_each_hosting_page([&](WebContentPage& page) {
+        clients.set(&page.client());
+    });
+    for (auto* client : clients)
+        client->zendia_set_display_source(pipewire_fd < 0 ? -1 : ::dup(pipewire_fd), node_id);
+    if (pipewire_fd >= 0)
+        ::close(pipewire_fd);
+}
+
 void ViewImplementation::handle_external_url(Badge<WebContentPage>, URL::URL url, URL::Origin initiator_origin, bool has_transient_activation)
 {
     handle_external_url(move(url), move(initiator_origin), has_transient_activation);
@@ -1817,6 +1836,22 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
     auto action = m_external_url_request_policy.decide(url, has_transient_activation);
     if (action == ExternalURLAction::Block)
         return;
+
+    // Zendia: a scheme a site handles (navigator.registerProtocolHandler) opens as the user chose. The chosen site
+    // loads the link in this view, as Firefox does; "always ask" asks even where links would open without asking.
+    if (auto handling = Application::the().zendia_protocol_handling(url.scheme()); handling.has_value()) {
+        if (handling->web_template.has_value()) {
+            if (!m_external_url_request_policy.take_request_allowance().has_value())
+                return;
+            // https://html.spec.whatwg.org/multipage/system-state.html#protocol-handler-invocation
+            auto escaped = URL::percent_encode(url.serialize(), URL::PercentEncodeSet::Component);
+            auto handler_url = MUST(handling->web_template->replace("%s"sv, escaped, ReplaceMode::FirstOnly));
+            if (auto parsed = URL::Parser::basic_parse(handler_url); parsed.has_value() && (parsed->scheme() == "http"sv || parsed->scheme() == "https"sv))
+                load_from_browser_ui(*parsed);
+            return;
+        }
+        action = ExternalURLAction::Prompt;
+    }
 
     auto const headless_mode = Application::browser_options().headless_mode.has_value();
     if (!headless_mode && action == ExternalURLAction::Prompt && !on_request_external_url_confirmation)
@@ -4232,7 +4267,7 @@ void ViewImplementation::handle_resize()
 ErrorOr<void> ViewImplementation::initialize_tab(Web::HTML::VisibilityState system_visibility_state, Optional<CanonicalTraversable&> traversable)
 {
     if (!traversable.has_value()) {
-        auto page = TRY(Application::the().open_page_for_new_tab(m_is_private));
+        auto page = TRY(Application::the().zendia_open_page_for_new_tab_in(*m_session));
         traversable = page->traversable();
     }
     display_traversable(*traversable, system_visibility_state);

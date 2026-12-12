@@ -863,6 +863,13 @@ pub fn detect_linux_install_kind() -> InstallKind {
     InstallKind::SourceBuild
 }
 
+/// Zendia's release server: the newest GitHub release of the desktop repository carries `update-feed.json`
+/// (`Meta/zendia.py release-feed`). A build can name another (`ZENDIA_UPDATE_FEED_URL_DEFAULT` at build time).
+pub const DEFAULT_UPDATE_FEED_URL: &str = match option_env!("ZENDIA_UPDATE_FEED_URL_DEFAULT") {
+    Some(url) => url,
+    None => "https://github.com/Planckify-Labs/zendia-desktop/releases/latest/download/update-feed.json",
+};
+
 fn detect_update_feed_url(install_kind: &InstallKind) -> Option<String> {
     if let Ok(url) = std::env::var("ZENDIA_UPDATE_FEED_URL") {
         let trimmed = url.trim();
@@ -877,7 +884,13 @@ fn detect_update_feed_url(install_kind: &InstallKind) -> Option<String> {
             }
         }
     }
-    None
+    // Packages Zendia updates itself (an AppImage, a local install) use the release server; the rest update with
+    // their package manager, and a source build doesn't update.
+    matches!(
+        install_kind,
+        InstallKind::LinuxAppImage { .. } | InstallKind::LinuxLocalInstall { .. }
+    )
+    .then(|| DEFAULT_UPDATE_FEED_URL.to_string())
 }
 
 fn detect_policy_path(install_kind: &InstallKind) -> Option<PathBuf> {

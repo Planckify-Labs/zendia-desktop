@@ -108,7 +108,9 @@ impl SettingsGroupId {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "general" | "startup" | "default-browser" | "default_browser" | "import" | "spellcheck" | "spelling"
-            | "language" | "languages" | "translation" | "translations" => Some(Self::General),
+            | "language" | "languages" | "translation" | "translations" | "applications" | "handlers" => {
+                Some(Self::General)
+            }
             "sync" | "account" | "firefox-account" | "mozilla-account" | "fxa" => Some(Self::Sync),
             "look-and-feel" | "look_and_feel" | "looks" | "appearance" | "theme" => Some(Self::LookAndFeel),
             "tab-management" | "tab_management" | "tabs" | "pinned" => Some(Self::TabManagement),
@@ -186,7 +188,9 @@ impl SettingsGroupId {
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::General => "Default browser, importing browser data, languages, translations, and spell checking",
+            Self::General => {
+                "Default browser, importing browser data, languages, translations, spell checking, and applications"
+            }
             Self::Search => "Default search engine and search suggestions",
             Self::Privacy => {
                 "Tracking protection, cookies and site data, history, permissions, HTTPS-Only Mode, DNS over HTTPS, and certificates"

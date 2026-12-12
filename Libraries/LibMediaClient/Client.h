@@ -111,6 +111,8 @@ private:
     virtual void playback_session_state_changed(u64 session_id, u64 applied_seek_request_id, Media::PlaybackState state, bool is_playing, Media::AvailableData available_data, bool playback_state_is_settled, AK::Duration current_time) override;
     virtual void playback_session_media_stream_scan_state_changed(u64 session_id, u64 stream_id, Media::DemuxerScanState scan_state) override;
     virtual void playback_session_error(u64 session_id, Media::DecoderError error) override;
+    virtual void zendia_playback_session_encrypted(u64 session_id, String init_data_type, ByteBuffer init_data) override;
+    virtual void zendia_playback_session_waiting_for_key(u64 session_id) override;
     virtual void playback_session_video_resized(u64 session_id, Media::VideoSinkHandle handle, u32 width, u32 height) override;
 
     virtual void playback_session_live_source_added(u64 session_id, u64 source_id, Media::Track track) override;

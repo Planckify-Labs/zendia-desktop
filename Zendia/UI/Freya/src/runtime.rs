@@ -411,6 +411,15 @@ impl BrowserRuntime {
             })
             .unwrap_or_default();
         stub.apply_site_store(site_store_path, site_store);
+        crate::hub_adapter::push::start_push_service(zendia_browser_core::profiles::active_profile_file("push.json"));
+        crate::plugins::start(Arc::clone(&stub));
+        let protocol_handlers_path =
+            zendia_browser_core::profiles::active_profile_file("protocol-handlers.json");
+        let protocol_handlers = protocol_handlers_path
+            .as_deref()
+            .map(zendia_browser_core::protocol_handlers::ProtocolHandlers::load)
+            .unwrap_or_default();
+        stub.apply_protocol_handlers(protocol_handlers_path, protocol_handlers);
         if let Some(path) = zendia_browser_core::results_learner::learner_profile_path() {
             stub.apply_results_learner(zendia_browser_core::results_learner::load_learner(&path));
         }
@@ -1496,12 +1505,14 @@ impl BrowserRuntime {
                 ViewRequest::PipWindowOpen {
                     pip_view_id,
                     video_size,
+                    is_document,
                     ..
                 } => {
                     self.pip_host.open_window(
                         Arc::clone(&self.core) as Arc<dyn BrowserCore>,
                         *pip_view_id,
                         *video_size,
+                        *is_document,
                     );
                 }
                 ViewRequest::PipWindowResize {
@@ -2218,6 +2229,53 @@ impl BrowserRuntime {
                     activate_tab == Web_HTML_ActivateTab::Yes,
                 );
             }
+            HubMessage::GamepadStart(client::GamepadStart { ignore_system_gamepads }) => {
+                crate::hub_adapter::gamepads::start(ignore_system_gamepads);
+            }
+            HubMessage::GamepadSetPolling(client::GamepadSetPolling { polling }) => {
+                crate::hub_adapter::gamepads::set_polling(polling);
+            }
+            HubMessage::GamepadRumble(client::GamepadRumble {
+                handle,
+                low_frequency_magnitude,
+                high_frequency_magnitude,
+                duration_ms,
+            }) => {
+                crate::hub_adapter::gamepads::rumble(handle, low_frequency_magnitude, high_frequency_magnitude, duration_ms);
+            }
+            HubMessage::GamepadRumbleTriggers(_) => {
+                // NB: Trigger rumble is not offered (supports_trigger_rumble is false).
+            }
+            HubMessage::AppOpenNavigationInNewTab(client::AppOpenNavigationInNewTab {
+                navigation,
+                activate_tab,
+                source_view_id,
+                is_private,
+            }) => {
+                let _ = adapter.open_navigation_tab(
+                    navigation,
+                    source_view_id.map(|view| adapter.tab_id_for_view(view)),
+                    activate_tab == Web_HTML_ActivateTab::Yes,
+                    is_private == WebView_IsPrivate::Yes,
+                );
+            }
+            HubMessage::AppOpenNavigationInNewWindow(client::AppOpenNavigationInNewWindow { navigation, is_private }) => {
+                let kind = if is_private == WebView_IsPrivate::Yes {
+                    WindowKind::Private
+                } else {
+                    WindowKind::Normal
+                };
+                let source = Arc::clone(adapter) as Arc<dyn TabSource>;
+                // The window opens on a blank page, whose tab then loads the navigation as the engine prepared it.
+                if let Ok(window_id) = core.open_window(kind, Some("about:blank".to_string()), Some(&source)) {
+                    let active = core.model().window(window_id).and_then(|window| window.active_tab);
+                    if let Some(tab_id) = active
+                        && let Ok(view_id) = adapter.view_id_for_tab(tab_id, "app.open_navigation_in_new_window")
+                    {
+                        adapter.load_navigation_in_view(view_id, navigation);
+                    }
+                }
+            }
             HubMessage::AppOpenUrlInNewWindow(client::AppOpenUrlInNewWindow { url, is_private }) => {
                 let kind = if is_private == WebView_IsPrivate::Yes {
                     WindowKind::Private
@@ -2437,6 +2495,32 @@ impl BrowserRuntime {
                 details_json,
             }) => {
                 adapter.on_http_auth_requested(view_id, answer_id, details_json.as_str().unwrap_or_default());
+            }
+            HubMessage::ZendiaServiceWorkerRequest(client::ZendiaServiceWorkerRequest {
+                answer_id,
+                kind,
+                details_json,
+            }) => {
+                adapter.on_service_worker_request(
+                    answer_id,
+                    kind.as_str().unwrap_or_default(),
+                    details_json.as_str().unwrap_or_default(),
+                );
+            }
+            HubMessage::ZendiaPageRequest(client::ZendiaPageRequest {
+                view_id,
+                answer_id,
+                kind,
+                details_json,
+                blobs,
+            }) => {
+                adapter.on_page_request(
+                    view_id,
+                    answer_id,
+                    kind.as_str().unwrap_or_default(),
+                    details_json.as_str().unwrap_or_default(),
+                    blobs,
+                );
             }
             HubMessage::ZendiaPasskeysLoaded(client::ZendiaPasskeysLoaded { passkeys_json, .. }) => {
                 adapter.on_passkeys_loaded(passkeys_json.as_str().unwrap_or_default());
@@ -2704,6 +2788,7 @@ impl BrowserRuntime {
                     url,
                     scheme,
                     application,
+                    web_handlers: Vec::new(),
                 };
                 adapter.on_page_dialog(view_id, kind, Some(answer_id));
             }
@@ -2836,6 +2921,9 @@ impl BrowserRuntime {
             }
             HubMessage::ViewCompositorLayersChange(client::ViewCompositorLayersChange { view_id, layers }) => {
                 adapter.on_compositor_layers_change(view_id, layers);
+            }
+            HubMessage::ZendiaPipIsDocument(client::ZendiaPipIsDocument { view_id }) => {
+                adapter.on_pip_is_document(view_id);
             }
             HubMessage::PipOpen(client::PipOpen {
                 view_id,
@@ -3003,6 +3091,9 @@ impl BrowserRuntime {
         self.sync_adapter.shutdown();
         self.download_adapter.shutdown();
         self.agent_adapter.shutdown();
+        if let Some(plugins) = crate::plugins::manager() {
+            plugins.shutdown();
+        }
         self.ext_adapter.shutdown();
     }
 }

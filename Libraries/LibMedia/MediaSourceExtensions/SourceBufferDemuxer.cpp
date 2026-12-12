@@ -981,6 +981,9 @@ Media::DecoderErrorOr<Media::CodedFrame> SourceBufferDemuxer::get_next_sample_fo
                 MUST(FixedArray<u8>::create(stored_frame.data())),
                 move(new_codec_configuration),
             };
+            // Zendia: the frame keeps its Common Encryption, or it reaches the decoder encrypted.
+            if (auto encryption = stored_frame.encryption(); encryption.has_value())
+                frame.set_encryption(*encryption);
             data.cursor.presentation_timestamp = frame.presentation_timestamp();
             note_delivered_frame(data, frame);
             data.cursor.frame++;

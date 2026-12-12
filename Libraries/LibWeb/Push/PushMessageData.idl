@@ -1,0 +1,10 @@
+// Zendia: https://w3c.github.io/push-api/#pushmessagedata-interface
+[Exposed=ServiceWorker, SecureContext, ImplementedIn=Rust]
+interface PushMessageData {
+    // FIXME: These should return ArrayBuffer and Uint8Array.
+    any arrayBuffer();
+    Blob blob();
+    any bytes();
+    any json();
+    USVString text();
+};

@@ -1,3 +1,4 @@
+#include <AK/ByteBuffer.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibGfx/Color.h>
 #include <LibGfx/Cursor.h>
@@ -389,4 +390,10 @@ endpoint WebContentClient routed by Web::PageId page_id
 
     // Zendia: a popup window's script moves or resizes it (see Page.h's zendia_page_did_request_popup_window_rect).
     zendia_did_request_popup_window_rect(Web::PageId page_id, Optional<Gfx::IntPoint> position, Optional<Gfx::IntSize> size) =|
+
+    // Zendia: a document asks the browser for what only it gives (see Page::zendia_ask_embedder).
+    zendia_page_asks_embedder(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id, String kind, String details_json, Vector<ByteBuffer> blobs) =|
+
+    // Zendia: a window's request of the service worker APIs Zendia adds (Push, a registration's notifications).
+    [NotRouted] zendia_did_request_service_worker_extra(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes) =|
 }

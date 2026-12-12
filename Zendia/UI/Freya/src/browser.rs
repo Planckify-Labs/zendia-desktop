@@ -2197,7 +2197,18 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     return;
                 }
             }
-            // Escape dismisses any open site or dictation permission prompt.
+            // A fullscreen page that locked the keyboard (`navigator.keyboard.lock()`) takes the keys it locked: the page
+            // surface hands them over, and nothing of the browser's acts on them (the held Escape above aside).
+            {
+                let fullscreen = &core.model().peek().fullscreen;
+                if fullscreen.is_dom_fullscreen()
+                    && fullscreen.keyboard_locked
+                    && fullscreen.page_takes_key(&format!("{:?}", e.code))
+                {
+                    return;
+                }
+            }
+                        // Escape dismisses any open site or dictation permission prompt.
             if matches!(e.key, Key::Named(NamedKey::Escape)) {
                 let open_prompt = {
                     let model = core.model().peek();

@@ -175,12 +175,55 @@ pub(super) fn build_core_permission_prompt(
     } else {
         origin_host_display(&request.top_level_origin)
     };
-    let audio_devices = if kind == PermissionPromptKind::Microphone && style == PermissionPromptStyle::Question {
-        enumerate_audio_input_devices()
+    // The engine lists the cameras and microphones the page may be given; the user picks one in the prompt.
+    let engine_devices: Vec<MediaDeviceChoice> = request
+        .devices
+        .iter()
+        .map(|device| MediaDeviceChoice {
+            id: String::from_utf8_lossy(&device.id.0).into_owned(),
+            label: device.label.as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
+    let default_device = request
+        .devices
+        .iter()
+        .find(|device| device.is_default)
+        .map(|device| String::from_utf8_lossy(&device.id.0).into_owned());
+    let is_question = style == PermissionPromptStyle::Question;
+    let audio_devices = if kind == PermissionPromptKind::Microphone && is_question {
+        if engine_devices.is_empty() {
+            enumerate_audio_input_devices()
+        } else {
+            engine_devices.clone()
+        }
     } else {
         Vec::new()
     };
-    let selected_audio_device = audio_devices.first().map(|d| d.id.clone());
+    let video_devices = if matches!(
+        kind,
+        PermissionPromptKind::Camera | PermissionPromptKind::CameraAndMicrophone
+    ) && is_question
+    {
+        engine_devices
+    } else {
+        Vec::new()
+    };
+    let selected_audio_device = (!audio_devices.is_empty())
+        .then(|| {
+            default_device
+                .clone()
+                .filter(|id| audio_devices.iter().any(|d| &d.id == id))
+        })
+        .flatten()
+        .or_else(|| audio_devices.first().map(|d| d.id.clone()));
+    let selected_video_device = (!video_devices.is_empty())
+        .then(|| {
+            default_device
+                .clone()
+                .filter(|id| video_devices.iter().any(|d| &d.id == id))
+        })
+        .flatten()
+        .or_else(|| video_devices.first().map(|d| d.id.clone()));
 
     PermissionPrompt {
         answer_id,
@@ -199,11 +242,12 @@ pub(super) fn build_core_permission_prompt(
         remember: false,
         audio_devices,
         selected_audio_device,
-        video_devices: Vec::new(),
-        selected_video_device: None,
+        video_devices,
+        selected_video_device,
         screen_sources: Vec::new(),
         selected_screen_source: None,
         shown_reported: false,
+        detail: None,
     }
 }
 

@@ -213,6 +213,26 @@ public:
     using ZendiaDownloadOfferCallback = Function<void(u64 offer_id, ZendiaDownloadOffer const&)>;
     void set_zendia_download_offers_enabled(bool enabled, ZendiaDownloadOfferCallback callback = nullptr);
     bool zendia_download_offers_enabled() const { return m_zendia_download_offers_enabled && static_cast<bool>(m_on_zendia_download_offered); }
+
+    // Zendia: what the user chose for links of schemes that sites handle (navigator.registerProtocolHandler): open them
+    // in a site (its URL template, with %s for the link), or always ask which application or site opens them.
+    struct ZendiaProtocolHandling {
+        Optional<String> web_template;
+    };
+    void zendia_set_protocol_handlers(StringView handlers_json);
+    Optional<ZendiaProtocolHandling> zendia_protocol_handling(StringView scheme) const;
+
+    // Zendia: the sites the user let use their own cookies under a top-level site (the Storage Access API), by site as
+    // cookies are partitioned: {"grants": [{"top": origin, "embedded": origin, "private": bool}]}.
+    void zendia_set_storage_access_grants(StringView grants_json);
+
+    // Zendia: The browser UI answers Push requests (see ServiceWorkerRegistry::zendia_service_worker_extra()), and
+    // delivers the push messages of the subscriptions it holds.
+    void zendia_ask_ui_for_service_worker(String const& kind, String details_json, Function<void(String)> on_answer);
+    void zendia_answer_service_worker_request(u64 answer_id, String answer_json);
+    bool zendia_dispatch_push(StringView scope_url, IsPrivate, Optional<ByteBuffer> data);
+    virtual void zendia_send_service_worker_request(u64 answer_id, String const& kind, String const& details_json);
+    bool zendia_has_storage_access(Utf16String const& top_level_site, Utf16String const& site, IsPrivate) const;
     void offer_zendia_download(ZendiaDownloadOffer offer, Function<void()> on_declined);
     void answer_zendia_download_offer(u64 offer_id, bool taken);
 
@@ -242,6 +262,13 @@ public:
     static BrowsingSession& default_session() { return *the().m_default_session; }
 
     static NonnullRefPtr<BrowsingSession> session_for_new_view(IsPrivate);
+
+    // Zendia: A container's persistent browsing session (its own cookies, storage, IndexedDB, HSTS, service workers,
+    // origin private file system and permissions, kept in the profile's Containers/<name>), made on first use and
+    // kept while the browser runs. An empty name, or "default", is the ordinary session.
+    NonnullRefPtr<BrowsingSession> zendia_container_session(StringView name);
+    // Zendia: The containers' sessions, for clearing and listing what is kept per container.
+    Vector<NonnullRefPtr<BrowsingSession>> zendia_container_sessions();
 
     // Whether the windows and tabs of this run are kept for the next one. A headless run, a browser that WebDriver drives,
     // and one that logs process statistics never join a browser already running on their profile, so they keep none.
@@ -277,6 +304,8 @@ public:
     TabProcesses tab_processes() const;
     bool tabs_may_share_processes() const;
     ErrorOr<NonnullRefPtr<WebContentPage>> open_page_for_new_tab(IsPrivate);
+    // Zendia: The first page of a view whose session is a container's.
+    ErrorOr<NonnullRefPtr<WebContentPage>> zendia_open_page_for_new_tab_in(BrowsingSession&);
     struct ChildFrameWebContentProcess {
         NonnullRefPtr<WebContentClient> client;
         Web::PageId page_id { 0 };
@@ -284,6 +313,8 @@ public:
     // For what may share a process with no page. It ends once nothing keeps it.
     ErrorOr<NonnullRefPtr<WebContentClient>> launch_web_content_process_without_page(BrowsingSession&);
     ErrorOr<ChildFrameWebContentProcess> launch_child_frame_web_content_process(IsPrivate, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state);
+    // Zendia: The same, in the browsing session of the page whose frame it hosts (a container's included).
+    ErrorOr<ChildFrameWebContentProcess> zendia_launch_child_frame_web_content_process(BrowsingSession&, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state);
 
     MediaSessionCoordinator& media_session_coordinator() { return m_media_session_coordinator; }
     virtual OwnPtr<MediaSessionPlatformBackend> create_media_session_platform_backend();
@@ -769,6 +800,8 @@ private:
     OwnPtr<DownloadStore> m_download_store;
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
+    // Zendia: The containers' sessions, by name.
+    HashMap<String, NonnullRefPtr<BrowsingSession>> m_zendia_container_sessions;
     HashMap<int, WeakPtr<BrowsingSession>> m_request_server_client_sessions;
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.
@@ -809,6 +842,10 @@ private:
     FileDownloader m_file_downloader;
 
     bool m_zendia_download_offers_enabled { false };
+    HashMap<String, ZendiaProtocolHandling> m_zendia_protocol_handling;
+    HashTable<Utf16String> m_zendia_storage_access_grants;
+    HashMap<u64, Function<void(String)>> m_zendia_service_worker_answers;
+    u64 m_next_zendia_service_worker_answer_id { 1 };
     ZendiaDownloadOfferCallback m_on_zendia_download_offered;
     u64 m_next_zendia_download_offer_id { 1 };
     HashMap<u64, Function<void()>> m_pending_zendia_download_offers;

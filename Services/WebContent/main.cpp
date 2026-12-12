@@ -33,6 +33,7 @@
 #include <LibRequests/RequestClient.h>
 #include <LibURL/Parser.h>
 #include <LibUnicode/TimeZone.h>
+#include <LibWeb/ServiceWorker/ZendiaServiceWorker.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
@@ -52,6 +53,7 @@
 #include <WebContent/PageClient.h>
 #include <WebContent/WebContentCompositorHost.h>
 #include <WebContent/WebDriverConnection.h>
+#include <WebContent/Worker/PageHost.h>
 #include <WebContent/Worker/WorkerThread.h>
 
 #include <openssl/thread.h>
@@ -371,6 +373,18 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     install_crash_signal_handlers();
 
     auto& event_loop = Core::EventLoop::initialize_for_current_thread();
+
+    // Zendia: The requests of the service worker APIs Zendia adds go to the Hub through the asking page: a window's or a
+    // worker's.
+    Web::ServiceWorker::set_zendia_service_worker_request_handler([](Web::Page& page, Web::HTML::EnvironmentId const& environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes) {
+        if (auto* worker_page = as_if<WebWorker::PageHost>(page.client())) {
+            worker_page->zendia_request_service_worker_extra(environment_id, request_id, registration_id, move(kind), move(details_json), move(bytes));
+            return;
+        }
+        if (auto* window_page = as_if<WebContent::PageClient>(page.client()))
+            window_page->zendia_request_service_worker_extra(environment_id, request_id, registration_id, move(kind), move(details_json), move(bytes));
+    });
+
     auto process_state = TRY(initialize_process(arguments));
     return event_loop.exec();
 }

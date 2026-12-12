@@ -109,6 +109,7 @@ impl HubTabAdapter {
         self.core.feed_page_dialogs_suppressed(tab_id, false);
         self.core.feed_page_document_changed(tab_id);
         self.on_document_committed_translation(view_id);
+        self.page_requests_view_gone(view_id);
     }
 
     /// `<input type=file>`: the desktop's file chooser, then the files the user picked (none when cancelled).
@@ -168,11 +169,24 @@ impl HubTabAdapter {
 
     /// The engine asks which application opens `url`.
     pub fn on_external_url_resolve(&self, request_id: u64, url: String) {
+        // NB: Sites that handle the scheme are a choice the dialog offers even when the system has no application, so
+        //     the engine is answered with a handler of no application, which asks rather than fails.
+        let scheme_of_url = url.split(':').next().unwrap_or_default().to_string();
+        let has_web_handlers = !self.core.web_handlers_for_scheme(&scheme_of_url).is_empty();
         let _ = std::thread::Builder::new()
             .name("zendia-external-url".into())
             .spawn(move || {
                 static NEXT_HANDLER: AtomicU64 = AtomicU64::new(1);
                 let scheme = url.split(':').next().unwrap_or_default().to_string();
+                if has_web_handlers && external_apps::default_app_for_scheme(&scheme).is_none() {
+                    hub::connection().post_or_log(server::ExternalUrlHandlerResolved {
+                        request_id,
+                        handler_id: Some(NEXT_HANDLER.fetch_add(1, Ordering::Relaxed)),
+                        application_name: Utf8String::from(""),
+                        is_ladybird: false,
+                    });
+                    return;
+                }
                 let resolved = external_apps::default_app_for_scheme(&scheme).map(|app| {
                     let handler_id = NEXT_HANDLER.fetch_add(1, Ordering::Relaxed);
                     let answer = (handler_id, app.name.clone(), app.is_zendia);

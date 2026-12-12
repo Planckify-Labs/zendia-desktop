@@ -122,6 +122,7 @@ private:
     virtual Optional<String> system_font_family() const override;
     virtual void focus_page_from_notification(WebView::WebContentPage& page) override;
     virtual void open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId originating_page, WebView::CanonicalTraversable* canonical_traversable, WebView::IsPrivate is_private) override;
+    virtual void zendia_send_service_worker_request(u64 answer_id, String const& kind, String const& details_json) override;
     virtual bool supports_picture_in_picture() const override;
     virtual OwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(WebView::WebContentPage& requesting_page, WebView::CanonicalTraversable& canonical_traversable, Gfx::IntSize video_size) override;
     virtual void resolve_external_url_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const override;

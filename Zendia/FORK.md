@@ -57,6 +57,9 @@ Extension origins, CORS-free extension fetches, and the hook for declarativeNetR
 Fetching lives in `LibFetch` since upstream's 2026-11-29 split and knows no pages, so it asks extensions through
 `Fetch::ExtensionHooks`, whose host each process installs: WebContent's (`Loader/ExtensionNetwork.cpp`) reports through
 the request's page, the UI process's (`EmbedderExtensionBridge.cpp`) for the navigations it now fetches itself.
+Only the thread that installed the host asks extensions. Workers run on threads of WebContent since upstream's
+2026-11 change, and their requests go straight to the network. Before this rule, asking from a worker waited forever,
+which hung uploads (ChatGPT's) and any worker fetch whenever an extension listened to webRequest.
 
 Two LibWeb tests fail by design: `Text/input/wpt-import/url/url-origin.any.html` and `url/a-element-origin.html` each
 expect the origin of `chrome-extension://x:0` to be `null`, where Zendia gives extension pages a tuple origin, as Chrome
@@ -336,6 +339,308 @@ candidate to offer upstream.
 
 - `Services/Hub/Application.cpp`
 - `Services/Hub/Application.h`
+
+### What documents ask the browser for (seam)
+
+One request for the Web APIs only the browser can answer, instead of a message pair per API: a document asks with a
+kind, JSON details and data (`Page::zendia_ask_embedder`, WebContent's `zendia_page_asks_embedder`), the UI process
+completes the details from its own record of the document (origin, top-level origin, URL, whether it is a secure
+context) and holds each kind to its rules (a share needs the `web-share` feature and the activation the UI process
+delivered), and the UI answers with JSON (`zendia_page_request` / `zendia_answer_page_request` in the Hub,
+`zendia_embedder_answered` back to the page). Its kinds:
+
+- `share`: Web Share, `navigator.share()` and `navigator.canShare()` (`ShareData` with files), with the `web-share`
+  permissions-policy feature. Zendia answers with its share sheet. The old Zendia had none on Linux (Firefox offers it
+  on Windows and macOS only).
+- `registerProtocolHandler`, `unregisterProtocolHandler`: `navigator.registerProtocolHandler()` and
+  `unregisterProtocolHandler()` with HTML's "normalize protocol handler parameters". Zendia asks the user and keeps the
+  handlers. What the user chose for a scheme comes back as `zendia_set_protocol_handlers`: a scheme to open in a site
+  loads the site's page for the link in the view (`ViewImplementation::handle_external_url`), and a scheme to always ask
+  about asks even for `mailto:`, which the engine otherwise opens without asking.
+- `storageAccess.has`, `storageAccess.request`: the Storage Access API, `document.hasStorageAccess()` and
+  `requestStorageAccess()`, with the `storage-access` permissions-policy feature. Zendia asks the user and keeps the
+  grants, and sends them as `zendia_set_storage_access_grants`. As Firefox's grants do, a grant applies to every load of
+  the embedded site under the top-level site: the cookie jar uses that site's unpartitioned cookies there
+  (`CookieJar.cpp`'s `partition_key_for`), private windows' grants for the private session only.
+- `keyboardLock`, `keyboardUnlock`: the Keyboard Lock API, `navigator.keyboard.lock()` and `unlock()`
+  (`HTML/Keyboard.cpp`). Zendia holds the lock while the page is fullscreen: the locked keys go to the page before the
+  browser's shortcuts, and a held Escape leaves fullscreen.
+
+- `Libraries/LibWeb/DOM/Document.cpp`
+- `Libraries/LibWeb/DOM/Document.h`
+- `Libraries/LibWeb/DOM/Document.idl`
+- `Libraries/LibWeb/HTML/Navigator.cpp`
+- `Libraries/LibWeb/HTML/Navigator.h`
+- `Libraries/LibWeb/HTML/Navigator.idl`
+- `Libraries/LibWeb/Page/Page.cpp`
+- `Libraries/LibWeb/Page/Page.h`
+- `Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.cpp`
+- `Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.h`
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/CookieJar.cpp`
+- `Libraries/LibWebView/CookieJar.h`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Libraries/LibWebView/WebContentPage.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `Services/Hub/View.cpp`
+- `Services/Hub/View.h`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/ConnectionFromClient.h`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/PageClient.h`
+- `Services/WebContent/WebContentClient.ipc`
+- `Services/WebContent/WebContentServer.ipc`
+- `UI/Qt/HubConnection.h`
+
+### Document picture-in-picture (seam)
+
+`window.documentPictureInPicture` (`requestWindow()`, `window`, the `enter` event and `DocumentPictureInPictureEvent`),
+used by Meet and some players for windows of their own controls. The window takes the place video picture-in-picture has:
+the controller asks for a new web view with the `is_document` picture-in-picture hint, the Hub creates its traversable
+with the requesting navigable as opener (so its blank document has the page's origin and the page scripts it) and the
+size the page asked for, unscaled, and tells the UI with `zendia_pip_is_document` before `pip_open`. A video's window and
+a document's replace each other; the window closes with its opener's document.
+
+- `Libraries/LibWeb/Bindings/Rust/src/html/window.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/window_or_worker_global_scope.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/picture_in_picture/document_picture_in_picture.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/picture_in_picture/mod.rs`
+- `Libraries/LibWeb/CMakeLists.txt`
+- `Libraries/LibWeb/Forward.h`
+- `Libraries/LibWeb/HTML/GlobalScopeBindingsExports.cpp`
+- `Libraries/LibWeb/HTML/Window.cpp`
+- `Libraries/LibWeb/HTML/Window.h`
+- `Libraries/LibWeb/PictureInPicture/DocumentPictureInPicture.cpp`
+- `Libraries/LibWeb/PictureInPicture/DocumentPictureInPicture.h`
+- `Libraries/LibWeb/PictureInPicture/DocumentPictureInPicture.idl`
+- `Libraries/LibWeb/PictureInPicture/DocumentPictureInPictureEvent.idl`
+- `Libraries/LibWeb/Bindings/Rust/src/picture_in_picture/document_picture_in_picture_event.rs`
+- `Libraries/LibWeb/PictureInPicture/PictureInPictureController.cpp`
+- `Libraries/LibWeb/PictureInPicture/PictureInPictureController.h`
+- `Libraries/LibWeb/idl_files.cmake`
+- `Libraries/LibWebCommon/HTML/WebViewHints.cpp`
+- `Libraries/LibWebCommon/HTML/WebViewHints.h`
+- `Libraries/LibWebView/PictureInPictureManager.cpp`
+- `Libraries/LibWebView/PictureInPictureManager.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Services/Hub/Application.cpp`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/Proxies.cpp`
+- `Services/Hub/Proxies.h`
+- `UI/Qt/HubConnection.h`
+
+### Keyboard lock
+
+`navigator.keyboard` (`HTML/Keyboard.cpp`), which asks through the embedder request above (`keyboardLock`). A fullscreen
+page that reserved Escape gets it as a key: `EventHandler.cpp` doesn't take it as the request to leave fullscreen (the
+browser leaves on a held Escape).
+
+- `Libraries/LibWeb/CMakeLists.txt`
+- `Libraries/LibWeb/Forward.h`
+- `Libraries/LibWeb/HTML/Keyboard.cpp`
+- `Libraries/LibWeb/HTML/Keyboard.h`
+- `Libraries/LibWeb/HTML/Keyboard.idl`
+- `Libraries/LibWeb/HTML/Navigator.cpp`
+- `Libraries/LibWeb/HTML/Navigator.h`
+- `Libraries/LibWeb/HTML/Navigator.idl`
+- `Libraries/LibWeb/Page/EventHandler.cpp`
+- `Libraries/LibWeb/idl_files.cmake`
+
+### Screen sharing (seam)
+
+`navigator.mediaDevices.getDisplayMedia()` asks through the embedder request above (`displayMedia`, which the Hub holds
+to its own user activation). The browser asks the desktop's ScreenCast portal what to share, and hands the PipeWire
+connection and the stream's node to the Hub (`zendia_set_display_source`), which gives them to the tab's CameraServer.
+The CameraServer offers the stream as the device `zendia-display` (`PipeWireDisplayStream.cpp`), which the page's video
+track opens like a camera; `zendia_clear_display_source` ends the sharing, and the track ends with it.
+
+- `Libraries/LibWeb/MediaCapture/MediaDevices.cpp`
+- `Libraries/LibWeb/MediaCapture/MediaDevices.h`
+- `Libraries/LibWeb/MediaCapture/MediaDevices.idl`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentClient.cpp`
+- `Libraries/LibWebView/WebContentClient.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Services/CameraServer/CMakeLists.txt`
+- `Services/CameraServer/CameraServerControl.ipc`
+- `Services/CameraServer/ControlConnection.cpp`
+- `Services/CameraServer/ControlConnection.h`
+- `Services/CameraServer/PipeWireDisplayStream.cpp`
+- `Services/CameraServer/PipeWireDisplayStream.h`
+- `Services/CameraServer/ServerConnection.cpp`
+- `Services/CameraServer/ServerConnection.h`
+- `Services/CameraServer/Tabs.cpp`
+- `Services/CameraServer/Tabs.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubServer.ipc`
+
+### Push and the notifications of service workers (seam)
+
+The Push API (`PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `PushEvent`, `PushMessageData`) and what
+makes it useful: `ServiceWorkerRegistration.showNotification()` and `getNotifications()`, `NotificationEvent`
+(`notificationclick`, `notificationclose`), `Clients.openWindow()` and `WindowClient.focus()`.
+
+- **Requests.** A window's or a worker's request (`service_worker/zendia_requests.rs`) reaches the Hub through its page:
+  `ZendiaServiceWorker.cpp` hands it to the handler `Services/WebContent/main.cpp` installs, which sends
+  `zendia_did_request_service_worker_extra` from the window's `PageClient` or the worker's `PageHost`. The Hub's
+  `ServiceWorkerRegistry` checks the registration against the asker's partition (Push and notifications are first-party
+  only), keeps persistent notifications in `NotificationManager`, opens and focuses windows, and sends Push requests to
+  the UI (`zendia_service_worker_request`, answered by `zendia_answer_service_worker_request`). Answers come back with
+  `zendia_service_worker_extra_settled`; openWindow() and focus() resolve as `WindowClient.navigate()` does.
+- **Events.** The UI holds the subscriptions and the push service's connection; a message goes to the Hub decrypted
+  (`zendia_dispatch_push`), and the registry fires `push` at the registration's worker (running it if need be) with
+  `zendia_dispatch_service_worker_functional_event`. A click on a persistent notification fires `notificationclick`
+  and lets the worker open or focus a window for ten seconds; dismissing it fires `notificationclose`.
+
+- `Libraries/LibWeb/Bindings/Rust/Cargo.toml`
+- `Libraries/LibWeb/Bindings/Rust/src/lib.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/notifications_api/mod.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/notifications_api/notification.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/notifications_api/notification_event.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/push/` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/service_worker/clients.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/service_worker/mod.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/service_worker/service_worker_container.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/service_worker/service_worker_registration.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/service_worker/window_client.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/service_worker/zendia_requests.rs`
+- `Libraries/LibWeb/CMakeLists.txt`
+- `Libraries/LibWeb/NotificationsAPI/NotificationEvent.idl`
+- `Libraries/LibWeb/Push/` (new)
+- `Libraries/LibWeb/ServiceWorker/Clients.idl`
+- `Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.idl`
+- `Libraries/LibWeb/ServiceWorker/ServiceWorkerRegistration.idl`
+- `Libraries/LibWeb/ServiceWorker/WindowClient.idl`
+- `Libraries/LibWeb/ServiceWorker/ZendiaServiceWorker.cpp`
+- `Libraries/LibWeb/ServiceWorker/ZendiaServiceWorker.h`
+- `Libraries/LibWeb/idl_files.cmake`
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/NotificationManager.cpp`
+- `Libraries/LibWebView/NotificationManager.h`
+- `Libraries/LibWebView/ServiceWorkerRegistry.cpp`
+- `Libraries/LibWebView/ServiceWorkerRegistry.h`
+- `Libraries/LibWebView/WebContentClient.cpp`
+- `Libraries/LibWebView/WebContentClient.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Libraries/LibWebView/WebContentPage.h`
+- `Libraries/LibWebView/WebWorkerClient.cpp`
+- `Libraries/LibWebView/WebWorkerClient.h`
+- `Services/Hub/Application.cpp`
+- `Services/Hub/Application.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/ConnectionFromClient.h`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/PageClient.h`
+- `Services/WebContent/WebContentClient.ipc`
+- `Services/WebContent/WebContentServer.ipc`
+- `Services/WebContent/WebWorkerClient.ipc`
+- `Services/WebContent/WebWorkerServer.ipc`
+- `Services/WebContent/Worker/ConnectionFromClient.cpp`
+- `Services/WebContent/Worker/ConnectionFromClient.h`
+- `Services/WebContent/Worker/PageHost.cpp`
+- `Services/WebContent/Worker/PageHost.h`
+- `Services/WebContent/Worker/ServiceWorkerHost.cpp`
+- `Services/WebContent/Worker/ServiceWorkerHost.h`
+- `Services/WebContent/main.cpp`
+- `UI/Qt/HubConnection.h`
+
+### Encrypted media with Clear Key (seam)
+
+Encrypted Media Extensions with the Clear Key key system: `MediaKeySystemAccess.createMediaKeys()`, `MediaKeys`,
+`MediaKeySession` (license requests for "keyids", "cenc" and "webm" initialization data; JSON Web Key Set licenses),
+`MediaKeyStatusMap`, `MediaKeyMessageEvent`, `MediaEncryptedEvent`, and `HTMLMediaElement.mediaKeys`, `setMediaKeys()`,
+`encrypted` and `waitingforkey`. Media protected with Common Encryption plays: the MP4 reader reads the Protection
+Scheme Information (`tenc`), the Sample Encryption box (`senc`) and the Protection System Specific Header boxes
+(`pssh`, the "cenc" initialization data); coded frames carry their encryption, and the playback manager's producers read
+through `DecryptingDemuxer`, which decrypts them (`cenc` AES-CTR, `cbcs` AES-CBC with its pattern) with the keys the
+element's MediaKeys sent to the media process (`zendia_set_decryption_key`), waiting for a missing one. The media
+process reports encrypted tracks and waits back (`zendia_playback_session_encrypted`, `..._waiting_for_key`).
+Widevine is not here: it needs Google's licence.
+
+- `Libraries/LibMedia/CENC.cpp` (new)
+- `Libraries/LibMedia/CENC.h` (new)
+- `Libraries/LibMedia/CMakeLists.txt`
+- `Libraries/LibMedia/Containers/ISOBMFF/BoxTypes.h`
+- `Libraries/LibMedia/Containers/ISOBMFF/Boxes.h`
+- `Libraries/LibMedia/Containers/ISOBMFF/FragmentSampleIterator.cpp`
+- `Libraries/LibMedia/Containers/ISOBMFF/FragmentSampleIterator.h`
+- `Libraries/LibMedia/Containers/ISOBMFF/ISOBMFFDemuxer.cpp`
+- `Libraries/LibMedia/Containers/ISOBMFF/Reader.cpp`
+- `Libraries/LibMedia/Containers/ISOBMFF/SampleIterator.cpp`
+- `Libraries/LibMedia/DecryptingDemuxer.cpp` (new)
+- `Libraries/LibMedia/DecryptingDemuxer.h` (new)
+- `Libraries/LibMedia/MediaSourceExtensions/ISOBMFFByteStreamParser.cpp`
+- `Libraries/LibMedia/MediaSourceExtensions/SourceBufferDemuxer.cpp` (the frame it rebuilds with a codec configuration keeps its encryption)
+- `Libraries/LibMedia/MediaSourceExtensions/SourceBufferDemuxer.h`
+- `Libraries/LibMedia/PlaybackManager.cpp`
+- `Libraries/LibMedia/PlaybackManager.h`
+- `Libraries/LibMedia/Track.h`
+- `Libraries/LibMediaClient/Client.cpp`
+- `Libraries/LibMediaClient/Client.h`
+- `Libraries/LibMediaClient/RemotePlaybackManager.cpp`
+- `Libraries/LibMediaClient/RemotePlaybackManager.h`
+- `Libraries/LibMediaCodecs/CodedFrame.h`
+- `Libraries/LibMediaCodecs/SampleEncryption.h` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/` (`clear_key.rs`, `media_keys.rs`, `media_key_session.rs`, `media_key_status_map.rs`, `media_key_message_event.rs`, `media_encrypted_event.rs` new; `media_key_system_access.rs`, `mod.rs`)
+- `Libraries/LibWeb/Bindings/Rust/src/html/html_media_element.rs`
+- `Libraries/LibWeb/EncryptedMediaExtensions/` (`MediaKeys.idl`, `MediaKeySession.idl`, `MediaKeyStatusMap.idl`, `MediaKeyMessageEvent.idl`, `MediaEncryptedEvent.idl` new; `MediaKeySystemAccess.idl`)
+- `Libraries/LibWeb/HTML/HTMLMediaElement.cpp`
+- `Libraries/LibWeb/HTML/HTMLMediaElement.h`
+- `Libraries/LibWeb/HTML/HTMLMediaElement.idl`
+- `Libraries/LibWeb/idl_files.cmake`
+- `Services/MediaServer/ConnectionFromClient.cpp`
+- `Services/MediaServer/ConnectionFromClient.h`
+- `Services/MediaServer/MediaClient.ipc`
+- `Services/MediaServer/MediaServer.ipc`
+- `Services/MediaServer/PlaybackSession.cpp`
+- `Tests/LibMedia/CMakeLists.txt`
+- `Tests/LibMedia/TestCENC.cpp` (new), `Tests/LibMedia/cenc_red.mp4` and `cenc_red_decrypted.mp4` (new: a clip ffmpeg encrypted, and what ffmpeg decrypts it to)
+- `Tests/LibMedia/TestISOBMFF.cpp`
+
+### Dragging selected text
+
+A press in the selection keeps it, and moving the pointer drags the selection: the drag carries its text as
+`text/plain`, out of the page too (the drags-out seam above). Upstream did this on macOS only; the guards are gone, so a
+click in the selection that doesn't drag collapses it on release, as Gecko does. `dragstart` goes to the Text node the
+selection starts in, as HTML says.
+
+- `Libraries/LibWeb/Page/DragAndDropEventHandler.cpp`
+- `Libraries/LibWeb/Page/DragAndDropEventHandler.h`
+- `Libraries/LibWeb/Page/EventHandler.cpp`
+- `Libraries/LibWeb/Page/EventHandler.h`
+
+### Containers (seam)
+
+A space's container ("Profile") is a browsing session of its own: cookies, web storage, IndexedDB, HSTS, service
+workers, the origin private file system and permissions, kept in the engine profile's `Containers/<name>` (memory
+only with a temporary profile). The UI creates a tab's view in its space's container
+(`zendia_create_view_in_container`); the pages a view opens, its frames' processes and its first page stay in the
+view's session. Clearing site data and browsing data reaches every container, opened this run or not.
+
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/CanonicalNavigable.cpp`
+- `Libraries/LibWebView/CanonicalTraversable.cpp`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubServer.ipc` (appended)
+- `Services/Hub/View.cpp`
+- `Services/Hub/View.h`
 
 ### Web compatibility data
 

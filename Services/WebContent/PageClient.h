@@ -50,6 +50,9 @@ class PageClient final : public Web::PageClient {
     GC_DECLARE_ALLOCATOR(PageClient);
 
 public:
+    // Zendia: see Web::ServiceWorker::set_zendia_service_worker_request_handler().
+    void zendia_request_service_worker_extra(Web::HTML::EnvironmentId const&, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes);
+
     // AD-HOC (cgx-webext): from the browser process, for the extension bridges of this page's documents.
     void extension_api_reply(Web::HTML::CrossProcessId document_id, String const& extension_id, u64 request_id, bool ok, String const& json);
     void deliver_extension_message(Web::HTML::CrossProcessId document_id, String const& extension_id, String const& json);
@@ -120,6 +123,7 @@ public:
     void set_geolocation_emulated_position(WebView::GeolocationPositionData const&, Optional<u16> error_code);
     void geolocation_position_response(u64 request_id, WebView::GeolocationPositionData const&, Optional<u16> error_code);
     void permission_request_completed(u64 request_id, Web::Permissions::EffectiveState);
+    void zendia_embedder_answered(u64 request_id, String const& answer_json);
     Optional<URL::URL> generate_text_fragment_url(u64 generation_id);
 
     void alert_closed();
@@ -400,6 +404,7 @@ private:
     virtual void page_did_start_geolocation_position_watch(u64 request_id, Web::HTML::CrossProcessId requesting_document_id) override;
     virtual void page_did_stop_geolocation_position_watch(u64 request_id) override;
     virtual void page_did_request_permission(u64 request_id, Web::HTML::CrossProcessId requesting_document_id, Utf16String const& name, bool names_device) override;
+    virtual void zendia_page_did_ask_embedder(u64 request_id, Web::HTML::CrossProcessId document_id, String const& kind, String const& details_json, Vector<ByteBuffer> const& blobs) override;
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_request_permission_snapshot(URL::Origin const& top_level_origin) override;
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_set_permission_for_testing(Web::HTML::CrossProcessId document_id, String const& name, String const& state) override;
     virtual void page_did_set_next_permission_prompt_outcome_for_testing(String const& name, String const& outcome, bool held) override;

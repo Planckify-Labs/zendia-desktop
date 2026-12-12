@@ -440,6 +440,14 @@ def share(g):
     ]
 
 
+@icon("qr-code", "A QR code: the link to scan with a phone")
+def qr_code(g):
+    finders = g.rect(4, 4, 6, 6, 1.6) + g.rect(14, 4, 6, 6, 1.6) + g.rect(4, 14, 6, 6, 1.6)
+    eyes = g.rect(6, 6, 2, 2, 0.5) + g.rect(16, 6, 2, 2, 0.5) + g.rect(6, 16, 2, 2, 0.5)
+    modules = g.rect(14, 14, 2.6, 2.6, 0.6) + g.rect(17.4, 17.4, 2.6, 2.6, 0.6) + g.rect(14, 18, 2, 2, 0.5) + g.rect(18, 14, 2, 2, 0.5)
+    return [L(finders), P(eyes), P(modules)]
+
+
 @icon("link", "A link; copy its address")
 def link(g):
     return [

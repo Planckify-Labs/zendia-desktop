@@ -61,6 +61,14 @@ pub fn record_from_sites<'a>(
                 state: perm.state.as_str().to_string(),
             })
             .collect();
+        stored.extend(info.storage_access.iter().map(|site| StoredPermission {
+            kind: format!("{STORAGE_ACCESS_KIND}{SCHEME_SEPARATOR}{site}"),
+            state: PermissionState::Allow.as_str().to_string(),
+        }));
+        stored.extend(info.storage_access_blocked.iter().map(|site| StoredPermission {
+            kind: format!("{STORAGE_ACCESS_KIND}{SCHEME_SEPARATOR}{site}"),
+            state: PermissionState::Block.as_str().to_string(),
+        }));
         stored.extend(info.open_schemes.iter().map(|scheme| StoredPermission {
             kind: format!(
                 "{}{SCHEME_SEPARATOR}{scheme}",
@@ -92,6 +100,28 @@ pub fn open_schemes_for(record: &SiteStoreRecord, origin: &str) -> Vec<String> {
         .filter(|scheme| !scheme.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// The Storage Access API's decisions, one per embedded site (`storage_access^<embedded origin>`), as Firefox keeps
+/// `3rdPartyStorage^<origin>` on the top-level site.
+pub const STORAGE_ACCESS_KIND: &str = "storage_access";
+
+/// The embedded sites `origin` lets use their cookies, and those it refused (`storage_access^<site>` entries).
+pub fn storage_access_for(record: &SiteStoreRecord, origin: &str) -> (Vec<String>, Vec<String>) {
+    let prefix = format!("{STORAGE_ACCESS_KIND}{SCHEME_SEPARATOR}");
+    let mut allowed = Vec::new();
+    let mut blocked = Vec::new();
+    for entry in record.sites.get(origin).into_iter().flatten() {
+        let Some(site) = entry.kind.strip_prefix(&prefix).filter(|site| !site.is_empty()) else {
+            continue;
+        };
+        if entry.state == PermissionState::Allow.as_str() {
+            allowed.push(site.to_string());
+        } else if entry.state == PermissionState::Block.as_str() {
+            blocked.push(site.to_string());
+        }
+    }
+    (allowed, blocked)
 }
 
 /// Whether the core, not the engine, keeps `kind`'s decisions.

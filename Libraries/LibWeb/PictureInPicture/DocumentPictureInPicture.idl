@@ -1,0 +1,21 @@
+// https://wicg.github.io/document-picture-in-picture/#api
+[Exposed=Window, SecureContext, ImplementedIn=Rust]
+interface DocumentPictureInPicture : EventTarget {
+    Promise<Window> requestWindow(optional DocumentPictureInPictureOptions options = {});
+    readonly attribute Window? window;
+    attribute EventHandler onenter;
+};
+
+// https://wicg.github.io/document-picture-in-picture/#dictdef-documentpictureinpictureoptions
+dictionary DocumentPictureInPictureOptions {
+    [EnforceRange] unsigned long long width = 0;
+    [EnforceRange] unsigned long long height = 0;
+    boolean disallowReturnToOpener = false;
+    boolean preferInitialWindowPlacement = false;
+};
+
+// https://wicg.github.io/document-picture-in-picture/#api
+[SecureContext]
+partial interface Window {
+    [SameObject, ImplementedIn=Rust, ReturnsJSValue] readonly attribute DocumentPictureInPicture documentPictureInPicture;
+};

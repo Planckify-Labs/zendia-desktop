@@ -7,13 +7,16 @@
 //! Thin adapter bridging Ladybird's Hub messages and the browser core's tab model and commands.
 
 mod devtools;
+pub mod gamepads;
 mod http_auth;
 mod media;
 mod notifications_geo;
 mod page_requests;
 mod passkeys;
 mod platform_extras;
+pub mod push;
 mod translation;
+mod web_apis;
 
 pub use page_requests::{date_kind, rgba_of};
 pub use passkeys::{
@@ -972,6 +975,29 @@ impl HubTabAdapter {
             .contains(&view_id)
     }
 
+    /// Tells Hub which camera or microphone the user chose in a prompt (`ViewDidChoosePermissionPromptDevice`).
+    pub fn choose_permission_prompt_device(&self, view_id: u64, answer_id: u64, device_id: &str) {
+        let request = self
+            .pending_permission_prompts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|p| p.view_id == view_id && p.answer_id == answer_id)
+            .map(|p| p.request.clone());
+        let Some(request) = request else {
+            return;
+        };
+        // Only a device the engine offered is chosen (the microphone list may be the system's own).
+        if !request.devices.iter().any(|device| device.id.0 == device_id.as_bytes()) {
+            return;
+        }
+        hub::connection().post_or_log(server::ViewDidChoosePermissionPromptDevice {
+            view_id,
+            request,
+            device_id: libipc_rust::wire::ByteString(device_id.as_bytes().to_vec()),
+        });
+    }
+
     /// Sends the user's permission prompt answer to Hub (`ViewAnswerPermissionRequest`) and removes the prompt.
     pub fn answer_permission_prompt(&self, view_id: u64, answer_id: u64, outcome: Web_Permissions_PromptOutcome) {
         let snapshot = {
@@ -1097,6 +1123,7 @@ impl HubTabAdapter {
         self.core.feed_page_dialogs_dropped(tab_id);
         self.core.feed_passkey_prompt_dropped(tab_id);
         self.core.feed_http_auth_view_gone(view_id, tab_id);
+        self.page_requests_view_gone(view_id);
     }
 
     /// Returns a snapshot of cached media/capture/URL state for `view_id`.
@@ -1744,6 +1771,7 @@ impl HubTabAdapter {
         self.core.feed_passkey_prompt_dropped(self.tab_id_for_view(view_id));
         self.core
             .feed_http_auth_view_gone(view_id, self.tab_id_for_view(view_id));
+        self.page_requests_view_gone(view_id);
         self.agent_ui_views
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -2046,6 +2074,17 @@ impl HubTabAdapter {
         self.adopt_view_in_window(window_id, view_id, state, None, true, is_private);
     }
 
+    /// The container ("Profile") of the space a new tab goes to: the space of the tab it follows, or the window's.
+    /// None for the ordinary session.
+    fn container_for_new_tab(&self, window_id: WindowId, after: Option<TabId>) -> Option<String> {
+        let model = self.core.model();
+        let space = after
+            .and_then(|tab_id| model.tab(tab_id).and_then(|tab| tab.space_id))
+            .or_else(|| model.window(window_id).and_then(|window| window.active_space))
+            .or(model.active_space)?;
+        container_of_space(&model, space)
+    }
+
     /// Creates a new Hub view inside `window_id` (private when `is_private` is true), adopts it, and loads `url`.
     pub fn create_and_adopt_tab_in_window(
         &self,
@@ -2056,30 +2095,33 @@ impl HubTabAdapter {
         is_private: bool,
     ) -> Result<TabId, CommandError> {
         let (_, device_pixel_ratio) = self.viewport();
-        let hub = hub::connection();
-        let created = hub
-            .send_sync(server::CreateView {
-                request: Hub_NewViewRequest {
-                    is_private: if is_private {
-                        WebView_IsPrivate::Yes
-                    } else {
-                        WebView_IsPrivate::No
-                    },
-                    device_pixel_ratio,
-                    maximum_frames_per_second: page_frame_rate(),
-                    display_id: None,
-                    high_dynamic_range_headroom: None,
-                    system_theme: crate::page_style::system_theme(),
-                    screen_rects: None,
-                    owner_view_id: None,
-                    websites_prefer_dark: false,
-                    is_tab: true,
-                },
-            })
-            .map_err(|error| {
-                eprintln!("zendia: Unable to open a tab: {error}");
-                CommandError::Failed(format!("unable to create Hub view: {error}"))
-            })?;
+        let request = Hub_NewViewRequest {
+            is_private: if is_private {
+                WebView_IsPrivate::Yes
+            } else {
+                WebView_IsPrivate::No
+            },
+            device_pixel_ratio,
+            maximum_frames_per_second: page_frame_rate(),
+            display_id: None,
+            high_dynamic_range_headroom: None,
+            system_theme: crate::page_style::system_theme(),
+            screen_rects: None,
+            owner_view_id: None,
+            websites_prefer_dark: false,
+            is_tab: true,
+        };
+        let failed = |error: String| {
+            eprintln!("zendia: Unable to open a tab: {error}");
+            CommandError::Failed(format!("unable to create Hub view: {error}"))
+        };
+        // A tab of a space with a container opens in the container's browsing session.
+        let container = if is_private {
+            None
+        } else {
+            self.container_for_new_tab(window_id, after)
+        };
+        let created = create_tab_view(request, container).map_err(failed)?;
 
         self.adopt_view_in_window(
             window_id,
@@ -2104,6 +2146,64 @@ impl HubTabAdapter {
         };
         load_in_hub(created.view_id, url);
         Ok(TabId(created.view_id))
+    }
+
+    /// Opens a navigation the engine prepared (a form posted to a new tab, a link with its referrer and policies) in a
+    /// new tab after `after` (`app_open_navigation_in_new_tab`): a new view, adopted as a tab, loads it as is.
+    pub fn open_navigation_tab(
+        &self,
+        navigation: Web_HTML_PreparedNavigationDescriptor,
+        after: Option<TabId>,
+        activate_tab: bool,
+        is_private: bool,
+    ) -> Result<TabId, CommandError> {
+        let model = self.core.model();
+        let window_id = after
+            .and_then(|after_id| model.window_for_tab(after_id))
+            .filter(|window| model.window(*window).is_some_and(|w| w.is_private == is_private))
+            .unwrap_or_else(|| self.core.invoking_or_focused_window());
+        drop(model);
+        let (_, device_pixel_ratio) = self.viewport();
+        let container = if is_private {
+            None
+        } else {
+            self.container_for_new_tab(window_id, after)
+        };
+        let created = create_tab_view(
+            Hub_NewViewRequest {
+                is_private: if is_private {
+                    WebView_IsPrivate::Yes
+                } else {
+                    WebView_IsPrivate::No
+                },
+                device_pixel_ratio,
+                maximum_frames_per_second: page_frame_rate(),
+                display_id: None,
+                high_dynamic_range_headroom: None,
+                system_theme: crate::page_style::system_theme(),
+                screen_rects: None,
+                owner_view_id: None,
+                websites_prefer_dark: false,
+                is_tab: true,
+            },
+            container,
+        )
+        .map_err(|error| CommandError::Failed(format!("unable to create Hub view: {error}")))?;
+        self.adopt_view_in_window(
+            window_id,
+            created.view_id,
+            &created.state,
+            after,
+            activate_tab,
+            is_private,
+        );
+        self.load_navigation_in_view(created.view_id, navigation);
+        Ok(TabId(created.view_id))
+    }
+
+    /// Loads a navigation the engine prepared in a view (`view_load_navigation`).
+    pub fn load_navigation_in_view(&self, view_id: u64, navigation: Web_HTML_PreparedNavigationDescriptor) {
+        hub::connection().post_or_log(server::ViewLoadNavigation { view_id, navigation });
     }
 
     /// Creates a new Hub view, adopts it as a tab, and loads `url` (or the configured new tab page), returning its
@@ -2278,7 +2378,7 @@ impl HubTabAdapter {
         );
     }
 
-    fn view_id_for_tab(&self, tab_id: TabId, command: &str) -> Result<u64, CommandError> {
+    pub(crate) fn view_id_for_tab(&self, tab_id: TabId, command: &str) -> Result<u64, CommandError> {
         if let Some(view_id) = self.core.model().tab(tab_id).and_then(|tab| tab.view_id) {
             return Ok(view_id);
         }
@@ -2391,6 +2491,18 @@ impl TabSource for HubTabAdapter {
 
     fn answer_http_auth(&self, view_id: u64, answer_id: u64, answer: &str) {
         http_auth::send_http_auth_answer(view_id, answer_id, answer);
+    }
+
+    fn answer_page_request(&self, view_id: u64, answer_id: u64, answer: &str) {
+        web_apis::send_page_request_answer(view_id, answer_id, answer);
+    }
+
+    fn set_protocol_handlers(&self, json: &str) {
+        web_apis::send_protocol_handlers(json);
+    }
+
+    fn set_storage_access_grants(&self, json: &str) {
+        web_apis::send_storage_access_grants(json);
     }
 
     fn load_passkeys(&self) {
@@ -2589,6 +2701,12 @@ impl TabSource for HubTabAdapter {
         permission: zendia_browser_core::site_info::SitePermissionKind,
         state: zendia_browser_core::site_info::PermissionState,
     ) -> CommandResult {
+        // Push goes with the permission to show notifications.
+        if permission == zendia_browser_core::site_info::SitePermissionKind::Notifications
+            && state != zendia_browser_core::site_info::PermissionState::Allow
+        {
+            push::forget_push_subscriptions_of(origin_str);
+        }
         self.set_site_permission_via_hub(origin_str, permission, state);
         Ok(())
     }
@@ -2623,6 +2741,10 @@ impl TabSource for HubTabAdapter {
         );
     }
 
+    fn choose_permission_prompt_device(&self, view_id: u64, answer_id: u64, device_id: &str) {
+        HubTabAdapter::choose_permission_prompt_device(self, view_id, answer_id, device_id);
+    }
+
     fn did_show_permission_prompt(&self, view_id: u64, answer_id: u64) {
         HubTabAdapter::mark_permission_prompt_shown(self, view_id, answer_id);
     }
@@ -2638,6 +2760,41 @@ impl TabSource for HubTabAdapter {
 
     fn stop_tab_device_sharing(&self, tab_id: TabId) {
         self.stop_tab_device_sharing_via_hub(tab_id);
+        if let Ok(view_id) = self.view_id_for_tab(tab_id, "sharing.stop") {
+            self.stop_display_capture_of_view(view_id);
+        }
+    }
+
+    fn continue_push_subscribe(&self, answer_id: u64, details_json: &str, allowed: bool) {
+        HubTabAdapter::continue_push_subscribe(self, answer_id, details_json, allowed);
+    }
+
+    fn reload_plugins(&self) {
+        if let Some(plugins) = crate::plugins::manager() {
+            plugins.shutdown();
+            plugins.scan();
+        }
+    }
+
+    fn run_plugin_command(&self, plugin_id: &str, name: &str, args: &[(String, String)]) {
+        if let Some(plugins) = crate::plugins::manager() {
+            plugins.run_command(plugin_id, name, args);
+        }
+    }
+
+    fn plugins_changed(
+        &self,
+        plugins_enabled: bool,
+        plugins: &[zendia_browser_core::modules::PluginInfo],
+        restart: Option<&str>,
+    ) {
+        if let Some(manager) = crate::plugins::manager() {
+            manager.sync(plugins_enabled, plugins, restart);
+        }
+    }
+
+    fn start_display_capture(&self, tab_id: TabId, view_id: u64, answer_id: u64) {
+        HubTabAdapter::start_display_capture(self, tab_id, view_id, answer_id);
     }
 
     fn site_data_info(&self, url: &str) -> Option<zendia_browser_core::site_info::SiteDataUsage> {
@@ -2670,6 +2827,7 @@ impl TabSource for HubTabAdapter {
     }
 
     fn clear_site_data(&self, base_domain: &str) -> CommandResult {
+        push::forget_push_subscriptions_of_base_domain(base_domain);
         hub::connection().post_or_log(server::ZendiaClearSiteData {
             base_domain: libipc_rust::wire::Utf8String::from(base_domain),
         });
@@ -2920,26 +3078,33 @@ impl TabSource for HubTabAdapter {
                 .remove(&tab_id);
             let (_, device_pixel_ratio) = self.viewport();
             let hub = hub::connection();
-            let created = hub
-                .send_sync(server::CreateView {
-                    request: Hub_NewViewRequest {
-                        is_private: if is_private {
-                            WebView_IsPrivate::Yes
-                        } else {
-                            WebView_IsPrivate::No
-                        },
-                        device_pixel_ratio,
-                        maximum_frames_per_second: page_frame_rate(),
-                        display_id: None,
-                        high_dynamic_range_headroom: None,
-                        system_theme: crate::page_style::system_theme(),
-                        screen_rects: None,
-                        owner_view_id: None,
-                        websites_prefer_dark: false,
-                        is_tab: true,
+            // NB: A tab that loads again does so in its own space's container.
+            let container = if is_private {
+                None
+            } else {
+                tab.space_id
+                    .and_then(|space| container_of_space(&self.core.model(), space))
+            };
+            let created = create_tab_view(
+                Hub_NewViewRequest {
+                    is_private: if is_private {
+                        WebView_IsPrivate::Yes
+                    } else {
+                        WebView_IsPrivate::No
                     },
-                })
-                .map_err(|error| CommandError::Failed(format!("unable to restore discarded tab view: {error}")))?;
+                    device_pixel_ratio,
+                    maximum_frames_per_second: page_frame_rate(),
+                    display_id: None,
+                    high_dynamic_range_headroom: None,
+                    system_theme: crate::page_style::system_theme(),
+                    screen_rects: None,
+                    owner_view_id: None,
+                    websites_prefer_dark: false,
+                    is_tab: true,
+                },
+                container,
+            )
+            .map_err(|error| CommandError::Failed(format!("unable to restore discarded tab view: {error}")))?;
             let new_view_id = created.view_id;
             self.view_to_tab
                 .lock()
@@ -3384,5 +3549,45 @@ impl TabSource for HubTabAdapter {
 
     fn deny_view_fullscreen_window(&self, view_id: u64) {
         hub::connection().post_or_log(server::ViewDenyFullscreenWindow { view_id });
+    }
+}
+
+/// A tab's new Hub view, whichever session it was created in.
+struct CreatedTabView {
+    view_id: u64,
+    state: Hub_ViewState,
+}
+
+/// A space's container ("Profile"); none for the ordinary session ("Default").
+fn container_of_space(
+    model: &zendia_browser_core::model::BrowserModel,
+    space: zendia_browser_core::model::SpaceId,
+) -> Option<String> {
+    let profile = model.space_appearance(space).profile;
+    let profile = profile.trim();
+    (!profile.is_empty() && !profile.eq_ignore_ascii_case("default")).then(|| profile.to_string())
+}
+
+/// Creates a tab's Hub view, in the container's browsing session when it has one.
+fn create_tab_view(request: Hub_NewViewRequest, container: Option<String>) -> Result<CreatedTabView, String> {
+    let hub = hub::connection();
+    match container {
+        Some(container) => hub
+            .send_sync(server::ZendiaCreateViewInContainer {
+                request,
+                container: container.into(),
+            })
+            .map(|created| CreatedTabView {
+                view_id: created.view_id,
+                state: created.state,
+            })
+            .map_err(|error| error.to_string()),
+        None => hub
+            .send_sync(server::CreateView { request })
+            .map(|created| CreatedTabView {
+                view_id: created.view_id,
+                state: created.state,
+            })
+            .map_err(|error| error.to_string()),
     }
 }

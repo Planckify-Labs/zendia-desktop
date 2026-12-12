@@ -349,6 +349,7 @@ private:
     virtual void did_request_reposition_window(Gfx::IntPoint position, u64 completion_id) override;
     virtual void did_request_resize_window(Gfx::IntSize size, u64 completion_id) override;
     virtual void zendia_did_request_popup_window_rect(Optional<Gfx::IntPoint> position, Optional<Gfx::IntSize> size) override;
+    virtual void zendia_page_asks_embedder(u64 request_id, Web::HTML::CrossProcessId document_id, String kind, String details_json, Vector<ByteBuffer> blobs) override;
     virtual void did_request_maximize_window(u64 completion_id) override;
     virtual void did_request_minimize_window() override;
     virtual void did_request_fullscreen_window() override;
@@ -502,6 +503,7 @@ private:
     virtual void did_request_service_worker_fetch_channel(u64 request_id, Web::HTML::EnvironmentId client_id, u64 service_worker_id) override;
     virtual void did_fetch_subresource_with_service_worker(Web::HTML::EnvironmentId client_id, u64 service_worker_id) override;
     virtual void did_post_message_to_service_worker(Web::ServiceWorker::ServiceWorkerClientSnapshot source, u64 service_worker_id, Web::HTML::SerializedTransferRecord message) override;
+    void zendia_did_request_service_worker_extra(Web::HTML::EnvironmentId, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes);
     void did_request_navigation_preload(Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation operation, ByteString header_value);
     void did_request_cache_storage_operation(Web::HTML::EnvironmentId environment_id, u64 request_id, Web::ServiceWorker::CacheStorageRequest request);
     virtual void did_release_cache_objects(Web::HTML::EnvironmentId environment_id, Vector<u64> cache_ids) override;

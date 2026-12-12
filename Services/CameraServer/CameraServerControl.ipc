@@ -1,3 +1,4 @@
+#include <LibIPC/File.h>
 #include <LibIPC/TransportHandle.h>
 
 endpoint CameraServerControl
@@ -17,4 +18,10 @@ endpoint CameraServerControl
 
     // The answer to capture_requested.
     capture_decided(u64 request_id, bool allowed) =|
+
+    // Zendia: the screen or window the user shares with the tab (getDisplayMedia()): a connection to the PipeWire daemon
+    // that the desktop's ScreenCast portal gave, and the stream's node. The tab's pages read it as the "zendia-display"
+    // device; clearing it ends them.
+    zendia_set_display_source(u64 tab_id, IPC::File pipewire_remote, u32 node_id) =|
+    zendia_clear_display_source(u64 tab_id) =|
 }

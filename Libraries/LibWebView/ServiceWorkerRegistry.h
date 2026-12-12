@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include <AK/ByteBuffer.h>
 #include <AK/HashMap.h>
+#include <AK/JsonObject.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/RefPtr.h>
@@ -131,6 +133,16 @@ public:
     void service_worker_did_post_message_to_client(Web::HTML::WorkerAgentId, String const& client_id, Web::HTML::SerializedTransferRecord);
     void service_worker_process_did_exit(Web::HTML::WorkerAgentId);
 
+    // Zendia: The requests of the service worker APIs Zendia adds (Push, a registration's notifications,
+    // Clients.openWindow(), WindowClient.focus()), from a window (with its view) or a worker (a service worker's
+    // agent, for openWindow() and focus()).
+    void zendia_service_worker_extra(ServiceWorkerClientEnvironment const&, Optional<Web::HTML::WorkerAgentId> service_worker_agent, Optional<u64> view_id, bool has_activation, u64 request_id, u64 registration_id, String const& kind, String const& details_json, ByteBuffer bytes);
+    // Zendia: A push message for the first-party registration of the scope; false if there is none to take it.
+    bool zendia_dispatch_push(StringView scope_url, Optional<ByteBuffer> data);
+    // Zendia: The user clicked or closed a notification of the registration ("notificationclick",
+    // "notificationclose"); false if no worker can take the event.
+    bool zendia_dispatch_notification_event(Web::ServiceWorker::ServiceWorkerRegistrationId, StringView type, JsonObject const& notification);
+
     void load_stored_registrations();
     void load_stored_caches();
 
@@ -174,6 +186,13 @@ private:
         Web::HTML::SerializedTransferRecord message;
     };
 
+    // Zendia: A functional event ("push", "notificationclick", "notificationclose") for a worker that is starting.
+    struct ZendiaEventWaitingForRun {
+        String type;
+        String details_json;
+        ByteBuffer bytes;
+    };
+
     // https://w3c.github.io/ServiceWorker/#dfn-service-worker
     struct ServiceWorkerRecord {
         AK_ALLOC_WITH_KMALLOC;
@@ -205,6 +224,10 @@ private:
         // https://w3c.github.io/ServiceWorker/#dfn-force-bypass-cache-for-import-scripts-flag
         bool force_bypass_cache_for_import_scripts { false };
         Vector<MessageWaitingForRun> messages_waiting_for_run;
+        // Zendia: see ZendiaEventWaitingForRun, and until when the worker may open and focus windows (a while after the
+        //         user clicked one of its notifications).
+        Vector<ZendiaEventWaitingForRun> zendia_events_waiting_for_run;
+        Optional<MonotonicTime> zendia_window_interaction_until;
         bool activate_event_waits_for_run { false };
 
         RefPtr<Core::Timer> heartbeat_timer;
@@ -441,6 +464,21 @@ private:
     Optional<Web::ServiceWorker::ServiceWorkerDescriptor> descriptor_of(Optional<Web::ServiceWorker::ServiceWorkerId>) const;
 
     static Optional<Partition> partition_of(CanonicalEnvironmentSettingsObject const&, bool has_cross_site_ancestor);
+
+    // Zendia
+    struct ZendiaWindowOpening {
+        Web::HTML::WorkerAgentId agent_id { 0 };
+        Web::ServiceWorker::ServiceWorkerRequestId request_id { 0 };
+        URL::URL url;
+        RefPtr<Core::Timer> timeout;
+    };
+    bool zendia_dispatch_functional_event(Registration&, String type, String details_json, ByteBuffer bytes);
+    void zendia_send_waiting_events(ServiceWorkerRecord&);
+    void zendia_window_client_became_ready(Web::HTML::EnvironmentId const&);
+    void zendia_open_window(ServiceWorkerRecord&, Web::ServiceWorker::ServiceWorkerRequestId, JsonObject const& details);
+    void zendia_focus_client(ServiceWorkerRecord&, Web::ServiceWorker::ServiceWorkerRequestId, JsonObject const& details);
+    void zendia_notification_request(ServiceWorkerClientConnection const&, Registration&, u64 request_id, StringView kind, JsonObject const& details);
+    Vector<ZendiaWindowOpening> m_zendia_window_openings;
     static RegistrationKey registration_key(Partition const&, URL::URL const& scope_url);
 
     BrowsingSession& m_session;

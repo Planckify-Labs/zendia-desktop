@@ -7,6 +7,7 @@
 #include <AK/Debug.h>
 #include <AK/HashMap.h>
 #include <AK/NeverDestroyed.h>
+#include <LibMedia/DecryptingDemuxer.h>
 #include <LibMedia/Demuxer.h>
 #include <LibMedia/DemuxerRegistry.h>
 #include <LibMedia/LiveDemuxer.h>
@@ -40,17 +41,20 @@ HashMap<VideoSinkHandle, PlaybackManager*>& video_sink_registrations()
 
 }
 
-DecoderErrorOr<void> PlaybackManager::prepare_playback_from_demuxer(WeakPlaybackManager const& self, NonnullRefPtr<Demuxer> const& demuxer, Core::EventLoop& main_thread_event_loop, NonnullRefPtr<AddMediaSourcePromise>& promise)
+DecoderErrorOr<void> PlaybackManager::prepare_playback_from_demuxer(WeakPlaybackManager const& self, NonnullRefPtr<Demuxer> const& demuxer, NonnullRefPtr<ContentDecryptionKeys> const& keys, Core::EventLoop& main_thread_event_loop, NonnullRefPtr<AddMediaSourcePromise>& promise)
 {
+    // Zendia: the producers read the frames of encrypted tracks decrypted.
+    NonnullRefPtr<Demuxer> producer_demuxer = DecryptingDemuxer::create(demuxer, keys);
+
     // Create the video tracks and their producers.
-    auto all_video_tracks = TRY(demuxer->get_tracks_for_type(TrackType::Video));
+    auto all_video_tracks = TRY(producer_demuxer->get_tracks_for_type(TrackType::Video));
 
     auto supported_video_tracks = VideoTracks();
     auto supported_video_track_datas = VideoTrackDatas();
     supported_video_tracks.ensure_capacity(all_video_tracks.size());
     supported_video_track_datas.ensure_capacity(all_video_tracks.size());
     for (auto const& track : all_video_tracks) {
-        auto video_producer_result = DecodedVideoProducer::try_create(main_thread_event_loop, demuxer, track);
+        auto video_producer_result = DecodedVideoProducer::try_create(main_thread_event_loop, producer_demuxer, track);
         if (video_producer_result.is_error())
             continue;
         supported_video_tracks.append(track);
@@ -60,14 +64,14 @@ DecoderErrorOr<void> PlaybackManager::prepare_playback_from_demuxer(WeakPlayback
     supported_video_track_datas.shrink_to_fit();
 
     // Create all the audio tracks, their producers, and the audio output.
-    auto all_audio_tracks = TRY(demuxer->get_tracks_for_type(TrackType::Audio));
+    auto all_audio_tracks = TRY(producer_demuxer->get_tracks_for_type(TrackType::Audio));
 
     auto supported_audio_tracks = AudioTracks();
     auto supported_audio_track_datas = AudioTrackDatas();
     supported_audio_tracks.ensure_capacity(all_audio_tracks.size());
     supported_audio_track_datas.ensure_capacity(all_audio_tracks.size());
     for (auto const& track : all_audio_tracks) {
-        auto audio_producer_result = DecodedAudioProducer::try_create(main_thread_event_loop, demuxer, track);
+        auto audio_producer_result = DecodedAudioProducer::try_create(main_thread_event_loop, producer_demuxer, track);
         if (audio_producer_result.is_error())
             continue;
         auto audio_producer = audio_producer_result.release_value();
@@ -233,14 +237,14 @@ NonnullRefPtr<PlaybackManager::AddMediaSourcePromise> PlaybackManager::add_media
     m_media_sources_being_added.append({ .promise = promise.ptr(), .demuxer = nullptr });
 
     // The promise's reference count is not atomic, so it must only be moved to and from the thread.
-    auto thread = Threading::Thread::construct("InitMediaSource"sv, [self = move(self), stream, &main_thread_event_loop, promise = promise] mutable -> intptr_t {
+    auto thread = Threading::Thread::construct("InitMediaSource"sv, [self = move(self), stream, keys = m_content_decryption_keys, &main_thread_event_loop, promise = promise] mutable -> intptr_t {
         auto demuxer_or_error = create_demuxer(stream);
         if (demuxer_or_error.is_error()) {
             reject_media_source(move(self), move(promise), main_thread_event_loop, demuxer_or_error.release_error());
             return 0;
         }
 
-        auto maybe_error = prepare_playback_from_demuxer(self, demuxer_or_error.release_value(), main_thread_event_loop, promise);
+        auto maybe_error = prepare_playback_from_demuxer(self, demuxer_or_error.release_value(), keys, main_thread_event_loop, promise);
         if (maybe_error.is_error())
             reject_media_source(move(self), move(promise), main_thread_event_loop, maybe_error.release_error());
         return 0;
@@ -258,8 +262,8 @@ NonnullRefPtr<PlaybackManager::AddMediaSourcePromise> PlaybackManager::add_media
     m_media_sources_being_added.append({ .promise = promise.ptr(), .demuxer = demuxer });
 
     // The promise's reference count is not atomic, so it must only be moved to and from the thread.
-    auto thread = Threading::Thread::construct("InitMediaSource"sv, [self = move(self), demuxer, &main_thread_event_loop, promise = promise] mutable -> intptr_t {
-        auto maybe_error = prepare_playback_from_demuxer(self, demuxer, main_thread_event_loop, promise);
+    auto thread = Threading::Thread::construct("InitMediaSource"sv, [self = move(self), demuxer, keys = m_content_decryption_keys, &main_thread_event_loop, promise = promise] mutable -> intptr_t {
+        auto maybe_error = prepare_playback_from_demuxer(self, demuxer, keys, main_thread_event_loop, promise);
         if (maybe_error.is_error())
             reject_media_source(move(self), move(promise), main_thread_event_loop, maybe_error.release_error());
         return 0;

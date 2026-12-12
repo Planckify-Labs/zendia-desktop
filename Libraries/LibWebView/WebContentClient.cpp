@@ -109,6 +109,15 @@ void WebContentClient::did_request_service_worker_registrations(Web::PageId page
     async_service_worker_registration_lookup_finished(request_id, {});
 }
 
+void WebContentClient::zendia_did_request_service_worker_extra(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes)
+{
+    if (auto* open_page = page(page_id)) {
+        open_page->zendia_did_request_service_worker_extra(move(environment_id), request_id, registration_id, move(kind), move(details_json), move(bytes));
+        return;
+    }
+    async_zendia_service_worker_extra_settled(request_id, R"({"error":"InvalidStateError"})"_string, {});
+}
+
 void WebContentClient::did_request_navigation_preload(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation operation, ByteString header_value)
 {
     if (auto* open_page = page(page_id)) {
@@ -1801,6 +1810,21 @@ ErrorOr<void> WebContentClient::grant_camera_capture_to_file(URL::URL const& url
         return {};
     TRY(ensure_camera_server_controller());
     return tell_camera_server_of_capture_permission();
+}
+
+void WebContentClient::zendia_set_display_source(int pipewire_fd, u32 node_id)
+{
+    if (pipewire_fd < 0) {
+        if (m_camera_server_client && m_camera_server_client->is_open())
+            m_camera_server_client->async_zendia_clear_display_source(m_audio_tab_id);
+        return;
+    }
+    if (auto result = ensure_camera_server_controller(); result.is_error()) {
+        warnln("Unable to share the screen with the CameraServer: {}", result.error());
+        ::close(pipewire_fd);
+        return;
+    }
+    m_camera_server_client->async_zendia_set_display_source(m_audio_tab_id, IPC::File::adopt_fd(pipewire_fd), node_id);
 }
 
 void WebContentClient::update_camera_capture_permission()

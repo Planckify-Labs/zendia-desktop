@@ -47,6 +47,8 @@ public:
     void registration_update_via_cache_changed(Web::ServiceWorker::ServiceWorkerRegistrationId, Web::ServiceWorker::ServiceWorkerUpdateViaCache);
     void dispatch_lifecycle_event(Web::ServiceWorker::ServiceWorkerLifecycleEvent, AK::Duration timeout);
     void dispatch_message_event(Web::ServiceWorker::ServiceWorkerMessageSource, URL::Origin const&, Web::HTML::SerializedTransferRecord, AK::Duration timeout);
+    // Zendia: "push", "notificationclick" and "notificationclose", which the browser sends.
+    void zendia_dispatch_functional_event(String type, String details_json, ByteBuffer bytes, AK::Duration timeout);
     void skip_waiting_finished(Web::ServiceWorker::ServiceWorkerRequestId);
 
     void connect_fetch_channel(IPC::TransportHandle, Optional<Web::HTML::EnvironmentId> client, Optional<Web::HTML::EnvironmentId> script_request_client);

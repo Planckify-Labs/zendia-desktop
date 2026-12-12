@@ -17,6 +17,12 @@ static u64 s_next_token = 1;
 static u64 s_next_request = 1;
 static Host* s_host = nullptr;
 
+// Whether this is the thread that installed the host: the process's main thread, where its documents fetch and the
+// browser process's answers arrive. Workers run on threads of their own and have no page to report to, so their requests
+// reach the network without asking extensions. Asking from them would wait for an answer that never comes (and share
+// this file's unlocked state across threads).
+static thread_local bool s_is_host_thread { false };
+
 static HashMap<u64, Function<void(JsonObject)>>& waiting()
 {
     static HashMap<u64, Function<void(JsonObject)>> s_waiting;
@@ -76,7 +82,7 @@ void set_interest(u32 stages)
 
 u32 interest()
 {
-    return s_interest;
+    return s_is_host_thread ? s_interest : 0;
 }
 
 String next_request_id()
@@ -87,6 +93,7 @@ String next_request_id()
 void set_host(Host* host)
 {
     s_host = host;
+    s_is_host_thread = true;
 }
 
 Host* host()
@@ -110,7 +117,7 @@ void ask(Infrastructure::Request const& request, Stage stage, Optional<HTML::Cro
 
 void ask_embedder(Infrastructure::Request const& request, StringView stage, Optional<HTML::CrossProcessId> navigable_id, JsonObject const& details, Function<void(JsonObject)> on_answer)
 {
-    if (!s_host) {
+    if (!s_host || !s_is_host_thread) {
         on_answer({});
         return;
     }

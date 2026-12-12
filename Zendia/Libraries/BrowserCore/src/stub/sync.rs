@@ -1431,6 +1431,42 @@ fn build_spaces_snapshot_locked(state: &mut super::StubState) -> SyncedSpacesSna
         })
         .collect();
 
+    // A space's container goes out as Zen's container record of that name, made once and kept by guid.
+    let mut container_guid_of_space: HashMap<SpaceId, String> = HashMap::new();
+    for space in &spaces_list {
+        let profile = state.model.space_appearance(space.id).profile;
+        let profile = profile.trim().to_string();
+        if profile.is_empty() || profile.eq_ignore_ascii_case("default") {
+            continue;
+        }
+        let guid = match state
+            .sync_ids
+            .containers
+            .iter()
+            .find(|container| container.name.eq_ignore_ascii_case(&profile))
+        {
+            Some(container) => container.guid.clone(),
+            None => {
+                let guid = format!(
+                    "zendia-{}",
+                    profile
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                        .collect::<String>()
+                );
+                state.sync_ids.containers.push(zendia_sync_protocol::SyncedContainer {
+                    guid: guid.clone(),
+                    name: profile.clone(),
+                    icon: "fingerprint".to_string(),
+                    color: "blue".to_string(),
+                });
+                guid
+            }
+        };
+        container_guid_of_space.insert(space.id, guid);
+    }
+
     let synced_spaces: Vec<SyncedSpace> = spaces_list
         .iter()
         .map(|s| {
@@ -1468,7 +1504,7 @@ fn build_spaces_snapshot_locked(state: &mut super::StubState) -> SyncedSpacesSna
                 name: s.name.clone(),
                 icon: (!s.icon.is_empty()).then(|| s.icon.clone()),
                 theme: Some(theme),
-                container_guid: None,
+                container_guid: container_guid_of_space.get(&s.id).cloned(),
                 children,
             }
         })
@@ -1553,6 +1589,15 @@ fn apply_spaces_delta_locked(state: &mut super::StubState, delta: &SyncedSpacesD
 
     for sp in &delta.upsert_spaces {
         let gradient = parse_zen_theme_gradient(sp.theme.as_ref());
+        // The space's container, by the name of its container record (Zendia knows containers by name).
+        let container_name = sp.container_guid.as_ref().and_then(|guid| {
+            state
+                .sync_ids
+                .containers
+                .iter()
+                .find(|container| &container.guid == guid)
+                .map(|container| container.name.clone())
+        });
         if let Some(&sid) = uuid_to_space.get(&sp.uuid) {
             if let Some(existing) = state.model.spaces.iter_mut().find(|s| s.id == sid) {
                 existing.name = sp.name.clone();
@@ -1563,6 +1608,9 @@ fn apply_spaces_delta_locked(state: &mut super::StubState, delta: &SyncedSpacesD
                     existing.gradient = grad;
                 }
             }
+            let mut appearance = state.model.space_appearance(sid);
+            appearance.profile = container_name.clone().unwrap_or_else(|| "Default".to_string());
+            state.model.space_appearances.insert(sid, appearance);
         } else {
             let sid = SpaceId(next_space_id);
             next_space_id += 1;
@@ -1583,6 +1631,11 @@ fn apply_spaces_delta_locked(state: &mut super::StubState, delta: &SyncedSpacesD
             });
             state.sync_ids.space_uuids.insert(sid.0, sp.uuid.clone());
             uuid_to_space.insert(sp.uuid.clone(), sid);
+            if let Some(name) = &container_name {
+                let mut appearance = state.model.space_appearance(sid);
+                appearance.profile = name.clone();
+                state.model.space_appearances.insert(sid, appearance);
+            }
         }
     }
 
@@ -1921,6 +1974,65 @@ mod tests {
                 .any(|t| t.url == "https://private-only.example/secret"),
             "private window tab must NEVER be exported to Sync"
         );
+    }
+
+    #[test]
+    fn a_space_container_syncs_as_a_container_record_by_name() {
+        let backend = StubBackend::new();
+        let space_id = backend.model().spaces[0].id;
+        {
+            let mut state = backend.state.lock().unwrap();
+            let mut appearance = state.model.space_appearance(space_id);
+            appearance.profile = "Work".to_string();
+            state.model.space_appearances.insert(space_id, appearance);
+        }
+        let snapshot = {
+            let mut state = backend.state.lock().unwrap();
+            build_spaces_snapshot_locked(&mut state)
+        };
+        let container = snapshot
+            .containers
+            .iter()
+            .find(|c| c.name == "Work")
+            .expect("a Work container record");
+        assert_eq!(
+            snapshot.spaces[0].container_guid.as_deref(),
+            Some(container.guid.as_str())
+        );
+
+        // A remote space in that container gets it; one without any is the ordinary session.
+        let delta = SyncedSpacesDelta {
+            upsert_spaces: vec![
+                SyncedSpace {
+                    uuid: "remote-work".to_string(),
+                    name: "Remote Work".to_string(),
+                    icon: None,
+                    theme: None,
+                    container_guid: Some(container.guid.clone()),
+                    children: Vec::new(),
+                },
+                SyncedSpace {
+                    uuid: "remote-plain".to_string(),
+                    name: "Remote Plain".to_string(),
+                    icon: None,
+                    theme: None,
+                    container_guid: None,
+                    children: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        {
+            let mut state = backend.state.lock().unwrap();
+            apply_spaces_delta_locked(&mut state, &delta);
+        }
+        let model = backend.model();
+        let profile_of = |name: &str| {
+            let space = model.spaces.iter().find(|s| s.name == name).expect("the synced space");
+            model.space_appearance(space.id).profile
+        };
+        assert_eq!(profile_of("Remote Work"), "Work");
+        assert_eq!(profile_of("Remote Plain"), "Default");
     }
 
     #[test]

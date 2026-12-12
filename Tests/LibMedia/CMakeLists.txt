@@ -12,6 +12,7 @@ set(TEST_SOURCES
     TestAudioSinks.cpp
     TestBitReader.cpp
     TestBufferedRanges.cpp
+    TestCENC.cpp
     TestCICP.cpp
     TestCodecConfigurations.cpp
     TestCodecParameters.cpp

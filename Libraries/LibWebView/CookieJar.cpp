@@ -17,6 +17,7 @@
 #include <LibURL/PublicSuffixData.h>
 #include <LibURL/Site.h>
 #include <LibURL/URL.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/ViewImplementation.h>
 
@@ -37,7 +38,7 @@ static CookieStorageKey storage_key_for_cookie(HTTP::Cookie::Cookie const& cooki
 }
 
 // AD-HOC: The partition of the cookies that a context uses for url. See HTTP::Cookie::Cookie::partition_key.
-static Utf16String partition_key_for(URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& context)
+static Utf16String partition_key_for(URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& context, IsPrivate is_private)
 {
     if (!context.has_value())
         return {};
@@ -50,7 +51,13 @@ static Utf16String partition_key_for(URL::URL const& url, Optional<HTTP::Cookie:
         http_url.set_scheme("https"_string);
 
     // NB: Like Chrome, a context with an ancestor of another site is third-party even under its own site.
-    if (!context->has_cross_site_ancestor && URL::Site::serialize_for_partitioning(http_url.origin()) == context->top_level_site)
+    auto site = URL::Site::serialize_for_partitioning(http_url.origin());
+    if (!context->has_cross_site_ancestor && site == context->top_level_site)
+        return {};
+
+    // Zendia: a site the user let use its cookies under this top-level site (the Storage Access API) uses its own,
+    //         unpartitioned cookies there, as Firefox's storage access grants do for every later load of the site.
+    if (site.has_value() && Application::the().zendia_has_storage_access(context->top_level_site, *site, is_private))
         return {};
     return context->top_level_site;
 }
@@ -160,6 +167,7 @@ NonnullOwnPtr<CookieJar> CookieJar::create(IsPrivate is_private)
 CookieJar::CookieJar(Optional<PersistedStorage> persisted_storage, IsPrivate is_private)
     : m_persisted_storage(move(persisted_storage))
     , m_transient_storage(is_private)
+    , m_zendia_is_private(is_private)
 {
     if (!m_persisted_storage.has_value())
         return;
@@ -209,7 +217,7 @@ String CookieJar::get_cookie(URL::URL const& url, HTTP::Cookie::Source source, O
 {
     m_transient_storage.purge_expired_cookies();
 
-    auto cookie_list = get_matching_cookies(url, source, partition_key_for(url, context), same_site_context);
+    auto cookie_list = get_matching_cookies(url, source, partition_key_for(url, context, m_zendia_is_private), same_site_context);
 
     // 6. Serialize the cookie-list into a cookie-string by processing each cookie in the cookie-list in order:
     StringBuilder builder;
@@ -258,7 +266,7 @@ void CookieJar::set_cookie(URL::URL const& url, HTTP::Cookie::ParsedCookie const
     HTTP::Cookie::Cookie cookie { parsed_cookie.name, parsed_cookie.value };
     cookie.creation_time = UnixDateTime::now();
     cookie.last_access_time = cookie.creation_time;
-    cookie.partition_key = partition_key_for(url, context);
+    cookie.partition_key = partition_key_for(url, context, m_zendia_is_private);
 
     // 6. If the cookie-attribute-list contains an attribute with an attribute-name of "Max-Age":
     if (parsed_cookie.expiry_time_from_max_age_attribute.has_value()) {
@@ -625,12 +633,12 @@ Vector<HTTP::Cookie::Cookie> CookieJar::get_all_cookies_webdriver(URL::URL const
 {
     // NB: WebDriver drives top-level documents, which use first-party cookies. Tests may look at cookies from the
     //     context of another top-level site.
-    return get_matching_cookies(url, HTTP::Cookie::Source::Http, partition_key_for(url, context), HTTP::Cookie::SameSiteContext::same_site(), MatchingCookiesSpecMode::WebDriver);
+    return get_matching_cookies(url, HTTP::Cookie::Source::Http, partition_key_for(url, context, m_zendia_is_private), HTTP::Cookie::SameSiteContext::same_site(), MatchingCookiesSpecMode::WebDriver);
 }
 
 Vector<HTTP::Cookie::Cookie> CookieJar::get_all_cookies_cookiestore(URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& context, HTTP::Cookie::SameSiteContext same_site_context)
 {
-    return get_matching_cookies(url, HTTP::Cookie::Source::NonHttp, partition_key_for(url, context), same_site_context);
+    return get_matching_cookies(url, HTTP::Cookie::Source::NonHttp, partition_key_for(url, context, m_zendia_is_private), same_site_context);
 }
 
 Optional<HTTP::Cookie::Cookie> CookieJar::get_named_cookie(URL::URL const& url, StringView name)

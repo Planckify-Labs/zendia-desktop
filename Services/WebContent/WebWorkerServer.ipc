@@ -75,4 +75,9 @@ endpoint WebWorkerServer {
 
     handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) =|
     blob_url_entry_removed(Utf16String url) =|
+
+    // Zendia: the answer to zendia_did_request_service_worker_extra(), and a functional event for the service worker
+    // ("push", "notificationclick", "notificationclose").
+    zendia_service_worker_extra_settled(u64 request_id, String answer_json, ByteBuffer bytes) =|
+    zendia_dispatch_service_worker_functional_event(String type, String details_json, ByteBuffer bytes, u64 timeout_ms) =|
 }

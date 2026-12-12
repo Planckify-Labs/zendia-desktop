@@ -111,6 +111,7 @@ fn apply_state(gallery_core: &GalleryCore, state: &str) {
             url: "mailto:editor@example.org?subject=Hello".to_string(),
             scheme: "mailto".to_string(),
             application: "Thunderbird".to_string(),
+            web_handlers: Vec::new(),
         }),
         "color" => Some(PageDialogKind::Color {
             rgba: [0x3d, 0x7a, 0x1f, 255],
@@ -166,6 +167,53 @@ fn apply_state(gallery_core: &GalleryCore, state: &str) {
                 password: String::new(),
                 insecure: true,
                 offer_save: true,
+            },
+        );
+        stub.replace_model(model);
+    }
+    if state.starts_with("web-share") {
+        use zendia_browser_core::web_share::{SharedFile, WebSharePrompt, WebShareRequest, targets_for};
+        let mut model = stub.model().clone();
+        let files = if state == "web-share-files" {
+            vec![
+                SharedFile {
+                    name: "harbour.jpg".to_string(),
+                    mime: "image/jpeg".to_string(),
+                    size: 1_840_000,
+                    path: std::path::PathBuf::from("/tmp/harbour.jpg"),
+                },
+                SharedFile {
+                    name: "timetable.pdf".to_string(),
+                    mime: "application/pdf".to_string(),
+                    size: 92_000,
+                    path: std::path::PathBuf::from("/tmp/timetable.pdf"),
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let request = WebShareRequest {
+            view_id: 1,
+            answer_id: 1,
+            origin: "https://news.example.org".to_string(),
+            title: Some("The boats are in".to_string()),
+            text: Some("Forty fishing boats came home this morning after the storm.".to_string()),
+            url: (state != "web-share-files").then(|| "https://news.example.org/harbour/boats-are-in".to_string()),
+            files,
+        };
+        let targets = targets_for(&request, &model.chat_sites, true);
+        model.web_share_prompts.insert(
+            TAB,
+            WebSharePrompt {
+                tab_id: TAB,
+                seq: 1,
+                origin: request.origin.clone(),
+                title: request.title.clone(),
+                text: request.text.clone(),
+                url: request.url.clone(),
+                files: request.files.clone(),
+                targets,
+                showing_qr: state == "web-share-qr",
             },
         );
         stub.replace_model(model);

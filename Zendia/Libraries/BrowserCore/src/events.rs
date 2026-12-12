@@ -274,6 +274,15 @@ pub enum Event {
     ToolbarCustomizerChanged {
         open: bool,
     },
+    /// Sites were added or removed as handlers of link schemes, or the user chose another for a scheme.
+    ProtocolHandlersChanged {
+        handlers: crate::protocol_handlers::ProtocolHandlers,
+    },
+    /// A tab's share sheet (`navigator.share`) appeared, changed or went away (`None`).
+    WebSharePromptChanged {
+        tab_id: TabId,
+        prompt: Option<crate::web_share::WebSharePrompt>,
+    },
     /// A tab's HTTP login prompt appeared or went away (`None`).
     HttpAuthPromptChanged {
         tab_id: TabId,
@@ -987,6 +996,8 @@ pub enum ViewRequest {
         pip_view_id: u64,
         owner_view_id: u64,
         video_size: (i32, i32),
+        /// A document Picture-in-Picture window: `video_size` is the window size its page asked for.
+        is_document: bool,
     },
     /// Update the Picture-in-Picture window's aspect ratio and size for a new `video_size`.
     PipWindowResize { pip_view_id: u64, video_size: (i32, i32) },

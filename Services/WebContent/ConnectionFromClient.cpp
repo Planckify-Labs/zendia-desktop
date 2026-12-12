@@ -35,6 +35,7 @@
 #include <LibIPC/Transport.h>
 #include <LibJS/Runtime/ConsoleObject.h>
 #include <LibUnicode/TimeZone.h>
+#include <LibWeb/ServiceWorker/ZendiaServiceWorker.h>
 #include <LibWeb/Loader/ExtensionNetwork.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
@@ -3561,6 +3562,12 @@ void ConnectionFromClient::permission_request_completed(Web::PageId page_id, u64
         page->permission_request_completed(request_id, state);
 }
 
+void ConnectionFromClient::zendia_embedder_answered(Web::PageId page_id, u64 request_id, String answer_json)
+{
+    if (auto page = this->page(page_id); page.has_value())
+        page->zendia_embedder_answered(request_id, answer_json);
+}
+
 void ConnectionFromClient::notification_shown(Web::PageId page_id, u64 notification_id)
 {
     if (auto page = this->page(page_id); page.has_value())
@@ -4124,6 +4131,11 @@ void ConnectionFromClient::service_worker_ready(u64 request_id, Web::ServiceWork
 void ConnectionFromClient::navigation_preload_settled(u64 request_id, Optional<Web::ServiceWorker::ServiceWorkerNavigationPreloadState> state)
 {
     Web::ServiceWorker::navigation_preload_settled(request_id, state);
+}
+
+void ConnectionFromClient::zendia_service_worker_extra_settled(u64 request_id, String answer_json, ByteBuffer bytes)
+{
+    Web::ServiceWorker::zendia_service_worker_request_settled(request_id, answer_json, bytes);
 }
 
 void ConnectionFromClient::cache_storage_operation_finished(u64 request_id, Web::ServiceWorker::CacheStorageResult result)

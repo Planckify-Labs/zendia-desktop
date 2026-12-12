@@ -39,7 +39,6 @@ impl Component for SpaceCreationForm {
         let mut theme_btn_hovered = use_state(|| false);
         let mut create_btn_hovered = use_state(|| false);
         let mut cancel_btn_hovered = use_state(|| false);
-        let mut profile_btn_hovered = use_state(|| false);
         let mut icon_btn_area = use_state(|| (194.0f32, 224.0f32));
         let mut profile_btn_area = use_state(|| (24.0f32, 290.0f32, 168.0f32));
         let mut theme_btn_area = use_state(|| (194.0f32, 300.0f32));
@@ -53,15 +52,9 @@ impl Component for SpaceCreationForm {
         let profile_menu_open = *editing.profile_menu_open.read();
         let draft_dots = editing.draft_appearance.read().dots.clone();
 
-        // CRF-02 showed the Profile (container) row when containers or routing were set up. The engine has no
-        // cookie and storage partitions per container yet (RemainingPort.md, "Containers"), so a container would
-        // isolate nothing: the row stays hidden until it can. A space's stored container is kept (sync, import).
-        let show_profile_row = false
-            && (current_profile != "Default" || {
-                let model = core.model().read();
-                model.space_appearances.values().any(|a| a.profile != "Default")
-                    || !model.space_routing.rules.is_empty()
-            });
+        // The Profile (container) row: a space's tabs open in its container's browsing session, with cookies, storage
+        // and permissions of their own (RemainingPort.md, "Containers"). Zen has container tabs on, so it always shows.
+        let show_profile_row = true;
 
         let (field_bg, field_hover_bg, pill_bg, primary_disabled_bg, primary_disabled_fg, dashed_sk) =
             match theme.scheme {
@@ -241,36 +234,37 @@ impl Component for SpaceCreationForm {
                     ),
                 )
                 .child(
-                    rect()
-                        .a11y_focusable(true)
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt(format!("Select profile: {current_profile}"))
-                        .height(Size::px(28.0))
-                        .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-                        .corner_radius(CornerRadius::new_all(6.0))
-                        .background(if profile_btn_hovered() { field_hover_bg } else { pill_bg })
-                        .center()
-                        .cursor(CursorIcon::Pointer)
-                        .on_pointer_over(move |_| profile_btn_hovered.set_if_modified(true))
-                        .on_pointer_out(move |_| profile_btn_hovered.set_if_modified(false))
-                        .on_press(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            let mut open = editing.profile_menu_open;
-                            let next = !*open.peek();
-                            open.set(next);
-                            let mut icon_p = editing.icon_picker_open;
-                            icon_p.set_if_modified(false);
-                        })
-                        .child(
-                            label()
-                                .text(current_profile.clone())
-                                .font_size(12.0)
-                                .font_weight(FontWeight::MEDIUM)
-                                .color(palette.text)
-                                .max_lines(1)
-                                .max_width(Size::px(110.0))
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ),
+                    // NB: The kit's hover wash and liquid press, over the button's own pill.
+                    crate::ui::kit::Pressable::new(6.0).child(
+                        rect()
+                            .a11y_focusable(true)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(format!("Select profile: {current_profile}"))
+                            .height(Size::px(28.0))
+                            .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
+                            .corner_radius(CornerRadius::new_all(6.0))
+                            .background(pill_bg)
+                            .center()
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                let mut open = editing.profile_menu_open;
+                                let next = !*open.peek();
+                                open.set(next);
+                                let mut icon_p = editing.icon_picker_open;
+                                icon_p.set_if_modified(false);
+                            })
+                            .child(
+                                label()
+                                    .text(current_profile.clone())
+                                    .font_size(12.0)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .color(palette.text)
+                                    .max_lines(1)
+                                    .max_width(Size::px(110.0))
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                    ),
                 )
         });
 
@@ -320,6 +314,17 @@ impl Component for SpaceCreationForm {
                                     .spacing(2.0)
                                     .corner_radius(CornerRadius::new_all(8.0))
                                     .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                                    .child(
+                                        crate::ui::kit::SelectionPlate::new(
+                                            SPACE_PROFILES.iter().position(|name| *name == current_profile).map(
+                                                |index| (index as f32 * (PROFILE_ROW_HEIGHT + 2.0), PROFILE_ROW_HEIGHT),
+                                            ),
+                                            theme.color(ThemeRole::Accent).with_a(44),
+                                        )
+                                        .corner_radius(6.0)
+                                        .key("profile-plate")
+                                        .into_element(),
+                                    )
                                     .children(SPACE_PROFILES.iter().map(|profile_name| {
                                         ProfileOptionRow {
                                             name: (*profile_name).to_string(),
@@ -572,6 +577,9 @@ struct ProfileOptionRow {
     key: DiffKey,
 }
 
+/// A row of the container menu.
+const PROFILE_ROW_HEIGHT: f32 = 28.0;
+
 impl KeyExt for ProfileOptionRow {
     fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
@@ -582,55 +590,46 @@ impl Component for ProfileOptionRow {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let palette = ChromePalette::for_theme(&theme);
-        let mut hovered = use_state(|| false);
         let editing = self.state;
         let name = self.name.clone();
 
-        let bg = if self.selected {
-            theme.color(ThemeRole::Accent).with_a(44)
-        } else if hovered() {
-            palette.tab_hover_bg
-        } else {
-            Color::TRANSPARENT
-        };
-
-        rect()
-            .a11y_role(AccessibilityRole::MenuItem)
-            .a11y_alt(format!("Profile {}", self.name))
-            .width(Size::fill())
-            .height(Size::px(28.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::SpaceBetween)
-            .cross_align(Alignment::center())
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .cursor(CursorIcon::Pointer)
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                let mut prof = editing.draft_profile;
-                prof.set(name.clone());
-                let mut open = editing.profile_menu_open;
-                open.set(false);
-            })
-            .child(
-                label()
-                    .text(self.name.clone())
-                    .font_size(12.0)
-                    .font_weight(if self.selected {
-                        FontWeight::SEMI_BOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .color(palette.text)
-                    .max_lines(1),
-            )
-            .maybe_child(
-                self.selected
-                    .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
-            )
+        // NB: The menu's gliding plate marks the chosen row; the row has the kit's hover and press, no fill of its own.
+        crate::ui::kit::Pressable::new(6.0).width(Size::fill()).child(
+            rect()
+                .a11y_role(AccessibilityRole::MenuItem)
+                .a11y_alt(format!("Profile {}", self.name))
+                .width(Size::fill())
+                .height(Size::px(PROFILE_ROW_HEIGHT))
+                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                .direction(Direction::Horizontal)
+                .main_align(Alignment::SpaceBetween)
+                .cross_align(Alignment::center())
+                .corner_radius(CornerRadius::new_all(6.0))
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    let mut prof = editing.draft_profile;
+                    prof.set(name.clone());
+                    let mut open = editing.profile_menu_open;
+                    open.set(false);
+                })
+                .child(
+                    label()
+                        .text(self.name.clone())
+                        .font_size(12.0)
+                        .font_weight(if self.selected {
+                            FontWeight::SEMI_BOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .color(palette.text)
+                        .max_lines(1),
+                )
+                .maybe_child(
+                    self.selected
+                        .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Accent)),
+                ),
+        )
     }
 
     fn render_key(&self) -> DiffKey {

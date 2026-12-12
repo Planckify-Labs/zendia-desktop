@@ -36,6 +36,7 @@ Sample FragmentSampleIterator::peek() const
         .is_sync_sample = (run.flags_of_sample(m_sample_index) & SAMPLE_IS_NON_SYNC_SAMPLE) == 0,
         .data_position = m_data_position,
         .data_size = run.size_of_sample(m_sample_index),
+        .encryption = m_sample_index < run.sample_encryption.size() ? run.sample_encryption[m_sample_index] : Optional<SampleEncryption> {},
     };
 }
 

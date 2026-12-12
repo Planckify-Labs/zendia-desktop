@@ -486,6 +486,10 @@ pub struct SiteInfo {
     /// The link schemes (`mailto`, `zoommtg`) the site may always open in their apps without asking, as Firefox keeps
     /// them: one choice per site and scheme ("Always allow <site> to open <scheme> links").
     pub open_schemes: Vec<String>,
+    /// The sites embedded in this one that may use their own cookies here (the Storage Access API), by origin.
+    pub storage_access: Vec<String>,
+    /// The embedded sites the user refused that.
+    pub storage_access_blocked: Vec<String>,
 }
 
 impl SiteInfo {
@@ -507,6 +511,8 @@ impl SiteInfo {
             reader_mode_active: false,
             in_use: Vec::new(),
             open_schemes: Vec::new(),
+            storage_access: Vec::new(),
+            storage_access_blocked: Vec::new(),
         }
     }
 

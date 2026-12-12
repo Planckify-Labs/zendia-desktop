@@ -659,6 +659,18 @@ pub const ICON_TABLE: &[IconEntry] = &[
         ],
     },
     IconEntry {
+        name: "qr-code",
+        meaning: "A QR code: the link to scan with a phone",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/qr-code.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/qr-code.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/qr-code.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/qr-code.svg"),
+        ],
+    },
+    IconEntry {
         name: "link",
         meaning: "A link; copy its address",
         duotone: false,

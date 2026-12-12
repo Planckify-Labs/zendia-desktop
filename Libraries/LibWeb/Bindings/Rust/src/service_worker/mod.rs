@@ -28,6 +28,8 @@ pub(crate) mod service_worker_container;
 pub(crate) mod service_worker_global_scope;
 pub(crate) mod service_worker_registration;
 pub(crate) mod window_client;
+// Zendia: The requests of the service worker APIs that Zendia adds.
+pub(crate) mod zendia_requests;
 
 use libjs_rust::api::{EmbedderCell, GcWeak, MarkedVec, Vm};
 

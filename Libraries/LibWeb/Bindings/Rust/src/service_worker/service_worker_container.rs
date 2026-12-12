@@ -194,6 +194,13 @@ pub(crate) enum ServiceWorkerRequestKind {
     CacheStorageDelete,
     CacheStorageKeys,
     CacheStorageMatch,
+    // Zendia: The requests of service_worker/zendia_requests.rs.
+    ZendiaPushSubscribe,
+    ZendiaPushGetSubscription,
+    ZendiaPushPermissionState,
+    ZendiaPushUnsubscribe,
+    ZendiaShowNotification,
+    ZendiaGetNotifications,
 }
 
 // SAFETY: A kind of request holds no cells.

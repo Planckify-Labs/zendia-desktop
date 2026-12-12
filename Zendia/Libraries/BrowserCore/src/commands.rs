@@ -169,6 +169,31 @@ pub enum Command {
         login: Option<(String, String)>,
         remember: bool,
     },
+    /// Sends the share a page opened (`navigator.share`) to a target of the tab's share sheet: `copy`, `email`,
+    /// `webchat:<site>`, `qr` (shows the link's QR code), or `done` (closes the QR code as shared).
+    WebShareChoose {
+        tab_id: Option<TabId>,
+        target: String,
+    },
+    /// Closes the tab's share sheet without sharing; the page hears `AbortError`.
+    WebShareCancel {
+        tab_id: Option<TabId>,
+    },
+    /// Chooses what links of `scheme` open with: `ask`, `system`, or the URL template of a site that handles them.
+    ProtocolHandlerSetAction {
+        scheme: String,
+        action: String,
+    },
+    /// Removes a site as a handler of `scheme` links.
+    ProtocolHandlerRemove {
+        scheme: String,
+        url_template: String,
+    },
+    /// Forgets the decision on `embedded`'s cookies under `top` (the Storage Access API).
+    StorageAccessForget {
+        top: String,
+        embedded: String,
+    },
     /// Changes a setting of the print dialog: destination, copies, paper, orientation, pages, scale, margins,
     /// backgrounds, headers_footers, simplify.
     PrintSet {
@@ -2083,6 +2108,12 @@ pub enum Command {
     PluginRestart {
         plugin_id: PluginId,
     },
+    /// Runs a command a plugin registered (`zendia.command`), with the arguments of a panel's action.
+    PluginRun {
+        plugin_id: PluginId,
+        name: String,
+        args: Vec<(String, String)>,
+    },
     /// Toggles an installed WebExtension between enabled and disabled.
     ExtensionToggle {
         extension_id: ExtensionId,
@@ -2460,6 +2491,11 @@ impl Command {
             Self::TabClose { .. } => "tab.close",
             Self::PageDialogAnswer { .. } => "page.dialog.answer",
             Self::HttpAuthAnswer { .. } => "http_auth.answer",
+            Self::WebShareChoose { .. } => "webshare.choose",
+            Self::WebShareCancel { .. } => "webshare.cancel",
+            Self::ProtocolHandlerSetAction { .. } => "protocol_handler.set_action",
+            Self::ProtocolHandlerRemove { .. } => "protocol_handler.remove",
+            Self::StorageAccessForget { .. } => "storage_access.forget",
             Self::PrintSet { .. } => "print.set",
             Self::PrintRun => "print.run",
             Self::PrintCancel => "print.cancel",
@@ -3012,6 +3048,7 @@ impl Command {
             Self::PluginRemove { .. } => "plugin.remove",
             Self::PluginOpenPanel { .. } => "plugin.open_panel",
             Self::PluginRestart { .. } => "plugin.restart",
+            Self::PluginRun { .. } => "plugin.run",
             Self::ExtensionToggle { .. } => "extension.toggle",
             Self::ExtensionSetEnabled { .. } => "extension.set_enabled",
             Self::ExtensionSetPrivateAllowed { .. } => "extension.set_private_allowed",
@@ -3193,6 +3230,25 @@ impl Command {
                     )
                 }),
                 remember: parse_bool_arg(name, args, "remember", false)?,
+            }),
+            "webshare.choose" => Ok(Self::WebShareChoose {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                target: parse_required_string_arg(name, args, "target")?,
+            }),
+            "protocol_handler.set_action" => Ok(Self::ProtocolHandlerSetAction {
+                scheme: parse_required_string_arg(name, args, "scheme")?,
+                action: parse_required_string_arg(name, args, "action")?,
+            }),
+            "protocol_handler.remove" => Ok(Self::ProtocolHandlerRemove {
+                scheme: parse_required_string_arg(name, args, "scheme")?,
+                url_template: parse_required_string_arg(name, args, "url_template")?,
+            }),
+            "storage_access.forget" => Ok(Self::StorageAccessForget {
+                top: parse_required_string_arg(name, args, "top")?,
+                embedded: parse_required_string_arg(name, args, "embedded")?,
+            }),
+            "webshare.cancel" => Ok(Self::WebShareCancel {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
             "passkeys.load" => Ok(Self::PasskeysLoad),
             "passkey.remove" => Ok(Self::PasskeyRemove {
@@ -6079,6 +6135,58 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             title: "Close Print Dialog".to_string(),
             description: "Close the print dialog without printing".to_string(),
             arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "webshare.choose".to_string(),
+            title: "Send Page's Share".to_string(),
+            description: "Send what the page shares to a target of its share sheet".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new(
+                    "target",
+                    ArgumentType::String,
+                    true,
+                    "copy, email, webchat:<site>, qr, or done",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "protocol_handler.set_action".to_string(),
+            title: "Choose Application for Links".to_string(),
+            description: "Choose what links of a scheme open with: ask, the system's application, or a site".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("scheme", ArgumentType::String, true, "Link scheme, such as mailto"),
+                ArgumentSchema::new(
+                    "action",
+                    ArgumentType::String,
+                    true,
+                    "ask, system, or the URL template of a site that handles them",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "protocol_handler.remove".to_string(),
+            title: "Remove Site as Link Handler".to_string(),
+            description: "Stop a site from opening links of a scheme".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("scheme", ArgumentType::String, true, "Link scheme"),
+                ArgumentSchema::new("url_template", ArgumentType::String, true, "The site's URL template"),
+            ],
+        },
+        CommandDescriptor {
+            name: "storage_access.forget".to_string(),
+            title: "Forget Embedded Site's Cookie Access".to_string(),
+            description: "Forget the decision on an embedded site's cookies under a site".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("top", ArgumentType::String, true, "The site it is embedded in"),
+                ArgumentSchema::new("embedded", ArgumentType::String, true, "The embedded site"),
+            ],
+        },
+        CommandDescriptor {
+            name: "webshare.cancel".to_string(),
+            title: "Close Page's Share Sheet".to_string(),
+            description: "Close the page's share sheet without sharing".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab")],
         },
         CommandDescriptor {
             name: "http_auth.answer".to_string(),

@@ -1,0 +1,18 @@
+// Zendia: https://w3c.github.io/push-api/#pushmanager-interface
+[Exposed=(Window,Worker), SecureContext, ImplementedIn=Rust]
+interface PushManager {
+    // FIXME: This should be [SameObject].
+    static readonly attribute FrozenArray<DOMString> supportedContentEncodings;
+
+    [NewObject] Promise<PushSubscription> subscribe(optional PushSubscriptionOptionsInit options = {});
+    [NewObject] Promise<PushSubscription?> getSubscription();
+    [NewObject] Promise<PermissionState> permissionState(optional PushSubscriptionOptionsInit options = {});
+};
+
+typedef (BufferSource or DOMString) PushApplicationServerKey;
+
+// https://w3c.github.io/push-api/#pushsubscriptionoptionsinit-dictionary
+dictionary PushSubscriptionOptionsInit {
+    boolean userVisibleOnly = false;
+    PushApplicationServerKey? applicationServerKey = null;
+};

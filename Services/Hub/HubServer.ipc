@@ -1,3 +1,4 @@
+#include <AK/ByteBuffer.h>
 #include <AK/JsonValue.h>
 #include <LibHTTP/Cache/CacheMode.h>
 #include <LibHTTP/Cookie/IncludeCredentials.h>
@@ -370,4 +371,28 @@ endpoint HubServer
     // Zendia: a media session action for the view's own session (its media card), as media_session_action does for
     // the global one.
     zendia_view_media_session_action(u64 view_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) =|
+
+    // Zendia: the UI's answer to zendia_page_request, as JSON.
+    zendia_answer_page_request(u64 view_id, u64 answer_id, String answer_json) =|
+
+    // Zendia: what links of schemes that sites handle open with (see WebView::Application::zendia_set_protocol_handlers).
+    zendia_set_protocol_handlers(String handlers_json) =|
+
+    // Zendia: the sites the user let use their cookies under a top-level site (see
+    // WebView::Application::zendia_set_storage_access_grants).
+    zendia_set_storage_access_grants(String grants_json) =|
+
+    // Zendia: the screen or window the user shares with the view's tab (getDisplayMedia()): the PipeWire connection the
+    // desktop's ScreenCast portal gave and the stream's node, for the tab's CameraServer. Clearing it ends the sharing.
+    zendia_set_display_source(u64 view_id, IPC::File pipewire_remote, u32 node_id) =|
+    zendia_clear_display_source(u64 view_id) =|
+
+    // Zendia: the answer to zendia_service_worker_request(), and a push message for the first-party service worker
+    // registration of the scope (decrypted; none when the message had no data).
+    zendia_answer_service_worker_request(u64 answer_id, String answer_json) =|
+    zendia_dispatch_push(String scope_url, bool is_private, Optional<ByteBuffer> data) =|
+
+    // Zendia: create_view(), in a container's browsing session (its own cookies, storage and permissions, kept with
+    // the profile). The pages the view opens stay in it.
+    zendia_create_view_in_container(Hub::NewViewRequest request, String container) => (u64 view_id, Hub::ViewState state)
 }

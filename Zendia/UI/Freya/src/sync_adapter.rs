@@ -52,6 +52,9 @@ pub struct SyncAdapter {
     tx_ui: async_channel::Sender<SyncUiEvent>,
     rx_ui: async_channel::Receiver<SyncUiEvent>,
     live: Mutex<LiveSyncService>,
+    /// Itself, for the account's push messages, which arrive on the push service's thread.
+    me: std::sync::Weak<SyncAdapter>,
+    account_push_connected: std::sync::atomic::AtomicBool,
 }
 
 impl SyncAdapter {
@@ -63,7 +66,7 @@ impl SyncAdapter {
         extensions_dir: PathBuf,
     ) -> Arc<Self> {
         let (tx_ui, rx_ui) = async_channel::unbounded();
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             core,
             hub_adapter,
             secrets,
@@ -79,6 +82,8 @@ impl SyncAdapter {
                 generation: 0,
                 started_at: None,
             }),
+            me: me.clone(),
+            account_push_connected: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -184,6 +189,33 @@ impl SyncAdapter {
         Ok(())
     }
 
+    /// Gives the account a push subscription (autopush), once per run, and passes its messages to SyncServer, so
+    /// sent tabs and other devices' syncs arrive at once rather than at the next sync.
+    fn connect_account_push(&self) {
+        if self.account_push_connected.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let weak = self.me.clone();
+        crate::hub_adapter::push::set_fxa_push_handler(move |payload| {
+            if let Some(adapter) = weak.upgrade() {
+                let _ = adapter.send_cmd(CoreToSync::PushReceived { payload });
+            }
+        });
+        let weak = self.me.clone();
+        std::thread::spawn(move || {
+            let Some(record) = crate::hub_adapter::push::fxa_push_subscription() else {
+                return;
+            };
+            if let Some(adapter) = weak.upgrade() {
+                let _ = adapter.send_cmd(CoreToSync::SetPushSubscription {
+                    endpoint: record.endpoint,
+                    public_key: record.keys.public_key,
+                    auth_key: record.keys.auth,
+                });
+            }
+        });
+    }
+
     /// Cleanly stops `zendia-sync-server` when the browser exits.
     pub fn shutdown(&self) {
         let conn = {
@@ -284,7 +316,11 @@ impl SyncAdapter {
 
         match event {
             SyncToCore::StateChanged { state } => {
+                let signed_in = state.status.is_signed_in();
                 self.core.feed_sync_state(*state);
+                if signed_in {
+                    self.connect_account_push();
+                }
             }
             SyncToCore::OpenUrl { url, background } => {
                 self.open_url_in_non_private_window(url, !background);

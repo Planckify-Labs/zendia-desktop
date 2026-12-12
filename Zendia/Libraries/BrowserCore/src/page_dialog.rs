@@ -57,6 +57,13 @@ impl DateInputKind {
     }
 }
 
+/// A site that opens links of a scheme, as the external-link dialog offers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebHandlerChoice {
+    pub name: String,
+    pub url_template: String,
+}
+
 /// What a page asks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageDialogKind {
@@ -74,6 +81,9 @@ pub enum PageDialogKind {
         scheme: String,
         /// The application that would open it, empty when the system has none.
         application: String,
+        /// The sites that open links of the scheme (`navigator.registerProtocolHandler`), offered besides the
+        /// application: the user picks one (the answer's text is `system` or a site's URL template).
+        web_handlers: Vec<WebHandlerChoice>,
     },
     /// `<input type=color>`: the colour being picked, as RGBA.
     Color { rgba: [u8; 4], initial: [u8; 4] },
@@ -108,6 +118,8 @@ pub enum PageDialogOffer {
     AllowFocusTab,
     /// "Always allow {site} to open {scheme} links".
     AlwaysOpenScheme,
+    /// "Always use this for {scheme} links" (a link whose scheme sites handle: the choice is kept for the scheme).
+    AlwaysUseChoice,
 }
 
 /// A dialog a tab is waiting on.
@@ -131,6 +143,9 @@ impl PageDialog {
     pub fn heading(&self) -> String {
         match &self.kind {
             PageDialogKind::BeforeUnload => "Are you sure?".to_string(),
+            PageDialogKind::ExternalUrl { scheme, web_handlers, .. } if !web_handlers.is_empty() => {
+                format!("Open the {scheme} link with\u{2026}")
+            }
             PageDialogKind::ExternalUrl {
                 scheme, application, ..
             } => {
@@ -161,7 +176,11 @@ impl PageDialog {
                  may not be saved."
                     .to_string()
             }
-            PageDialogKind::ExternalUrl { application, .. } if application.is_empty() => {
+            PageDialogKind::ExternalUrl {
+                application,
+                web_handlers,
+                ..
+            } if application.is_empty() && web_handlers.is_empty() => {
                 "You\u{2019}ll need to choose an application.".to_string()
             }
             PageDialogKind::ExternalUrl { url, .. } => url.clone(),
@@ -185,6 +204,13 @@ impl PageDialog {
                 PageDialogKind::ExternalUrl { scheme, .. } => {
                     Some(format!("Always allow {site} to open {scheme} links"))
                 }
+                _ => None,
+            },
+            PageDialogOffer::AlwaysUseChoice => match &self.kind {
+                PageDialogKind::ExternalUrl { scheme, .. } => Some(format!(
+                    "Always use this for {} links",
+                    crate::protocol_handlers::scheme_label(scheme)
+                )),
                 _ => None,
             },
         }
@@ -279,11 +305,12 @@ impl PageDialogs {
         if kind.is_script_dialog() && (state.blocked || state.suppressed) {
             return PageDialogOpen::AnswerNow(PageDialogAnswer::default());
         }
-        if let PageDialogKind::ExternalUrl { .. } = kind {
+        if let PageDialogKind::ExternalUrl { web_handlers, .. } = &kind {
             if context.blocked_from_opening {
                 return PageDialogOpen::AnswerNow(PageDialogAnswer::default());
             }
-            if context.may_open_scheme {
+            // NB: With sites that handle the scheme, the user chooses each time ("always ask").
+            if context.may_open_scheme && web_handlers.is_empty() {
                 return PageDialogOpen::AnswerNow(PageDialogAnswer {
                     accepted: true,
                     ..PageDialogAnswer::default()
@@ -301,6 +328,8 @@ impl PageDialogs {
                 .is_some_and(|closed| now.saturating_duration_since(closed) < SUCCESSIVE_DIALOG_LIMIT)
         {
             PageDialogOffer::BlockFurtherDialogs
+        } else if matches!(&kind, PageDialogKind::ExternalUrl { web_handlers, .. } if !web_handlers.is_empty()) {
+            PageDialogOffer::AlwaysUseChoice
         } else if matches!(kind, PageDialogKind::ExternalUrl { .. }) && !site.is_empty() {
             PageDialogOffer::AlwaysOpenScheme
         } else {
@@ -591,6 +620,7 @@ mod tests {
             url: "mailto:a@b.c".into(),
             scheme: "mailto".into(),
             application: "Thunderbird".into(),
+            web_handlers: Vec::new(),
         };
         let (dialog, _) = shown(dialogs.open(
             req(TabId(1), link.clone(), "a.test".into(), Some(3), None),

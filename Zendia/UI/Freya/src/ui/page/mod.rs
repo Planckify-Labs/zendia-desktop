@@ -11,6 +11,7 @@ pub mod download_arc;
 pub mod find_bar;
 pub mod fullscreen_notice;
 pub mod gestures;
+pub mod x11_pinch;
 pub mod glance;
 pub mod glance_motion;
 pub mod keymap_context;

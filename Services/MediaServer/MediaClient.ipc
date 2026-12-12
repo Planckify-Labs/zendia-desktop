@@ -1,3 +1,4 @@
+#include <AK/ByteBuffer.h>
 #include <AK/Time.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibIPC/TransportHandle.h>
@@ -57,4 +58,9 @@ endpoint MediaClient
     source_buffer_append_completed(u64 session_id, u64 source_buffer_id, u64 append_generation, Media::MediaSourceExtensions::PublishedState state) =|
     source_buffer_append_failed(u64 session_id, u64 source_buffer_id, u64 append_generation, Media::MediaSourceExtensions::PublishedState state) =|
     source_buffer_removal_completed(u64 session_id, u64 source_buffer_id, Media::MediaSourceExtensions::PublishedState state) =|
+
+    // Zendia: an encrypted track's initialization data (the media element's encrypted event), and a sample that waits
+    // for a key the session doesn't have (waitingforkey).
+    zendia_playback_session_encrypted(u64 session_id, String init_data_type, ByteBuffer init_data) =|
+    zendia_playback_session_waiting_for_key(u64 session_id) =|
 }

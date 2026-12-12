@@ -8,6 +8,7 @@
 #include <AK/MemoryStream.h>
 #include <AK/Queue.h>
 #include <Hub/Application.h>
+#include <LibWebView/PictureInPictureManager.h>
 #include <Hub/ConnectionFromUI.h>
 #include <Hub/Proxies.h>
 #include <LibCore/ArgsParser.h>
@@ -539,16 +540,28 @@ OwnPtr<WebView::PictureInPictureWindow> Application::create_picture_in_picture_w
     auto initial_state = owner_view.initial_state_for_related_view();
     initial_state.owner_view_id = owner_view.view_id();
     initial_state.is_tab = false;
-    initial_state.scales_frames_to_fit = true;
+    // Zendia: a document's window shows its page at the size the page asked for, not a video scaled to fit.
+    auto is_document = WebView::PictureInPictureManager::the().is_opening_document_window();
+    initial_state.scales_frames_to_fit = !is_document;
     auto screen_size = owner_view.screen_size();
     auto& view = create_view(move(initial_state), traversable);
-    return make<PictureInPictureWindowInUI>(view, owner_view.view_id(), video_size, WebView::PictureInPictureWindow::initial_size(video_size, screen_size));
+    auto initial_size = is_document ? video_size : WebView::PictureInPictureWindow::initial_size(video_size, screen_size);
+    return make<PictureInPictureWindowInUI>(view, owner_view.view_id(), video_size, initial_size, is_document);
 }
 
 void Application::focus_page_from_notification(WebView::WebContentPage& page)
 {
     if (auto* ui = ConnectionFromUI::the())
         ui->async_app_focus_view_from_notification(page.view().view_id());
+}
+
+void Application::zendia_send_service_worker_request(u64 answer_id, String const& kind, String const& details_json)
+{
+    if (auto* ui = ConnectionFromUI::the()) {
+        ui->async_zendia_service_worker_request(answer_id, kind, details_json);
+        return;
+    }
+    WebView::Application::zendia_send_service_worker_request(answer_id, kind, details_json);
 }
 
 void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId, WebView::CanonicalTraversable* canonical_traversable, WebView::IsPrivate is_private)

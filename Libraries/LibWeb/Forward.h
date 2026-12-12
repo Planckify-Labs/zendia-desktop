@@ -743,6 +743,7 @@ class NavigableContainer;
 class Navigation;
 struct NavigationAPIMethodTracker;
 class NavigationObserver;
+class Keyboard;
 class Navigator;
 class OffscreenCanvas;
 class PluginArray;
@@ -931,6 +932,7 @@ class Permissions;
 
 namespace Web::PictureInPicture {
 
+class DocumentPictureInPicture;
 class PictureInPictureController;
 class PictureInPictureWindow;
 

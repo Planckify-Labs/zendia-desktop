@@ -6,6 +6,8 @@
 
 //! The members of HTMLMediaElement that are implemented in Rust.
 
+// Zendia: the Encrypted Media Extensions members.
+pub(crate) use crate::encrypted_media_extensions::media_keys::{media_keys, set_media_keys};
 use core::ffi::c_void;
 
 use ak::Utf16String;

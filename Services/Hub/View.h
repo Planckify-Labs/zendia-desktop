@@ -29,6 +29,8 @@ public:
         // The view of a tab can open others and ask the user about things, unlike that of a Picture-in-Picture window.
         bool is_tab { true };
         bool scales_frames_to_fit { false };
+        // Zendia: The container whose browsing session the view is in; none for the ordinary (or private) session.
+        Optional<String> zendia_container {};
     };
 
     explicit View(InitialState);
@@ -46,6 +48,7 @@ public:
     void did_get_passkey_choice(u64 answer_id, Optional<u32> index);
     void did_get_pin(u64 answer_id, Optional<String> pin);
     void did_get_http_auth(u64 answer_id, String answer_json);
+    void did_answer_page_request(u64 answer_id, String answer_json);
 
     Gfx::IntSize screen_size() const;
 
@@ -86,6 +89,7 @@ private:
 
     void forward_callbacks_to_ui(bool is_tab);
 
+    Optional<String> m_zendia_container;
     Core::AnonymousBuffer m_system_theme;
     Optional<ScreenRects> m_screen_rects;
     Web::DevicePixelSize m_viewport_size;
@@ -105,6 +109,8 @@ private:
     HashMap<u64, Function<void(Optional<String>)>> m_pending_pins;
     // Zendia: the HTTP logins the UI is asked for (zendia_http_auth_requested).
     HashMap<u64, Function<void(String)>> m_pending_http_auths;
+    // Zendia: what documents ask the UI for (zendia_page_request).
+    HashMap<u64, Function<void(String)>> m_pending_page_requests;
     u64 m_next_answer_id { 1 };
 };
 

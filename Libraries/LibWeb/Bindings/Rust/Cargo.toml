@@ -37,6 +37,8 @@ libweb_html_tokenizer = { path = "../../HTML/Parser/Rust" }
 libweb_rust = { path = "../../Rust" }
 libwebcommon_rust = { path = "../../../LibWebCommon/Rust" }
 rustc-demangle = "0.1"
+# Zendia: The details of the requests of service_worker/zendia_requests.rs.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 
 [build-dependencies]
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

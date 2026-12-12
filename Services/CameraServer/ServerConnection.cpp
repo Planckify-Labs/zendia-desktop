@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <CameraServer/PipeWireDisplayStream.h>
 #include <CameraServer/ServerConnection.h>
 
 namespace CameraServer {
@@ -49,9 +50,17 @@ void ServerConnection::set_capture_permitted(bool permitted)
         return;
     m_capture_permitted = permitted;
     if (!permitted) {
-        for (auto& [stream_id, stream] : m_streams)
+        // NB: The shared screen is not the camera's to take away.
+        Vector<u64> closed;
+        for (auto& [stream_id, stream] : m_streams) {
+            if (!stream.is_display)
+                closed.append(stream_id);
+        }
+        for (auto stream_id : closed) {
             async_capture_stream_closed(stream_id);
-        close_streams();
+            if (auto stream = m_streams.take(stream_id); stream.has_value())
+                stream_gone(*stream);
+        }
     }
     if (m_client_watches_devices)
         send_device_list();
@@ -102,8 +111,16 @@ void ServerConnection::create_capture_stream(u64 stream_id, ByteString device_id
     Stream stream;
     stream.generation = m_next_stream_generation++;
     stream.page_label = page_label;
+    stream.is_display = device_id == ZENDIA_DISPLAY_DEVICE_ID;
     auto generation = stream.generation;
     m_streams.set(stream_id, move(stream));
+
+    // Zendia: the shared screen was the Browser's grant to the tab; there is nothing more to ask.
+    if (device_id == ZENDIA_DISPLAY_DEVICE_ID) {
+        auto source = zendia_display_source ? zendia_display_source() : Optional<ZendiaDisplaySource> {};
+        capture_permission_decided(stream_id, generation, device_id, request, source.has_value());
+        return;
+    }
     m_request_capture_permission(device_id, page_label, [weak_self = make_weak_ptr<ServerConnection>(), stream_id, generation, device_id, request](bool allowed) {
         if (auto self = weak_self.strong_ref())
             self->capture_permission_decided(stream_id, generation, device_id, request, allowed);
@@ -164,13 +181,43 @@ void ServerConnection::capture_permission_decided(u64 stream_id, u64 generation,
         request);
     stream->session = session;
 
-    auto camera = m_backend.open(device_id, request, session);
+    auto open_display = [&]() -> ErrorOr<NonnullOwnPtr<CameraStream>> {
+#if defined(ZENDIA_CAMERASERVER_PIPEWIRE)
+        auto source = zendia_display_source ? zendia_display_source() : Optional<ZendiaDisplaySource> {};
+        if (!source.has_value())
+            return Error::from_string_literal("No screen is shared");
+        return open_display_stream(source->pipewire_fd, source->node_id, request, session);
+#else
+        return Error::from_string_literal("Screen sharing is not available on this platform");
+#endif
+    };
+    auto camera = stream->is_display ? open_display() : m_backend.open(device_id, request, session);
     if (camera.is_error()) {
         warnln("CameraServer: Unable to open a camera: {}", camera.error());
         fail(Camera::CaptureFailure::DeviceUnavailable);
         return;
     }
     stream->camera = camera.release_value();
+}
+
+void ServerConnection::zendia_close_display_streams()
+{
+    Vector<u64> closed;
+    for (auto& [stream_id, stream] : m_streams) {
+        if (stream.is_display)
+            closed.append(stream_id);
+    }
+    for (auto stream_id : closed) {
+        auto stream = m_streams.take(stream_id);
+        if (!stream.has_value())
+            continue;
+        auto was_open = stream->is_open;
+        stream_gone(*stream);
+        if (was_open)
+            async_capture_stream_ended(stream_id);
+        else
+            async_capture_stream_creation_failed(stream_id, Camera::CaptureFailure::DeviceUnavailable);
+    }
 }
 
 void ServerConnection::destroy_capture_stream(u64 stream_id)

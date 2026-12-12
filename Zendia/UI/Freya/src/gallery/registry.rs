@@ -1606,6 +1606,21 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "The server refused the login: asked again with the username kept and the error.",
             },
             GalleryStateSpec {
+                id: "web-share",
+                label: "Web Share",
+                description: "A page shares a link with text (navigator.share): copy, email, the web chat sites, the QR code, Cancel.",
+            },
+            GalleryStateSpec {
+                id: "web-share-qr",
+                label: "Web Share · QR Code",
+                description: "The shared link as a QR code to scan with a phone, with Done.",
+            },
+            GalleryStateSpec {
+                id: "web-share-files",
+                label: "Web Share · Files",
+                description: "A page shares two files: they go only to the web chat sites.",
+            },
+            GalleryStateSpec {
                 id: "tips",
                 label: "Tooltip and Validation",
                 description: "A title tooltip at the resting pointer, and a field's validation bubble.",
@@ -1881,6 +1896,16 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "screen-share-prompt",
                 label: "Screen Share",
                 description: "Screen sharing prompt with source picker, trust warning, and no Remember checkbox.",
+            },
+            GalleryStateSpec {
+                id: "protocol-handler-prompt",
+                label: "Protocol Handler",
+                description: "A webmail asks to open email links (navigator.registerProtocolHandler): Add Application or Not Now.",
+            },
+            GalleryStateSpec {
+                id: "storage-access-prompt",
+                label: "Storage Access",
+                description: "A site embedded in another asks for its own cookies there (document.requestStorageAccess).",
             },
             GalleryStateSpec {
                 id: "system-denied",

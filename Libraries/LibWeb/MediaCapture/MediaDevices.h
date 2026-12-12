@@ -69,6 +69,7 @@ public:
     MediaTrackSupportedConstraints get_supported_constraints();
     void enumerate_devices(GC::Ref<WebIDL::Promise>);
     void get_user_media(Optional<MediaStreamConstraints> const& constraints, GC::Ref<WebIDL::Promise>);
+    void get_display_media(Optional<Bindings::DisplayMediaStreamOptions> const& options, GC::Ref<WebIDL::Promise>);
 
 private:
     struct StoredDevice final {

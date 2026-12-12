@@ -78,7 +78,15 @@ pub struct PluginSetting {
     pub value: String,
 }
 
-/// Metadata, capabilities, and declared UI for an installed plugin.
+/// A command a running plugin registered (`zendia.command`), which `plugin.run` runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginCommand {
+    pub plugin_id: PluginId,
+    pub name: String,
+    pub title: String,
+}
+
+/// An installed plugin, as the Settings page and its side panel show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginInfo {
     pub id: PluginId,

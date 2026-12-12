@@ -37,7 +37,14 @@ public:
     void video_size_did_change(HTML::HTMLVideoElement&, Gfx::IntSize);
     void window_did_close(bool pause_video);
 
-    bool is_waiting_for_window_to_open() const { return m_window_awaiting_open.has_value(); }
+    bool is_waiting_for_window_to_open() const { return m_window_awaiting_open.has_value() || m_document_window_awaiting_open.has_value(); }
+
+    // Zendia: document Picture-in-Picture (documentPictureInPicture.requestWindow()) takes the one window the UI shows,
+    // as a video does.
+    void request_document_window(HTML::Window& opener, Gfx::IntSize, WebIDL::Promise&);
+    bool is_document_window(HTML::Navigable const&) const;
+    GC::Ptr<HTML::LocalTraversableNavigable> document_window_opened_by(HTML::Window const&) const;
+    void close_document_window_of(DOM::Document const& opener_document);
     bool has_open_window() const { return m_open_window != nullptr; }
     GC::Ptr<PictureInPictureWindow> open_window() const { return m_open_window; }
 
@@ -94,6 +101,15 @@ private:
         Yes,
     };
 
+    struct DocumentWindow {
+        GC::Ref<DocumentPictureInPicture> api;
+        GC::Ref<HTML::Window> opener;
+        GC::Ref<HTML::LocalTraversableNavigable> traversable;
+        GC::Ptr<WebIDL::Promise> promise;
+        void visit_edges(GC::Cell::Visitor&);
+    };
+    void close_document_window(WindowIsOpenInUserInterface);
+
     void enqueue(Operation);
     void process_pending_operations();
 
@@ -108,6 +124,8 @@ private:
     Optional<WindowAwaitingOpen> m_window_awaiting_open;
 
     GC::Ptr<PictureInPictureWindow> m_open_window;
+    Optional<DocumentWindow> m_document_window_awaiting_open;
+    Optional<DocumentWindow> m_document_window;
 };
 
 void run_unloading_cleanup_steps(DOM::Document&);

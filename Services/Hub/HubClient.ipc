@@ -454,4 +454,17 @@ endpoint HubClient
     // Zendia: the view's own media session (none when it has no more), for the UI's per-tab media card. The global
     // media_session_update stays the one "now playing" for the system's media keys and widget.
     zendia_view_media_session_update(u64 view_id, Optional<Web::MediaSession::MediaSessionState> state) =|
+
+    // Zendia: a document of the view asks the browser for what only it gives (Web Share's sheet, protocol handlers,
+    // storage access, ...), by kind, with JSON details the Hub completed and checked (origin, topLevelOrigin, secure, ...)
+    // and data. The UI answers with zendia_answer_page_request.
+    zendia_page_request(u64 view_id, u64 answer_id, String kind, String details_json, Vector<ByteBuffer> blobs) =|
+
+    // Zendia: the picture-in-picture window about to open (pip_open) shows a document of its own
+    // (documentPictureInPicture.requestWindow()), not a video: the UI forwards input to it and draws no video controls.
+    zendia_pip_is_document(u64 view_id) =|
+
+    // Zendia: a Push request (subscribe, getSubscription, unsubscribe) for the browser UI, which answers it with
+    // zendia_answer_service_worker_request().
+    zendia_service_worker_request(u64 answer_id, String kind, String details_json) =|
 }

@@ -84,7 +84,8 @@ public:
     static constexpr Media::BufferedRangesPolicy buffered_ranges_policy() { return Media::BufferedRangesPolicy::AllTracks; }
 
     // Every buffered frame is charged its own storage in addition to its data.
-    static constexpr size_t buffered_bytes_per_frame = 136;
+    // Zendia: 8 more for a frame's encryption (CodedFrame::encryption()).
+    static constexpr size_t buffered_bytes_per_frame = 144;
     Media::TimeRanges buffered_ranges() const;
     AK::Duration highest_presentation_timestamp(Media::Track const&) const;
 

@@ -4,7 +4,7 @@ interface Clients {
     // The objects returned will be new instances every time
     [NewObject] Promise<(Client or undefined)> get(DOMString id);
     [NewObject] Promise<FrozenArray<Client>> matchAll(optional ClientQueryOptions options = {});
-    [FIXME, NewObject] Promise<WindowClient?> openWindow(USVString url);
+    [NewObject] Promise<WindowClient?> openWindow(USVString url);
     [NewObject] Promise<undefined> claim();
 };
 

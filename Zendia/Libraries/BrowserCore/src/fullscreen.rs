@@ -151,6 +151,8 @@ pub struct FullscreenState {
     pub dom_fullscreen_domain: Option<String>,
     /// Whether keyboard lock is active alongside DOM fullscreen (4 s warning, press-and-hold Esc).
     pub keyboard_locked: bool,
+    /// The keys the page locked (`navigator.keyboard.lock()`), as `KeyboardEvent.code` values; empty for every key.
+    pub locked_keys: Vec<String>,
     /// Tab currently holding pointer lock (`requestPointerLock()`).
     pub pointer_lock_tab: Option<TabId>,
     /// Display domain of the pointer-locked page.
@@ -243,8 +245,19 @@ impl FullscreenState {
             return false;
         }
         self.keyboard_locked = locked;
+        if !locked {
+            self.locked_keys.clear();
+        }
         self.notice_seq = self.notice_seq.wrapping_add(1);
         true
+    }
+
+    /// Whether the page in fullscreen takes the key of `code` (a `KeyboardEvent.code` value) under its keyboard lock,
+    /// rather than the browser's shortcuts.
+    pub fn page_takes_key(&self, code: &str) -> bool {
+        self.is_dom_fullscreen()
+            && self.keyboard_locked
+            && (self.locked_keys.is_empty() || self.locked_keys.iter().any(|key| key == code))
     }
 
     /// Exits DOM fullscreen (leaving `browser_fullscreen` intact so F11 is restored if it was on).
@@ -254,6 +267,7 @@ impl FullscreenState {
         let view_id = self.dom_fullscreen_view_id.take();
         self.dom_fullscreen_domain = None;
         self.keyboard_locked = false;
+        self.locked_keys.clear();
         if self.pointer_lock_tab.is_some() {
             self.notice_seq = self.notice_seq.wrapping_add(1);
         }
@@ -396,6 +410,24 @@ mod tests {
         assert!(!fs.is_dom_fullscreen());
         assert!(!fs.browser_fullscreen);
         assert!(!fs.is_window_fullscreen());
+    }
+
+    #[test]
+    fn a_locked_page_takes_its_keys_only_in_fullscreen() {
+        let mut fs = FullscreenState::default();
+        assert!(!fs.page_takes_key("KeyW"));
+        fs.enter_dom_fullscreen(TabId(1), Some(10), "https://game.example.com", true);
+        assert!(fs.page_takes_key("KeyW"));
+        fs.locked_keys = vec!["KeyW".to_string(), "Escape".to_string()];
+        assert!(fs.page_takes_key("Escape"));
+        assert!(!fs.page_takes_key("KeyT"));
+        fs.set_keyboard_locked(false);
+        assert!(!fs.page_takes_key("KeyW"));
+        assert!(fs.locked_keys.is_empty());
+        fs.set_keyboard_locked(true);
+        assert!(fs.page_takes_key("KeyT"));
+        fs.exit_dom_fullscreen();
+        assert!(!fs.page_takes_key("KeyT"));
     }
 
     #[test]

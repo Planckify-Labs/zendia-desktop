@@ -216,6 +216,9 @@ private:
     virtual void zendia_network_body(u64, u64, ByteBuffer) override { }
     virtual void zendia_passkeys_loaded(u64, String) override { }
     virtual void zendia_http_auth_requested(u64, u64, String) override { }
+    virtual void zendia_page_request(u64, u64, String, String, Vector<ByteBuffer>) override { }
+    virtual void zendia_pip_is_document(u64) override { }
+    virtual void zendia_service_worker_request(u64, String, String) override { }
     virtual void zendia_view_media_session_update(u64, Optional<Web::MediaSession::MediaSessionState>) override { }
     virtual void view_leave_tooltip_area(u64 view_id) override;
     virtual void view_content_blocking_change(u64 view_id, WebView::ContentBlockingSnapshot snapshot) override;

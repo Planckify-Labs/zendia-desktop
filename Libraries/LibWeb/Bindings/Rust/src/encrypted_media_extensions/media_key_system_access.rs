@@ -83,10 +83,7 @@ pub(crate) struct MediaKeySystemAccess {
     #[gc(untraced)]
     configuration: MediaKeySystemConfiguration,
     #[gc(untraced)]
-    #[cfg_attr(
-        web_idl_bindings,
-        expect(dead_code, reason = "createMediaKeys() is not implemented yet")
-    )]
+    #[cfg_attr(web_idl_bindings, allow(dead_code, reason = "Clear Key is the one CDM"))]
     cdm_implementation: Box<dyn KeySystem>,
 }
 
@@ -112,5 +109,21 @@ impl MediaKeySystemAccess {
 
     pub(crate) fn get_configuration(&self, _: &mut CallContext) -> WebIdlResult<MediaKeySystemConfiguration> {
         Ok(self.configuration.clone())
+    }
+
+    // Zendia: https://w3c.github.io/encrypted-media/#dom-mediakeysystemaccess-createmediakeys
+    pub(crate) fn create_media_keys<'w>(
+        &self,
+        cx: &mut crate::bindings::world::BrandedCallContext<'w>,
+    ) -> WebIdlResult<crate::bindings::world::Promise<'w>> {
+        // 1. Let promise be a new promise.
+        let promise = crate::bindings::promise::create_promise(cx.vm(), cx.realm());
+        // 2. Run the following steps in parallel: 1-5. Load and initialize the Key System implementation (Clear Key's
+        //    is built in). 6. Let media keys be a new MediaKeys object. 7. Resolve promise with media keys.
+        let media_keys = crate::encrypted_media_extensions::media_keys::MediaKeys::create(cx.vm(), cx.realm(), self.key_system.clone());
+        let value = libjs_rust::api::Value::from_object(crate::bindings::interface::wrap(cx, media_keys));
+        crate::bindings::promise::resolve_promise(cx.vm(), promise, value);
+        // 3. Return promise.
+        Ok(crate::bindings::world::StoredPromise::from(promise).load(cx))
     }
 }

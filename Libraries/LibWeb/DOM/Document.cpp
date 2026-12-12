@@ -10,6 +10,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
 #include <AK/AnyOf.h>
 #include <AK/CharacterTypes.h>
 #include <AK/Debug.h>
@@ -11971,6 +11973,123 @@ Document* web_dom_document_create_for_constructor(HTML::Window* window)
 {
     return Document::create_for_constructor(*window).ptr();
 }
+}
+
+}
+
+namespace Web::DOM {
+
+// Zendia: whether the document is a first-party context, whose cookies are its own anyway: of the top-level site, with
+// no ancestor of another site (the cookie jar's own rule for unpartitioned cookies).
+static bool is_first_party_for_storage_access(Document const& document)
+{
+    auto& settings = HTML::relevant_settings_object(document);
+    auto const& top_level_origin = settings.top_level_origin;
+    if (!top_level_origin.has_value() || top_level_origin->is_opaque())
+        return false;
+    return !settings.has_cross_site_ancestor() && document.origin().is_same_site(*top_level_origin);
+}
+
+// https://privacycg.github.io/storage-access/#dom-document-hasstorageaccess
+void Document::has_storage_access(GC::Ref<WebIDL::Promise> promise)
+{
+    // 1. Let doc be this.
+    // 2. If doc is not fully active, then return a promise rejected with an "InvalidStateError" DOMException.
+    if (!is_fully_active()) {
+        WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("Document is not fully active"_utf16));
+        return;
+    }
+
+    // 3. Let p be a new promise.
+    // 4. If doc's origin is an opaque origin, then resolve p with false and return p.
+    if (origin().is_opaque()) {
+        WebIDL::resolve_promise_with_boolean(promise, false);
+        return;
+    }
+
+    // 5. Let global be doc's relevant global object.
+    // 6. If global is not a secure context, then resolve p with false and return p.
+    if (HTML::is_secure_context(HTML::relevant_settings_object(*this)) == false) {
+        WebIDL::resolve_promise_with_boolean(promise, false);
+        return;
+    }
+
+    // 7. If doc's node navigable is a top-level traversable, then resolve p with true and return p.
+    // 8. If doc is a first-party context, resolve p with true.
+    if ((navigable() && navigable()->is_top_level_traversable()) || is_first_party_for_storage_access(*this)) {
+        WebIDL::resolve_promise_with_boolean(promise, true);
+        return;
+    }
+
+    // 9. Otherwise, resolve p with whether the user agent's storage access policy gives doc access to its unpartitioned
+    //    cookies.
+    // NB: The browser keeps the user's grants, which apply to every load of the site under its top-level site.
+    page().zendia_ask_embedder(id(), "storageAccess.has"_string, "{}"_string, {},
+        GC::create_function(heap(), GC::captures(GC::Ref(*this), promise), [](auto& document, auto& promise, String const& answer_json) {
+            HTML::queue_global_task(HTML::Task::Source::Permissions, HTML::relevant_settings_object(*document), GC::create_function(document->heap(), GC::captures(promise, answer_json), [](auto& promise, auto& answer_json) {
+                HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+                auto answer = JsonValue::from_string(answer_json);
+                auto granted = !answer.is_error() && answer.value().is_object() && answer.value().as_object().get_bool("granted"sv).value_or(false);
+                WebIDL::resolve_promise_with_boolean(*promise, granted);
+            }));
+        }));
+}
+
+// https://privacycg.github.io/storage-access/#dom-document-requeststorageaccess
+void Document::request_storage_access(GC::Ref<WebIDL::Promise> promise)
+{
+    // 1. Let doc be this.
+    // 2. If doc is not fully active, then reject p with an "InvalidStateError" DOMException.
+    if (!is_fully_active()) {
+        WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("Document is not fully active"_utf16));
+        return;
+    }
+
+    // 3. If doc's origin is an opaque origin, then reject p with a "NotAllowedError" DOMException.
+    // 4. If doc's relevant global object is not a secure context, then reject p with a "NotAllowedError" DOMException.
+    if (origin().is_opaque() || HTML::is_secure_context(HTML::relevant_settings_object(*this)) == false) {
+        WebIDL::reject_promise(promise, WebIDL::NotAllowedError::create("Storage access is not available here"_utf16));
+        return;
+    }
+
+    // 5. If doc's node navigable is a top-level traversable, resolve p with undefined.
+    // 6. If doc is a first-party context, resolve p with undefined.
+    if ((navigable() && navigable()->is_top_level_traversable()) || is_first_party_for_storage_access(*this)) {
+        WebIDL::resolve_promise(promise);
+        return;
+    }
+
+    // 7. If doc is not allowed to use "storage-access", reject p with a "NotAllowedError" DOMException.
+    if (!is_allowed_to_use_feature(PermissionsPolicy::PolicyControlledFeature::StorageAccess)) {
+        WebIDL::reject_promise(promise, WebIDL::NotAllowedError::create("Storage access is not allowed in this document"_utf16));
+        return;
+    }
+
+    // 8. If doc's active sandboxing flag set has its sandbox storage access by user activation flag set, reject p with a
+    //    "NotAllowedError" DOMException.
+    // FIXME: Implement the allow-storage-access-by-user-activation sandbox keyword; until then a sandboxed document may
+    //        not ask.
+    if (active_sandboxing_flag_set() != HTML::SandboxingFlagSet {}) {
+        WebIDL::reject_promise(promise, WebIDL::NotAllowedError::create("Storage access is not allowed in a sandboxed document"_utf16));
+        return;
+    }
+
+    // 9.-14. Determine the storage access policy: an existing grant answers at once, a refusal rejects, and otherwise
+    //        the user is asked, which takes the document's transient activation (without it, reject p with a
+    //        "NotAllowedError" DOMException).
+    // NB: The browser keeps the grants and asks the user; the UI process takes the activation it delivered itself.
+    page().zendia_ask_embedder(id(), "storageAccess.request"_string, R"({"consumeActivation":true})"_string, {},
+        GC::create_function(heap(), GC::captures(GC::Ref(*this), promise), [](auto& document, auto& promise, String const& answer_json) {
+            HTML::queue_global_task(HTML::Task::Source::Permissions, HTML::relevant_settings_object(*document), GC::create_function(document->heap(), GC::captures(promise, answer_json), [](auto& promise, auto& answer_json) {
+                HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+                auto answer = JsonValue::from_string(answer_json);
+                auto granted = !answer.is_error() && answer.value().is_object() && answer.value().as_object().get_bool("granted"sv).value_or(false);
+                if (granted)
+                    WebIDL::resolve_promise(*promise);
+                else
+                    WebIDL::reject_promise(*promise, WebIDL::NotAllowedError::create("Storage access was not granted"_utf16));
+            }));
+        }));
 }
 
 }

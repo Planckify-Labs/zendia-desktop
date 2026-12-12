@@ -15,6 +15,7 @@ ErrorOr<void> encode(Encoder& encoder, ::Web::HTML::PictureInPictureWindowHints 
 {
     TRY(encoder.encode(hints.navigable_id));
     TRY(encoder.encode(hints.video_size));
+    TRY(encoder.encode(hints.is_document));
     return {};
 }
 
@@ -23,7 +24,8 @@ ErrorOr<::Web::HTML::PictureInPictureWindowHints> decode(Decoder& decoder)
 {
     auto navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>());
     auto video_size = TRY(decoder.decode<Gfx::IntSize>());
-    return ::Web::HTML::PictureInPictureWindowHints { navigable_id, video_size };
+    auto is_document = TRY(decoder.decode<bool>());
+    return ::Web::HTML::PictureInPictureWindowHints { navigable_id, video_size, is_document };
 }
 
 template<>

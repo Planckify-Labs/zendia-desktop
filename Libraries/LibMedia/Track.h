@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include <AK/ByteBuffer.h>
+#include <AK/Vector.h>
+
 #include <AK/Assertions.h>
 #include <AK/HashFunctions.h>
 #include <AK/StdLibExtras.h>
@@ -76,6 +79,10 @@ public:
     void set_parsed_codec(ParsedCodec parsed_codec) { m_parsed_codec = parsed_codec; }
 
     TrackType type() const { return m_type; }
+
+    // Zendia: the initialization data of an encrypted track ("cenc": its Protection System Specific Header boxes).
+    Vector<ByteBuffer> const& encryption_initialization_data() const { return m_encryption_initialization_data; }
+    void set_encryption_initialization_data(Vector<ByteBuffer> data) { m_encryption_initialization_data = move(data); }
     size_t identifier() const { return m_identifier; }
     Kind kind() const { return m_kind; }
     Utf16String const& label() const { return m_label; }
@@ -118,6 +125,8 @@ public:
 private:
     static_assert(IsTriviallyCopyable<VideoData>);
     static_assert(IsTriviallyCopyable<AudioData>);
+
+    Vector<ByteBuffer> m_encryption_initialization_data;
 
     union TrackData {
         Empty none;

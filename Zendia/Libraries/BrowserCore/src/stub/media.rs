@@ -515,11 +515,17 @@ impl StubBackend {
             let mut state = self.lock();
             let mut pip = PipSession::new(pip_view_id, owner_tab_id, owner_view_id, video_size);
             pip.opened_by_auto_pip = opened_by_auto_pip;
+            pip.is_document = state.document_pip_pending.take() == Some(pip_view_id);
+            if pip.is_document {
+                pip.window_size = crate::pip::document_window_size(video_size, (1920, 1080));
+                pip.is_playing = false;
+            }
+            let is_document = pip.is_document;
             if let Some(ms) = state
                 .model
                 .media_sessions
                 .iter_mut()
-                .find(|s| s.tab_id == owner_tab_id && !s.sharing_mic && !s.sharing_camera)
+                .find(|s| !is_document && s.tab_id == owner_tab_id && !s.sharing_mic && !s.sharing_camera)
             {
                 if !ms.title.is_empty() {
                     pip.title = ms.title.clone();
@@ -537,7 +543,10 @@ impl StubBackend {
                 pip.title = tab.title.clone();
                 pip.is_muted = tab.is_muted;
             }
-            state.model.tab_videos.entry(owner_tab_id).or_default().is_in_pip = true;
+            // NB: A document's window is no video of the tab's.
+            if !pip.is_document {
+                state.model.tab_videos.entry(owner_tab_id).or_default().is_in_pip = true;
+            }
             let hover_cleared = state.model.pip_hover_toggle.take().is_some();
             state.model.pip = Some(pip.clone());
             (
@@ -549,20 +558,28 @@ impl StubBackend {
         };
 
         let playing = pip_session.is_playing;
+        let is_document = pip_session.is_document;
         self.bus.publish(Event::PipChanged { pip: Some(pip_session) });
         self.bus.publish(Event::MediaSessionsChanged { sessions });
         self.bus.publish(Event::TabVideosChanged { tab_videos });
         if hover_cleared {
             self.bus.publish(Event::PipHoverToggleChanged { hover: None });
         }
-        if let Some(active) = self.wake_lock.set_pip_playing(playing) {
+        if !is_document && let Some(active) = self.wake_lock.set_pip_playing(playing) {
             self.set_wake_lock_active(active);
         }
         self.request_view(ViewRequest::PipWindowOpen {
             pip_view_id,
             owner_view_id,
             video_size,
+            is_document,
         });
+    }
+
+    /// The Picture-in-Picture window about to open (`pip_open`) shows a document of its own
+    /// (`documentPictureInPicture.requestWindow()`).
+    pub fn feed_document_pip_pending(&self, pip_view_id: u64) {
+        self.lock().document_pip_pending = Some(pip_view_id);
     }
 
     /// Records `pip_set_video_size` from the Hub.

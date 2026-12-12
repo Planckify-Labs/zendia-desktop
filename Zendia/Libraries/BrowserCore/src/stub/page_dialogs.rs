@@ -26,13 +26,30 @@ impl StubBackend {
     pub fn feed_page_dialog(
         &self,
         tab_id: TabId,
-        kind: PageDialogKind,
+        mut kind: PageDialogKind,
         answer_id: Option<u64>,
         anchor: Option<(i32, i32, i32, i32)>,
         panel_page: Option<&str>,
     ) -> Option<PageDialogAnswer> {
         let (open, replaced) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            // The sites that handle the link's scheme are offered besides the application.
+            if let PageDialogKind::ExternalUrl {
+                scheme, web_handlers, ..
+            } = &mut kind
+                && web_handlers.is_empty()
+            {
+                *web_handlers = state
+                    .model
+                    .protocol_handlers
+                    .handlers_for(&scheme.to_ascii_lowercase())
+                    .into_iter()
+                    .map(|handler| crate::page_dialog::WebHandlerChoice {
+                        name: handler.name.clone(),
+                        url_template: handler.url_template.clone(),
+                    })
+                    .collect();
+            }
             let url = match (state.model.tab(tab_id), panel_page) {
                 (Some(tab), _) => tab.url.clone(),
                 (None, Some(url)) => url.to_string(),
@@ -287,6 +304,41 @@ impl StubBackend {
             (dialog, url)
         };
         self.bus.publish(Event::PageDialogChanged { tab_id, dialog: None });
+        // A link whose scheme sites handle: the user chose the application (`system`) or a site, whose page opens in
+        // the tab for the link instead of the application.
+        let mut open_in_site = None;
+        if let PageDialogKind::ExternalUrl {
+            url: link,
+            scheme,
+            application,
+            web_handlers,
+        } = &dialog.kind
+            && !web_handlers.is_empty()
+            && answer.accepted
+        {
+            let choice = answer
+                .text
+                .clone()
+                .filter(|choice| choice == "system" || web_handlers.iter().any(|h| &h.url_template == choice))
+                .unwrap_or_else(|| {
+                    if application.is_empty() {
+                        web_handlers[0].url_template.clone()
+                    } else {
+                        "system".to_string()
+                    }
+                });
+            if answer.checked {
+                let _ = self.invoke(Command::ProtocolHandlerSetAction {
+                    scheme: scheme.clone(),
+                    action: choice.clone(),
+                });
+            }
+            if choice != "system" {
+                answer.accepted = false;
+                open_in_site = Some(crate::protocol_handlers::handler_url(&choice, link));
+            }
+            answer.checked = false;
+        }
         if answer.checked && !url.is_empty() {
             if let (PageDialogOffer::AlwaysOpenScheme, true, PageDialogKind::ExternalUrl { scheme, .. }) =
                 (dialog.offer, answer.accepted, &dialog.kind)
@@ -305,10 +357,15 @@ impl StubBackend {
                 });
             }
         }
-        match self.current_tab_source() {
+        let source = self.current_tab_source();
+        let answered = match &source {
             Some(source) => source.answer_page_dialog(&dialog, &answer),
             None => Ok(()),
+        };
+        if let (Some(handler_url), Some(source)) = (open_in_site, source) {
+            source.load_url(tab_id, &handler_url)?;
         }
+        answered
     }
 }
 
@@ -368,6 +425,7 @@ mod tests {
             url: format!("{scheme}:someone"),
             scheme: scheme.into(),
             application: "App".into(),
+            web_handlers: Vec::new(),
         };
         assert_eq!(core.feed_page_dialog(tab, link("mailto"), Some(1), None, None), None);
         core.invoke(Command::PageDialogAnswer {

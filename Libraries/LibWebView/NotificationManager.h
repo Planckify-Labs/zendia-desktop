@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <AK/JsonObject.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/RefPtr.h>
@@ -49,6 +50,13 @@ public:
     // Drops everything a page's tests left behind: its live notifications and the clicks it owes an answer for.
     void reset_page_for_testing(WebContentPage&);
 
+    // Zendia: The notifications of service worker registrations (persistent notifications), as the registration's
+    // worker describes them (see notification_to_json() in the Rust Notification). A click or a close by the user
+    // goes to the registration's worker as an event.
+    u64 show_for_service_worker(ServiceWorkerRegistry&, u64 registration_id, URL::Origin const&, IsPrivate, JsonObject notification);
+    Vector<JsonObject> service_worker_notifications(ServiceWorkerRegistry const&, u64 registration_id, StringView tag) const;
+    void close_service_worker_notification(ServiceWorkerRegistry const&, u64 registration_id, u64 id);
+
     NotificationBackend& backend();
     void set_backend(NonnullOwnPtr<NotificationBackend>);
 
@@ -73,6 +81,14 @@ private:
         // Tag replacement and the per-origin cap never reach across sessions, so a private window's notification
         // can't close a normal window's and the other way around.
         IsPrivate is_private { IsPrivate::No };
+
+        // Zendia: the registration a persistent notification is of, and the notification as its worker described it.
+        struct ServiceWorkerOwner {
+            WeakPtr<ServiceWorkerRegistry> registry;
+            u64 registration_id { 0 };
+            JsonObject notification;
+        };
+        Optional<ServiceWorkerOwner> service_worker;
     };
 
     NotificationManager() = default;

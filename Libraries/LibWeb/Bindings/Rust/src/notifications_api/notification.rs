@@ -211,6 +211,18 @@ pub(crate) struct Notification {
     icon: GcRefCell<Option<CppCell>>,
     // Bounds the wait for the icon: Past it, the notification shows without one.
     fetch_timeout: GcRefCell<Option<CppTimer>>,
+
+    // Zendia: A persistent notification, one a service worker registration showed: the browser's id of it and the
+    // registration. Its object only reads it and asks for it to close.
+    #[gc(untraced)]
+    persistent: Option<PersistentNotification>,
+}
+
+// Zendia: https://notifications.spec.whatwg.org/#persistent-notification
+#[derive(Clone, Copy)]
+struct PersistentNotification {
+    id: u64,
+    registration_id: u64,
 }
 
 impl Wrappable for Notification {
@@ -334,6 +346,7 @@ impl Notification {
             id: Cell::new(0),
             icon: GcRefCell::new(None),
             fetch_timeout: GcRefCell::new(None),
+            persistent: None,
         });
         this_notification.event_target.set_owner(this_notification);
 
@@ -759,6 +772,18 @@ impl Notification {
 
     // https://notifications.spec.whatwg.org/#close-steps
     fn close_steps(&self) {
+        // Zendia: The browser keeps the list of a registration's notifications, and runs the steps for one of them.
+        if let Some(persistent) = self.persistent {
+            crate::service_worker::zendia_requests::tell(
+                Vm::of_this_thread(),
+                self.realm,
+                "notification.close",
+                persistent.registration_id,
+                &serde_json::json!({ "id": persistent.id }),
+            );
+            return;
+        }
+
         // 1. If the list of notifications does not contain notification, then abort these steps.
         // NB: A notification that's already on its way out (Closing) is left to the close the UI process is carrying out.
         if self.state.get() != State::Showing {
@@ -1096,4 +1121,290 @@ pub extern "C" fn web_rust_notifications_api_did_close(notification: &InterfaceC
     let vm = notification.vm();
     let notification = notification.object::<Notification>();
     Notification::did_close(notification, vm);
+}
+
+// Zendia: The notifications of a service worker registration, https://notifications.spec.whatwg.org/#service-worker-api
+
+fn direction_name(direction: NotificationDirection) -> &'static str {
+    match direction {
+        NotificationDirection::Auto => "auto",
+        NotificationDirection::Ltr => "ltr",
+        NotificationDirection::Rtl => "rtl",
+    }
+}
+
+fn utf8_of(string: &Utf16String) -> String {
+    String::from_utf16_lossy(&string.to_utf16())
+}
+
+fn url_json(url: Option<&Url>) -> serde_json::Value {
+    url.map_or(serde_json::Value::Null, |url| serde_json::Value::from(url.serialize(ExcludeFragment::No)))
+}
+
+/// What the browser keeps of a notification, and gives back for getNotifications() and the events: the concept
+/// notification, its data serialized for storage in base64url.
+fn notification_to_json(notification: &ConceptNotification) -> serde_json::Value {
+    serde_json::json!({
+        "title": utf8_of(&notification.title),
+        "dir": direction_name(notification.direction),
+        "lang": utf8_of(&notification.language),
+        "body": utf8_of(&notification.body),
+        "navigate": url_json(notification.navigation_url.as_ref()),
+        "tag": utf8_of(&notification.tag),
+        "image": url_json(notification.image_url.as_ref()),
+        "icon": url_json(notification.icon_url.as_ref()),
+        "badge": url_json(notification.badge_url.as_ref()),
+        "timestamp": notification.timestamp,
+        "renotify": notification.renotify_preference,
+        "silent": notification.silent_preference,
+        "requireInteraction": notification.require_interaction_preference,
+        "actions": notification.actions.iter().map(|action| serde_json::json!({
+            "action": utf8_of(&action.name),
+            "title": utf8_of(&action.title),
+            "navigate": url_json(action.navigation_url.as_ref()),
+            "icon": url_json(action.icon_url.as_ref()),
+        })).collect::<Vec<_>>(),
+        "data": crate::push::base64url_encode(&notification.data),
+    })
+}
+
+fn notification_from_json(json: &serde_json::Value, origin: Origin) -> ConceptNotification {
+    let text = |value: &serde_json::Value, key: &str| {
+        Utf16String::from_utf8(value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default())
+    };
+    let url = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|url| basic_parse(url_input(UsvString::from_utf8(url).units()), BasicParseOptions::new()))
+    };
+    let flag = |key: &str| json.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    ConceptNotification {
+        title: text(json, "title"),
+        direction: match json.get("dir").and_then(serde_json::Value::as_str) {
+            Some("ltr") => NotificationDirection::Ltr,
+            Some("rtl") => NotificationDirection::Rtl,
+            _ => NotificationDirection::Auto,
+        },
+        language: text(json, "lang"),
+        body: text(json, "body"),
+        navigation_url: url(json, "navigate"),
+        tag: text(json, "tag"),
+        data: json
+            .get("data")
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::push::base64url_decode)
+            .unwrap_or_default(),
+        timestamp: json.get("timestamp").and_then(serde_json::Value::as_u64).unwrap_or_default(),
+        origin,
+        renotify_preference: flag("renotify"),
+        silent_preference: json.get("silent").and_then(serde_json::Value::as_bool),
+        require_interaction_preference: flag("requireInteraction"),
+        image_url: url(json, "image"),
+        icon_url: url(json, "icon"),
+        badge_url: url(json, "badge"),
+        actions: json
+            .get("actions")
+            .and_then(serde_json::Value::as_array)
+            .map(|actions| {
+                actions
+                    .iter()
+                    .map(|action| ConceptNotificationAction {
+                        name: text(action, "action"),
+                        title: text(action, "title"),
+                        navigation_url: url(action, "navigate"),
+                        icon_url: url(action, "icon"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+impl Notification {
+    /// The Notification object of a persistent notification the browser describes, {"id", ...}, in the realm.
+    pub(crate) fn create_persistent(
+        vm: &Vm,
+        realm: Gc<Realm>,
+        registration_id: u64,
+        json: &serde_json::Value,
+    ) -> Ref<Self> {
+        let origin = relevant_settings_object(realm.global_object()).origin();
+        let object = allocate(vm, |_| Self {
+            event_target: CppEventTarget::new(),
+            notification: notification_from_json(json, origin),
+            realm,
+            window: None,
+            state: Cell::new(State::Showing),
+            id: Cell::new(0),
+            icon: GcRefCell::new(None),
+            fetch_timeout: GcRefCell::new(None),
+            persistent: Some(PersistentNotification {
+                id: json.get("id").and_then(serde_json::Value::as_u64).unwrap_or_default(),
+                registration_id,
+            }),
+        });
+        object.event_target.set_owner(object);
+        object
+    }
+
+    // https://notifications.spec.whatwg.org/#dom-serviceworkerregistration-shownotification
+    pub(crate) fn show_for_registration(
+        cx: &mut CallContext,
+        registration_id: u64,
+        has_active_worker: bool,
+        title: Utf16String,
+        options: NotificationOptions,
+    ) -> WebIdlResult<WebIdlPromise> {
+        let vm = cx.vm();
+        let realm = cx.realm();
+
+        // 1. Let global be this's relevant global object.
+        // 2. If global is a ServiceWorkerGlobalScope object and global's associated service worker is not active,
+        //    then return a promise rejected with a TypeError.
+        // 3. If this's active worker is null, then return a promise rejected with a TypeError.
+        if !has_active_worker {
+            return Ok(crate::bindings::promise::create_rejected_promise_from_exception(
+                vm,
+                realm,
+                Exception::type_error("The service worker registration has no active worker"),
+            ));
+        }
+
+        // 4. Let notification be the result of creating a notification with a settings object given title, options,
+        //    and this's relevant settings object. If this threw an exception, then return a promise rejected with
+        //    that exception.
+        let settings = relevant_settings_object(realm.global_object());
+        let options = CreateNotificationOptions {
+            direction: options.dir,
+            language: options.lang,
+            body: options.body,
+            navigate: options.navigate,
+            tag: options.tag,
+            image: options.image,
+            icon: options.icon,
+            badge: options.badge,
+            has_vibrate: options.vibrate.is_some(),
+            timestamp: options.timestamp,
+            renotify: options.renotify,
+            silent: options.silent,
+            require_interaction: options.require_interaction,
+            data: options.data,
+            actions: options.actions,
+        };
+        let notification = match Self::create_a_notification_with_a_settings_object(cx, title, options, &settings) {
+            Ok(notification) => notification,
+            Err(exception) => {
+                return Ok(crate::bindings::promise::create_rejected_promise_from_exception(vm, realm, exception));
+            }
+        };
+
+        // 5. Set notification's service worker registration to this.
+        // 6. Let promise be a new promise.
+        let promise = create_promise(vm, realm);
+
+        // 7. Run these steps in parallel:
+        //    1. If the result of getting the notifications permission state is not "granted", then queue a global
+        //       task on the DOM manipulation task source given global to reject promise with a TypeError, and abort
+        //       these steps.
+        if get_the_notifications_permission_state(&settings) != PermissionState::Granted {
+            crate::bindings::promise::reject_promise_with_exception(
+                vm,
+                promise,
+                Exception::type_error("Permission to show notifications was not granted"),
+            );
+            return Ok(promise);
+        }
+
+        //    2. Run the notification show steps for notification.
+        //    3. Queue a global task on the DOM manipulation task source given global to resolve promise with
+        //       undefined.
+        // NB: The browser keeps the list of notifications and shows it; it answers once it has.
+        crate::service_worker::zendia_requests::ask(
+            vm,
+            promise,
+            crate::service_worker::service_worker_container::ServiceWorkerRequestKind::ZendiaShowNotification,
+            registration_id,
+            &notification_to_json(&notification),
+            &[],
+        );
+
+        // 8. Return promise.
+        Ok(promise)
+    }
+
+    // https://notifications.spec.whatwg.org/#dom-serviceworkerregistration-getnotifications
+    pub(crate) fn get_for_registration(
+        cx: &mut CallContext,
+        registration_id: u64,
+        tag: &Utf16String,
+    ) -> WebIdlResult<WebIdlPromise> {
+        // 1. Let global be this's relevant global object.
+        // 2. Let realm be this's relevant Realm.
+        // 3. Let origin be this's relevant settings object's origin.
+        // 4. Let promise be a new promise.
+        let promise = create_promise(cx.vm(), cx.realm());
+
+        // 5. Run these steps in parallel:
+        //    1. Let tag be filter["tag"].
+        //    2. Let notifications be a list of all notifications in the list of notifications whose origin is same
+        //       origin with origin, whose service worker registration is this, and whose tag, if tag is not the
+        //       empty string, is tag.
+        // NB: The browser keeps the list.
+        crate::service_worker::zendia_requests::ask(
+            cx.vm(),
+            promise,
+            crate::service_worker::service_worker_container::ServiceWorkerRequestKind::ZendiaGetNotifications,
+            registration_id,
+            &serde_json::json!({ "tag": utf8_of(tag) }),
+            &[],
+        );
+
+        // 6. Return promise.
+        Ok(promise)
+    }
+}
+
+/// Settles showNotification() ({}) and getNotifications() ({"registrationId", "notifications": [...]}) with the
+/// browser's answer.
+pub(crate) fn settle_service_worker_notification_request(
+    vm: &Vm,
+    promise: WebIdlPromise,
+    kind: crate::service_worker::service_worker_container::ServiceWorkerRequestKind,
+    answer: &crate::service_worker::zendia_requests::ZendiaAnswer,
+) {
+    use crate::service_worker::service_worker_container::ServiceWorkerRequestKind;
+    if kind == ServiceWorkerRequestKind::ZendiaShowNotification {
+        resolve_promise(vm, promise, Value::UNDEFINED);
+        return;
+    }
+
+    // https://notifications.spec.whatwg.org/#dom-serviceworkerregistration-getnotifications
+    // 5.3. Queue a global task on the DOM manipulation task source given global to run these steps:
+    //    1. Let objects be a list.
+    //    2. For each notification in notifications, in creation order, create a new Notification object with realm
+    //       representing notification, and append it to objects.
+    //    3. Resolve promise with objects.
+    let realm = crate::bindings::promise::promise_realm(promise);
+    let cx = CallContext::new(vm, realm);
+    let registration_id = answer
+        .json
+        .get("registrationId")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_default();
+    let objects = libjs_rust::api::MarkedVec::new(vm);
+    for notification in answer
+        .json
+        .get("notifications")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        objects.push(Notification::create_persistent(vm, realm, registration_id, notification));
+    }
+    let array = crate::bindings::conversions::rooted_sequence_to_js(&cx, objects, |object| {
+        Ok(Value::from_object(crate::bindings::interface::wrap(&cx, *object)))
+    })
+    .unwrap_or(Value::UNDEFINED);
+    resolve_promise(vm, promise, array);
 }

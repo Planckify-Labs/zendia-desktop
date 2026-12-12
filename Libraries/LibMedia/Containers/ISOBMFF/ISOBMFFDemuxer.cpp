@@ -182,7 +182,12 @@ DecoderErrorOr<Vector<Track>> ISOBMFFDemuxer::get_tracks_for_type(TrackType type
     Vector<Track> tracks;
     for (auto const& entry : m_movie.tracks) {
         if (track_type_from_handler_type(entry.value->handler_type) == type)
-            DECODER_TRY_ALLOC(tracks.try_append(track_from_track_entry(*entry.value, tracks.is_empty())));
+        {
+            auto track = track_from_track_entry(*entry.value, tracks.is_empty());
+            if (any_of(entry.value->sample_entries, [](auto const& sample_entry) { return sample_entry.encryption.has_value(); }))
+                track.set_encryption_initialization_data(m_movie.protection_system_boxes);
+            DECODER_TRY_ALLOC(tracks.try_append(move(track)));
+        }
     }
     return tracks;
 }
@@ -222,6 +227,7 @@ DecoderErrorOr<CodedFrame> ISOBMFFDemuxer::get_next_sample_for_track(Track const
         status.last_keyframe_decode_timestamp = sample.decode_timestamp;
     CodedFrame frame(entry->codec_id, sample.presentation_timestamp, sample.decode_timestamp, sample.duration,
         sample.is_sync_sample ? FrameFlags::Keyframe : FrameFlags::None, move(data), move(configuration));
+    frame.set_encryption(sample.encryption);
     status.pending_sample.clear();
     return frame;
 }

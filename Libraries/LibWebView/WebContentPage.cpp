@@ -1915,6 +1915,58 @@ void WebContentPage::zendia_did_request_popup_window_rect(Optional<Gfx::IntPoint
         view().on_resize_window(*size);
 }
 
+// Zendia: a document asks the browser for what only it gives (Page::zendia_ask_embedder). The UI process completes
+// the details with what it knows of the document (its origin, its top-level origin, whether it is a secure context) and
+// holds each kind to its rules before the UI sees it, never trusting what the renderer says of the document.
+void WebContentPage::zendia_page_asks_embedder(u64 request_id, Web::HTML::CrossProcessId document_id, String kind, String details_json, Vector<ByteBuffer> blobs)
+{
+    auto answer = [&](StringView json) { async_zendia_embedder_answered(request_id, MUST(String::from_utf8(json))); };
+
+    auto document = hosted_document_with_id(document_id);
+    auto parsed = JsonValue::from_string(details_json);
+    if (!document || parsed.is_error() || !parsed.value().is_object()) {
+        answer(R"({"error":"InvalidStateError"})"sv);
+        return;
+    }
+    // NB: A frame of another site has a page of its own in its own process, which is not the one displaying the tab;
+    //     it asks for the tab all the same.
+    auto top_level_origin = document->top_level_origin();
+    auto* view = view_if_exists();
+    if (!view || !view->on_zendia_page_request || !top_level_origin.has_value()) {
+        answer(R"({"error":"unavailable"})"sv);
+        return;
+    }
+
+    auto is_trustworthy = [](URL::Origin const& origin) {
+        return Web::SecureContexts::is_origin_potentially_trustworthy(origin) == Web::SecureContexts::Trustworthiness::PotentiallyTrustworthy;
+    };
+    auto details = parsed.release_value().as_object();
+    details.set("origin"sv, document->origin().serialize());
+    details.set("topLevelOrigin"sv, top_level_origin->serialize());
+    details.set("documentUrl"sv, document->creation_url().serialize());
+    details.set("topLevel"sv, document->is_top_level());
+    details.set("secure"sv, is_trustworthy(document->origin()) && is_trustworthy(*top_level_origin));
+
+    // https://w3c.github.io/web-share/#share-method
+    if (kind == "share"sv || kind == "displayMedia"sv) {
+        // The renderer checked the permissions policy and consumed the activation the page had; the UI process holds it
+        // to the activation it delivered itself.
+        if (!document->is_allowed_to_use(Web::PermissionsPolicy::PolicyControlledFeature::WebShare) || !consume_transient_user_activation()) {
+            answer(R"({"error":"NotAllowedError"})"sv);
+            return;
+        }
+    } else if (details.get_bool("consumeActivation"sv).value_or(false)) {
+        // A kind that needs a gesture only sometimes (storage access already granted needs none) asks for it to be
+        // consumed; the UI decides with what it is told.
+        details.set("activation"sv, consume_transient_user_activation());
+    }
+
+    view->on_zendia_page_request(kind, details.serialized(), move(blobs), [page = NonnullRefPtr(*this), request_id](String answer_json) {
+        if (page->is_open())
+            page->async_zendia_embedder_answered(request_id, answer_json);
+    });
+}
+
 void WebContentPage::did_request_maximize_window(u64 completion_id)
 {
     if (!may_change_window(*this, "did_request_maximize_window"sv))
@@ -4524,8 +4576,14 @@ Messages::WebContentClient::DidRequestNewWebViewResponse WebContentPage::did_req
     auto document_id = Application::the().allocate_ui_process_cross_process_id();
 
     // A Picture-in-Picture window is not chosen by web content, so it skips the rules for choosing a navigable.
+    // Zendia: a document's window (documentPictureInPicture.requestWindow()) is created with the requesting navigable's
+    //         browsing context, so its document has that document's origin and the requesting document scripts it.
+    auto is_document_window = picture_in_picture_navigable.has_value() && hints.picture_in_picture_window->is_document;
+    Optional<CanonicalNavigable&> picture_in_picture_opener;
+    if (is_document_window)
+        picture_in_picture_opener = *picture_in_picture_navigable;
     auto [traversable, window_type] = picture_in_picture_navigable.has_value()
-        ? CanonicalNavigable::ChosenTopLevelTraversable { CanonicalTraversable::create_a_new_top_level_traversable(root_navigable_id, {}, Web::HTML::create_initial_session_history_entry_descriptor(Application::the().allocate_ui_process_cross_process_id(), {}, {}), document_id), Web::HTML::WindowType::NewAndUnrestricted }
+        ? CanonicalNavigable::ChosenTopLevelTraversable { CanonicalTraversable::create_a_new_top_level_traversable(root_navigable_id, picture_in_picture_opener, Web::HTML::create_initial_session_history_entry_descriptor(Application::the().allocate_ui_process_cross_process_id(), is_document_window ? move(current_document_base_url) : Optional<URL::URL> {}, {}), document_id), Web::HTML::WindowType::NewAndUnrestricted }
         : current_navigable->choose_a_new_top_level_traversable(*this, name, no_opener, move(current_document_base_url), root_navigable_id, document_id);
 
     auto new_page_id = Application::the().allocate_page_id();
@@ -4533,7 +4591,7 @@ Messages::WebContentClient::DidRequestNewWebViewResponse WebContentPage::did_req
 
     String window_handle;
     if (picture_in_picture_navigable.has_value()) {
-        window_handle = PictureInPictureManager::the().open_window(*this, *picture_in_picture_navigable, traversable, hints.picture_in_picture_window->video_size);
+        window_handle = PictureInPictureManager::the().open_window(*this, *picture_in_picture_navigable, traversable, hints.picture_in_picture_window->video_size, is_document_window);
     } else if (view().on_new_web_view) {
         window_handle = view().on_new_web_view(activate_tab, hints, traversable);
     }
@@ -4848,6 +4906,24 @@ void WebContentPage::did_release_cache_objects(Web::HTML::EnvironmentId environm
 {
     if (hosted_environment(environment_id).has_value())
         client().session().service_worker_registry->cache_objects_were_released(environment_id, cache_ids);
+}
+
+// Zendia: see ServiceWorkerRegistry::zendia_service_worker_extra().
+void WebContentPage::zendia_did_request_service_worker_extra(Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes)
+{
+    auto settings = hosted_environment(environment_id);
+    if (!settings.has_value()) {
+        client().async_zendia_service_worker_extra_settled(request_id, R"({"error":"InvalidStateError"})"_string, {});
+        return;
+    }
+    ServiceWorkerClientEnvironment client_environment {
+        .connection = ServiceWorkerClientConnection { client() },
+        .settings = *settings,
+        .has_cross_site_ancestor = hosted_environment_has_cross_site_ancestor(environment_id).value_or(true),
+    };
+    // A window asks for permission to push only from the user's click, which the UI process holds it to.
+    bool has_activation = kind == "push.subscribe"sv && consume_transient_user_activation();
+    client().session().service_worker_registry->zendia_service_worker_extra(client_environment, {}, view().view_id(), has_activation, request_id, registration_id, kind, details_json, move(bytes));
 }
 
 void WebContentPage::did_request_navigation_preload(Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation operation, ByteString header_value)

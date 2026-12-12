@@ -192,6 +192,9 @@ pub struct PipSession {
     pub is_fullscreen: bool,
     pub hidden: bool,
     pub opened_by_auto_pip: bool,
+    /// The window shows a document of its own (`documentPictureInPicture.requestWindow()`), not a video: its page is
+    /// used as a page, with no video controls; `video_size` is the size the page asked for.
+    pub is_document: bool,
 }
 
 impl PipSession {
@@ -218,6 +221,7 @@ impl PipSession {
             is_fullscreen: false,
             hidden: false,
             opened_by_auto_pip: false,
+            is_document: false,
         }
     }
 
@@ -346,6 +350,21 @@ pub fn maximum_size(video_size: (i32, i32), screen_size: (i32, i32)) -> (i32, i3
 }
 
 /// Initial size for a newly opened PiP window: a quarter of the screen width, clamped to `[minimum, maximum]`.
+/// The size of a document Picture-in-Picture window: what the page asked for (Chrome's default, 600 by 400, when it
+/// asked for none), kept between 240 by 52 and a screen's three quarters (Chrome's limits for the window).
+pub fn document_window_size(requested: (i32, i32), screen_size: (i32, i32)) -> (i32, i32) {
+    let (width, height) = if requested.0 > 0 && requested.1 > 0 {
+        requested
+    } else {
+        (600, 400)
+    };
+    let max = (
+        (screen_size.0 * 3 / 4).max(240),
+        (screen_size.1 * 3 / 4).max(52),
+    );
+    (width.clamp(240, max.0), height.clamp(52, max.1))
+}
+
 pub fn initial_size(video_size: (i32, i32), screen_size: (i32, i32)) -> (i32, i32) {
     size_for_video_size((screen_size.0 / 4, 0), video_size, screen_size)
 }

@@ -445,6 +445,13 @@ public:
     // The requester names the device where it has said which camera (e.g.) it wants, which leaves the user no choice of one
     // to be offered.
     void request_permission(HTML::CrossProcessId requesting_document_id, Utf16String const& name, bool names_device, PermissionPromptCallback);
+
+    // Zendia: a document asks the browser for what only the browser gives (Web Share's sheet, protocol handlers,
+    // storage access, ...): a kind, JSON details and data, answered with JSON. The browser decides from what the UI
+    // process knows of the document, never from what the renderer says of it.
+    using ZendiaEmbedderAnswerCallback = GC::Ref<GC::Function<void(String const&)>>;
+    void zendia_ask_embedder(HTML::CrossProcessId document_id, String const& kind, String const& details_json, Vector<ByteBuffer> blobs, ZendiaEmbedderAnswerCallback);
+    void zendia_embedder_answered(u64 request_id, String const& answer_json);
     void permission_request_completed(u64 request_id, Web::Permissions::EffectiveState);
 
     // The list of notifications (https://notifications.spec.whatwg.org/#list-of-notifications) this page has asked
@@ -785,6 +792,10 @@ private:
     HashMap<u64, PermissionPromptCallback> m_pending_permission_requests;
     u64 m_next_permission_request_id { 0 };
 
+    // Zendia: what documents asked the browser (zendia_ask_embedder), by request.
+    HashMap<u64, ZendiaEmbedderAnswerCallback> m_zendia_embedder_requests;
+    u64 m_next_zendia_embedder_request_id { 1 };
+
     HashMap<u64, GC::Ref<NotificationsAPI::Notification>> m_notifications_list;
     u64 m_next_notification_id { 0 };
 
@@ -1122,6 +1133,8 @@ public:
     virtual void page_did_cancel_geolocation_position_request([[maybe_unused]] u64 request_id) { }
     virtual void page_did_start_geolocation_position_watch([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId requesting_document_id) { }
     virtual void page_did_stop_geolocation_position_watch([[maybe_unused]] u64 request_id) { }
+    // Zendia: see Page::zendia_ask_embedder.
+    virtual void zendia_page_did_ask_embedder([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] String const& kind, [[maybe_unused]] String const& details_json, [[maybe_unused]] Vector<ByteBuffer> const& blobs) { }
     virtual void page_did_request_permission([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId requesting_document_id, [[maybe_unused]] Utf16String const& name, [[maybe_unused]] bool names_device) { }
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_request_permission_snapshot([[maybe_unused]] URL::Origin const& top_level_origin) { return {}; }
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_set_permission_for_testing([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] String const& name, [[maybe_unused]] String const& state) { return {}; }

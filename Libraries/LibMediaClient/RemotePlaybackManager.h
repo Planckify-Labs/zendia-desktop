@@ -122,6 +122,13 @@ public:
     Function<void()> on_seekable_ranges_change;
     Function<void(Media::DecoderError&&)> on_error;
 
+    // Zendia: Encrypted Media Extensions. The keys go to the session's decoding; the session reports encrypted tracks'
+    // initialization data and samples waiting for a key.
+    void zendia_set_decryption_key(ReadonlyBytes key_id, ReadonlyBytes key);
+    void zendia_remove_decryption_key(ReadonlyBytes key_id);
+    Function<void(String init_data_type, ByteBuffer init_data)> on_encrypted;
+    Function<void()> on_waiting_for_key;
+
     void register_source_buffer(Badge<RemoteSourceBuffer>, RemoteSourceBuffer&);
     void unregister_source_buffer(Badge<RemoteSourceBuffer>, RemoteSourceBuffer&);
     void source_buffer_state_changed(Badge<RemoteSourceBuffer>) { dispatch_buffered_ranges_change(); }

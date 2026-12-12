@@ -40,6 +40,21 @@ interface Navigator {
 
     // https://w3c.github.io/permissions/#navigator-and-workernavigator-extension
     [SameObject, ImplementedIn=Rust] readonly attribute Permissions permissions;
+
+    // Zendia: https://wicg.github.io/keyboard-lock/#navigator-interface
+    [SecureContext, SameObject] readonly attribute Keyboard keyboard;
+
+    // https://w3c.github.io/web-share/#navigator-interface
+    [SecureContext, CreatesPromise] Promise<undefined> share(optional ShareData data = {});
+    [SecureContext] boolean canShare(optional ShareData data = {});
+};
+
+// https://w3c.github.io/web-share/#sharedata-dictionary
+dictionary ShareData {
+    sequence<File> files;
+    USVString title;
+    USVString text;
+    USVString url;
 };
 
 // NOTE: As NavigatorContentUtils, NavigatorCookies, NavigatorPlugins, and NavigatorAutomationInformation
@@ -47,8 +62,8 @@ interface Navigator {
 
 // https://html.spec.whatwg.org/multipage/system-state.html#navigatorcontentutils
 interface mixin NavigatorContentUtils {
-    [FIXME, SecureContext] undefined registerProtocolHandler(DOMString scheme, USVString url);
-    [FIXME, SecureContext] undefined unregisterProtocolHandler(DOMString scheme, USVString url);
+    [SecureContext] undefined registerProtocolHandler(DOMString scheme, USVString url);
+    [SecureContext] undefined unregisterProtocolHandler(DOMString scheme, USVString url);
 };
 
 // https://html.spec.whatwg.org/multipage/system-state.html#navigatorcookies

@@ -359,8 +359,21 @@ void HTMLMediaElement::initialize_element()
     document().page().register_media_element({}, unique_id());
 }
 
+// Zendia: The MediaKeys of the media elements that have them, and the content keys those gave them, which the
+// elements don't hold themselves so that they don't grow. Media elements live on the main thread alone.
+struct ZendiaDecryptionState {
+    GC::Ptr<GC::Cell> media_keys;
+    HashMap<ByteBuffer, ByteBuffer> keys;
+};
+static HashMap<HTMLMediaElement const*, ZendiaDecryptionState>& zendia_decryption_states()
+{
+    static HashMap<HTMLMediaElement const*, ZendiaDecryptionState> states;
+    return states;
+}
+
 void HTMLMediaElement::finalize()
 {
+    zendia_decryption_states().remove(this);
     Base::finalize();
 
     m_screen_wake_lock.clear();
@@ -413,6 +426,8 @@ void HTMLMediaElement::queue_a_media_element_task(GC::Ref<GC::Function<void(HTML
 void HTMLMediaElement::visit_edges(Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
+    if (auto state = zendia_decryption_states().get(this); state.has_value())
+        visitor.visit(state->media_keys);
     visitor.visit(m_error);
     visitor.visit(m_audio_tracks);
     visitor.visit(m_video_tracks);
@@ -1809,6 +1824,7 @@ void HTMLMediaElement::load_local_resource(MediaProvider const& media_provider, 
             //     sync and the element's controls apply to them.
             m_playback_manager = document().page().client().create_media_playback_manager(Media::PlaybackMode::Live);
             install_playback_debug_info_reporter();
+            zendia_set_up_decryption();
             set_media_flag(DOM::RustFFI::MEDIA_HAS_ENABLED_PREFERRED_AUDIO_TRACK, false);
             set_media_flag(DOM::RustFFI::MEDIA_HAS_SELECTED_PREFERRED_VIDEO_TRACK, false);
 
@@ -2462,6 +2478,7 @@ void HTMLMediaElement::set_up_playback_manager_for_remote()
 {
     m_playback_manager = document().page().client().create_media_playback_manager();
     install_playback_debug_info_reporter();
+    zendia_set_up_decryption();
 
     m_playback_manager->set_playback_rate(static_cast<float>(m_media_core.playback_rate));
     update_volume();
@@ -2586,6 +2603,7 @@ void HTMLMediaElement::set_up_playback_manager_for_local(GC::Ref<GC::Function<vo
 {
     m_playback_manager = document().page().client().create_media_playback_manager();
     install_playback_debug_info_reporter();
+    zendia_set_up_decryption();
 
     m_playback_manager->set_playback_rate(static_cast<float>(m_media_core.playback_rate));
     update_volume();
@@ -3179,6 +3197,78 @@ void HTMLMediaElement::remove_playback_debug_info_listener(MediaControls& contro
         install_playback_debug_info_reporter();
 }
 
+// Defined in Bindings/Rust/src/encrypted_media_extensions/media_encrypted_event.rs.
+extern "C" void web_rust_eme_fire_encrypted(HTML::EnvironmentSettingsObject&, DOM::EventTarget*, ReadonlyBytes init_data_type, ReadonlyBytes init_data);
+
+// Zendia: https://w3c.github.io/encrypted-media/#htmlmediaelement-extensions
+void HTMLMediaElement::zendia_set_up_decryption()
+{
+    if (!m_playback_manager)
+        return;
+    if (auto state = zendia_decryption_states().get(this); state.has_value()) {
+        for (auto const& [key_id, key] : state->keys)
+            m_playback_manager->zendia_set_decryption_key(key_id, key);
+    }
+
+    // https://w3c.github.io/encrypted-media/#initdata-encountered
+    m_playback_manager->on_encrypted = GC::weak_callback(*this, [](auto& self, String init_data_type, ByteBuffer init_data) {
+        self.queue_a_media_element_task(GC::create_function(GC::Heap::the(), GC::captures(move(init_data_type), move(init_data)), [](auto& init_data_type, auto& init_data, HTMLMediaElement& self) {
+            web_rust_eme_fire_encrypted(HTML::relevant_settings_object(self), &self, init_data_type.bytes(), init_data.bytes());
+        }));
+    });
+
+    // https://w3c.github.io/encrypted-media/#wait-for-key
+    m_playback_manager->on_waiting_for_key = GC::weak_callback(*this, [](auto& self) {
+        self.queue_a_media_element_task(GC::create_function(GC::Heap::the(), [](HTMLMediaElement& self) {
+            self.dispatch_event(DOM::Event::create(HTML::relevant_settings_object(self), "waitingforkey"_utf16_fly_string));
+        }));
+    });
+}
+
+GC::Ptr<GC::Cell> HTMLMediaElement::zendia_media_keys() const
+{
+    if (auto state = zendia_decryption_states().get(this); state.has_value())
+        return state->media_keys;
+    return nullptr;
+}
+
+void HTMLMediaElement::zendia_set_media_keys(GC::Ptr<GC::Cell> media_keys)
+{
+    if (!media_keys) {
+        if (auto state = zendia_decryption_states().get(this); state.has_value())
+            state->media_keys = nullptr;
+        return;
+    }
+    zendia_decryption_states().ensure(this).media_keys = media_keys;
+}
+
+void HTMLMediaElement::zendia_set_decryption_key(ReadonlyBytes key_id, ReadonlyBytes key)
+{
+    zendia_decryption_states().ensure(this).keys.set(MUST(ByteBuffer::copy(key_id)), MUST(ByteBuffer::copy(key)));
+    if (m_playback_manager)
+        m_playback_manager->zendia_set_decryption_key(key_id, key);
+}
+
+void HTMLMediaElement::zendia_remove_decryption_key(ReadonlyBytes key_id)
+{
+    if (auto state = zendia_decryption_states().get(this); state.has_value())
+        state->keys.remove(MUST(ByteBuffer::copy(key_id)));
+    if (m_playback_manager)
+        m_playback_manager->zendia_remove_decryption_key(key_id);
+}
+
+void HTMLMediaElement::zendia_clear_decryption_keys()
+{
+    auto state = zendia_decryption_states().get(this);
+    if (!state.has_value())
+        return;
+    for (auto const& [key_id, key] : state->keys) {
+        if (m_playback_manager)
+            m_playback_manager->zendia_remove_decryption_key(key_id);
+    }
+    state->keys.clear();
+}
+
 void HTMLMediaElement::install_playback_debug_info_reporter()
 {
     if (!m_playback_manager)
@@ -3226,6 +3316,38 @@ void web_html_media_element_play(HTMLMediaElement*, WebIDL::Promise*);
 MediaProviderKind web_html_media_element_src_object(HTMLMediaElement*, void** provider);
 bool web_html_media_element_set_src_object(DOM::RustFFI::HookException*, HTMLMediaElement*, MediaProviderKind, void* provider);
 void* web_html_media_element_text_tracks(HTMLMediaElement*);
+
+// Zendia: the element's MediaKeys and their keys (Bindings/Rust/src/encrypted_media_extensions/media_keys.rs).
+void* web_html_media_element_zendia_media_keys(HTMLMediaElement*);
+void web_html_media_element_zendia_set_media_keys(HTMLMediaElement*, GC::Cell*);
+void web_html_media_element_zendia_set_decryption_key(HTMLMediaElement*, ReadonlyBytes key_id, ReadonlyBytes key);
+void web_html_media_element_zendia_remove_decryption_key(HTMLMediaElement*, ReadonlyBytes key_id);
+void web_html_media_element_zendia_clear_decryption_keys(HTMLMediaElement*);
+}
+
+void* web_html_media_element_zendia_media_keys(HTMLMediaElement* element)
+{
+    return element->zendia_media_keys().ptr();
+}
+
+void web_html_media_element_zendia_set_media_keys(HTMLMediaElement* element, GC::Cell* media_keys)
+{
+    element->zendia_set_media_keys(media_keys);
+}
+
+void web_html_media_element_zendia_set_decryption_key(HTMLMediaElement* element, ReadonlyBytes key_id, ReadonlyBytes key)
+{
+    element->zendia_set_decryption_key(key_id, key);
+}
+
+void web_html_media_element_zendia_remove_decryption_key(HTMLMediaElement* element, ReadonlyBytes key_id)
+{
+    element->zendia_remove_decryption_key(key_id);
+}
+
+void web_html_media_element_zendia_clear_decryption_keys(HTMLMediaElement* element)
+{
+    element->zendia_clear_decryption_keys();
 }
 
 double web_html_media_element_current_time(HTMLMediaElement* element)

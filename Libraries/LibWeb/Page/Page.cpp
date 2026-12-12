@@ -188,6 +188,7 @@ void Page::visit_edges(GC::Cell::Visitor& visitor)
     for (auto const& request : m_pending_geolocation_requests)
         visitor.visit(request.value.callback);
     visitor.visit(m_pending_permission_requests);
+    visitor.visit(m_zendia_embedder_requests);
     visitor.visit(m_pending_make_credential_requests);
     visitor.visit(m_pending_get_assertion_requests);
     visitor.visit(m_notifications_list);
@@ -1893,6 +1894,19 @@ void Page::permission_request_completed(u64 request_id, Web::Permissions::Effect
 {
     if (auto callback = m_pending_permission_requests.take(request_id); callback.has_value())
         callback.value()->function()(state);
+}
+
+void Page::zendia_ask_embedder(HTML::CrossProcessId document_id, String const& kind, String const& details_json, Vector<ByteBuffer> blobs, ZendiaEmbedderAnswerCallback callback)
+{
+    auto request_id = m_next_zendia_embedder_request_id++;
+    m_zendia_embedder_requests.set(request_id, callback);
+    client().zendia_page_did_ask_embedder(request_id, document_id, kind, details_json, blobs);
+}
+
+void Page::zendia_embedder_answered(u64 request_id, String const& answer_json)
+{
+    if (auto callback = m_zendia_embedder_requests.take(request_id); callback.has_value())
+        callback.value()->function()(answer_json);
 }
 
 void Page::add_unloading_canceled_check(Badge<HTML::CheckUnloadingCanceledState>, GC::Ref<HTML::CheckUnloadingCanceledState> check)

@@ -7,6 +7,7 @@
 //! Floating frameless, always-on-top Picture-in-Picture OS window host (`WinitPlatformExt::launch_window`).
 
 pub mod controls;
+pub mod document;
 
 pub use controls::{PipPlayerSurface, PipPopover};
 
@@ -130,7 +131,7 @@ impl PipWindowHost {
     }
 
     /// Opens the frameless always-on-top PiP window for `pip_view_id`, replacing any previous PiP window.
-    pub fn open_window(&self, core: Arc<dyn BrowserCore>, pip_view_id: u64, video_size: (i32, i32)) {
+    pub fn open_window(&self, core: Arc<dyn BrowserCore>, pip_view_id: u64, video_size: (i32, i32), is_document: bool) {
         // Close any stale OS window before opening the new one. Preserve backing stores and any initial frame that
         // already arrived after `register_pip_view(pip_view_id)` ran on `HubMessage::PipOpen`.
         let prev_win = {
@@ -159,9 +160,23 @@ impl PipWindowHost {
         };
 
         let default_screen = (1920, 1080);
-        let init = initial_size(video_size, default_screen);
-        let min = minimum_size(video_size);
-        let max = maximum_size(video_size, default_screen);
+        // A document's window takes the size its page asked for, and any shape; a video's keeps the video's.
+        let sizes = move |screen: (i32, i32)| {
+            if is_document {
+                (
+                    zendia_browser_core::pip::document_window_size(video_size, screen),
+                    (240, 52),
+                    ((screen.0 * 3 / 4).max(240), (screen.1 * 3 / 4).max(52)),
+                )
+            } else {
+                (
+                    initial_size(video_size, screen),
+                    minimum_size(video_size),
+                    maximum_size(video_size, screen),
+                )
+            }
+        };
+        let (init, min, max) = sizes(default_screen);
 
         let inner_after_launch = Arc::clone(&self.inner);
         let inner_on_close = Arc::clone(&self.inner);
@@ -197,8 +212,7 @@ impl PipWindowHost {
                             (size.width as f64 / scale).round() as i32,
                             (size.height as f64 / scale).round() as i32,
                         );
-                        let fitted = initial_size(video_size, screen_size);
-                        let fitted_max = maximum_size(video_size, screen_size);
+                        let (fitted, _, fitted_max) = sizes(screen_size);
                         let (x, y) = initial_position(fitted, screen_origin, screen_size);
                         attrs = attrs
                             .with_inner_size(freya::winit::dpi::LogicalSize::new(
@@ -417,6 +431,17 @@ impl App for PipWindowApp {
                     });
                 }
             })
-            .child(PipPlayerSurface::new(session, None).live_frame(frame).live_window(true))
+            .child(if session.is_document {
+                document::DocumentPipSurface {
+                    pip_view_id,
+                    frame,
+                }
+                .into_element()
+            } else {
+                PipPlayerSurface::new(session, None)
+                    .live_frame(frame)
+                    .live_window(true)
+                    .into_element()
+            })
     }
 }

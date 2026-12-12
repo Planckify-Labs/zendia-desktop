@@ -7,6 +7,7 @@
 #include <AK/NeverDestroyed.h>
 #include <CameraServer/ControlConnection.h>
 #include <CameraServer/Tabs.h>
+#include <unistd.h>
 #include <LibIPC/Transport.h>
 
 namespace CameraServer {
@@ -70,6 +71,7 @@ ErrorOr<IPC::TransportHandle> Tabs::connect_client(u64 tab_id)
         Tabs::the().request_capture_permission(tab_id, device_id, page_label, move(on_decided));
     });
     connection->set_capture_permitted(m_tabs_with_capture_permission.contains(tab_id));
+    connection->zendia_display_source = [tab_id] { return Tabs::the().display_source(tab_id); };
     connection->on_death = [tab_id, client_id] {
         Tabs::the().connection_died(tab_id, client_id);
     };
@@ -86,6 +88,24 @@ ErrorOr<IPC::TransportHandle> Tabs::connect_client(u64 tab_id)
     // The platform is first asked for its cameras when there is somebody to tell.
     watch_devices();
     return handle;
+}
+
+void Tabs::zendia_set_display_source(u64 tab_id, int pipewire_fd, u32 node_id)
+{
+    zendia_clear_display_source(tab_id);
+    m_display_sources.set(tab_id, { pipewire_fd, node_id });
+}
+
+void Tabs::zendia_clear_display_source(u64 tab_id)
+{
+    auto source = m_display_sources.take(tab_id);
+    if (!source.has_value())
+        return;
+    if (auto connections = m_tabs.get(tab_id); connections.has_value()) {
+        for (auto& [client_id, connection] : *connections)
+            connection->zendia_close_display_streams();
+    }
+    ::close(source->pipewire_fd);
 }
 
 void Tabs::set_capture_permission(u64 tab_id, bool granted)

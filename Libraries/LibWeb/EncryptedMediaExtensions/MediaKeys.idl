@@ -1,0 +1,6 @@
+// Zendia: https://w3c.github.io/encrypted-media/#mediakeys-interface
+[Exposed=Window, SecureContext, ImplementedIn=Rust]
+interface MediaKeys {
+    MediaKeySession createSession(optional MediaKeySessionType sessionType = "temporary");
+    [NewObject] Promise<boolean> setServerCertificate(BufferSource serverCertificate);
+};

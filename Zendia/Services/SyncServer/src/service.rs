@@ -477,6 +477,7 @@ impl SyncRuntime {
             self.meta.device_id.as_deref(),
             &self.meta.device_name,
             &mut secrets_clone,
+            self.meta.push_subscription.as_ref(),
         )
         .await
         {
@@ -517,6 +518,46 @@ impl SyncRuntime {
                     .await;
             }
             Err(_) => {}
+        }
+    }
+
+    /// A message the account server pushed (Firefox's `FxAccountsPushService`): fetch the commands sent to this
+    /// device, sync what another device changed, follow the device list and the profile, or sign in again.
+    async fn on_account_push(&mut self, payload: &str) {
+        let message: serde_json::Value = serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+        let command = message.get("command").and_then(serde_json::Value::as_str).unwrap_or_default();
+        match command {
+            "fxaccounts:command_received" => self.poll_and_dispatch_commands().await,
+            "sync:collection_changed" => {
+                let collections: Vec<String> = message
+                    .pointer("/data/collections")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|list| list.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                // NB: Another device synced; this one syncs now rather than at its next interval.
+                self.schedule_immediate_sync(collections.first().map(String::as_str).unwrap_or("push"));
+            }
+            "fxaccounts:device_connected" | "fxaccounts:device_disconnected" => {
+                // This device was disconnected elsewhere: it is signed out.
+                let this_device = message.pointer("/data/id").and_then(serde_json::Value::as_str);
+                if command == "fxaccounts:device_disconnected"
+                    && this_device.is_some()
+                    && this_device == self.meta.device_id.as_deref()
+                {
+                    self.enter_needs_reauth("This device was disconnected from your account.").await;
+                    return;
+                }
+                self.refresh_devices(true).await;
+                self.emit_state();
+            }
+            "fxaccounts:profile_updated" => {
+                self.refresh_profile(true).await;
+                self.emit_state();
+            }
+            "fxaccounts:password_changed" | "fxaccounts:password_reset" | "fxaccounts:account_destroyed" => {
+                self.enter_needs_reauth("Please sign in again to reconnect your account.").await;
+            }
+            _ => {}
         }
     }
 
@@ -694,6 +735,25 @@ impl SyncRuntime {
             }
             CoreToSync::RefreshDevices => {
                 self.refresh_devices(true).await;
+            }
+            CoreToSync::SetPushSubscription {
+                endpoint,
+                public_key,
+                auth_key,
+            } => {
+                let subscription = crate::fxa::DevicePushSubscription {
+                    endpoint,
+                    public_key,
+                    auth_key,
+                };
+                if self.meta.push_subscription.as_ref() != Some(&subscription) {
+                    self.meta.push_subscription = Some(subscription);
+                    self.save_meta_and_state();
+                    self.ensure_device_registered().await;
+                }
+            }
+            CoreToSync::PushReceived { payload } => {
+                self.on_account_push(&payload).await;
             }
             CoreToSync::SendTab {
                 target_device_id,
@@ -2158,6 +2218,12 @@ mod tests {
                                         "lastAccessTime": 1_765_000_000_000u64,
                                         "availableCommands": req.get("availableCommands").cloned().unwrap_or(json!({})),
                                     });
+                                    let mut dev = dev;
+                                    for key in ["pushCallback", "pushPublicKey", "pushAuthKey"] {
+                                        if let Some(value) = req.get(key) {
+                                            dev[key] = value.clone();
+                                        }
+                                    }
                                     g.registered_devices
                                         .retain(|d| d.get("id").and_then(|v| v.as_str()) != Some("dev-local-1"));
                                     g.registered_devices.push(dev.clone());
@@ -2626,6 +2692,66 @@ mod tests {
                 serde_json::from_slice(&dev_keys.decrypt_command_payload(close_enc).unwrap()).unwrap();
             assert_eq!(close_plain["urls"][0], "https://example.org/close-me");
         }
+
+        // 5b. Push: the device record carries the push subscription, and a pushed `command_received` fetches the
+        //     tab another device sent at once.
+        send_cmd(CoreToSync::SetPushSubscription {
+            endpoint: "https://push.test/wpush/v2/abc".to_string(),
+            public_key: "BPUBKEY".to_string(),
+            auth_key: "AUTH".to_string(),
+        });
+        let push_end = Instant::now() + Duration::from_secs(5);
+        let mut local_device = None;
+        while Instant::now() < push_end {
+            local_device = fake_state
+                .lock()
+                .unwrap()
+                .registered_devices
+                .iter()
+                .find(|d| d["id"] == "dev-local-1" && d.get("pushCallback").is_some())
+                .cloned();
+            if local_device.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let local_device = local_device.expect("the device record carries the push subscription");
+        assert_eq!(local_device["pushCallback"], "https://push.test/wpush/v2/abc");
+        assert_eq!(local_device["pushPublicKey"], "BPUBKEY");
+        assert_eq!(local_device["pushAuthKey"], "AUTH");
+        {
+            let mut g = fake_state.lock().unwrap();
+            let bundle = DeviceCommandKeyPair::decrypt_remote_public_bundle(
+                local_device["availableCommands"][CMD_OPEN_URI].as_str().unwrap(),
+                g.oldsync_kb.as_ref().unwrap(),
+                &g.oldsync_kid,
+            )
+            .unwrap();
+            let plain = json!({ "entries": [{ "title": "Pushed", "url": "https://pushed.example/" }] });
+            let encrypted =
+                DeviceCommandKeyPair::encrypt_command_payload(&bundle, plain.to_string().as_bytes()).unwrap();
+            g.pending_incoming_commands.push(json!({
+                "index": 7,
+                "data": {
+                    "command": CMD_OPEN_URI,
+                    "sender": "dev-pixel-remote",
+                    "payload": { "encrypted": encrypted },
+                },
+            }));
+        }
+        send_cmd(CoreToSync::PushReceived {
+            payload: json!({ "version": 1, "command": "fxaccounts:command_received", "data": { "index": 7 } })
+                .to_string(),
+        });
+        let pushed_end = Instant::now() + Duration::from_secs(5);
+        let mut pushed_tab = None;
+        while Instant::now() < pushed_end {
+            if let Ok(SyncToCore::IncomingTabs { tabs, .. }) = ev_rx.recv_timeout(Duration::from_millis(200)) {
+                pushed_tab = tabs.first().map(|tab| tab.url.clone());
+                break;
+            }
+        }
+        assert_eq!(pushed_tab.as_deref(), Some("https://pushed.example/"));
 
         // 6. Sign Out -> destroys refresh token and wipes keyring entry
         send_cmd(CoreToSync::SignOut {

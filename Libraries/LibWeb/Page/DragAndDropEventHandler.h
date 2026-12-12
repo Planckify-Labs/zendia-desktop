@@ -19,6 +19,13 @@ namespace Web {
 
 class DragAndDropEventHandler {
 public:
+    // Zendia: the next drag start is of the selection, whose text it carries, from the Text node it starts in.
+    void zendia_set_selection_drag(Utf16String text, GC::Ptr<DOM::Node> start_node)
+    {
+        m_zendia_selection_drag_text = move(text);
+        m_zendia_selection_drag_start_node = start_node;
+    }
+
     AK_ALLOC_WITH_KMALLOC;
 
     void visit_edges(GC::Cell::Visitor& visitor) const;
@@ -76,6 +83,8 @@ private:
 
     // https://html.spec.whatwg.org/multipage/dnd.html#current-drag-operation
     Utf16FlyString m_current_drag_operation;
+    Optional<Utf16String> m_zendia_selection_drag_text;
+    GC::Ptr<DOM::Node> m_zendia_selection_drag_start_node;
 };
 
 }

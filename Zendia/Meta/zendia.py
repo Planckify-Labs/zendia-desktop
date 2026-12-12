@@ -160,6 +160,53 @@ def command_package_flatpak(args: argparse.Namespace) -> None:
     print(f"  policies: {result['policies']}")
 
 
+# Zendia's release server: GitHub Releases of the desktop repository. Each release carries its packages and the
+# update-feed.json that describes them; "latest/download" always serves the newest release's feed.
+RELEASES_REPOSITORY = "https://github.com/Planckify-Labs/zendia-desktop"
+
+
+def _sha256_of(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def command_release_feed(args: argparse.Namespace) -> None:
+    """Writes update-feed.json for the packages of a release, as the updater reads it (`UpdateFeed`)."""
+    import datetime
+    import json
+
+    version = args.version or read_zendia_version(ZENDIA_ROOT)
+    arch = normalize_arch()
+    packages_dir = Path(args.dir)
+    base_url = (args.base_url or f"{RELEASES_REPOSITORY}/releases/download/v{version}").rstrip("/")
+    candidates = {
+        f"linux-{arch}-appimage": packages_dir / f"Zendia-{version}-{arch}.AppImage",
+        f"linux-{arch}-local": packages_dir / f"zendia-{version}-linux-{arch}.tar.gz",
+    }
+    packages = {}
+    for key, path in candidates.items():
+        if path.is_file():
+            packages[key] = {"url": f"{base_url}/{path.name}", "sha256": _sha256_of(path), "size": path.stat().st_size}
+    if not packages:
+        raise SystemExit(f"no packages of version {version} in {packages_dir}")
+    feed = {
+        "version": version,
+        "published": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "release_notes_url": args.notes_url or f"{RELEASES_REPOSITORY}/releases/tag/v{version}",
+        "manual_download_url": f"{RELEASES_REPOSITORY}/releases/latest",
+        "supported": True,
+        "packages": packages,
+    }
+    output = Path(args.output) if args.output else packages_dir / "update-feed.json"
+    output.write_text(json.dumps(feed, indent=2) + "\n")
+    print(f"Wrote {output} ({', '.join(sorted(packages))})")
+
+
 def _add_common_package_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--version", help="Override package version string (defaults to Cargo.toml version)")
     p.add_argument("--engine-build-dir", help="Path to read-only Ladybird Build/release directory")
@@ -231,6 +278,14 @@ def main() -> int:
     pkg_flatpak.add_argument("--tarball-sha256", help="SHA-256 of the release tarball embedded in the Flatpak manifest")
     pkg_flatpak.add_argument("--build", action="store_true", help="Also run flatpak-builder (requires flatpak-builder on PATH)")
     pkg_flatpak.set_defaults(handler=command_package_flatpak)
+
+    feed = commands.add_parser("release-feed", help="Write update-feed.json for a release's packages (the updater's feed)")
+    feed.add_argument("--dir", required=True, help="Directory holding the release's .AppImage and .tar.gz")
+    feed.add_argument("--version", help="Release version (defaults to Cargo.toml version)")
+    feed.add_argument("--base-url", help=f"Where the packages are downloaded from (default: {RELEASES_REPOSITORY} releases)")
+    feed.add_argument("--notes-url", help="Release notes page")
+    feed.add_argument("--output", help="Output file (default: <dir>/update-feed.json)")
+    feed.set_defaults(handler=command_release_feed)
 
     args = parser.parse_args()
     try:

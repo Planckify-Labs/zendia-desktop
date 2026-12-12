@@ -404,6 +404,9 @@ fn main() {
         }
     };
 
+    // Touchpad pinch on X11, which winit doesn't read.
+    zendia::ui::page::x11_pinch::start();
+
     launch(
         LaunchConfig::new()
             .with_pinch_handler(|delta, phase, cursor, modifiers| {

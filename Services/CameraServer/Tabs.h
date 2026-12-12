@@ -38,6 +38,13 @@ public:
     // The camera every tab's clients take for the default one, while it is there.
     void set_preferred_device(ByteString device_id);
 
+    // Zendia: the screen or window the user shares with the tab (getDisplayMedia()), read as the "zendia-display"
+    // device. Setting it is the Browser's grant; clearing it ends the tab's display streams.
+    using DisplaySource = ZendiaDisplaySource;
+    void zendia_set_display_source(u64 tab_id, int pipewire_fd, u32 node_id);
+    void zendia_clear_display_source(u64 tab_id);
+    Optional<DisplaySource> display_source(u64 tab_id) const { return m_display_sources.get(tab_id).copy(); }
+
 private:
     void report_devices();
     void watch_devices();
@@ -61,6 +68,7 @@ private:
     HashMap<u64, Function<void(bool)>> m_pending_capture_decisions;
     u64 m_next_capture_request_id { 1 };
     HashMap<u64, HashMap<u64, size_t>> m_capturing_stream_counts;
+    HashMap<u64, DisplaySource> m_display_sources;
 };
 
 }

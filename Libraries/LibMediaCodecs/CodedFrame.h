@@ -8,9 +8,11 @@
 
 #include <AK/FixedArray.h>
 #include <AK/Optional.h>
+#include <AK/RefPtr.h>
 #include <AK/Time.h>
 #include <LibMediaCodecs/CodecID.h>
 #include <LibMediaCodecs/FrameFlags.h>
+#include <LibMediaCodecs/SampleEncryption.h>
 
 namespace Media {
 
@@ -36,6 +38,7 @@ public:
         m_maximum_scene_luminance = other.m_maximum_scene_luminance;
         if (!other.m_alpha_data.is_empty())
             m_alpha_data = MUST(other.m_alpha_data.clone());
+        m_encryption = other.m_encryption;
     }
 
     CodedFrame(CodedFrame&&) = default;
@@ -47,6 +50,7 @@ public:
         frame.m_leading_discard = m_leading_discard;
         frame.m_trailing_discard = m_trailing_discard;
         frame.m_maximum_scene_luminance = m_maximum_scene_luminance;
+        frame.m_encryption = m_encryption;
         return frame;
     }
 
@@ -60,6 +64,18 @@ public:
     CodedFrame& operator=(CodedFrame&&) = default;
 
     CodecID codec_id() const { return m_codec_id; }
+
+    // Zendia: how the frame's data is encrypted (Common Encryption), until it is decrypted.
+    Optional<SampleEncryption const&> encryption() const
+    {
+        if (!m_encryption)
+            return {};
+        return m_encryption->value;
+    }
+    void set_encryption(Optional<SampleEncryption> encryption)
+    {
+        m_encryption = encryption.has_value() ? adopt_ref(*new SharedSampleEncryption(encryption.release_value())) : nullptr;
+    }
     AK::Duration presentation_timestamp() const { return m_presentation_timestamp; }
     void set_presentation_timestamp(AK::Duration timestamp) { m_presentation_timestamp = timestamp; }
     AK::Duration decode_timestamp() const { return m_decode_timestamp; }
@@ -126,6 +142,7 @@ private:
     FixedArray<u8> m_data;
     FixedArray<u8> m_new_codec_configuration;
     FixedArray<u8> m_alpha_data;
+    RefPtr<SharedSampleEncryption> m_encryption;
 };
 
 }

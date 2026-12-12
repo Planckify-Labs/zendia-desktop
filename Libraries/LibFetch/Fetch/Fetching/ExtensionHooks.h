@@ -41,7 +41,8 @@ enum class Stage : u32 {
 FETCH_API StringView stage_name(Stage);
 FETCH_API Optional<Stage> stage_from_name(StringView);
 
-// The stages to report, as a set of Stage bits. Zero (the default) means no extension is interested.
+// The stages to report, as a set of Stage bits. Zero (the default) means no extension is interested. Only the thread
+// that installed the host (set_host) sees them: requests made on any other thread, such as a worker's, are not reported.
 FETCH_API void set_interest(u32 stages);
 FETCH_API u32 interest();
 inline bool is_interested(Stage stage) { return (interest() & to_underlying(stage)) != 0; }
@@ -70,6 +71,7 @@ public:
     virtual Optional<ExtensionResource> request_extension_resource(Infrastructure::Request const&, URL::URL const&, ByteString const& initiator_origin) = 0;
 };
 
+// Installs the host for the calling thread, which is then the one thread whose requests are reported.
 FETCH_API void set_host(Host*);
 FETCH_API Host* host();
 

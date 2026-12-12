@@ -340,12 +340,13 @@ impl Component for PluginCard {
                                             )
                                             .child(Pill::new(effective_status.label()).tone(status_tone)),
                                     )
-                                    .child(
+                                    // NB: Last among its siblings, so its coming and going doesn't remount them.
+                                    .maybe_child((!self.plugin.author.trim().is_empty()).then(|| {
                                         label()
                                             .text(format!("By {}", self.plugin.author))
                                             .font_size(11.5)
-                                            .color(theme.color(ThemeRole::TextMuted)),
-                                    ),
+                                            .color(theme.color(ThemeRole::TextMuted))
+                                    })),
                             ),
                     )
                     .child(KitSwitch::new(self.plugin.enabled).on_toggle(move |next| {

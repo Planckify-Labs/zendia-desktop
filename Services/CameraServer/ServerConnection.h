@@ -17,6 +17,13 @@
 
 namespace CameraServer {
 
+// Zendia: the screen or window the user shares with a tab (getDisplayMedia()): the PipeWire connection the desktop's
+// ScreenCast portal gave, and the stream's node.
+struct ZendiaDisplaySource {
+    int pipewire_fd { -1 };
+    u32 node_id { 0 };
+};
+
 class ServerConnection final
     : public IPC::ConnectionFromClient<CameraClientEndpoint, CameraServerEndpoint> {
     C_OBJECT(ServerConnection);
@@ -43,6 +50,10 @@ public:
     // The cameras there are, once they are known and whenever they change.
     void set_devices(Vector<Camera::DeviceInfo> const&);
 
+    // Zendia: the screen or window the user shares with the client's tab, if any (getDisplayMedia()).
+    Function<Optional<ZendiaDisplaySource>()> zendia_display_source;
+    void zendia_close_display_streams();
+
 private:
     ServerConnection(NonnullOwnPtr<IPC::Transport>, int client_id, CameraBackend&, CapturePermissionRequest);
 
@@ -63,6 +74,8 @@ private:
         bool is_open { false };
         RefPtr<CaptureSession> session;
         OwnPtr<CameraStream> camera;
+        // Zendia: the stream reads the shared screen ("zendia-display"), which the camera permission doesn't cover.
+        bool is_display { false };
     };
 
     void send_device_list();

@@ -14,15 +14,19 @@ namespace Hub {
 
 static HashMap<u64, PictureInPictureWindowInUI*> s_picture_in_picture_windows;
 
-PictureInPictureWindowInUI::PictureInPictureWindowInUI(View& view, u64 owner_view_id, Gfx::IntSize video_size, Gfx::IntSize initial_size)
+PictureInPictureWindowInUI::PictureInPictureWindowInUI(View& view, u64 owner_view_id, Gfx::IntSize video_size, Gfx::IntSize initial_size, bool is_document)
     : m_view(view)
     , m_view_id(view.view_id())
     , m_size(initial_size)
 {
     s_picture_in_picture_windows.set(m_view_id, this);
     report_page_close_of(view);
-    if (auto* ui = ConnectionFromUI::the())
+    if (auto* ui = ConnectionFromUI::the()) {
+        // Zendia: the UI shows a document's window as a page, without a video's controls.
+        if (is_document)
+            ui->async_zendia_pip_is_document(m_view_id);
         ui->async_pip_open(m_view_id, owner_view_id, video_size);
+    }
 }
 
 PictureInPictureWindowInUI::~PictureInPictureWindowInUI()

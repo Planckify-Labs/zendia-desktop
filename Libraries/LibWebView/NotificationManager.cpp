@@ -9,6 +9,7 @@
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/NotificationAttribution.h>
 #include <LibWebView/NotificationManager.h>
+#include <LibWebView/ServiceWorkerRegistry.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentPage.h>
 
@@ -72,6 +73,7 @@ void NotificationManager::show(WebContentPage& page, u64 page_notification_id, W
         .traversable = page.traversable().make_weak_ptr<CanonicalTraversable>(),
         .tag = data.tag,
         .is_private = page.view().session().is_private(),
+        .service_worker = {},
     };
 
     // Same origin and same tag take the place of the earlier notification (the spec's oldNotification): Its page
@@ -244,6 +246,18 @@ void NotificationManager::backend_did_click(u64 id)
     auto index = index_of(id);
     if (!index.has_value())
         return;
+
+    // Zendia: a persistent notification's click goes to its registration's worker as notificationclick; with no worker
+    // to take it, it opens the site.
+    if (m_records[*index].service_worker.has_value()) {
+        auto record = m_records.take(*index);
+        auto& owner = *record.service_worker;
+        if (owner.registry && owner.registry->zendia_dispatch_notification_event(owner.registration_id, "notificationclick"sv, owner.notification))
+            return;
+        Application::the().open_url_in_new_tab_from_notification(record.origin_url, record.page_id, nullptr, record.is_private);
+        return;
+    }
+
     auto const& record = m_records[*index];
     if (record.page && record.page->is_open()) {
         // The click is the user's, so the page may open a window from its handler: The UI process checks the
@@ -272,7 +286,111 @@ void NotificationManager::backend_did_close(u64 id, NotificationBackend::ByUser 
     if (!index.has_value())
         return;
     auto record = m_records.take(*index);
+    // Zendia: the user dismissing a persistent notification is its worker's notificationclose.
+    if (record.service_worker.has_value() && by_user == NotificationBackend::ByUser::Yes && record.service_worker->registry)
+        record.service_worker->registry->zendia_dispatch_notification_event(record.service_worker->registration_id, "notificationclose"sv, record.service_worker->notification);
     report_closed(record, by_user == NotificationBackend::ByUser::Yes);
+}
+
+// Zendia: https://notifications.spec.whatwg.org/#notification-show-steps, for a persistent notification.
+u64 NotificationManager::show_for_service_worker(ServiceWorkerRegistry& registry, u64 registration_id, URL::Origin const& origin, IsPrivate is_private, JsonObject notification)
+{
+    auto text = [&](StringView key) { return Utf16String::from_utf8(notification.get_string(key).value_or({})); };
+    Web::NotificationsAPI::NotificationData data;
+    data.title = text("title"sv);
+    data.body = text("body"sv);
+    data.tag = text("tag"sv);
+    data.language = text("lang"sv);
+    auto dir = notification.get_string("dir"sv).value_or({});
+    data.direction = dir == "ltr"sv ? Web::Bindings::NotificationDirection::Ltr : dir == "rtl"sv ? Web::Bindings::NotificationDirection::Rtl : Web::Bindings::NotificationDirection::Auto;
+    data.silent = notification.get_bool("silent"sv);
+    data.require_interaction = notification.get_bool("requireInteraction"sv).value_or(false);
+    data.renotify = notification.get_bool("renotify"sv).value_or(false);
+
+    auto origin_url = URL::Parser::basic_parse(origin.serialize());
+    Record record {
+        .id = m_next_id++,
+        .page = nullptr,
+        .page_id = {},
+        .page_notification_id = 0,
+        .document_id = {},
+        .origin = origin,
+        .origin_url = origin_url.value_or(URL::about_blank()),
+        .traversable = {},
+        .tag = data.tag,
+        .is_private = is_private,
+        .service_worker = {},
+    };
+    notification.set("id"sv, record.id);
+    record.service_worker = Record::ServiceWorkerOwner { registry.make_weak_ptr<ServiceWorkerRegistry>(), registration_id, notification };
+
+    // 4. Let oldNotification be the notification in the list of notifications whose tag is notification's tag, and
+    //    whose origin is same origin with notification's origin. 5. If oldNotification is non-null, replace it.
+    Optional<u64> replaces;
+    if (!data.tag.is_empty()) {
+        for (size_t index = 0; index < m_records.size(); ++index) {
+            auto const& existing = m_records[index];
+            if (existing.tag == data.tag && existing.is_private == is_private && existing.origin.is_same_origin(origin)) {
+                replaces = existing.id;
+                report_closed(existing, false);
+                m_records.remove(index);
+                break;
+            }
+        }
+    }
+    size_t live_for_origin = 0;
+    for (auto const& existing : m_records) {
+        if (existing.is_private == is_private && existing.origin.is_same_origin(origin))
+            ++live_for_origin;
+    }
+    while (live_for_origin >= max_live_notifications_per_origin) {
+        for (size_t index = 0; index < m_records.size(); ++index) {
+            if (m_records[index].is_private == is_private && m_records[index].origin.is_same_origin(origin)) {
+                close_record_from_browser(index);
+                --live_for_origin;
+                break;
+            }
+        }
+    }
+
+    auto id = record.id;
+    m_records.append(move(record));
+    backend().show(PlatformNotification {
+        .id = id,
+        .page_id = {},
+        .replaces = replaces,
+        .data = move(data),
+        .attribution = attribution_for_origin(origin),
+        .icon = nullptr,
+    });
+    return id;
+}
+
+Vector<JsonObject> NotificationManager::service_worker_notifications(ServiceWorkerRegistry const& registry, u64 registration_id, StringView tag) const
+{
+    Vector<JsonObject> notifications;
+    for (auto const& record : m_records) {
+        if (!record.service_worker.has_value() || record.service_worker->registry.ptr() != &registry || record.service_worker->registration_id != registration_id)
+            continue;
+        if (!tag.is_empty() && record.tag != Utf16String::from_utf8(tag))
+            continue;
+        notifications.append(record.service_worker->notification);
+    }
+    return notifications;
+}
+
+void NotificationManager::close_service_worker_notification(ServiceWorkerRegistry const& registry, u64 registration_id, u64 id)
+{
+    // https://notifications.spec.whatwg.org/#close-steps
+    // A persistent notification that the worker closes fires no notificationclose.
+    auto index = index_of(id);
+    if (!index.has_value())
+        return;
+    auto const& owner = m_records[*index].service_worker;
+    if (!owner.has_value() || owner->registry.ptr() != &registry || owner->registration_id != registration_id)
+        return;
+    m_records.remove(*index);
+    backend().close(id);
 }
 
 }

@@ -138,6 +138,8 @@ private:
 
     Optional<PersistedStorage> m_persisted_storage;
     TransientStorage m_transient_storage;
+    // Zendia: which storage access grants apply (those of private windows only to the private session's cookies).
+    IsPrivate m_zendia_is_private { IsPrivate::No };
 };
 
 }

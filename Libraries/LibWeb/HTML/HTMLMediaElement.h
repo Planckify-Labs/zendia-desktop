@@ -282,6 +282,19 @@ private:
     bool has_playback_debug_info_listener() const;
     void install_playback_debug_info_reporter();
 
+public:
+    // Zendia: Encrypted Media Extensions. The element's MediaKeys (a cell of the Rust bindings), and the content keys
+    // they gave it, which its playback decrypts with.
+    GC::Ptr<GC::Cell> zendia_media_keys() const;
+    void zendia_set_media_keys(GC::Ptr<GC::Cell> media_keys);
+    void zendia_set_decryption_key(ReadonlyBytes key_id, ReadonlyBytes key);
+    void zendia_remove_decryption_key(ReadonlyBytes key_id);
+    void zendia_clear_decryption_keys();
+
+private:
+    // NB: The media elements are not to grow, so what EME needs of one is kept apart (HTMLMediaElement.cpp).
+    void zendia_set_up_decryption();
+
     bool has_media_flag(u32 flag) const { return m_media_core.flags & flag; }
     void set_media_flag(u32 flag, bool value) const
     {

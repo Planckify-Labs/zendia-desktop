@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include <AK/Array.h>
+#include <AK/ByteBuffer.h>
+#include <LibMediaCodecs/SampleEncryption.h>
 #include <AK/AtomicRefCounted.h>
 #include <AK/FixedArray.h>
 #include <AK/HashMap.h>
@@ -71,8 +74,22 @@ struct AudioSampleData {
     u32 sample_rate { 0 };
 };
 
+// Zendia: How a track's samples of a sample description are protected (the Track Encryption box of its protection
+// scheme information).
+struct TrackEncryption {
+    SampleEncryption::Scheme scheme { SampleEncryption::Scheme::Cenc };
+    bool is_protected { true };
+    u8 per_sample_iv_size { 8 };
+    Array<u8, 16> default_key_id {};
+    Vector<u8, 16> constant_iv;
+    u8 crypt_byte_block { 0 };
+    u8 skip_byte_block { 0 };
+};
+
 struct SampleEntry {
     FourCC format;
+    // Zendia
+    Optional<TrackEncryption> encryption;
     CodecID codec_id { CodecID::Unknown };
     FixedArray<u8> codec_initialization_data;
     Optional<ParsedCodec> parsed_codec;
@@ -149,6 +166,8 @@ struct TrackEntry : public AtomicRefCounted<TrackEntry> {
 };
 
 struct Movie {
+    // Zendia: the Protection System Specific Header boxes, whole: a media element's "cenc" initialization data.
+    Vector<ByteBuffer> protection_system_boxes;
     u32 timescale { 1 };
     Optional<u64> duration;
     bool has_movie_extends_box { false };
@@ -168,6 +187,8 @@ struct TrackFragmentContext {
     size_t sample_description_count { 0 };
     TrackFragmentSampleDefaults sample_defaults;
     i64 next_decode_time { 0 };
+    // Zendia: the encryption of each sample description, by index - 1.
+    Vector<Optional<TrackEncryption>> sample_entry_encryption;
 };
 
 using TrackFragmentContexts = HashMap<u32, TrackFragmentContext>;
@@ -191,6 +212,8 @@ struct TrackRun {
     Vector<u32> sample_sizes;
     Vector<u32> sample_flags;
     Vector<i64> sample_composition_time_offsets;
+    // Zendia: how each sample is encrypted, when the track is (from the Sample Encryption box).
+    Vector<Optional<SampleEncryption>> sample_encryption;
 
     size_t data_end() const { return data_position + total_data_size; }
 
@@ -230,6 +253,8 @@ struct TrackRun {
 };
 
 struct MovieFragment {
+    // Zendia: see Movie::protection_system_boxes.
+    Vector<ByteBuffer> protection_system_boxes;
     u32 sequence_number { 0 };
     size_t track_fragment_count { 0 };
     bool uses_movie_fragment_relative_addressing { false };

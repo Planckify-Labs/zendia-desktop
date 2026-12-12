@@ -204,7 +204,16 @@ impl StubBackend {
         }
 
         self.dismiss_permission_prompts_for_fullscreen();
-        self.enter_dom_fullscreen_for_tab(tab_id, Some(view_id), &url, false);
+        // A page that locked the keyboard (`navigator.keyboard.lock()`) holds the lock while it is fullscreen.
+        let locked_keys = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.keyboard_lock_requests.get(&view_id).cloned()
+        };
+        self.enter_dom_fullscreen_for_tab(tab_id, Some(view_id), &url, locked_keys.is_some());
+        if let Some(keys) = locked_keys {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.model.fullscreen.locked_keys = keys;
+        }
     }
 
     /// Enters DOM fullscreen for `tab_id` (used both by live Hub requests and by headless/unit tests).
@@ -265,6 +274,26 @@ impl StubBackend {
 
         self.sync_media_and_wake_lock_for_fullscreen(tab_id, false);
         self.publish_fullscreen_change(next_state, desired_os);
+    }
+
+    /// A page locks the keyboard (`navigator.keyboard.lock(keys)`, `Some`; an empty list locks every key) or releases
+    /// it (`None`). The lock holds while the page is fullscreen; a page already fullscreen takes it at once.
+    pub fn feed_keyboard_lock_request(&self, view_id: u64, keys: Option<Vec<String>>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &keys {
+                Some(keys) => {
+                    state.keyboard_lock_requests.insert(view_id, keys.clone());
+                }
+                None => {
+                    state.keyboard_lock_requests.remove(&view_id);
+                }
+            }
+            if state.model.fullscreen.dom_fullscreen_view_id == Some(view_id) {
+                state.model.fullscreen.locked_keys = keys.clone().unwrap_or_default();
+            }
+        }
+        self.feed_keyboard_lock_changed(view_id, keys.is_some());
     }
 
     /// Updates keyboard-lock state for an active DOM fullscreen view (triggers the 4 s warning).

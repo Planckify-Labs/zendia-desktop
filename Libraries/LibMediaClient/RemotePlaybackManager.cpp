@@ -266,6 +266,18 @@ Media::PlaybackState RemotePlaybackManager::state() const
     return m_state;
 }
 
+void RemotePlaybackManager::zendia_set_decryption_key(ReadonlyBytes key_id, ReadonlyBytes key)
+{
+    if (can_send())
+        m_client->async_zendia_set_decryption_key(m_session_id, key_id, key);
+}
+
+void RemotePlaybackManager::zendia_remove_decryption_key(ReadonlyBytes key_id)
+{
+    if (can_send())
+        m_client->async_zendia_remove_decryption_key(m_session_id, key_id);
+}
+
 void RemotePlaybackManager::set_volume(double volume)
 {
     if (can_send())

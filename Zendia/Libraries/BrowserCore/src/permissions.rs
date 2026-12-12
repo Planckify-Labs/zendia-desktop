@@ -28,6 +28,11 @@ pub enum PermissionPromptKind {
     Camera,
     CameraAndMicrophone,
     ScreenShare,
+    /// A site asks to open links of a scheme (`navigator.registerProtocolHandler`); `detail` is the scheme.
+    ProtocolHandler,
+    /// A site embedded in another asks for its cookies there (`document.requestStorageAccess`); `detail` is the
+    /// embedded site's host, `host_label` the top-level site's.
+    StorageAccess,
 }
 
 impl PermissionPromptKind {
@@ -39,6 +44,8 @@ impl PermissionPromptKind {
             Self::Camera => "camera",
             Self::CameraAndMicrophone => "camera_and_microphone",
             Self::ScreenShare => "screen_share",
+            Self::ProtocolHandler => "protocol_handler",
+            Self::StorageAccess => "storage_access",
         }
     }
 
@@ -50,6 +57,8 @@ impl PermissionPromptKind {
             "camera" => Some(Self::Camera),
             "camera_and_microphone" | "camera_microphone" => Some(Self::CameraAndMicrophone),
             "screen_share" | "screen" => Some(Self::ScreenShare),
+            "protocol_handler" | "register_protocol_handler" => Some(Self::ProtocolHandler),
+            "storage_access" => Some(Self::StorageAccess),
             _ => None,
         }
     }
@@ -63,6 +72,9 @@ impl PermissionPromptKind {
             Self::Camera => &[SitePermissionKind::Camera],
             Self::CameraAndMicrophone => &[SitePermissionKind::Camera, SitePermissionKind::Microphone],
             Self::ScreenShare => &[SitePermissionKind::ScreenShare],
+            Self::ProtocolHandler => &[SitePermissionKind::RegisterProtocolHandler],
+            // NB: Kept per embedded site under the top-level site (`SiteInfo::storage_access`), not as one decision.
+            Self::StorageAccess => &[],
         }
     }
 
@@ -74,6 +86,8 @@ impl PermissionPromptKind {
             Self::Microphone => "microphone",
             Self::Camera | Self::CameraAndMicrophone => "camera",
             Self::ScreenShare => "screen-share",
+            Self::ProtocolHandler => "open-app",
+            Self::StorageAccess => "cookies",
         }
     }
 
@@ -85,6 +99,8 @@ impl PermissionPromptKind {
             Self::Microphone => "Manage sharing your microphone with the site",
             Self::Camera | Self::CameraAndMicrophone => "Manage sharing your camera and/or microphone with the site",
             Self::ScreenShare => "Manage sharing your windows or screen with the site",
+            Self::ProtocolHandler => "Choose whether the site opens links of this kind",
+            Self::StorageAccess => "Manage the embedded site's access to its cookies",
         }
     }
 }
@@ -138,6 +154,8 @@ pub struct PermissionPrompt {
     pub screen_sources: Vec<MediaDeviceChoice>,
     pub selected_screen_source: Option<String>,
     pub shown_reported: bool,
+    /// What the kind names besides the site: the scheme of a protocol handler, the embedded site of storage access.
+    pub detail: Option<String>,
 }
 
 impl PermissionPrompt {
@@ -153,6 +171,7 @@ impl PermissionPrompt {
                 PermissionPromptKind::Geolocation => "Zendia can\u{2019}t access your location".to_string(),
                 PermissionPromptKind::Notifications => "Zendia can\u{2019}t send notifications".to_string(),
                 PermissionPromptKind::ScreenShare => "Zendia can\u{2019}t share your screen".to_string(),
+                PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => String::new(),
             };
         }
 
@@ -166,6 +185,7 @@ impl PermissionPrompt {
                     "Allow this local file to use your camera and microphone?".to_string()
                 }
                 PermissionPromptKind::ScreenShare => "Allow this local file to see your screen?".to_string(),
+                PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => String::new(),
             };
         }
 
@@ -183,6 +203,16 @@ impl PermissionPrompt {
                 format!("Allow {host} to use your camera and microphone?")
             }
             PermissionPromptKind::ScreenShare => format!("Allow {host} to see your screen?"),
+            // Firefox's `protocol.handler.add.message`-style infobar text (`WebProtocolHandlerRegistrar`).
+            PermissionPromptKind::ProtocolHandler => format!(
+                "Add {host} as an application for {} links?",
+                crate::protocol_handlers::scheme_label(self.detail.as_deref().unwrap_or_default())
+            ),
+            // Firefox's `storage-access.message` (`browser.ftl`).
+            PermissionPromptKind::StorageAccess => format!(
+                "Allow {} to use its cookies on {host}?",
+                self.detail.as_deref().unwrap_or("this site")
+            ),
         }
     }
 
@@ -196,6 +226,7 @@ impl PermissionPrompt {
                 PermissionPromptKind::Geolocation => "location",
                 PermissionPromptKind::Notifications => "notification",
                 PermissionPromptKind::ScreenShare => "screen sharing",
+                PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => "",
             };
             return Some(format!("Grant Zendia {feature} permission in system settings."));
         }
@@ -207,6 +238,12 @@ impl PermissionPrompt {
                 "Only share screens with sites you trust. Sharing can allow deceptive sites to browse as you and steal your private data."
                     .to_string(),
             );
+        }
+        if self.kind == PermissionPromptKind::StorageAccess {
+            return Some(format!(
+                "You may want to block access if it\u{2019}s not clear why {} needs this data.",
+                self.detail.as_deref().unwrap_or("this site")
+            ));
         }
         if self.show_os_hint {
             return Some("The system will ask you to grant this permission to Zendia.".to_string());
@@ -228,9 +265,14 @@ impl PermissionPrompt {
         if self.is_private || self.style == PermissionPromptStyle::SystemDeniedNotice {
             return false;
         }
+        // NB: Adding a protocol handler is its own lasting choice; storage access is always remembered, as Firefox
+        //     keeps its grants.
         !matches!(
             self.kind,
-            PermissionPromptKind::Notifications | PermissionPromptKind::ScreenShare
+            PermissionPromptKind::Notifications
+                | PermissionPromptKind::ScreenShare
+                | PermissionPromptKind::ProtocolHandler
+                | PermissionPromptKind::StorageAccess
         )
     }
 
@@ -243,6 +285,8 @@ impl PermissionPrompt {
     pub fn allow_label(&self) -> &'static str {
         if self.style == PermissionPromptStyle::SystemDeniedNotice {
             "OK"
+        } else if self.kind == PermissionPromptKind::ProtocolHandler {
+            "Add Application"
         } else {
             "Allow"
         }
@@ -252,6 +296,7 @@ impl PermissionPrompt {
     pub fn block_label(&self) -> &'static str {
         match self.kind {
             PermissionPromptKind::Notifications if !self.is_private => "Always Block",
+            PermissionPromptKind::ProtocolHandler => "Not Now",
             _ => "Block",
         }
     }
@@ -332,6 +377,9 @@ pub fn resolve_permission_outcome(
             PermissionPromptKind::Notifications => PermissionAnswerOutcome::AllowAlways,
             // Screen sharing is never permanently granted.
             PermissionPromptKind::ScreenShare => PermissionAnswerOutcome::AllowOnce,
+            PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => {
+                PermissionAnswerOutcome::AllowAlways
+            }
             PermissionPromptKind::Geolocation
             | PermissionPromptKind::Microphone
             | PermissionPromptKind::Camera
@@ -345,6 +393,15 @@ pub fn resolve_permission_outcome(
         },
         PermissionDecisionAction::Block => match prompt.kind {
             PermissionPromptKind::Notifications => PermissionAnswerOutcome::Block,
+            // "Not Now": nothing is kept.
+            PermissionPromptKind::ProtocolHandler => PermissionAnswerOutcome::Dismissed,
+            PermissionPromptKind::StorageAccess => {
+                if prompt.is_private {
+                    PermissionAnswerOutcome::Dismissed
+                } else {
+                    PermissionAnswerOutcome::Block
+                }
+            }
             PermissionPromptKind::ScreenShare => {
                 if prompt.is_private {
                     PermissionAnswerOutcome::Dismissed
@@ -597,6 +654,7 @@ mod tests {
             screen_sources: Vec::new(),
             selected_screen_source: None,
             shown_reported: false,
+            detail: None,
         }
     }
 

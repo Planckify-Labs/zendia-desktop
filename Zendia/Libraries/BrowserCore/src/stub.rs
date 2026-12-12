@@ -70,6 +70,7 @@ mod onboarding;
 mod page_actions;
 mod page_dialogs;
 mod page_layouts;
+mod page_permissions;
 mod passkeys;
 mod passwords;
 mod permissions;
@@ -87,6 +88,7 @@ mod sync;
 mod tab_actions;
 mod torrents;
 mod translation;
+mod web_share;
 pub use translation::TranslationHubSink;
 mod updater;
 pub use updater::UpdateRestartHook;
@@ -168,6 +170,8 @@ struct StubState {
     user_customized_compact: bool,
     popup_keyboard_until_ms: Option<u64>,
     user_keymap_json: Option<String>,
+    /// Keys running plugins mapped to their commands (`zendia.keymap`): `(mode, keys, plugin id, command)`.
+    plugin_keymaps: Vec<(String, String, String, String)>,
     vim: vim::VimState,
     captcha_watch: crate::captcha::CaptchaWatchService,
     /// Where the core's own site permission decisions persist (`site-settings.json`); `None` keeps them in memory.
@@ -178,6 +182,12 @@ struct StubState {
     passkey_seq: u64,
     /// The session's HTTP logins and the requests waiting for one (`http_auth.rs`).
     http_auth: http_auth::HttpAuthState,
+    web_share: web_share::WebShareState,
+    page_permissions: page_permissions::PagePermissionState,
+    /// The Picture-in-Picture view about to open that shows a document (`feed_document_pip_pending`).
+    document_pip_pending: Option<u64>,
+    /// The keys each view's page locked (`navigator.keyboard.lock()`), held while the page is fullscreen.
+    keyboard_lock_requests: std::collections::HashMap<u64, Vec<String>>,
     /// Counts the print dialog's renders; the settings it closed with, for the next one; its last sheet count.
     print_job: u64,
     print_settings: Option<crate::print::PrintSettings>,
@@ -385,12 +395,17 @@ impl StubBackend {
                 user_customized_compact: false,
                 popup_keyboard_until_ms: None,
                 user_keymap_json: None,
+                plugin_keymaps: Vec::new(),
                 vim: vim::VimState::default(),
                 captcha_watch: crate::captcha::CaptchaWatchService::default(),
                 site_store_path: None,
                 page_dialog_rules: Default::default(),
                 passkey_seq: 0,
                 http_auth: Default::default(),
+                web_share: Default::default(),
+                page_permissions: Default::default(),
+                document_pip_pending: None,
+                keyboard_lock_requests: Default::default(),
                 print_job: 0,
                 print_settings: None,
                 print_last_sheets: None,
@@ -522,16 +537,32 @@ impl StubBackend {
         let (leader, user_json) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.user_keymap_json = json;
-            (state.model.settings.vim_leader.clone(), state.user_keymap_json.clone())
+            (
+                state.model.settings.vim_leader.clone(),
+                with_plugin_keymaps(state.user_keymap_json.as_deref(), &state.plugin_keymaps),
+            )
         };
         crate::input_state::rebuild_active_vim_profile(Some(&leader), user_json.as_deref()).1
+    }
+
+    /// The keys running plugins map to their commands (`zendia.keymap`), replacing the earlier set; the user's own
+    /// `keymaps` still win over them.
+    pub fn feed_plugin_keymaps(&self, keymaps: Vec<(String, String, String, String)>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .plugin_keymaps = keymaps;
+        self.refresh_active_vim_profile();
     }
 
     /// Rebuilds the active vim [`zendia_keymap::Profile`] from current `vim_leader` and `user_keymap_json` (`CFG-04`, `CFG-05`).
     pub fn refresh_active_vim_profile(&self) {
         let (leader, user_json) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            (state.model.settings.vim_leader.clone(), state.user_keymap_json.clone())
+            (
+                state.model.settings.vim_leader.clone(),
+                with_plugin_keymaps(state.user_keymap_json.as_deref(), &state.plugin_keymaps),
+            )
         };
         let _ = crate::input_state::rebuild_active_vim_profile(Some(&leader), user_json.as_deref());
     }
@@ -806,6 +837,8 @@ impl StubBackend {
     /// Attaches a real tab source so tab and navigation commands forward to it.
     pub fn attach_tab_source(&self, source: Arc<dyn TabSource>) {
         *self.tab_source.lock().unwrap_or_else(|error| error.into_inner()) = Some(source);
+        // The engine hears what the user chose for schemes sites handle, and the storage access grants.
+        self.push_page_permissions_to_engine();
     }
 
     fn current_tab_source(&self) -> Option<Arc<dyn TabSource>> {
@@ -2331,7 +2364,8 @@ impl StubBackend {
             for origin in record.sites.keys() {
                 let permissions = crate::site_store::permissions_for(&record, origin);
                 let schemes = crate::site_store::open_schemes_for(&record, origin);
-                if permissions.is_empty() && schemes.is_empty() {
+                let (access, refused) = crate::site_store::storage_access_for(&record, origin);
+                if permissions.is_empty() && schemes.is_empty() && access.is_empty() && refused.is_empty() {
                     continue;
                 }
                 let entry = state
@@ -2345,6 +2379,9 @@ impl StubBackend {
                 for scheme in schemes {
                     entry.allow_scheme(&scheme);
                 }
+                let (allowed, blocked) = crate::site_store::storage_access_for(&record, origin);
+                entry.storage_access = allowed;
+                entry.storage_access_blocked = blocked;
                 updated.push(entry.clone());
             }
             updated
@@ -2352,6 +2389,7 @@ impl StubBackend {
         for info in updated {
             self.bus.publish(Event::SiteInfoUpdated { info });
         }
+        self.push_page_permissions_to_engine();
     }
 
     /// Mirrors the engine's site settings: the hosts the content blocker skips, and its per-site autoplay rules as
@@ -5809,6 +5847,12 @@ impl BrowserCore for StubBackend {
             | Command::PasskeysLoad
             | Command::PasskeyRemove { .. }) => self.handle_passkey_command(command),
             command @ Command::HttpAuthAnswer { .. } => self.handle_http_auth_command(command),
+            command @ (Command::WebShareChoose { .. } | Command::WebShareCancel { .. }) => {
+                self.handle_web_share_command(command)
+            }
+            command @ (Command::ProtocolHandlerSetAction { .. }
+            | Command::ProtocolHandlerRemove { .. }
+            | Command::StorageAccessForget { .. }) => self.handle_protocol_handler_command(command),
             command @ (Command::PrintSet { .. } | Command::PrintRun | Command::PrintCancel) => {
                 self.handle_print_command(command)
             }
@@ -7211,6 +7255,7 @@ impl BrowserCore for StubBackend {
             | Command::PluginRemove { .. }
             | Command::PluginOpenPanel { .. }
             | Command::PluginRestart { .. }
+            | Command::PluginRun { .. }
             | Command::ExtensionToggle { .. }
             | Command::ExtensionSetEnabled { .. }
             | Command::ExtensionSetPrivateAllowed { .. }
@@ -8588,6 +8633,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         settings: crate::settings::BrowserSettings::default(),
         plugins_enabled: true,
         plugins: crate::modules::sample_plugins(),
+        plugin_commands: Vec::new(),
         extensions: crate::modules::sample_extensions(),
         extension_commands: Vec::new(),
         pending_extension_prompt: None,
@@ -8644,6 +8690,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         passkey_prompts: BTreeMap::new(),
         stored_passkeys: None,
         http_auth_prompts: BTreeMap::new(),
+        web_share_prompts: BTreeMap::new(),
+        protocol_handlers: Default::default(),
         print_dialog: None,
         toolbar_customizer_open: false,
         login_dropdown: None,
@@ -11015,4 +11063,39 @@ mod tests {
         let url = core.model().active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
         assert_eq!(url, "https://docs.test/?q=tokio");
     }
+}
+
+/// The user's `zendia.json` keymap overlay with the plugins' keys added as one more `plugins` spec, below the user's
+/// own `keymaps`. An overlay that doesn't parse is left as it is, so its error still shows.
+fn with_plugin_keymaps(user_json: Option<&str>, keymaps: &[(String, String, String, String)]) -> Option<String> {
+    if keymaps.is_empty() {
+        return user_json.map(str::to_string);
+    }
+    let mut root = match user_json.filter(|json| !json.trim().is_empty()) {
+        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(value) if value.is_object() => value,
+            _ => return Some(json.to_string()),
+        },
+        None => serde_json::json!({}),
+    };
+    let keys: Vec<serde_json::Value> = keymaps
+        .iter()
+        .map(|(mode, lhs, plugin_id, command)| {
+            serde_json::json!({
+                "mode": mode,
+                "lhs": lhs,
+                "rhs": "plugin.run",
+                "args": { "plugin_id": plugin_id, "name": command },
+            })
+        })
+        .collect();
+    let plugins = root
+        .as_object_mut()
+        .expect("checked above")
+        .entry("plugins")
+        .or_insert_with(|| serde_json::json!([]));
+    if let Some(list) = plugins.as_array_mut() {
+        list.push(serde_json::json!({ "name": "zendia-plugins", "keys": keys }));
+    }
+    Some(root.to_string())
 }

@@ -36,6 +36,8 @@ pub(super) struct MediaAdapterState {
     pub pip_views: HashMap<u64, TabId>,
     /// Tab for which auto-PiP was most recently requested, consumed when `pip_open` arrives.
     pub pending_auto_pip_tab: Option<TabId>,
+    /// The Picture-in-Picture views that show a document of their own, not a video.
+    pub document_pip_views: std::collections::HashSet<u64>,
     /// Last 1 s confirm generation scheduled per tab so duplicate signals never spawn duplicate timers.
     pub scheduled_confirm_gen: HashMap<TabId, u64>,
     /// Monotonic counter invalidating pending 1 s PiP auto-close timers.
@@ -300,6 +302,16 @@ impl HubTabAdapter {
 
     /// Handles `PipOpen` from Hub: registers the PiP view, configures CPU backing-store presentation, and asks the
     /// UI to open the floating PiP window.
+    /// The Picture-in-Picture window about to open shows a document of its own (`zendia_pip_is_document`).
+    pub fn on_pip_is_document(&self, view_id: u64) {
+        self.media_state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .document_pip_views
+            .insert(view_id);
+        self.core.feed_document_pip_pending(view_id);
+    }
+
     pub fn on_pip_open(&self, view_id: u64, owner_view_id: u64, video_size: Gfx_IntSize) {
         let owner_tab_id = self.tab_id_for_view(owner_view_id);
         let opened_by_auto_pip = {
@@ -316,7 +328,17 @@ impl HubTabAdapter {
         } else {
             1.0
         };
-        let initial = zendia_browser_core::pip::initial_size((video_size.width, video_size.height), (1920, 1080));
+        let is_document = self
+            .media_state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .document_pip_views
+            .contains(&view_id);
+        let initial = if is_document {
+            zendia_browser_core::pip::document_window_size((video_size.width, video_size.height), (1920, 1080))
+        } else {
+            zendia_browser_core::pip::initial_size((video_size.width, video_size.height), (1920, 1080))
+        };
         let hub = hub::connection();
         hub.post_or_log(server::ViewSetPresentsFromCpuMemory {
             view_id,
@@ -350,7 +372,10 @@ impl HubTabAdapter {
             (video_size.width, video_size.height),
             opened_by_auto_pip,
         );
-        self.post_automation(owner_view_id, AutomationRequest::MediaSnapshot, false);
+        // A document Picture-in-Picture window shows a page, not a video: there's no video whose going away closes it.
+        if !is_document {
+            self.post_automation(owner_view_id, AutomationRequest::MediaSnapshot, false);
+        }
     }
 
     /// Handles `PipSetVideoSize` from Hub.
@@ -369,6 +394,7 @@ impl HubTabAdapter {
         {
             let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
             state.pip_views.remove(&view_id);
+            state.document_pip_views.remove(&view_id);
             state.pip_auto_close_gen = state.pip_auto_close_gen.wrapping_add(1);
             state.pip_auto_close_armed = false;
         }
@@ -395,7 +421,7 @@ impl HubTabAdapter {
                     .model()
                     .pip
                     .as_ref()
-                    .is_some_and(|p| !p.hidden && p.owner_tab_id == tab_id);
+                    .is_some_and(|p| !p.hidden && !p.is_document && p.owner_tab_id == tab_id);
                 if pip_owner_matches {
                     if *pip_video_present {
                         let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
@@ -412,7 +438,7 @@ impl HubTabAdapter {
                     .model()
                     .pip
                     .as_ref()
-                    .is_some_and(|p| !p.hidden && p.owner_tab_id == tab_id);
+                    .is_some_and(|p| !p.hidden && !p.is_document && p.owner_tab_id == tab_id);
                 if pip_owner_matches {
                     self.schedule_pip_auto_close(tab_id);
                 }
@@ -454,7 +480,7 @@ impl HubTabAdapter {
                 .model()
                 .pip
                 .as_ref()
-                .is_some_and(|p| !p.hidden && p.owner_tab_id == owner_tab_id);
+                .is_some_and(|p| !p.hidden && !p.is_document && p.owner_tab_id == owner_tab_id);
             if !pip_still_for_tab {
                 return;
             }

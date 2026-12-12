@@ -372,6 +372,18 @@ void Client::playback_session_error(u64 session_id, Media::DecoderError error)
         playback_manager->error({}, move(error));
 }
 
+void Client::zendia_playback_session_encrypted(u64 session_id, String init_data_type, ByteBuffer init_data)
+{
+    if (auto* playback_manager = find_playback_manager(session_id); playback_manager && playback_manager->on_encrypted)
+        playback_manager->on_encrypted(move(init_data_type), move(init_data));
+}
+
+void Client::zendia_playback_session_waiting_for_key(u64 session_id)
+{
+    if (auto* playback_manager = find_playback_manager(session_id); playback_manager && playback_manager->on_waiting_for_key)
+        playback_manager->on_waiting_for_key();
+}
+
 void Client::playback_session_video_resized(u64 session_id, Media::VideoSinkHandle handle, u32 width, u32 height)
 {
     if (auto* playback_manager = find_playback_manager(session_id))

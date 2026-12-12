@@ -199,6 +199,8 @@ public:
     // https://html.spec.whatwg.org/multipage/interaction.html#close-watcher-manager
     DOM::RustFFI::CloseWatcherManagerField& close_watcher_manager() { return m_close_watcher_manager; }
     [[nodiscard]] GC::Ref<CookieStore::CookieStore> cookie_store();
+    // Zendia: https://wicg.github.io/document-picture-in-picture/#dom-window-documentpictureinpicture
+    [[nodiscard]] GC::Ref<PictureInPicture::DocumentPictureInPicture> document_picture_in_picture();
     [[nodiscard]] GC::Ref<Speech::SpeechSynthesis> speech_synthesis();
 
     void alert(Utf16String const& message = {});
@@ -330,6 +332,7 @@ private:
     GC::Ptr<Location> m_location;
     DOM::RustFFI::CloseWatcherManagerField m_close_watcher_manager {};
     GC::Ptr<CookieStore::CookieStore> m_cookie_store;
+    GC::Ptr<PictureInPicture::DocumentPictureInPicture> m_document_picture_in_picture;
     GC::Ptr<Speech::SpeechSynthesis> m_speech_synthesis;
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-navigation-api

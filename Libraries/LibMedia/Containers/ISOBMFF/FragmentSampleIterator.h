@@ -22,6 +22,8 @@ struct Sample {
     bool is_sync_sample { false };
     size_t data_position { 0 };
     size_t data_size { 0 };
+    // Zendia
+    Optional<SampleEncryption> encryption;
 };
 
 class MEDIA_API FragmentSampleIterator {

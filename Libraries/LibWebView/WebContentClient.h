@@ -100,6 +100,7 @@ public:
     virtual void close_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentId agent_id, Web::HTML::WorkerAgentOwnerToken owner_token) override;
     virtual void did_request_service_worker_registration(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, URL::URL client_url) override;
     virtual void did_request_service_worker_registrations(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id) override;
+    virtual void zendia_did_request_service_worker_extra(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes) override;
     virtual void did_request_navigation_preload(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation operation, ByteString header_value) override;
     virtual void did_request_cache_storage_operation(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, Web::ServiceWorker::CacheStorageRequest request) override;
     virtual void did_provide_service_worker_client_snapshots(Web::PageId page_id, u64 gather_id, Vector<Web::ServiceWorker::ServiceWorkerClientSnapshot> snapshots) override;
@@ -222,6 +223,8 @@ public:
     // The same for the camera, whose permission is another: the process's CameraServer hears of it.
     ErrorOr<void> grant_camera_capture_to_file(URL::URL const&);
     void update_camera_capture_permission();
+    // Zendia: see ViewImplementation::zendia_set_display_source.
+    void zendia_set_display_source(int pipewire_fd, u32 node_id);
     // The cameras by name, the default one marked, if the process has looked for cameras; none otherwise.
     Vector<Camera::DeviceInfo> camera_devices() const;
     // The camera the user chose, which every process's pages get from here on when they name none. It lasts as long as

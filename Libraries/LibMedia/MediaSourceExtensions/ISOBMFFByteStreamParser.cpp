@@ -173,6 +173,7 @@ Media::DecoderErrorOr<void> ISOBMFFByteStreamParser::parse_initialization_segmen
     }
 
     m_duration = movie.duration_as_time();
+    auto protection_system_boxes = movie.protection_system_boxes;
     m_track_entries = move(movie.tracks);
 
     m_video_tracks.clear();
@@ -196,17 +197,25 @@ Media::DecoderErrorOr<void> ISOBMFFByteStreamParser::parse_initialization_segmen
             VERIFY_NOT_REACHED();
         }();
 
+        Vector<Optional<TrackEncryption>> sample_entry_encryption;
+        for (auto const& sample_entry : track_entry->sample_entries)
+            sample_entry_encryption.append(sample_entry.encryption);
         m_track_fragment_contexts.set(track_id, {
                                                     .timescale = track_entry->timescale,
                                                     .composition_to_presentation_offset = track_entry->composition_to_presentation_offset,
                                                     .sample_description_count = track_entry->sample_entries.size(),
                                                     .sample_defaults = track_entry->fragment_defaults,
+                                                    .next_decode_time = 0,
+                                                    .sample_entry_encryption = move(sample_entry_encryption),
                                                 });
 
         if (!maybe_tracks_for_type)
             continue;
         auto& tracks_for_type = *maybe_tracks_for_type;
-        tracks_for_type.append(track_from_track_entry(track_entry, tracks_for_type.is_empty()));
+        auto track = track_from_track_entry(track_entry, tracks_for_type.is_empty());
+        if (any_of(track_entry->sample_entries, [](auto const& entry) { return entry.encryption.has_value(); }))
+            track.set_encryption_initialization_data(protection_system_boxes);
+        tracks_for_type.append(move(track));
     }
 
     restore_position.disarm();
@@ -393,6 +402,7 @@ Media::DecoderErrorOr<ParseMediaSegmentResult> ISOBMFFByteStreamParser::parse_me
                         move(data),
                         move(new_codec_configuration)),
                 });
+                result.coded_frames.last().coded_frame.set_encryption(sample.encryption);
                 return {};
             };
 

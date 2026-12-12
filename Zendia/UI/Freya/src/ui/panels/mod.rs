@@ -1263,7 +1263,13 @@ impl Component for GenericSidePanel {
                 ScrollView::new()
                     .width(Size::fill())
                     .height(Size::flex(1.0))
-                    .child(DeclaredUi::new(ui_node))
+                    // NB: The panel insets what a plugin declares, so no plugin's content touches the glass's edge.
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .padding(Gaps::new(10.0, 14.0, 14.0, 14.0))
+                            .child(DeclaredUi::new(ui_node)),
+                    )
                     .into_element()
             } else {
                 rect()

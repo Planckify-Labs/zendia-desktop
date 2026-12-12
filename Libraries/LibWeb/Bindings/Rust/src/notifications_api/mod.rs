@@ -8,3 +8,5 @@
 
 pub(crate) mod notification;
 pub(crate) mod notification_permission;
+// Zendia: The events of a service worker registration's notifications.
+pub(crate) mod notification_event;

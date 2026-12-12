@@ -30,6 +30,8 @@ private:
     virtual void set_capture_permission(u64 tab_id, bool granted) override;
     virtual void set_preferred_device(ByteString device_id) override;
     virtual void capture_decided(u64 request_id, bool allowed) override;
+    virtual void zendia_set_display_source(u64 tab_id, IPC::File pipewire_remote, u32 node_id) override;
+    virtual void zendia_clear_display_source(u64 tab_id) override;
 };
 
 }

@@ -755,6 +755,12 @@ public:
     // Zendia: a request of the page needs an HTTP login (Basic or Digest). The details are JSON (url, origin, method,
     // challenge, retry, navigation); the answer is JSON with the `Authorization` value ("authorization"), or {}.
     Function<void(String const& details_json, Function<void(String)> on_answer)> on_zendia_http_auth;
+    // Zendia: a document of the view's page asks the browser for what only it gives (Web Share's sheet, protocol
+    // handlers, storage access, ...), by kind, with JSON details the UI process completed and checked, and data.
+    Function<void(String const& kind, String const& details_json, Vector<ByteBuffer> blobs, Function<void(String)> on_answer)> on_zendia_page_request;
+    // Zendia: the screen or window the user shares with the tab (getDisplayMedia()), for the CameraServers of the
+    // processes hosting its pages; a negative descriptor clears it. Takes the descriptor.
+    void zendia_set_display_source(int pipewire_fd, u32 node_id);
     // Zendia: a drag started in the page (see Page::page_did_start_drag).
     Function<void(Vector<String> const&, Vector<String> const&)> on_start_drag;
     Function<void()> on_leave_tooltip_area;
@@ -952,6 +958,8 @@ protected:
     void update_compositor_display_metadata(WebContentPage&);
 
     explicit ViewImplementation(IsPrivate = IsPrivate::No);
+    // Zendia: A view in the given browsing session (a container's), or the session its privacy picks when null.
+    ViewImplementation(IsPrivate, RefPtr<BrowsingSession> session);
 
     void set_owner_view(ViewImplementation& owner_view);
 

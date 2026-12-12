@@ -1312,6 +1312,10 @@ pub struct BrowserModel {
     pub toolbar_customizer_open: bool,
     /// The HTTP login prompt (Basic and Digest) of each tab.
     pub http_auth_prompts: BTreeMap<TabId, crate::http_auth::HttpAuthPrompt>,
+    /// The share sheet a page opened in each tab (`navigator.share`).
+    pub web_share_prompts: BTreeMap<TabId, crate::web_share::WebSharePrompt>,
+    /// The sites that open links of a scheme, and what the user chose for each scheme (Settings → Applications).
+    pub protocol_handlers: crate::protocol_handlers::ProtocolHandlers,
     /// The passkeys the browser keeps, once Settings asked for them.
     pub stored_passkeys: Option<crate::passkeys::StoredPasskeys>,
     /// The passkey prompt of each tab in a WebAuthn ceremony.
@@ -1396,6 +1400,8 @@ pub struct BrowserModel {
     pub settings: BrowserSettings,
     pub plugins_enabled: bool,
     pub plugins: Vec<PluginInfo>,
+    /// The commands running plugins registered (`zendia.command`), offered in the palette.
+    pub plugin_commands: Vec<crate::modules::PluginCommand>,
     pub extensions: Vec<ExtensionInfo>,
     pub extension_commands: Vec<ExtensionCommand>,
     pub pending_extension_prompt: Option<ExtensionPrompt>,
@@ -2506,6 +2512,7 @@ impl BrowserModel {
                 self.password_prompts.remove(tab_id);
                 self.passkey_prompts.remove(tab_id);
                 self.http_auth_prompts.remove(tab_id);
+                self.web_share_prompts.remove(tab_id);
                 self.autofill_prompts.remove(tab_id);
                 if self.login_dropdown.as_ref().is_some_and(|d| d.tab_id == *tab_id) {
                     self.login_dropdown = None;
@@ -3019,6 +3026,26 @@ impl BrowserModel {
                     }
                     None => {
                         if self.http_auth_prompts.remove(tab_id).is_none() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Event::ProtocolHandlersChanged { handlers } => {
+                if &self.protocol_handlers == handlers {
+                    return false;
+                }
+                self.protocol_handlers = handlers.clone();
+                true
+            }
+            Event::WebSharePromptChanged { tab_id, prompt } => {
+                match prompt {
+                    Some(prompt) => {
+                        self.web_share_prompts.insert(*tab_id, prompt.clone());
+                    }
+                    None => {
+                        if self.web_share_prompts.remove(tab_id).is_none() {
                             return false;
                         }
                     }

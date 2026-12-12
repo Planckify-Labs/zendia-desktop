@@ -60,6 +60,8 @@ public:
     virtual void page_did_post_message_to_service_worker(Web::ServiceWorker::ServiceWorkerClientSnapshot, Web::ServiceWorker::ServiceWorkerId, Web::HTML::SerializedTransferRecord) override;
     virtual void page_did_post_message_to_service_worker_client(String client_id, Web::HTML::SerializedTransferRecord) override;
     virtual void page_did_request_navigation_preload(Web::HTML::EnvironmentId const&, Web::ServiceWorker::ServiceWorkerRequestId, Web::ServiceWorker::ServiceWorkerRegistrationId, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation, ByteString header_value) override;
+    // Zendia: see Web::ServiceWorker::set_zendia_service_worker_request_handler().
+    void zendia_request_service_worker_extra(Web::HTML::EnvironmentId const&, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes);
     virtual void page_did_release_cache_objects(Web::HTML::EnvironmentId const&, Vector<u64> const&) override;
     virtual Web::HubWillReply page_did_request_cache_storage_operation(Web::HTML::EnvironmentId const&, u64 request_id, Web::ServiceWorker::CacheStorageRequest const&) override;
     virtual void page_did_request_service_worker_clients(Web::ServiceWorker::ServiceWorkerRequestId, String client_id, bool is_get, bool include_uncontrolled, Web::Bindings::ClientType) override;

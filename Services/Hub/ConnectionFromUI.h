@@ -59,6 +59,8 @@ private:
     // ^HubServerEndpoint
     virtual Messages::HubServer::InitializeResponse initialize() override;
     virtual Messages::HubServer::CreateViewResponse create_view(Hub::NewViewRequest request) override;
+    virtual Messages::HubServer::ZendiaCreateViewInContainerResponse zendia_create_view_in_container(Hub::NewViewRequest request, String container) override;
+    Messages::HubServer::CreateViewResponse zendia_create_view(Hub::NewViewRequest, Optional<String> container);
     virtual Messages::HubServer::ViewDescriptionResponse view_description(u64 view_id) override;
     virtual void ui_did_start() override;
     virtual void add_web_ui_page(String host, String title) override;
@@ -274,6 +276,13 @@ private:
     virtual void zendia_load_passkeys(u64 request_id) override;
     virtual void zendia_remove_passkey(u64 request_id, String id) override;
     virtual void zendia_answer_http_auth(u64 view_id, u64 answer_id, String answer_json) override;
+    virtual void zendia_answer_page_request(u64 view_id, u64 answer_id, String answer_json) override;
+    virtual void zendia_set_protocol_handlers(String handlers_json) override;
+    virtual void zendia_set_display_source(u64 view_id, IPC::File pipewire_remote, u32 node_id) override;
+    virtual void zendia_clear_display_source(u64 view_id) override;
+    virtual void zendia_answer_service_worker_request(u64 answer_id, String answer_json) override;
+    virtual void zendia_dispatch_push(String scope_url, bool is_private, Optional<ByteBuffer> data) override;
+    virtual void zendia_set_storage_access_grants(String grants_json) override;
     virtual void zendia_view_media_session_action(u64 view_id, Web::Bindings::MediaSessionAction, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) override;
     void zendia_send_passkeys(u64 request_id, Optional<bool> removed);
 };

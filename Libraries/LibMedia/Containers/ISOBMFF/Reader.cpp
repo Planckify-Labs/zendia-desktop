@@ -233,6 +233,13 @@ DecoderErrorOr<Movie> Reader::parse_movie_box(Streamer& streamer, BoxHeader cons
             auto track_id = track->track_id;
             if (movie.tracks.set(track_id, move(track)) != HashSetResult::InsertedNewEntry)
                 return DecoderError::format(DecoderErrorCategory::Corrupted, "Found a duplicate track ID {}", track_id);
+        } else if (child.type == PROTECTION_SYSTEM_SPECIFIC_HEADER_BOX) {
+            // Zendia: the whole box is the initialization data.
+            if (child.content_size.has_value()) {
+                TRY(streamer.seek_to_position(child.position));
+                auto box = TRY(streamer.read_bytes(child.end_position().value() - child.position));
+                movie.protection_system_boxes.append(MUST(ByteBuffer::copy(box.span())));
+            }
         } else if (child.type == MOVIE_EXTENDS_BOX) {
             movie.has_movie_extends_box = true;
             TRY(parse_child_boxes(streamer, child, IsTopLevel::No, [&](BoxHeader const& extends_child) -> DecoderErrorOr<IterationDecision> {
@@ -593,11 +600,67 @@ DecoderErrorOr<Vector<SampleEntry>> Reader::parse_sample_description_box(Streame
     return entries;
 }
 
+// Zendia: The Protection Scheme Information box of an encrypted sample entry: the original format and how its samples
+// are protected (ISO/IEC 23001-7, 8.1).
+static DecoderErrorOr<void> parse_protection_scheme_information_box(Streamer& streamer, BoxHeader const& header, SampleEntry& entry)
+{
+    TrackEncryption encryption;
+    bool found_track_encryption = false;
+    TRY(Reader::parse_child_boxes(streamer, header, IsTopLevel::No, [&](BoxHeader const& child) -> DecoderErrorOr<IterationDecision> {
+        if (child.type == ORIGINAL_FORMAT_BOX) {
+            auto original_format = TRY(streamer.read_four_cc());
+            entry.codec_id = codec_id_from_sample_entry_format(original_format);
+        } else if (child.type == SCHEME_TYPE_BOX) {
+            TRY(Reader::read_full_box_header(streamer));
+            auto scheme = TRY(streamer.read_four_cc());
+            if (scheme == CENC_SCHEME)
+                encryption.scheme = SampleEncryption::Scheme::Cenc;
+            else if (scheme == CBCS_SCHEME)
+                encryption.scheme = SampleEncryption::Scheme::Cbcs;
+            else
+                return DecoderError::not_implemented();
+        } else if (child.type == SCHEME_INFORMATION_BOX) {
+            TRY(Reader::parse_child_boxes(streamer, child, IsTopLevel::No, [&](BoxHeader const& scheme_child) -> DecoderErrorOr<IterationDecision> {
+                if (scheme_child.type != TRACK_ENCRYPTION_BOX)
+                    return IterationDecision::Continue;
+                auto full_box = TRY(Reader::read_full_box_header(streamer));
+                TRY(streamer.skip(1)); // reserved
+                auto pattern = TRY(streamer.read<u8>());
+                if (full_box.version > 0) {
+                    encryption.crypt_byte_block = pattern >> 4;
+                    encryption.skip_byte_block = pattern & 0xf;
+                }
+                encryption.is_protected = TRY(streamer.read<u8>()) != 0;
+                encryption.per_sample_iv_size = TRY(streamer.read<u8>());
+                auto key_id = TRY(streamer.read_bytes(16));
+                for (size_t i = 0; i < 16; ++i)
+                    encryption.default_key_id[i] = key_id[i];
+                if (encryption.is_protected && encryption.per_sample_iv_size == 0) {
+                    auto constant_iv_size = TRY(streamer.read<u8>());
+                    if (constant_iv_size != 8 && constant_iv_size != 16)
+                        return DecoderError::corrupted("Track Encryption box has an invalid constant IV size"sv);
+                    auto constant_iv = TRY(streamer.read_bytes(constant_iv_size));
+                    encryption.constant_iv.append(constant_iv.data(), constant_iv.size());
+                }
+                if (encryption.per_sample_iv_size != 0 && encryption.per_sample_iv_size != 8 && encryption.per_sample_iv_size != 16)
+                    return DecoderError::corrupted("Track Encryption box has an invalid IV size"sv);
+                found_track_encryption = true;
+                return IterationDecision::Continue;
+            }));
+        }
+        return IterationDecision::Continue;
+    }));
+    if (found_track_encryption)
+        entry.encryption = move(encryption);
+    return {};
+}
+
 DecoderErrorOr<SampleEntry> Reader::parse_sample_entry(Streamer& streamer, BoxHeader const& header, HandlerType handler_type)
 {
     SampleEntry entry;
     entry.format = header.type;
     entry.codec_id = codec_id_from_sample_entry_format(header.type);
+    auto is_encrypted = first_is_one_of(header.type, ENCRYPTED_VIDEO_SAMPLE_ENTRY, ENCRYPTED_AUDIO_SAMPLE_ENTRY);
 
     TRY(streamer.skip(6)); // reserved
     TRY(streamer.skip(2)); // data_reference_index
@@ -656,6 +719,18 @@ DecoderErrorOr<SampleEntry> Reader::parse_sample_entry(Streamer& streamer, BoxHe
         // We cannot parse further for formats we don't understand, as the child boxes may be preceded by fields we
         // don't know how to parse (yet).
         return entry;
+    }
+
+    // Zendia: An encrypted sample entry names its original format in its protection scheme information, which may
+    //         follow the codec configuration, so it is read first.
+    if (is_encrypted) {
+        auto children_position = streamer.position();
+        TRY(parse_child_boxes(streamer, header, IsTopLevel::No, [&](BoxHeader const& child) -> DecoderErrorOr<IterationDecision> {
+            if (child.type == PROTECTION_SCHEME_INFO_BOX)
+                TRY(parse_protection_scheme_information_box(streamer, child, entry));
+            return IterationDecision::Continue;
+        }));
+        TRY(streamer.seek_to_position(children_position));
     }
 
     Optional<CodingIndependentCodePoints> color_from_colour_information_box;
@@ -837,6 +912,11 @@ DecoderErrorOr<MovieFragment> Reader::parse_movie_fragment_box(Streamer& streame
             if (!found_movie_fragment_header)
                 return DecoderError::corrupted("Track Fragment box appeared before the Movie Fragment Header box"sv);
             TRY(parse_track_fragment_box(streamer, child, addressing, contexts, fragment));
+        } else if (child.type == PROTECTION_SYSTEM_SPECIFIC_HEADER_BOX && child.content_size.has_value()) {
+            // Zendia: see Movie::protection_system_boxes.
+            TRY(streamer.seek_to_position(child.position));
+            auto box = TRY(streamer.read_bytes(child.end_position().value() - child.position));
+            fragment.protection_system_boxes.append(MUST(ByteBuffer::copy(box.span())));
         }
         return IterationDecision::Continue;
     }));
@@ -874,6 +954,15 @@ DecoderErrorOr<void> Reader::parse_track_fragment_box(Streamer& streamer, BoxHea
     bool found_track_fragment_header = false;
     bool found_decode_time = false;
     bool is_first_track_run = true;
+    // Zendia: the runs of this track fragment, and its Sample Encryption box's entries, which describe the samples of
+    //         those runs in order.
+    auto first_run_index = fragment.track_runs.size();
+    struct SampleEncryptionEntry {
+        Vector<u8, 16> iv;
+        Vector<SampleEncryption::Subsample> subsamples;
+    };
+    Vector<SampleEncryptionEntry> sample_encryption_entries;
+    bool found_sample_encryption = false;
 
     TRY(parse_child_boxes(streamer, header, IsTopLevel::No, [&](BoxHeader const& child) -> DecoderErrorOr<IterationDecision> {
         if (child.type == TRACK_FRAGMENT_HEADER_BOX) {
@@ -945,6 +1034,38 @@ DecoderErrorOr<void> Reader::parse_track_fragment_box(Streamer& streamer, BoxHea
             }
             next_sample_decode_time = base_media_decode_time;
             found_decode_time = true;
+        } else if (child.type == SAMPLE_ENCRYPTION_BOX) {
+            // Zendia: ISO/IEC 23001-7, 7.2.
+            if (!found_track_fragment_header)
+                return DecoderError::corrupted("Sample Encryption box appeared before the Track Fragment Header box"sv);
+            static constexpr u32 USE_SUBSAMPLE_ENCRYPTION = 0x2;
+            auto full_box = TRY(read_full_box_header(streamer));
+            auto const& encryption = context.sample_entry_encryption.get(defaults.sample_description_index - 1);
+            u8 iv_size = encryption.has_value() && encryption->has_value() ? (*encryption)->per_sample_iv_size : 8;
+            auto sample_count = TRY(streamer.read<u32>());
+            auto box_end = child.end_position().value();
+            if (static_cast<u64>(sample_count) * iv_size > box_end - streamer.position())
+                return DecoderError::corrupted("Sample Encryption box is too small for its samples"sv);
+            DECODER_TRY_ALLOC(sample_encryption_entries.try_ensure_capacity(sample_count));
+            for (u32 index = 0; index < sample_count; ++index) {
+                SampleEncryptionEntry entry;
+                if (iv_size > 0) {
+                    auto iv = TRY(streamer.read_bytes(iv_size));
+                    entry.iv.append(iv.data(), iv.size());
+                }
+                if ((full_box.flags & USE_SUBSAMPLE_ENCRYPTION) != 0) {
+                    auto subsample_count = TRY(streamer.read<u16>());
+                    if (static_cast<u64>(subsample_count) * 6 > box_end - streamer.position())
+                        return DecoderError::corrupted("Sample Encryption box is too small for its subsamples"sv);
+                    for (u16 subsample = 0; subsample < subsample_count; ++subsample) {
+                        auto clear_bytes = TRY(streamer.read<u16>());
+                        auto protected_bytes = TRY(streamer.read<u32>());
+                        entry.subsamples.append({ clear_bytes, protected_bytes });
+                    }
+                }
+                sample_encryption_entries.unchecked_append(move(entry));
+            }
+            found_sample_encryption = true;
         } else if (child.type == TRACK_RUN_BOX) {
             if (!found_track_fragment_header)
                 return DecoderError::corrupted("Track Run box appeared before the Track Fragment Header box"sv);
@@ -1058,6 +1179,39 @@ DecoderErrorOr<void> Reader::parse_track_fragment_box(Streamer& streamer, BoxHea
 
     if (!found_track_fragment_header)
         return DecoderError::corrupted("Track Fragment box contains no Track Fragment Header box"sv);
+
+    // Zendia: each sample of the fragment's runs is encrypted as its sample description's Track Encryption box and
+    //         its entry of the Sample Encryption box say.
+    if (auto const& description_encryption = context.sample_entry_encryption.get(defaults.sample_description_index - 1); description_encryption.has_value() && description_encryption->has_value() && (*description_encryption)->is_protected) {
+        auto const& track_encryption = **description_encryption;
+        size_t entry_index = 0;
+        for (auto run_index = first_run_index; run_index < fragment.track_runs.size(); ++run_index) {
+            auto& run = fragment.track_runs[run_index];
+            DECODER_TRY_ALLOC(run.sample_encryption.try_ensure_capacity(run.sample_count));
+            for (u32 sample = 0; sample < run.sample_count; ++sample, ++entry_index) {
+                SampleEncryption encryption {
+                    .scheme = track_encryption.scheme,
+                    .key_id = track_encryption.default_key_id,
+                    .iv = track_encryption.constant_iv,
+                    .subsamples = {},
+                    .crypt_byte_block = track_encryption.crypt_byte_block,
+                    .skip_byte_block = track_encryption.skip_byte_block,
+                };
+                if (found_sample_encryption) {
+                    if (entry_index >= sample_encryption_entries.size())
+                        return DecoderError::corrupted("Sample Encryption box describes fewer samples than the track fragment has"sv);
+                    auto& entry = sample_encryption_entries[entry_index];
+                    if (!entry.iv.is_empty())
+                        encryption.iv = move(entry.iv);
+                    encryption.subsamples = move(entry.subsamples);
+                } else if (track_encryption.per_sample_iv_size != 0) {
+                    // NB: The IVs are in auxiliary information this reader doesn't follow (saio without senc).
+                    return DecoderError::not_implemented();
+                }
+                run.sample_encryption.unchecked_append(move(encryption));
+            }
+        }
+    }
 
     addressing.previous_track_fragment_data_end = next_track_run_position;
     fragment.all_track_fragments_have_decode_times &= found_decode_time;

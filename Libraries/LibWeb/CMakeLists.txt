@@ -366,6 +366,7 @@ set(SOURCES
     HTML/NavigationObserver.cpp
     HTML/NavigationParams.cpp
     HTML/NavigationParamsDescriptor.cpp
+    HTML/Keyboard.cpp
     HTML/Navigator.cpp
     HTML/NavigatorBeacon.cpp
     HTML/Numbers.cpp
@@ -521,6 +522,7 @@ set(SOURCES
     Painting/SvgPaintResources.cpp
     PermissionsAPI/Permissions.cpp
     PermissionsAPI/PermissionStore.cpp
+    PictureInPicture/DocumentPictureInPicture.cpp
     PictureInPicture/PictureInPictureController.cpp
     PictureInPicture/PictureInPictureEvent.cpp
     PictureInPicture/PictureInPictureWindow.cpp
@@ -540,6 +542,7 @@ set(SOURCES
     ServiceWorker/EventNames.cpp
     ServiceWorker/HandleFetch.cpp
     ServiceWorker/RustIntegration.cpp
+    ServiceWorker/ZendiaServiceWorker.cpp
     ServiceWorker/ServiceWorkerGlobalScope.cpp
     Speech/SpeechSynthesis.cpp
     StorageAPI/StorageAreaMirrorClient.cpp

@@ -42,6 +42,10 @@ StringView policy_controlled_feature_token(PolicyControlledFeature feature)
         return "publickey-credentials-get"sv;
     case PolicyControlledFeature::WindowManagement:
         return "window-management"sv;
+    case PolicyControlledFeature::WebShare:
+        return "web-share"sv;
+    case PolicyControlledFeature::StorageAccess:
+        return "storage-access"sv;
     }
     VERIFY_NOT_REACHED();
 }
@@ -78,6 +82,8 @@ DefaultAllowlist default_allowlist(PolicyControlledFeature feature)
     case PolicyControlledFeature::PublickeyCredentialsGet:
     // https://w3c.github.io/window-management/#api-permission-policy-integration
     case PolicyControlledFeature::WindowManagement:
+    // https://w3c.github.io/web-share/#permissions-policy
+    case PolicyControlledFeature::WebShare:
         return DefaultAllowlist::Self;
     // https://html.spec.whatwg.org/multipage/infrastructure.html#focus-without-user-activation-feature
     // AD-HOC: Allow cross-origin script focus as in Chromium and Firefox; the specification's default is "self".
@@ -86,6 +92,8 @@ DefaultAllowlist default_allowlist(PolicyControlledFeature feature)
     case PolicyControlledFeature::Gamepad:
     // https://w3c.github.io/picture-in-picture/#permissions-policy
     case PolicyControlledFeature::PictureInPicture:
+    // https://privacycg.github.io/storage-access/#permissions-policy-integration
+    case PolicyControlledFeature::StorageAccess:
         return DefaultAllowlist::Star;
     }
     VERIFY_NOT_REACHED();

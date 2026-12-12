@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <LibWeb/Bindings/Navigator.h>
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Forward.h>
 #include <LibWeb/Gamepad/NavigatorGamepad.h>
@@ -26,7 +27,9 @@ class Navigator
 public:
     [[nodiscard]] static GC::Ref<Navigator> create(Window&);
 
-    // FIXME: Implement NavigatorContentUtilsMixin
+    // https://html.spec.whatwg.org/multipage/system-state.html#navigatorcontentutils
+    WebIDL::ExceptionOr<void> register_protocol_handler(Utf16String const& scheme, Utf16String const& url);
+    WebIDL::ExceptionOr<void> unregister_protocol_handler(Utf16String const& scheme, Utf16String const& url);
 
     bool pdf_viewer_enabled() const;
 
@@ -54,6 +57,13 @@ public:
     GC::Ptr<MediaCapture::MediaDevices> media_devices_if_created() const { return m_media_devices; }
 
     static WebIDL::Long max_touch_points();
+
+    // Zendia: https://wicg.github.io/keyboard-lock/#navigator-interface
+    GC::Ref<Keyboard> keyboard();
+
+    // https://w3c.github.io/web-share/#navigator-interface
+    void share(Bindings::ShareData const&, GC::Ref<WebIDL::Promise>);
+    bool can_share(Bindings::ShareData const&);
 
     virtual ~Navigator() override;
 
@@ -99,6 +109,11 @@ private:
     // The [[BatteryPromise]] internal slot, which Bindings/Rust/src/html/navigator.rs sets. Held strongly (and
     // visited) so its identity stays stable across getBattery() calls for the Navigator's lifetime.
     GC::Ptr<WebIDL::Promise> m_battery_promise;
+
+    // https://w3c.github.io/web-share/#dfn-sharepromise
+    GC::Ptr<WebIDL::Promise> m_share_promise;
+
+    GC::Ptr<Keyboard> m_keyboard;
 };
 
 }

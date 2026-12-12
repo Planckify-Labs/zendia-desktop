@@ -40,7 +40,7 @@ fn parse_tab_id(args: &[(String, String)], key: &str) -> Option<TabId> {
     find_arg(args, key).and_then(|v| v.parse::<u64>().ok()).map(TabId)
 }
 
-/// Converts a declarative [`UiAction`] into a typed [`Command`] when it matches a built-in core command, or into
+/// Converts a declarative [`UiAction`] into a typed [`Command`] when it matches a core command, or into
 /// [`Command::Custom`] otherwise.
 pub fn command_from_action(action: &UiAction) -> Command {
     let args = &action.args;
@@ -155,10 +155,11 @@ pub fn command_from_action(action: &UiAction) -> Command {
                 overrides: None,
             }
         }
-        _ => Command::Custom {
+        // Every other command the core knows by name (`plugin.run` from a plugin's panel, ...).
+        _ => Command::from_name_and_args(&action.command, &action.args).unwrap_or_else(|_| Command::Custom {
             name: action.command.clone(),
             args: action.args.clone(),
-        },
+        }),
     }
 }
 
@@ -499,6 +500,22 @@ mod tests {
             Command::NavigationLoadUrl {
                 tab_id: Some(TabId(42)),
                 input: "https://ladybird.org/".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn runs_any_command_the_core_knows_by_name() {
+        let run = UiAction::new("plugin.run")
+            .with_arg("plugin_id", "notes")
+            .with_arg("name", "add")
+            .with_arg("from", "panel");
+        assert_eq!(
+            command_from_action(&run),
+            Command::PluginRun {
+                plugin_id: zendia_browser_core::modules::PluginId::new("notes"),
+                name: "add".to_string(),
+                args: vec![("from".to_string(), "panel".to_string())],
             }
         );
     }

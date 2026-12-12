@@ -241,6 +241,30 @@ pub trait TabSource: Send + Sync {
     }
     /// Gives the engine the answer to an HTTP login it asked for (`http_auth::engine_answer`).
     fn answer_http_auth(&self, _view_id: u64, _answer_id: u64, _answer: &str) {}
+    /// Gives the engine the answer to what a document asked the browser for (`zendia_page_request`: a share, a
+    /// protocol handler, storage access, ...), as JSON.
+    fn answer_page_request(&self, _view_id: u64, _answer_id: u64, _answer: &str) {}
+    /// Tells the engine what links of schemes sites handle open with (`ProtocolHandlers::engine_json`).
+    fn set_protocol_handlers(&self, _json: &str) {}
+    /// Tells the engine which embedded sites may use their own cookies under which top-level sites.
+    fn set_storage_access_grants(&self, _json: &str) {}
+    /// The user allowed a page to share a screen or window (`getDisplayMedia()`): ask the desktop what to share, hand
+    /// it to the engine for the tab, and answer the page's request (`answer_page_request`).
+    fn start_display_capture(&self, _tab_id: TabId, view_id: u64, answer_id: u64) {
+        self.answer_page_request(view_id, answer_id, r#"{"granted":false}"#);
+    }
+    /// Stops every plugin, reads the plugins folder again and starts the plugins that are on (Reload Plugins).
+    fn reload_plugins(&self) {}
+    /// Runs a command a plugin registered (`plugin.run`), in the plugin's host.
+    fn run_plugin_command(&self, _plugin_id: &str, _name: &str, _args: &[(String, String)]) {}
+    /// The plugins changed (enabled, disabled, removed, restarted): the UI process starts and stops their hosts.
+    fn plugins_changed(&self, _plugins_enabled: bool, _plugins: &[crate::modules::PluginInfo], _restart: Option<&str>) {}
+    /// The user allowed a camera or microphone prompt with this device chosen (`PermissionPromptDevice::id`): the engine
+    /// opens it for the page. Called before `answer_permission_prompt`.
+    fn choose_permission_prompt_device(&self, _view_id: u64, _answer_id: u64, _device_id: &str) {}
+    /// The user answered whether a site that subscribes to push (`PushManager.subscribe()`) may show notifications:
+    /// subscribe, or refuse the Hub's request `answer_id`.
+    fn continue_push_subscribe(&self, _answer_id: u64, _details_json: &str, _allowed: bool) {}
     /// Asks the engine for the passkeys it keeps; it answers with `feed_stored_passkeys`.
     fn load_passkeys(&self) {}
     /// Asks the engine to remove a passkey it keeps (by credential id); it answers with the list after it.

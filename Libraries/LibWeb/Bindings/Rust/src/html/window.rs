@@ -608,6 +608,8 @@ object_attributes! {
     local_storage => LocalStorage,
     /// https://html.spec.whatwg.org/multipage/webstorage.html#dom-sessionstorage
     session_storage => SessionStorage,
+    /// Zendia: https://wicg.github.io/document-picture-in-picture/#dom-window-documentpictureinpicture
+    document_picture_in_picture => DocumentPictureInPicture,
 }
 
 /// https://html.spec.whatwg.org/multipage/custom-elements.html#dom-window-customelements

@@ -20,6 +20,9 @@ struct PictureInPictureWindowHints {
     // The navigable whose active document requests the window for one of its videos.
     CrossProcessId navigable_id;
     Gfx::IntSize video_size;
+    // Zendia: the window shows a document of its own (documentPictureInPicture.requestWindow()), not a video's
+    // player; video_size is the size the page asked for.
+    bool is_document { false };
 };
 
 struct WebViewHints {

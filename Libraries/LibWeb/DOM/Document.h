@@ -1081,6 +1081,10 @@ public:
     bool has_focus_for_bindings() const;
     bool has_focus() const;
 
+    // https://privacycg.github.io/storage-access/#the-document-object
+    void has_storage_access(GC::Ref<WebIDL::Promise>);
+    void request_storage_access(GC::Ref<WebIDL::Promise>);
+
     bool is_fully_active_descendant_of_a_top_level_traversable_with_user_attention() const;
 
     bool allow_focus() const;

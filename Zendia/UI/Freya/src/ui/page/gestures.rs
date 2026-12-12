@@ -359,6 +359,34 @@ impl PageGestureState {
     fn apply_answer(&self, step: PendingWheelStep, result: Web_EventResult, core: &CoreView) {
         let view_id = step.ctx.view_id;
 
+        // The compositor found no scroller for the gesture's first step (`left_to_ui`): the gesture is the UI's, and
+        // its later steps the compositor answers `Handled` scrolled nothing either. No need to wait for the probe.
+        if result == Web_EventResult::NothingToScroll {
+            let buffered = {
+                let mut probe = self.probe_state.borrow_mut();
+                match std::mem::replace(
+                    &mut *probe,
+                    ProbeState::Resolved {
+                        view_id,
+                        can_scroll: false,
+                    },
+                ) {
+                    ProbeState::Pending { buffered, .. } => buffered,
+                    _ => Vec::new(),
+                }
+            };
+            for (old_step, old_result) in buffered {
+                let effective = if old_result == Web_EventResult::Handled {
+                    WheelHandlingResult::Accepted
+                } else {
+                    wheel_result_from_hub(old_result)
+                };
+                self.dispatch_wheel_step(old_step, effective, core);
+            }
+            self.dispatch_wheel_step(step, WheelHandlingResult::Accepted, core);
+            return;
+        }
+
         // Respect `Cancelled` and `Accepted` immediately; buffer `Handled` (to disambiguate it) and `Dropped` (to keep
         // the order of steps) while a horizontal-scrollability probe for this gesture is in flight.
         if matches!(result, Web_EventResult::Handled | Web_EventResult::Dropped) {

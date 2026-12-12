@@ -13,9 +13,19 @@
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Clipboard/Clipboard.h>
 #include <LibWeb/CredentialManagement/CredentialsContainer.h>
+#include <AK/CharacterTypes.h>
+#include <AK/JsonArray.h>
+#include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
 #include <LibWeb/DOM/Document.h>
+#include <LibWeb/DOMURL/DOMURL.h>
+#include <LibWeb/FileAPI/File.h>
+#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
+#include <LibWeb/WebIDL/DOMException.h>
+#include <LibWebCommon/PermissionsPolicy/PermissionsPolicy.h>
 #include <LibWeb/Fetch/Fetching/ClientContextSnapshots.h>
 #include <LibWeb/Geolocation/Geolocation.h>
+#include <LibWeb/HTML/Keyboard.h>
 #include <LibWeb/HTML/Navigator.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Window.h>
@@ -114,6 +124,8 @@ void Navigator::visit_edges(GC::Cell::Visitor& visitor)
     Base::visit_edges(visitor);
     visitor.visit(m_window);
     visitor.visit(m_battery_promise);
+    visitor.visit(m_share_promise);
+    visitor.visit(m_keyboard);
     visitor.visit(m_mime_type_array);
     visitor.visit(m_plugin_array);
     visitor.visit(m_clipboard);
@@ -224,6 +236,278 @@ void Navigator::webkit_get_user_media(MediaCapture::MediaStreamConstraints const
     //     1. Invoke errorCallback with r as the argument.
     // NB: The Rust bindings react to the promise, and invoke the callbacks with "report".
     web_webidl_react_to_promise_with_callbacks(*promise, *success_callback, *error_callback);
+}
+
+// Zendia: the most files, and bytes of them, one share carries to the browser's share sheet.
+static constexpr size_t max_shared_files = 10;
+static constexpr u64 max_shared_bytes = 50 * MiB;
+
+// https://w3c.github.io/web-share/#dfn-validate-and-apply-sharedata
+// Returns the share's details as the browser takes them (title, text, the serialized URL, the files' names and types),
+// or nothing for data that cannot be shared.
+static Optional<JsonObject> validate_and_apply_share_data(Bindings::ShareData const& data, Window& window)
+{
+    // 1. If none of data's members title, text, or url or files are present, return false.
+    auto has_files = data.files.has_value() && !data.files->is_empty();
+    if (!data.title.has_value() && !data.text.has_value() && !data.url.has_value() && !has_files)
+        return {};
+
+    JsonObject details;
+
+    // 2. Let titleTextOrUrl be true if any of title, or text, or url is present.
+    // 3. If data's files member is present:
+    if (data.files.has_value()) {
+        // 1. If titleTextOrUrl is false and data's files member is empty, return false.
+        if (!data.title.has_value() && !data.text.has_value() && !data.url.has_value() && data.files->is_empty())
+            return {};
+
+        // 2. If the implementation doesn't support file sharing, return false.
+        // NB: The browser's sheet takes a few files of a bounded size; more than that it doesn't support.
+        if (data.files->size() > max_shared_files)
+            return {};
+        u64 total = 0;
+        JsonArray files;
+        for (auto const& file : *data.files) {
+            total += file->size();
+            if (total > max_shared_bytes)
+                return {};
+            JsonObject entry;
+            entry.set("name"sv, file->name().to_utf8());
+            entry.set("type"sv, file->type().to_utf8());
+            entry.set("size"sv, file->size());
+            files.must_append(move(entry));
+        }
+        details.set("files"sv, move(files));
+    }
+
+    // 4. If data's url member is present:
+    if (data.url.has_value()) {
+        // 1. Let url be the result of running the URL parser on data's url member, with base, and no encoding override.
+        auto url = DOMURL::parse(data.url->utf16_view(), relevant_settings_object(window).api_base_url());
+
+        // 2. If url is failure, return false.
+        if (!url.has_value())
+            return {};
+
+        // 3. If the scheme of url is anything other than "http" or "https", return false.
+        if (!url->scheme().is_one_of("http"sv, "https"sv))
+            return {};
+
+        // 4. Set data to a copy of data, with its url member set to the result of running the URL serializer on url.
+        details.set("url"sv, url->serialize());
+    }
+
+    if (data.title.has_value())
+        details.set("title"sv, data.title->to_utf8());
+    if (data.text.has_value())
+        details.set("text"sv, data.text->to_utf8());
+
+    // 5. Return true.
+    return details;
+}
+
+// https://w3c.github.io/web-share/#canshare-method
+bool Navigator::can_share(Bindings::ShareData const& data)
+{
+    // 1. Let document be the current settings object's relevant global object's associated Document.
+    auto& document = m_window->associated_document();
+
+    // 2. If document is not fully active, return false.
+    if (!document.is_fully_active())
+        return false;
+
+    // 3. If document is not allowed to use "web-share", return false.
+    if (!document.is_allowed_to_use_feature(PermissionsPolicy::PolicyControlledFeature::WebShare))
+        return false;
+
+    // 4. Return the result of validate and apply ShareData with data and this.
+    return validate_and_apply_share_data(data, *m_window).has_value();
+}
+
+// https://w3c.github.io/web-share/#share-method
+void Navigator::share(Bindings::ShareData const& data, GC::Ref<WebIDL::Promise> promise)
+{
+    auto& window = *m_window;
+
+    // 1. Let global be this's relevant global object.
+    // 2. Let document be global's associated Document.
+    auto& document = window.associated_document();
+
+    // 3. If document is not fully active, return a promise rejected with an "InvalidStateError" DOMException.
+    if (!document.is_fully_active()) {
+        WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("Document is not fully active"_utf16));
+        return;
+    }
+
+    // 4. If document is not allowed to use "web-share", return a promise rejected with a "NotAllowedError" DOMException.
+    if (!document.is_allowed_to_use_feature(PermissionsPolicy::PolicyControlledFeature::WebShare)) {
+        WebIDL::reject_promise(promise, WebIDL::NotAllowedError::create("Sharing is not allowed in this document"_utf16));
+        return;
+    }
+
+    // 5. If this.[[sharePromise]] is not null, return a promise rejected with an "InvalidStateError" DOMException.
+    if (m_share_promise) {
+        WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("A share is already in progress"_utf16));
+        return;
+    }
+
+    // 6. Let window be relevant global object of this.
+    // 7. If window does not have transient activation, return a promise rejected with a "NotAllowedError" DOMException.
+    if (!window.has_transient_activation()) {
+        WebIDL::reject_promise(promise, WebIDL::NotAllowedError::create("Sharing requires a user gesture"_utf16));
+        return;
+    }
+
+    // 8. Consume user activation of window.
+    window.consume_user_activation();
+
+    // 9. Let base be this's relevant settings object's API base URL.
+    // 10. If validate and apply ShareData with data and base returns false, then return a promise rejected with a
+    //     TypeError.
+    auto details = validate_and_apply_share_data(data, window);
+    if (!details.has_value()) {
+        WebIDL::reject_promise(promise, WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, "Invalid share data"_utf16 });
+        return;
+    }
+
+    // 11. If data's url member is present: [...] (done by validate and apply ShareData).
+
+    // 12. Set this.[[sharePromise]] to be a new promise.
+    m_share_promise = promise;
+
+    // 13. Return this.[[sharePromise]] and in parallel:
+    //     1. If there are no share targets available, queue a global task on the user interaction task source using
+    //        global to reject [[sharePromise]] with an "AbortError" DOMException, set [[sharePromise]] to null, and
+    //        abort these steps.
+    //     2. Present the user with a choice of one or more share targets, selected at the user agent's discretion. The
+    //        user MUST be given the option to cancel rather than choosing any of the share targets. Wait for the user's
+    //        choice.
+    //     3. If the user chose to cancel the share operation, queue a global task on the user interaction task source
+    //        using global to reject [[sharePromise]] with an "AbortError" DOMException, set [[sharePromise]] to null,
+    //        and abort these steps.
+    //     4.-6. Activate the chosen share target, convert data to a format suitable for ingestion into the target, and
+    //        transmit the converted data to the target. If an error occurs, [...] reject [[sharePromise]] with a
+    //        "DataError" DOMException, set [[sharePromise]] to null, and abort these steps.
+    //     7. Once the data has been successfully transmitted to the target, queue a global task on the user interaction
+    //        task source using global to resolve [[sharePromise]] with undefined, and set [[sharePromise]] to null.
+    // NB: The browser presents the choice and transmits the data; it answers with what came of it.
+    Vector<ByteBuffer> blobs;
+    if (data.files.has_value()) {
+        for (auto const& file : *data.files)
+            blobs.append(MUST(ByteBuffer::copy(file->raw_bytes())));
+    }
+    window.page().zendia_ask_embedder(document.id(), "share"_string, details->serialized(), move(blobs),
+        GC::create_function(heap(), GC::captures(GC::Ref(*this)), [](auto& navigator, String const& answer_json) {
+            auto& window = navigator->window();
+            HTML::queue_global_task(HTML::Task::Source::UserInteraction, HTML::relevant_settings_object(window), GC::create_function(navigator->heap(), GC::captures(navigator, answer_json), [](auto& navigator, auto& answer_json) {
+                auto promise = navigator->m_share_promise;
+                navigator->m_share_promise = nullptr;
+                if (!promise)
+                    return;
+                HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+                auto answer = JsonValue::from_string(answer_json);
+                auto object = answer.is_error() || !answer.value().is_object() ? JsonObject {} : answer.value().as_object();
+                if (object.get_bool("shared"sv).value_or(false)) {
+                    WebIDL::resolve_promise(*promise);
+                    return;
+                }
+                auto error = object.get_string("error"sv).value_or("AbortError"_string);
+                if (error == "NotAllowedError"sv)
+                    WebIDL::reject_promise(*promise, WebIDL::NotAllowedError::create("Sharing is not allowed"_utf16));
+                else if (error == "DataError"sv)
+                    WebIDL::reject_promise(*promise, WebIDL::DataError::create("The share target could not take the data"_utf16));
+                else if (error == "InvalidStateError"sv)
+                    WebIDL::reject_promise(*promise, WebIDL::InvalidStateError::create("Document is not fully active"_utf16));
+                else
+                    WebIDL::reject_promise(*promise, WebIDL::AbortError::create("Share canceled"_utf16));
+            }));
+        }));
+}
+
+// https://html.spec.whatwg.org/multipage/system-state.html#safelisted-scheme
+static constexpr Array safelisted_schemes = {
+    "bitcoin"sv, "cabal"sv, "dat"sv, "did"sv, "doi"sv, "dweb"sv, "ethereum"sv, "ftp"sv, "ftps"sv, "geo"sv, "im"sv,
+    "ipfs"sv, "ipns"sv, "irc"sv, "ircs"sv, "magnet"sv, "mailto"sv, "matrix"sv, "mms"sv, "news"sv, "nntp"sv,
+    "openpgp4fpr"sv, "sftp"sv, "sip"sv, "sms"sv, "smsto"sv, "ssb"sv, "ssh"sv, "tel"sv, "urn"sv, "webcal"sv, "wtai"sv,
+    "xmpp"sv
+};
+
+// https://html.spec.whatwg.org/multipage/system-state.html#normalize-protocol-handler-parameters
+static WebIDL::ExceptionOr<JsonObject> normalize_protocol_handler_parameters(Utf16String const& scheme_utf16, Utf16String const& url_utf16, EnvironmentSettingsObject& environment)
+{
+    auto scheme = scheme_utf16.to_utf8();
+    auto url = url_utf16.to_utf8();
+    // 1. Set scheme to scheme, converted to ASCII lowercase.
+    auto normalized_scheme = scheme.to_ascii_lowercase();
+
+    // 2. If scheme is neither a safelisted scheme nor a string starting with "web+" followed by one or more ASCII lower
+    //    alphas, then throw a "SecurityError" DOMException.
+    auto is_web_plus = normalized_scheme.starts_with_bytes("web+"sv) && normalized_scheme.bytes().size() > 4
+        && all_of(normalized_scheme.bytes_as_string_view().substring_view(4), [](char c) { return is_ascii_lower_alpha(c); });
+    if (!is_web_plus && !safelisted_schemes.contains_slow(normalized_scheme.bytes_as_string_view()))
+        return WebIDL::SecurityError::create("The scheme can't be handled by a site"_utf16);
+
+    // 3. If url does not contain "%s", then throw a "SyntaxError" DOMException.
+    if (!url.contains("%s"sv))
+        return WebIDL::SyntaxError::create("The URL has no %s"_utf16);
+
+    // 4. Let urlRecord be the result of encoding-parsing a URL given url, relative to environment.
+    auto url_record = DOMURL::parse(url_utf16.utf16_view(), environment.api_base_url());
+
+    // 5. If urlRecord is failure, then throw a "SyntaxError" DOMException.
+    if (!url_record.has_value())
+        return WebIDL::SyntaxError::create("The URL is not valid"_utf16);
+
+    // 6. If urlRecord's scheme is not an HTTP(S) scheme or urlRecord's origin is not same origin with environment's
+    //    origin, then throw a "SecurityError" DOMException.
+    if (!url_record->scheme().is_one_of("http"sv, "https"sv) || !url_record->origin().is_same_origin(environment.origin()))
+        return WebIDL::SecurityError::create("The URL is not on the page's origin"_utf16);
+
+    // 7. Assert: the result of Is url potentially trustworthy? given urlRecord is "Potentially Trustworthy".
+    // 8. Return (scheme, urlRecord).
+    JsonObject details;
+    details.set("scheme"sv, normalized_scheme);
+    details.set("url"sv, url_record->serialize());
+    return details;
+}
+
+// https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-registerprotocolhandler
+WebIDL::ExceptionOr<void> Navigator::register_protocol_handler(Utf16String const& scheme, Utf16String const& url)
+{
+    // 1. Let (normalizedScheme, normalizedURLString) be the result of running normalize protocol handler parameters
+    //    with scheme, url, and this's relevant settings object.
+    auto details = TRY(normalize_protocol_handler_parameters(scheme, url, relevant_settings_object(*m_window)));
+
+    // 2. In parallel: register a protocol handler for normalizedScheme and normalizedURLString. User agents may, within
+    //    the constraints described, do whatever they like. A user agent could, for instance, prompt the user and offer
+    //    the user the opportunity to add the site to a shortlist of handlers, or make the handlers their default, or
+    //    cancel the request.
+    // NB: The browser asks the user and keeps the handler.
+    auto& document = m_window->associated_document();
+    if (document.is_fully_active())
+        m_window->page().zendia_ask_embedder(document.id(), "registerProtocolHandler"_string, details.serialized(), {}, GC::create_function(heap(), [](String const&) { }));
+    return {};
+}
+
+// https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-unregisterprotocolhandler
+WebIDL::ExceptionOr<void> Navigator::unregister_protocol_handler(Utf16String const& scheme, Utf16String const& url)
+{
+    // 1. Let (normalizedScheme, normalizedURLString) be the result of running normalize protocol handler parameters
+    //    with scheme, url, and this's relevant settings object.
+    auto details = TRY(normalize_protocol_handler_parameters(scheme, url, relevant_settings_object(*m_window)));
+
+    // 2. In parallel: unregister the handler described by normalizedScheme and normalizedURLString.
+    auto& document = m_window->associated_document();
+    if (document.is_fully_active())
+        m_window->page().zendia_ask_embedder(document.id(), "unregisterProtocolHandler"_string, details.serialized(), {}, GC::create_function(heap(), [](String const&) { }));
+    return {};
+}
+
+GC::Ref<Keyboard> Navigator::keyboard()
+{
+    if (!m_keyboard)
+        m_keyboard = Keyboard::create(*m_window);
+    return *m_keyboard;
 }
 
 GC::Ref<PermissionsAPI::Permissions> Navigator::permissions()

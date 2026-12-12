@@ -180,7 +180,8 @@ impl Component for DownloadsSection {
         use_hook({
             let core = core.clone();
             move || {
-                spawn_in_window(async move {
+                // NB: Ends with the section: it writes the section's state, which is gone once it unmounts.
+                spawn(async move {
                     let mut ticks = 0u64;
                     loop {
                         timer(Duration::from_millis(DOWNLOAD_TICK_MS)).await;
@@ -231,7 +232,7 @@ impl Component for DownloadsSection {
                                 entering_ids.write().remove(&removed_id);
                                 if !exiting_rows.peek().iter().any(|e| e.id == removed_id) {
                                     exiting_rows.write().push(old);
-                                    spawn_in_window(async move {
+                                    spawn(async move {
                                         timer(Duration::from_millis(190)).await;
                                         exiting_rows.write().retain(|e| e.id != removed_id);
                                     });

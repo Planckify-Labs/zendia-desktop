@@ -32,6 +32,16 @@ Messages::CameraServerControl::ConnectNewClientResponse ControlConnection::conne
     return handle.release_value();
 }
 
+void ControlConnection::zendia_set_display_source(u64 tab_id, IPC::File pipewire_remote, u32 node_id)
+{
+    Tabs::the().zendia_set_display_source(tab_id, pipewire_remote.take_fd(), node_id);
+}
+
+void ControlConnection::zendia_clear_display_source(u64 tab_id)
+{
+    Tabs::the().zendia_clear_display_source(tab_id);
+}
+
 void ControlConnection::set_capture_permission(u64 tab_id, bool granted)
 {
     Tabs::the().set_capture_permission(tab_id, granted);

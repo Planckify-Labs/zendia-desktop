@@ -22,6 +22,7 @@ pub mod input;
 pub mod page_a11y;
 pub mod page_style;
 pub mod passwords;
+pub mod plugins;
 pub mod runtime;
 pub mod print;
 pub mod save_page;

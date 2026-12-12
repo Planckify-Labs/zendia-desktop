@@ -1,0 +1,14 @@
+// Zendia: https://notifications.spec.whatwg.org/#notificationevent
+[Exposed=ServiceWorker, ImplementedIn=Rust]
+interface NotificationEvent : ExtendableEvent {
+    constructor(DOMString type, NotificationEventInit eventInitDict);
+
+    readonly attribute Notification notification;
+    readonly attribute DOMString action;
+};
+
+// https://notifications.spec.whatwg.org/#dictdef-notificationeventinit
+dictionary NotificationEventInit : ExtendableEventInit {
+    required Notification notification;
+    DOMString action = "";
+};

@@ -76,4 +76,10 @@ interface HTMLMediaElement : HTMLElement {
     [SameObject, ImplementedIn=Rust, CppGetter] readonly attribute VideoTrackList videoTracks;
     [SameObject, ImplementedIn=Rust, CppGetter] readonly attribute TextTrackList textTracks;
     [ImplementedIn=Rust] TextTrack addTextTrack(TextTrackKind kind, optional DOMString label = "", optional DOMString language = "");
+
+    // Zendia: https://w3c.github.io/encrypted-media/#htmlmediaelement-extensions
+    [SecureContext, ImplementedIn=Rust] readonly attribute MediaKeys? mediaKeys;
+    attribute EventHandler onencrypted;
+    attribute EventHandler onwaitingforkey;
+    [NewObject, SecureContext, ImplementedIn=Rust] Promise<undefined> setMediaKeys(MediaKeys? mediaKeys);
 };

@@ -31,7 +31,10 @@ public:
     static PictureInPictureManager& the();
 
     // Returns the window's handle, or an empty string when no window could be opened.
-    String open_window(WebContentPage& requesting_page, CanonicalNavigable& requesting_navigable, CanonicalTraversable&, Gfx::IntSize video_size);
+    String open_window(WebContentPage& requesting_page, CanonicalNavigable& requesting_navigable, CanonicalTraversable&, Gfx::IntSize video_size, bool is_document = false);
+    // Zendia: whether the window being created shows a document of its own (documentPictureInPicture.requestWindow()),
+    // whose size is the one its page asked for, rather than a video's player.
+    bool is_opening_document_window() const { return m_opening_document_window; }
     void close_window(WebContentPage&);
     void close_window_and_its_page(WebContentPage&);
     void video_size_did_change(WebContentPage&, Gfx::IntSize);
@@ -43,6 +46,8 @@ public:
     void active_documents_did_change();
 
 private:
+    bool m_opening_document_window { false };
+
     struct Window {
         NonnullRefPtr<WebContentPage> page;
         WeakPtr<CanonicalNavigable> navigable;

@@ -67,6 +67,7 @@
 #include <LibWeb/HTML/StructuredSerialize.h>
 #include <LibWeb/HTML/TokenizedFeatures.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWeb/PictureInPicture/DocumentPictureInPicture.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Internals/Internals.h>
@@ -245,6 +246,7 @@ void Window::visit_edges(GC::Cell::Visitor& visitor)
     visitor.visit(m_runnable_idle_callbacks);
     DOM::RustFFI::rust_html_trace_close_watcher_manager(&m_close_watcher_manager, reinterpret_cast<GCVisitor*>(&visitor));
     visitor.visit(m_cookie_store);
+    visitor.visit(m_document_picture_in_picture);
     visitor.visit(m_speech_synthesis);
     visitor.visit(m_locationbar);
     visitor.visit(m_menubar);
@@ -1242,6 +1244,13 @@ GC::Ref<Navigator> Window::navigator()
 }
 
 // https://cookiestore.spec.whatwg.org/#Window
+GC::Ref<PictureInPicture::DocumentPictureInPicture> Window::document_picture_in_picture()
+{
+    if (!m_document_picture_in_picture)
+        m_document_picture_in_picture = PictureInPicture::DocumentPictureInPicture::create(*this);
+    return *m_document_picture_in_picture;
+}
+
 GC::Ref<CookieStore::CookieStore> Window::cookie_store()
 {
     // The cookieStore getter steps are to return this’s associated CookieStore.

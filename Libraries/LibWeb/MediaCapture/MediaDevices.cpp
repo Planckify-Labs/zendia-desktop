@@ -8,11 +8,14 @@
 #include <AK/Hex.h>
 #include <AK/Random.h>
 #include <LibAudio/AudioDevices.h>
+#include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
 #include <LibCamera/Devices.h>
 #include <LibCrypto/Authentication/HMAC.h>
 #include <LibGC/Heap.h>
 #include <LibGC/Root.h>
 #include <LibGC/RootVector.h>
+#include <LibWeb/Bindings/MediaDevices.h>
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/DOM/Document.h>
@@ -1114,6 +1117,76 @@ void MediaDevices::acquire_video_track(GC::Ref<WebIDL::Promise> promise, GC::Ref
         });
         PermissionsAPI::request_permission_with_user_prompt(camera_permission, settings_object, on_camera_permission_decided, device_is_named);
     }));
+}
+
+// Zendia: https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia
+// The browser asks the user (its prompt, then the desktop's own picker of a screen or window) and hands the CameraServer
+// the shared stream for the tab, which this reads as the "zendia-display" device.
+void MediaDevices::get_display_media(Optional<Bindings::DisplayMediaStreamOptions> const& options, GC::Ref<WebIDL::Promise> promise)
+{
+    auto& window = *m_window;
+    auto& document = window.associated_document();
+
+    // 1. If the relevant global object of this does not have transient activation, return a promise rejected with a
+    //    DOMException object whose name attribute has the value InvalidStateError.
+    if (!document.is_fully_active() || !window.has_transient_activation()) {
+        WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("Screen sharing can only be started from a user gesture"_utf16));
+        return;
+    }
+
+    // 2. Let options be the method's first argument.
+    // 3. Let constraints be [options.audio, options.video].
+    // 4. If constraints.video is false, return a promise rejected with a newly created TypeError.
+    auto video = options.has_value() ? options->video : Variant<bool, MediaTrackConstraints> { true };
+    if (video.has<bool>() && !video.get<bool>()) {
+        WebIDL::reject_promise(promise, WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, "getDisplayMedia() needs video"_utf16 });
+        return;
+    }
+
+    // 5.-9. Consume user activation, and in parallel ask the user to choose a display surface. If the user refuses,
+    //       reject p with NotAllowedError.
+    window.consume_user_activation();
+    // NB: The system's audio isn't shared: the stream has video only, as the spec allows.
+    window.page().zendia_ask_embedder(document.id(), "displayMedia"_string, "{}"_string, {},
+        GC::create_function(heap(), GC::captures(GC::Ref(*this), promise), [](auto& media_devices, auto& promise, String const& answer_json) {
+            auto answer = JsonValue::from_string(answer_json);
+            auto granted = !answer.is_error() && answer.value().is_object() && answer.value().as_object().get_bool("granted"sv).value_or(false);
+            auto fail = [&](GC::Ref<WebIDL::DOMException> exception) {
+                HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+                WebIDL::reject_promise(*promise, exception);
+            };
+            if (!granted || !media_devices->m_window->associated_document().is_fully_active()) {
+                fail(WebIDL::NotAllowedError::create("Screen sharing was not allowed"_utf16));
+                return;
+            }
+            auto source = CameraVideoSource::create();
+            source->open(media_devices->m_window->page(), ByteString("zendia-display"sv), Camera::StreamRequest {},
+                [media_devices = GC::Root(media_devices), promise = GC::Root(promise), source](ErrorOr<void> access) {
+                    if (access.is_error() || !media_devices->m_window->associated_document().is_fully_active()) {
+                        HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+                        WebIDL::reject_promise(*promise, WebIDL::NotReadableError::create("The shared screen could not be read"_utf16));
+                        return;
+                    }
+                    HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+                    // 10. Let stream be a new MediaStream, with a video track of the chosen display surface.
+                    auto stream = MediaStream::create();
+                    auto track = MediaStreamTrack::create(MediaStreamTrackKind::Video, "Screen"_utf16);
+                    MediaTrackSettings settings;
+                    settings.width = source->width();
+                    settings.height = source->height();
+                    settings.frame_rate = source->frame_rate();
+                    if (source->height() != 0)
+                        settings.aspect_ratio = static_cast<double>(source->width()) / source->height();
+                    track->set_settings(move(settings));
+                    // NB: When the sharing ends (the user stops it), the track ends in a task, with its ended event.
+                    track->set_media_devices({}, *media_devices, "zendia-display"_utf16);
+                    track->set_video_picture_source(source);
+                    stream->add_track(track);
+                    media_devices->m_media_stream_track_sources.append(track);
+                    // 11. Resolve p with stream.
+                    WebIDL::resolve_promise(*promise, stream);
+                });
+        }));
 }
 
 Vector<MediaDevices::StoredDevice> MediaDevices::current_device_snapshot()

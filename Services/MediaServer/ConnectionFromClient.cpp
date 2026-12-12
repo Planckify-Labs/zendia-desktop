@@ -398,6 +398,18 @@ void ConnectionFromClient::seek(u64 session_id, u64 seek_request_id, AK::Duratio
         session->seek(seek_request_id, timestamp, mode);
 }
 
+void ConnectionFromClient::zendia_set_decryption_key(u64 session_id, ByteBuffer key_id, ByteBuffer key)
+{
+    if (auto* session = find_playback_session(session_id))
+        session->manager().content_decryption_keys().set_key(key_id.bytes(), key.bytes());
+}
+
+void ConnectionFromClient::zendia_remove_decryption_key(u64 session_id, ByteBuffer key_id)
+{
+    if (auto* session = find_playback_session(session_id))
+        session->manager().content_decryption_keys().remove_key(key_id.bytes());
+}
+
 void ConnectionFromClient::set_volume(u64 session_id, double volume)
 {
     if (auto* session = find_playback_session(session_id))

@@ -261,6 +261,8 @@ Media::ISOBMFF::TrackFragmentContexts fragment_contexts()
                             .sample_duration = 1,
                             .sample_size = 1,
                         },
+                        .next_decode_time = 0,
+                        .sample_entry_encryption = {},
                     });
     return contexts;
 }

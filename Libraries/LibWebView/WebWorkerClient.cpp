@@ -451,6 +451,27 @@ void WebWorkerClient::did_request_cache_storage_operation(Web::HTML::Environment
     session->service_worker_registry->cache_storage_operation(client_environment, request_id, request);
 }
 
+// Zendia: see ServiceWorkerRegistry::zendia_service_worker_extra().
+void WebWorkerClient::zendia_did_request_service_worker_extra(Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes)
+{
+    auto session = m_session.strong_ref();
+    auto settings = hosted_environment(environment_id);
+    if (!session || !settings.has_value()) {
+        async_zendia_service_worker_extra_settled(request_id, R"({"error":"InvalidStateError"})"_string, {});
+        return;
+    }
+    ServiceWorkerClientEnvironment client_environment {
+        .connection = ServiceWorkerClientConnection { *this },
+        .settings = *settings,
+        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
+    };
+    auto& registry = *session->service_worker_registry;
+    Optional<Web::HTML::WorkerAgentId> service_worker_agent;
+    if (registry.is_service_worker_agent(m_agent_id))
+        service_worker_agent = m_agent_id;
+    registry.zendia_service_worker_extra(client_environment, service_worker_agent, {}, false, request_id, registration_id, kind, details_json, move(bytes));
+}
+
 void WebWorkerClient::did_request_navigation_preload(Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation operation, ByteString header_value)
 {
     auto session = m_session.strong_ref();

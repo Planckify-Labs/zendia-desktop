@@ -5,6 +5,7 @@
  */
 
 #include <AK/Debug.h>
+#include <LibCore/EventLoop.h>
 #include <LibAudio/OutputSession.h>
 #include <LibMedia/MediaSourceExtensions/ISOBMFFByteStreamParser.h>
 #include <LibMedia/MediaSourceExtensions/SourceBufferDemuxer.h>
@@ -43,6 +44,25 @@ PlaybackSession::PlaybackSession(ConnectionFromClient& connection, u64 id, Audio
     m_manager->on_error = [this](Media::DecoderError&& error) {
         m_connection.async_playback_session_error(m_id, move(error));
     };
+    // Zendia: the decoding threads report encrypted tracks and samples that wait for a key; the session's client hears
+    //         of them on the connection's thread.
+    auto& event_loop = Core::EventLoop::current();
+    auto report = [&event_loop, connection = m_connection.make_weak_ptr<ConnectionFromClient>()](Function<void(ConnectionFromClient&)> send) {
+        event_loop.deferred_invoke([connection, send = move(send)] {
+            // NB: A session the connection no longer has is ignored by its client.
+            if (connection)
+                send(*connection);
+        });
+    };
+    m_manager->content_decryption_keys().on_initialization_data = [report, id = m_id](String init_data_type, ByteBuffer init_data) {
+        report([id, init_data_type = move(init_data_type), init_data = move(init_data)](ConnectionFromClient& connection) {
+            connection.async_zendia_playback_session_encrypted(id, init_data_type, init_data);
+        });
+    };
+    m_manager->content_decryption_keys().on_waiting_for_key = [report, id = m_id] {
+        report([id](ConnectionFromClient& connection) { connection.async_zendia_playback_session_waiting_for_key(id); });
+    };
+
     m_manager->set_host_hooks({
         .on_clock_changed = [this](Media::MediaTimeReader const& time_reader) { m_connection.async_playback_session_clock_changed(m_id, time_reader); },
     });

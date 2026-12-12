@@ -357,6 +357,8 @@ pub struct Web_HTML_CrossProcessId {
 pub struct Web_HTML_PictureInPictureWindowHints {
     pub navigable_id: Web_HTML_CrossProcessId,
     pub video_size: Gfx_IntSize,
+    /// Zendia: the window shows a document of its own (documentPictureInPicture.requestWindow()).
+    pub is_document: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
@@ -1262,4 +1264,30 @@ pub fn file_last_modified_millis(file: &std::fs::File) -> Option<i64> {
     let modified = file.metadata().ok()?.modified().ok()?;
     let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     i64::try_from(since_epoch.as_millis()).ok()
+}
+
+// Zendia: `Web::Gamepad` (LibWebCommon/Gamepad/GamepadSnapshot.h), for the gamepads the UI reports.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct Web_Gamepad_GamepadInputDescriptor {
+    pub canonical_index: Option<u32>,
+    pub logical_minimum: i16,
+    pub logical_maximum: i16,
+}
+
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct Web_Gamepad_GamepadDescription {
+    pub handle: u32,
+    pub id: Utf8String,
+    pub has_standard_mapping: bool,
+    pub supports_dual_rumble: bool,
+    pub supports_trigger_rumble: bool,
+    pub axes: Vec<Web_Gamepad_GamepadInputDescriptor>,
+    pub buttons: Vec<Web_Gamepad_GamepadInputDescriptor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct Web_Gamepad_GamepadState {
+    pub handle: u32,
+    pub axis_values: Vec<i16>,
+    pub button_values: Vec<i16>,
 }

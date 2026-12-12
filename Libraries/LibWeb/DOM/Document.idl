@@ -95,6 +95,10 @@ partial interface Document {
     // user interaction
     [ImplementedIn=Rust] readonly attribute WindowProxy? defaultView;
     [ImplementedIn=Rust] boolean hasFocus();
+
+    // https://privacycg.github.io/storage-access/#the-document-object
+    [CreatesPromise] Promise<boolean> hasStorageAccess();
+    [CreatesPromise] Promise<undefined> requestStorageAccess();
     [CEReactions, ImplementedIn=Rust] attribute DOMString designMode;
     [CEReactions, ImplementedIn=Rust] boolean execCommand(DOMString commandId, optional boolean showUI = false, optional (TrustedHTML or DOMString) value = "");
     [ImplementedIn=Rust] boolean queryCommandEnabled(DOMString commandId);

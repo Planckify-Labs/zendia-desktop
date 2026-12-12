@@ -44,7 +44,7 @@ pub struct ZenSpacesSyncStoreFile {
     /// Tracks whether the first-sync window animation has played (`zen.spaces-sync.first-sync-animation-shown`).
     #[serde(default)]
     pub first_sync_animation_shown: bool,
-    /// Remote container records preserved verbatim for passthrough (Zendia has no cookie containers yet).
+    /// Remote container records preserved verbatim (Zendia knows containers by name, so it keeps their guids).
     #[serde(default)]
     pub passthrough_containers: BTreeMap<String, SyncedContainer>,
 }

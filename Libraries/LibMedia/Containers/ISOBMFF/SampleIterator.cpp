@@ -106,6 +106,7 @@ DecoderErrorOr<Optional<Sample>> SampleTableIterator::next(TrackEntry const& tra
         .is_sync_sample = !m_tables->sync_samples.has_value() || m_next_sync_sample == m_sample_index + 1,
         .data_position = m_data_position,
         .data_size = size,
+        .encryption = {},
     };
     Checked<size_t> end = m_data_position;
     end += size;
@@ -138,8 +139,12 @@ DecoderErrorOr<SampleIterator> SampleIterator::create(NonnullRefPtr<MediaStreamC
         return DecoderError::corrupted("Unknown track"sv);
     auto table = TRY(SampleTableIterator::create(**track));
     TrackFragmentContexts contexts;
-    for (auto const& [id, entry] : movie.tracks)
-        contexts.set(id, { entry->timescale, entry->composition_to_presentation_offset, entry->sample_entries.size(), entry->fragment_defaults, AK::clamp_to<i64>(entry->duration.value_or(0)) });
+    for (auto const& [id, entry] : movie.tracks) {
+        Vector<Optional<TrackEncryption>> sample_entry_encryption;
+        for (auto const& sample_entry : entry->sample_entries)
+            sample_entry_encryption.append(sample_entry.encryption);
+        contexts.set(id, { entry->timescale, entry->composition_to_presentation_offset, entry->sample_entries.size(), entry->fragment_defaults, AK::clamp_to<i64>(entry->duration.value_or(0)), move(sample_entry_encryption) });
+    }
     return SampleIterator(move(cursor), **track, move(table), move(contexts), movie_end, movie.has_movie_extends_box);
 }
 

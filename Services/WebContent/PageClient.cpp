@@ -1716,6 +1716,16 @@ void PageClient::permission_request_completed(u64 request_id, Web::Permissions::
     page().permission_request_completed(request_id, state);
 }
 
+void PageClient::zendia_page_did_ask_embedder(u64 request_id, Web::HTML::CrossProcessId document_id, String const& kind, String const& details_json, Vector<ByteBuffer> const& blobs)
+{
+    client().async_zendia_page_asks_embedder(m_id, request_id, document_id, kind, details_json, blobs);
+}
+
+void PageClient::zendia_embedder_answered(u64 request_id, String const& answer_json)
+{
+    page().zendia_embedder_answered(request_id, answer_json);
+}
+
 void PageClient::page_did_cancel_geolocation_position_request(u64 request_id)
 {
     client().async_did_cancel_geolocation_position_request(m_id, request_id);
@@ -2069,6 +2079,11 @@ Web::HubWillReply PageClient::page_did_request_cache_storage_operation(Web::HTML
 {
     client().async_did_request_cache_storage_operation(m_id, environment_id, request_id, request);
     return Web::HubWillReply::Yes;
+}
+
+void PageClient::zendia_request_service_worker_extra(Web::HTML::EnvironmentId const& environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes)
+{
+    client().async_zendia_did_request_service_worker_extra(m_id, environment_id, request_id, registration_id, move(kind), move(details_json), move(bytes));
 }
 
 void PageClient::page_did_request_navigation_preload(Web::HTML::EnvironmentId const& environment_id, Web::ServiceWorker::ServiceWorkerRequestId request_id, Web::ServiceWorker::ServiceWorkerRegistrationId registration_id, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation operation, ByteString header_value)

@@ -15,6 +15,7 @@
 #include <LibWeb/CSS/Screen.h>
 #include <LibWeb/CSS/VisualViewport.h>
 #include <LibWeb/CookieStore/CookieStore.h>
+#include <LibWeb/PictureInPicture/DocumentPictureInPicture.h>
 #include <LibWeb/Crypto/Crypto.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
@@ -108,6 +109,8 @@ enum class GlobalScopeObject : u8 {
     ServiceWorkerRegistration,
     ServiceWorker,
     ServiceWorkerClients,
+    // Zendia
+    DocumentPictureInPicture,
 };
 
 enum class WindowCrossOriginValue : u8 {
@@ -332,6 +335,8 @@ bool web_html_global_scope_object(DOM::RustFFI::HookException* exception, DOM::E
             return object_to_wrap(as_window(target).external());
         case GlobalScopeObject::SpeechSynthesis:
             return object_to_wrap(as_window(target).speech_synthesis());
+        case GlobalScopeObject::DocumentPictureInPicture:
+            return object_to_wrap(as_window(target).document_picture_in_picture());
         case GlobalScopeObject::LocalStorage:
             return object_to_wrap(TRY(as_window(target).local_storage()));
         case GlobalScopeObject::SessionStorage:

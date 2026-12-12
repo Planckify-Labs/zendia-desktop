@@ -147,6 +147,53 @@ impl Clients {
         Ok(self.request(cx.vm(), ServiceWorkerRequestKind::ClientsMatchAll, "", options))
     }
 
+    // Zendia: https://w3c.github.io/ServiceWorker/#clients-openwindow
+    pub(crate) fn open_window(&self, cx: &mut CallContext, url: crate::bindings::conversions::UsvString) -> WebIdlResult<WebIdlPromise> {
+        let vm = cx.vm();
+
+        // 1. Let url be the result of parsing url with this's relevant settings object's API base URL.
+        let base_url = settings_object_of_realm(vm, self.realm).api_base_url();
+        let url = crate::service_worker::service_worker_container::parse_with_base(&url, &base_url);
+
+        // 2. If url is failure, return a promise rejected with a TypeError.
+        let Some(url) = url else {
+            return Ok(create_rejected_promise_from_exception(
+                vm,
+                self.realm,
+                Exception::TypeError(Utf16String::from_utf8("The URL is not valid")),
+            ));
+        };
+
+        // 3. If url is about:blank, return a promise rejected with a TypeError.
+        let serialized = url.serialize(liburl_rust::url::ExcludeFragment::No);
+        if serialized == "about:blank" {
+            return Ok(create_rejected_promise_from_exception(
+                vm,
+                self.realm,
+                Exception::TypeError(Utf16String::from_utf8("A window cannot be opened at about:blank")),
+            ));
+        }
+
+        // 4. If this's relevant global object's window interaction allowed flag is unset, return a promise rejected
+        //    with an "InvalidAccessError" DOMException.
+        // 5. Let serviceWorkerEventLoop be the current global object's event loop.
+        // 6. Let promise be a new promise.
+        // 7. Run these substeps in parallel:
+        // NB: The Hub knows whether the worker may interact with windows (for a while after the user clicked one of
+        //     its notifications), opens the URL in a new tab, and answers with the tab's window client once its
+        //     document is ready, or null when it is of another origin.
+        let promise = create_promise(vm, self.realm);
+        crate::service_worker::zendia_requests::ask_for_window_client(
+            vm,
+            promise,
+            "clients.openWindow",
+            &serde_json::json!({ "url": serialized }),
+        );
+
+        // 8. Return promise.
+        Ok(promise)
+    }
+
     // https://w3c.github.io/ServiceWorker/#clients-claim
     pub(crate) fn claim(&self, cx: &mut CallContext) -> WebIdlResult<WebIdlPromise> {
         let vm = cx.vm();
