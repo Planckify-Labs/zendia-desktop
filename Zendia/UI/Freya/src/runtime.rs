@@ -2351,7 +2351,12 @@ impl BrowserRuntime {
                         Web_Clipboard_SystemClipboardItem::plain_text(&text)
                     }
                 });
-                hub.post_or_log(server::AnswerClipboardItem { request_id, item });
+                // Copied files and images are read off the UI thread: the app that copied them answers at its own pace,
+                // and an image is re-encoded as PNG.
+                std::thread::spawn(move || {
+                    let item = crate::clipboard_read::complete_item(item);
+                    hub::connection().post_or_log(server::AnswerClipboardItem { request_id, item });
+                });
             }
             HubMessage::AppInsertClipboardItem(client::AppInsertClipboardItem { item }) => {
                 let cloned = item.clone_bytes_only();
