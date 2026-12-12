@@ -598,8 +598,9 @@ impl Component for PageSurface {
                 drop(model);
                 let Some(view_id) = view_id else { return };
                 // The page leaves the clipboard keys to the browser, as Ladybird's own windows bind them to their Edit
-                // actions: they act on the page that has the keys, in any mode a keymap leaves them to.
-                if let Some(command) = clipboard_command(&e, TabId(view_id)) {
+                // actions: they act on the page that has the keys, in any mode a keymap leaves them to. A tab's page is
+                // named by its tab id, a panel's page by its view id (`dialog_tab`).
+                if let Some(command) = dialog_tab.and_then(|tab_id| clipboard_command(&e, tab_id)) {
                     keymap.consume_key_up(e.code);
                     core.invoke_or_log(command);
                     return;
