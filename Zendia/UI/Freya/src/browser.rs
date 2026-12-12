@@ -518,7 +518,12 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                         }
                         WindowInboxMsg::PageDragStarted { view_id, types, values } => {
                             let core_view = core_slot.borrow().clone();
-                            if let Some(core_view) = core_view {
+                            if !drag_ctx.page_drag_still_held() {
+                                // Reported after its release: the page took a release over it and the drag ended
+                                // there. One let go elsewhere still runs in the page, and ends now. Starting it here
+                                // would leave a drag nothing ends (on Wayland the compositor holds the pointer).
+                                crate::hub_adapter::cancel_page_pointer(view_id);
+                            } else if let Some(core_view) = core_view {
                                 let tab_id = Some(rt.hub_adapter.tab_id_for_view(view_id));
                                 if let Some(payload) =
                                     zendia_browser_core::dnd::payload_from_page_drag(&types, &values, tab_id)
@@ -534,9 +539,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                         Some(&page_ctx),
                                     );
                                 } else {
-                                    // Nothing Zendia can carry: the page's own drag must still end, or the engine stays
-                                    // mid-drag and the page takes no more mouse input.
-                                    crate::hub_adapter::cancel_page_pointer(view_id);
+                                    // Nothing Zendia can carry (a `data:` image, an element with only the page's own
+                                    // data): the page runs the drag by itself, and the release ends it.
+                                    drag_ctx.start_page_only_drag(view_id);
                                 }
                             } else {
                                 crate::hub_adapter::cancel_page_pointer(view_id);
@@ -2491,12 +2496,30 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         .overlay(VimOverlayLayer::new())
         .overlay(crate::ui::page::find_bar::FindBar::default());
 
+    // Every window kind (popups too) follows its primary button for page drags (`ui::dnd`).
+    let primary_press = |e: &Event<PointerEventData>| e.button().is_none_or(|button| button == MouseButton::Left);
+    let drag_ctx_down = drag_ctx.clone();
+    let page_ctx_down = page_ctx.clone();
+    let drag_ctx_up = drag_ctx.clone();
+    let page_ctx_up = page_ctx.clone();
     rect()
         .width(Size::fill())
         .height(Size::fill())
         .on_global_pointer_down(move |e: Event<PointerEventData>| {
             let loc = e.global_location();
             last_click_pos.set(Some((loc.x as f32, loc.y as f32)));
+            // A page's own drag still going at a new press lost its release.
+            drag_ctx_down.end_page_only_drag(None, Some(&page_ctx_down));
+            if primary_press(&e) {
+                drag_ctx_down.set_primary_held(true);
+            }
+        })
+        .on_global_pointer_up(move |e: Event<PointerEventData>| {
+            if primary_press(&e) {
+                drag_ctx_up.set_primary_held(false);
+                let loc = e.global_location();
+                drag_ctx_up.end_page_only_drag(Some((loc.x as f32, loc.y as f32)), Some(&page_ctx_up));
+            }
         })
         .on_global_key_down(on_global_key_down)
         .on_global_key_up(on_global_key_up)

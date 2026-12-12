@@ -633,6 +633,11 @@ pub struct DragContextState {
     agent_sink: Rc<RefCell<Option<AgentDropSink>>>,
     /// Counts drags started, so a deferred end only ends the drag it was meant for.
     drag_seq: Rc<std::cell::Cell<u64>>,
+    /// Whether the window's primary button is down: the engine reports a page's drag a moment after it starts, and a
+    /// drag reported after the release must not start then.
+    primary_held: Rc<std::cell::Cell<bool>>,
+    /// A drag a page runs by itself, with nothing Zendia can carry (its view): only that page can take its drop.
+    page_only_drag: Rc<std::cell::Cell<Option<u64>>>,
 }
 
 impl PartialEq for DragContextState {
@@ -659,6 +664,8 @@ pub fn use_provide_drag_context(use_live_backend: bool) -> DragContextState {
     let last_pointer = use_hook(|| Rc::new(std::cell::Cell::new((0.0f32, 0.0f32))));
     let agent_sink = use_hook(|| Rc::new(RefCell::new(None::<AgentDropSink>)));
     let drag_seq = use_hook(|| Rc::new(std::cell::Cell::new(0u64)));
+    let primary_held = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    let page_only_drag = use_hook(|| Rc::new(std::cell::Cell::new(None::<u64>)));
 
     let state = DragContextState {
         session,
@@ -672,6 +679,8 @@ pub fn use_provide_drag_context(use_live_backend: bool) -> DragContextState {
         last_pointer,
         agent_sink,
         drag_seq,
+        primary_held,
+        page_only_drag,
     };
     provide_context(state.clone());
     state
@@ -949,6 +958,44 @@ impl DragContextState {
         true
     }
 
+    /// The window's primary button went down or up (its global pointer events).
+    pub fn set_primary_held(&self, held: bool) {
+        self.primary_held.set(held);
+    }
+
+    /// Whether a drag a page reports now is still going: its button is still down. One the engine reports after the
+    /// release already ended in the page, which took that release.
+    pub fn page_drag_still_held(&self) -> bool {
+        self.primary_held.get()
+    }
+
+    /// A page started a drag of something Zendia cannot carry (an image from a `data:` URL, an element with only the
+    /// page's own data): the page runs it by itself, and only that page can take its drop.
+    pub fn start_page_only_drag(&self, view_id: u64) {
+        if let Some(previous) = self.page_only_drag.replace(Some(view_id))
+            && previous != view_id
+        {
+            crate::hub_adapter::cancel_page_pointer(previous);
+        }
+    }
+
+    /// Ends a drag a page runs by itself, at the release at (`px`, `py`) or a press that shows its release was lost
+    /// (`None`). The page gets a release over it itself and drops there; elsewhere (Zendia's UI, outside the window)
+    /// nothing takes it, and the page is told the drag is over, or it stays mid-drag and takes no more input.
+    pub fn end_page_only_drag(&self, at: Option<(f32, f32)>, page_ctx: Option<&PageSurfaceContext>) {
+        let Some(view_id) = self.page_only_drag.take() else {
+            return;
+        };
+        let over_page = at.zip(page_ctx).is_some_and(|((px, py), page_ctx)| {
+            page_ctx.tracker().borrow().surface_rect(view_id).is_some_and(|rect| {
+                px >= rect.x && py >= rect.y && px <= rect.x + rect.width && py <= rect.y + rect.height
+            })
+        });
+        if !over_page {
+            crate::hub_adapter::cancel_page_pointer(view_id);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start_drag_with_source(
         &self,
@@ -1177,6 +1224,8 @@ impl DragContextState {
                 page_ctx.tracker().borrow_mut().send_drag_leave();
             }
             ExternalDndPhase::Drop => {
+                // The drop is the button's release, which the compositor keeps from the window.
+                self.primary_held.set(false);
                 // Over the page it came from, the page drops it into itself.
                 Self::forward_to_source_page(cur.source_view_id, px, py, true, page_ctx);
                 self.last_pointer.set((px, py));
@@ -1271,6 +1320,8 @@ impl DragContextState {
                 session.set(Some(cur));
             }
             OutgoingDragStatus::Finished { dropped, .. } => {
+                // The drag ended at its button's release, which on Wayland the compositor keeps from the window.
+                self.primary_held.set(false);
                 if dropped {
                     // Another application took it. A page that started the drag ends its own (on Wayland it never
                     // saw the release).
