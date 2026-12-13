@@ -16,14 +16,15 @@
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize};
 use crate::ui::panels::{DockHostState, try_use_dock_state};
-use crate::ui::theme::CHROME_OVERLAY_LEVEL;
+use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
+use freya::animation::*;
 use freya::prelude::*;
 use std::time::Duration;
 use zendia_automation::{JumpKind, ViewportRect};
 use zendia_browser_core::captcha::{PadLayoutKind, PointerPadState};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{
-    BrowserModel, ConversationStatus, InputMode, PageFlashKind, ServiceId, ServiceStatus, TabId,
+    BrowserModel, ConversationStatus, InputMode, PageFlashKind, PageScrollFocus, ServiceId, ServiceStatus, TabId,
 };
 use zendia_browser_core::page_actions::{PageAction, PageHintItem, PageHintSession};
 
@@ -66,6 +67,14 @@ const YANK_FLASH_COLOR: Color = Color::from_argb(140, 0xff, 0xc7, 0x77);
 /// Field put flash: `rgba(255, 199, 119, 0.45)`, radius `3 px` (`YNK-05`).
 const PUT_FLASH_COLOR: Color = Color::from_argb(115, 0xff, 0xc7, 0x77);
 const FLASH_TIME: Duration = Duration::from_millis(300);
+/// How long the scroll-focus lock flash holds before smoothly easing out.
+const SCROLL_LOCK_FLASH_HOLD: Duration = Duration::from_millis(420);
+/// How long after the last vim scroll motion the focused-scroller border stays visible before easing out.
+const SCROLL_ACTIVE_SETTLE: Duration = Duration::from_millis(550);
+/// Border fade-in duration (`120 ms`).
+const SCROLL_BORDER_FADE_IN: Duration = motion::HOVER;
+/// Border fade-out duration (`280 ms`).
+const SCROLL_BORDER_FADE_OUT: Duration = Duration::from_millis(280);
 /// How tall the band at the bottom of the page the prompt takes (`52 px` in the fork).
 const PROMPT_BAND: f32 = 52.0;
 /// Bottom offset (`56 px`) used when the closed-panel agent pill sits at `bottom: 16 px` (`JMP-07`).
@@ -169,11 +178,95 @@ impl KeyExt for PageHintsOverlay {
 impl Component for PageHintsOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
+        let theme = use_theme();
         let dock_state = try_use_dock_state();
         let mut flashed = use_state(|| 0u64);
         let mut scheduled_poll = use_state(|| 0u64);
         let mut scheduled_notice = use_state(|| 0u64);
+        let mut seen_scroll_lock = use_state(|| 0u64);
+        let mut seen_scroll_move = use_state(|| 0u64);
+        let mut scroll_flash_on = use_state(|| false);
+        let mut scroll_active_on = use_state(|| false);
+        let mut last_scroll_focus = use_state(|| None::<PageScrollFocus>);
         let model = core.model().read();
+
+        let active_scroll_focus = if model.vim_mode_enabled {
+            model
+                .scroll_focus
+                .as_ref()
+                .filter(|focus| Some(focus.tab_id) == self.tab_id)
+                .cloned()
+        } else {
+            None
+        };
+
+        if let Some(ref focus) = active_scroll_focus {
+            if last_scroll_focus.peek().as_ref() != Some(focus) {
+                last_scroll_focus.set(Some(focus.clone()));
+            }
+            if focus.lock_seq > 0 && *seen_scroll_lock.peek() != focus.lock_seq {
+                let seq = focus.lock_seq;
+                seen_scroll_lock.set(seq);
+                scroll_flash_on.set_if_modified(true);
+                spawn(async move {
+                    timer(SCROLL_LOCK_FLASH_HOLD).await;
+                    if *seen_scroll_lock.peek() == seq {
+                        scroll_flash_on.set_if_modified(false);
+                    }
+                });
+            }
+            if focus.scroll_seq > 0 && *seen_scroll_move.peek() != focus.scroll_seq {
+                let seq = focus.scroll_seq;
+                seen_scroll_move.set(seq);
+                scroll_active_on.set_if_modified(true);
+                spawn(async move {
+                    timer(SCROLL_ACTIVE_SETTLE).await;
+                    if *seen_scroll_move.peek() == seq {
+                        scroll_active_on.set_if_modified(false);
+                    }
+                });
+            }
+        } else {
+            scroll_flash_on.set_if_modified(false);
+            scroll_active_on.set_if_modified(false);
+        }
+
+        let is_scroll_flashing = active_scroll_focus.is_some() && *scroll_flash_on.read();
+        let is_scroll_border_visible =
+            active_scroll_focus.is_some() && (is_scroll_flashing || *scroll_active_on.read());
+
+        let scroll_border_anim = use_animation_with_dependencies(&is_scroll_border_visible, move |conf, visible| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            if *visible {
+                AnimNum::new(0.0, 1.0)
+                    .duration(SCROLL_BORDER_FADE_IN)
+                    .ease(Ease::Out)
+                    .function(motion::ease_out_fn())
+            } else {
+                AnimNum::new(1.0, 0.0)
+                    .duration(SCROLL_BORDER_FADE_OUT)
+                    .ease(Ease::In)
+                    .function(motion::ease_in_fn())
+            }
+        });
+        let scroll_wash_anim = use_animation_with_dependencies(&is_scroll_flashing, move |conf, flashing| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            if *flashing {
+                AnimNum::new(0.0, 1.0)
+                    .duration(SCROLL_BORDER_FADE_IN)
+                    .ease(Ease::Out)
+                    .function(motion::ease_out_fn())
+            } else {
+                AnimNum::new(1.0, 0.0)
+                    .duration(SCROLL_BORDER_FADE_OUT)
+                    .ease(Ease::In)
+                    .function(motion::ease_in_fn())
+            }
+        });
+        let scroll_border_opacity = scroll_border_anim.get().value().clamp(0.0, 1.0);
+        let scroll_wash_opacity = scroll_wash_anim.get().value().clamp(0.0, 1.0);
 
         let empty = || rect().width(Size::px(0.0)).height(Size::px(0.0)).into_element();
         if !model.vim_mode_enabled || self.tab_id.is_none() {
@@ -237,7 +330,16 @@ impl Component for PageHintsOverlay {
             });
         }
 
-        if hints.is_none() && caret.is_none() && flash.is_none() {
+        let drawn_scroll_focus = if scroll_border_opacity > 0.005 && hints.is_none() {
+            active_scroll_focus
+                .clone()
+                .or_else(|| last_scroll_focus.read().clone())
+                .filter(|f| Some(f.tab_id) == self.tab_id)
+        } else {
+            None
+        };
+
+        if hints.is_none() && caret.is_none() && flash.is_none() && drawn_scroll_focus.is_none() {
             return empty();
         }
         let zoom = self
@@ -246,6 +348,7 @@ impl Component for PageHintsOverlay {
             .filter(|&z| z > 0.0)
             .unwrap_or(1.0);
         let pill_visible = closed_panel_pill_visible(&model, dock_state);
+        let accent = theme.color(ThemeRole::Accent);
 
         let mut layer = rect()
             .position(Position::new_absolute().top(0.0).left(0.0))
@@ -253,6 +356,19 @@ impl Component for PageHintsOverlay {
             .height(Size::percent(100.0))
             .layer(Layer::Relative(10))
             .interactive(Interactive::No);
+
+        if let Some(ref focus) = drawn_scroll_focus {
+            layer = draw_scroll_focus_border(
+                layer,
+                focus,
+                self.viewport,
+                zoom,
+                accent,
+                theme.scheme,
+                scroll_border_opacity,
+                scroll_wash_opacity,
+            );
+        }
 
         if let Some(flash) = flash {
             let (flash_color, flash_radius) = match flash.kind {
@@ -287,7 +403,7 @@ impl Component for PageHintsOverlay {
             if let Some(pad) = session.cursor_pad.as_ref() {
                 layer = draw_cursor_pad(layer, pad, self.viewport, zoom, pill_visible);
             } else {
-                layer = draw_session(layer, session, self.viewport, zoom, pill_visible);
+                layer = draw_session(layer, session, self.viewport, zoom, pill_visible, accent);
             }
         }
 
@@ -307,6 +423,170 @@ fn scaled(area: ViewportRect, zoom: f32) -> ViewportRect {
         width: area.width * zoom,
         height: area.height * zoom,
     }
+}
+
+/// Clamps `area` strictly inside `(0..viewport.0, 0..viewport.1)` so region outlines never overflow or break chrome.
+fn clamp_to_viewport(area: ViewportRect, viewport: (f32, f32)) -> Option<ViewportRect> {
+    if !area.x.is_finite() || !area.y.is_finite() || !area.width.is_finite() || !area.height.is_finite() {
+        return None;
+    }
+    let mut left = area.x;
+    let mut top = area.y;
+    let mut right = area.x + area.width;
+    let mut bottom = area.y + area.height;
+    if viewport.0 > 0.0 && viewport.1 > 0.0 {
+        left = left.clamp(0.0, viewport.0);
+        top = top.clamp(0.0, viewport.1);
+        right = right.clamp(0.0, viewport.0);
+        bottom = bottom.clamp(0.0, viewport.1);
+    } else {
+        left = left.max(0.0);
+        top = top.max(0.0);
+    }
+    let width = right - left;
+    let height = bottom - top;
+    if width < 4.0 || height < 4.0 {
+        return None;
+    }
+    Some(ViewportRect {
+        x: left,
+        y: top,
+        width,
+        height,
+    })
+}
+
+/// Rounds only corners that do not meet a clipped viewport edge, so edge-hugging sidebars stay flush and crisp.
+fn edge_aware_radius(area: ViewportRect, viewport: (f32, f32), max_radius: f32) -> CornerRadius {
+    let r = max_radius.min(area.width * 0.25).min(area.height * 0.25).max(0.0);
+    let edge_tol = 2.5;
+    let flush_left = area.x <= edge_tol;
+    let flush_top = area.y <= edge_tol;
+    let flush_right = viewport.0 > 0.0 && (area.x + area.width) >= viewport.0 - edge_tol;
+    let flush_bottom = viewport.1 > 0.0 && (area.y + area.height) >= viewport.1 - edge_tol;
+    CornerRadius::new(
+        if flush_top || flush_left { 0.0 } else { r },
+        if flush_top || flush_right { 0.0 } else { r },
+        if flush_bottom || flush_right { 0.0 } else { r },
+        if flush_bottom || flush_left { 0.0 } else { r },
+    )
+}
+
+fn axis_glyph(axis: Option<&str>) -> &'static str {
+    match axis {
+        Some("x") => "↔",
+        Some("xy") => "✥",
+        _ => "↕",
+    }
+}
+
+/// Draws the Zendia-native focus frame around the locked scrollable region: flashes briefly on lock with a soft wash
+/// and corner axis chip, and reappears as a quiet accent hairline only while actively scrolling.
+#[allow(clippy::too_many_arguments)]
+fn draw_scroll_focus_border(
+    mut layer: Rect,
+    focus: &PageScrollFocus,
+    viewport: (f32, f32),
+    zoom: f32,
+    accent: Color,
+    scheme: ResolvedScheme,
+    border_opacity: f32,
+    wash_opacity: f32,
+) -> Rect {
+    let Some(area) = clamp_to_viewport(scaled(focus.rect, zoom), viewport) else {
+        return layer;
+    };
+    let radius = edge_aware_radius(area, viewport, 8.0 * zoom);
+    let stroke = ((1.5 + 0.5 * wash_opacity) * zoom).max(1.5);
+    let border_alpha = ((195.0 + 45.0 * wash_opacity) * border_opacity).round().clamp(0.0, 240.0) as u8;
+    let glow_alpha = ((58.0 + 34.0 * wash_opacity) * border_opacity).round().clamp(0.0, 110.0) as u8;
+    let wash_alpha = (18.0 * wash_opacity).round().clamp(0.0, 24.0) as u8;
+    let rim_color = match scheme {
+        ResolvedScheme::Dark => {
+            Color::from_argb((72.0 * border_opacity).round().clamp(0.0, 88.0) as u8, 0x1b, 0x1d, 0x2b)
+        }
+        ResolvedScheme::Light => {
+            Color::from_argb((110.0 * border_opacity).round().clamp(0.0, 128.0) as u8, 0xff, 0xff, 0xff)
+        }
+    };
+
+    let mut frame = rect()
+        .position(Position::new_absolute().left(area.x).top(area.y))
+        .width(Size::px(area.width))
+        .height(Size::px(area.height))
+        .corner_radius(radius)
+        .interactive(Interactive::No)
+        .border(
+            Border::new()
+                .fill(accent.with_a(border_alpha))
+                .width(stroke)
+                .alignment(BorderAlignment::Inner),
+        )
+        .shadow(Shadow::new().blur(10.0 * zoom).color(accent.with_a(glow_alpha)));
+
+    if wash_alpha > 0 {
+        frame = frame.background(accent.with_a(wash_alpha));
+    }
+
+    // Quiet inner 1 px specular/contrast hairline so the accent stroke stays crisp on both bright and dark pages.
+    if area.width > stroke * 2.0 + 4.0 && area.height > stroke * 2.0 + 4.0 {
+        let inset = stroke;
+        let inner_radius = CornerRadius::new(
+            (radius.top_left() - inset).max(0.0),
+            (radius.top_right() - inset).max(0.0),
+            (radius.bottom_right() - inset).max(0.0),
+            (radius.bottom_left() - inset).max(0.0),
+        );
+        frame = frame.child(
+            rect()
+                .position(Position::new_absolute().left(inset).top(inset))
+                .width(Size::px(area.width - inset * 2.0))
+                .height(Size::px(area.height - inset * 2.0))
+                .corner_radius(inner_radius)
+                .interactive(Interactive::No)
+                .border(
+                    Border::new()
+                        .fill(rim_color)
+                        .width((1.0 * zoom).max(1.0))
+                        .alignment(BorderAlignment::Inner),
+                ),
+        );
+    }
+
+    // Tiny axis badge tucked into the top-right corner during the brief lock flash so the user immediately knows
+    // which direction(s) scroll, then vanishes completely during reading.
+    if wash_opacity > 0.05 && area.width >= 64.0 * zoom && area.height >= 36.0 * zoom {
+        let chip_h = 18.0 * zoom;
+        let chip_font = 11.0 * zoom;
+        let pad_x = 5.0 * zoom;
+        let inset = 8.0 * zoom;
+        frame = frame.child(
+            rect()
+                .position(Position::new_absolute().right(inset).top(inset))
+                .height(Size::px(chip_h))
+                .padding(Gaps::new(0.0, pad_x, 0.0, pad_x))
+                .corner_radius(CornerRadius::new_all(5.0 * zoom))
+                .background(LABEL_BACKGROUND)
+                .shadow(Shadow::new().y(1.0 * zoom).blur(3.0 * zoom).color(LABEL_SHADOW))
+                .opacity(wash_opacity)
+                .main_align(Alignment::center())
+                .cross_align(Alignment::center())
+                .interactive(Interactive::No)
+                .child(
+                    label()
+                        .text(axis_glyph(Some(focus.axis.as_str())))
+                        .font_family("monospace")
+                        .font_weight(FontWeight::BOLD)
+                        .font_size(chip_font)
+                        .line_height(chip_h / chip_font)
+                        .color(LABEL_TEXT)
+                        .max_lines(1),
+                ),
+        );
+    }
+
+    layer = layer.child(frame);
+    layer
 }
 
 fn draw_prompt_bar(layer: Rect, text: String, at_top: bool, bottom_offset: f32, zoom: f32, background: Color) -> Rect {
@@ -352,6 +632,7 @@ fn draw_session(
     viewport: (f32, f32),
     zoom: f32,
     pill_visible: bool,
+    accent: Color,
 ) -> Rect {
     let typed = if session.kind.labels_at_once() {
         session.typed.chars().count()
@@ -361,7 +642,7 @@ fn draw_session(
     let mut placed = Placed::default();
     for item in session.visible_items() {
         let area = scaled(item.rect, zoom);
-        if let Some(mark) = mark(item, area, session, zoom) {
+        if let Some(mark) = mark(item, area, session, viewport, zoom, accent) {
             layer = layer.child(mark);
         }
         if let Some(label) = item.label.as_deref() {
@@ -656,12 +937,40 @@ fn prompt_bottom_and_band(zoom: f32, pill_visible: bool) -> (f32, f32) {
     }
 }
 
-/// The mark on what a label names: a bar along a paragraph, a tint on a typed match, an outline around a control.
-/// A word is marked by its label alone.
-fn mark(item: &PageHintItem, area: ViewportRect, session: &PageHintSession, zoom: f32) -> Option<Rect> {
+/// The mark on what a label names: a bar along a paragraph, a tint on a typed match, an outline around a control or
+/// scrollable container. A word is marked by its label alone.
+fn mark(
+    item: &PageHintItem,
+    area: ViewportRect,
+    session: &PageHintSession,
+    viewport: (f32, f32),
+    zoom: f32,
+    accent: Color,
+) -> Option<Rect> {
     let at = Position::new_absolute().left(area.x).top(area.y);
     match item.kind.as_str() {
         "word" => None,
+        "scroller" => {
+            let clamped = clamp_to_viewport(area, viewport)?;
+            let radius = edge_aware_radius(clamped, viewport, 8.0 * zoom);
+            let stroke = ((if item.active { 2.0 } else { 1.5 }) * zoom).max(1.5);
+            let border_alpha = if item.active { 235 } else { 185 };
+            let fill_alpha = if item.active { 26 } else { 14 };
+            Some(
+                rect()
+                    .position(Position::new_absolute().left(clamped.x).top(clamped.y))
+                    .width(Size::px(clamped.width))
+                    .height(Size::px(clamped.height))
+                    .corner_radius(radius)
+                    .background(accent.with_a(fill_alpha))
+                    .border(
+                        Border::new()
+                            .fill(accent.with_a(border_alpha))
+                            .width(stroke)
+                            .alignment(BorderAlignment::Inner),
+                    ),
+            )
+        }
         "paragraph" => Some(
             rect()
                 .position(Position::new_absolute().left(area.x - 6.0 * zoom).top(area.y))
@@ -730,6 +1039,10 @@ fn compute_tag_origin(
         left = area.x + area.width;
         top = area.y;
     } else {
+        if kind == "scroller" {
+            left = area.x.max(0.0) + 8.0 * zoom;
+            top = area.y.max(0.0) + 8.0 * zoom;
+        }
         for _ in 0..4 {
             let collides = placed.controls.iter().any(|&(other_left, other_top)| {
                 (other_left - left).abs() < width && (other_top - top).abs() < 16.0 * zoom
@@ -766,7 +1079,12 @@ fn tag(
     placed: &mut Placed,
 ) -> Rect {
     let metrics = LabelMetrics::for_kind(&item.kind, zoom);
-    let width = metrics.estimated_width(label_text);
+    let scroller_suffix = (item.kind == "scroller").then(|| format!(" {}", axis_glyph(item.axis.as_deref())));
+    let estimated_text = match scroller_suffix.as_deref() {
+        Some(suffix) => format!("{label_text}{suffix}"),
+        None => label_text.to_string(),
+    };
+    let width = metrics.estimated_width(&estimated_text);
     let is_text_jump = session.kind == JumpKind::Text;
     let (left, top) = compute_tag_origin(&item.kind, is_text_jump, area, width, viewport, zoom, placed);
     let text = |text: String, color: Color| {
@@ -815,6 +1133,9 @@ fn tag(
     if !rest.is_empty() {
         badge = badge.child(text(rest.to_string(), LABEL_TEXT));
     }
+    if let Some(suffix) = scroller_suffix {
+        badge = badge.child(text(suffix, LABEL_TEXT));
+    }
     badge
 }
 
@@ -860,5 +1181,97 @@ mod tests {
 
         // The hint pointer is the set's own.
         assert!(crate::ui::kit::icon_entry("pointer").is_some());
+    }
+
+    #[test]
+    fn scroll_focus_border_clamps_to_viewport_and_rounds_only_interior_corners() {
+        // Off-screen or non-finite rects are skipped safely.
+        assert!(
+            clamp_to_viewport(
+                ViewportRect {
+                    x: -200.0,
+                    y: 10.0,
+                    width: 100.0,
+                    height: 200.0,
+                },
+                (800.0, 600.0),
+            )
+            .is_none()
+        );
+        assert!(
+            clamp_to_viewport(
+                ViewportRect {
+                    x: f32::NAN,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 100.0,
+                },
+                (800.0, 600.0),
+            )
+            .is_none()
+        );
+
+        // Full-height left sidebar flush against left/top/bottom viewport edges stays flush there and rounds right corners.
+        let sidebar = clamp_to_viewport(
+            ViewportRect {
+                x: -4.0,
+                y: 0.0,
+                width: 244.0,
+                height: 620.0,
+            },
+            (800.0, 600.0),
+        )
+        .expect("clamped sidebar");
+        assert_eq!(
+            sidebar,
+            ViewportRect {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 600.0,
+            }
+        );
+        let r = edge_aware_radius(sidebar, (800.0, 600.0), 8.0);
+        assert_eq!(r.top_left(), 0.0);
+        assert_eq!(r.top_right(), 0.0);
+        assert_eq!(r.bottom_right(), 0.0);
+        assert_eq!(r.bottom_left(), 0.0);
+
+        // Inset panel touching only the left edge rounds its right-hand corners cleanly.
+        let left_card = ViewportRect {
+            x: 0.0,
+            y: 60.0,
+            width: 240.0,
+            height: 400.0,
+        };
+        let r_left = edge_aware_radius(left_card, (800.0, 600.0), 8.0);
+        assert_eq!(r_left.top_left(), 0.0);
+        assert_eq!(r_left.bottom_left(), 0.0);
+        assert_eq!(r_left.top_right(), 8.0);
+        assert_eq!(r_left.bottom_right(), 8.0);
+
+        // Centered code block gets all four smooth corners.
+        let center_box = ViewportRect {
+            x: 120.0,
+            y: 80.0,
+            width: 500.0,
+            height: 220.0,
+        };
+        let r_center = edge_aware_radius(center_box, (800.0, 600.0), 8.0);
+        assert_eq!(
+            (r_center.top_left(), r_center.top_right(), r_center.bottom_right(), r_center.bottom_left()),
+            (8.0, 8.0, 8.0, 8.0)
+        );
+
+        // Nested scroller labels inset cleanly and cascade horizontally on collision.
+        let mut placed = Placed::default();
+        assert_eq!(
+            compute_tag_origin("scroller", false, center_box, 26.0, (800.0, 600.0), 1.0, &mut placed),
+            (128.0, 88.0)
+        );
+        assert_eq!(
+            compute_tag_origin("scroller", false, center_box, 26.0, (800.0, 600.0), 1.0, &mut placed),
+            (156.0, 88.0)
+        );
     }
 }

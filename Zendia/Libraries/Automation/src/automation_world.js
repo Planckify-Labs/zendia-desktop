@@ -3433,11 +3433,42 @@
   }
 
   // ---------------------------------------------------------------------------------------------------------------
-  // Scrolling the right element
+  // Scrolling the right element & explicit scroll-area focus (`zs`, `zz`, `zl`, `[z`, `]z`)
   // ---------------------------------------------------------------------------------------------------------------
 
   const SCROLLABLE_OVERFLOW = new Set(["auto", "scroll", "overlay"]);
+  const MIN_SCROLL_ROOM = 8;
+  const MIN_SCROLLER_WIDTH = 40;
+  const MIN_SCROLLER_HEIGHT = 28;
+  const MIN_SCROLLER_MAIN_AXIS = 48;
   let largestScroller = null;
+
+  let pinnedElement = null;
+  let pinnedFrame = null;
+  let lastPinnedElement = null;
+  let lastPinnedFrame = null;
+  let lastReportedPinnedRect = null;
+  let pinnedListenersAttached = false;
+  let scrollerMap = new Map();
+  let scrollerIds = new WeakMap();
+  let nextScrollerId = 1;
+
+  function deref(ref) {
+    return ref && typeof ref.deref === "function" ? ref.deref() : ref;
+  }
+
+  function makeWeak(el) {
+    return el ? (typeof WeakRef === "function" ? new WeakRef(el) : el) : null;
+  }
+
+  function scrollerIdOf(element) {
+    let id = scrollerIds.get(element);
+    if (!id) {
+      id = "sc" + nextScrollerId++;
+      scrollerIds.set(element, id);
+    }
+    return id;
+  }
 
   function canScroll(element, vertical) {
     const room = vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth;
@@ -3445,6 +3476,582 @@
     if (element === document.scrollingElement) return true;
     const style = getComputedStyle(element);
     return SCROLLABLE_OVERFLOW.has(vertical ? style.overflowY : style.overflowX);
+  }
+
+  function scrollerAxis(element, allowRoot) {
+    if (!element || element.nodeType !== 1 || !element.isConnected) return null;
+    const isRoot = element === document.scrollingElement || element === document.documentElement || element === document.body;
+    if (isRoot && !allowRoot) return null;
+    const style = getComputedStyle(element);
+    if (!style) return null;
+    const yRoom = element.scrollHeight - (element === document.scrollingElement ? innerHeight : element.clientHeight);
+    const xRoom = element.scrollWidth - (element === document.scrollingElement ? innerWidth : element.clientWidth);
+    const canY = yRoom >= MIN_SCROLL_ROOM && (element === document.scrollingElement || SCROLLABLE_OVERFLOW.has(style.overflowY));
+    const canX = xRoom >= MIN_SCROLL_ROOM && (element === document.scrollingElement || SCROLLABLE_OVERFLOW.has(style.overflowX));
+    if (canY && canX) return "xy";
+    if (canY) return "y";
+    if (canX) return "x";
+    return null;
+  }
+
+  function isScrollerVisible(element) {
+    if (!element || !element.isConnected) return false;
+    if (element === document.scrollingElement) return true;
+    if (!isRendered(element)) return false;
+    const style = getComputedStyle(element);
+    if (!style) return false;
+    if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+    if (parseFloat(style.opacity) < 0.05) return false;
+    return true;
+  }
+
+  function visibleScrollerRect(element, clips) {
+    if (!element || !element.isConnected) return null;
+    if (element === document.scrollingElement) {
+      if (innerWidth < MIN_SCROLLER_WIDTH || innerHeight < MIN_SCROLLER_HEIGHT) return null;
+      return { left: 0, top: 0, right: innerWidth, bottom: innerHeight, x: 0, y: 0, width: innerWidth, height: innerHeight };
+    }
+    const raw = element.getBoundingClientRect();
+    if (!raw || raw.width <= 0 || raw.height <= 0) return null;
+    const clip = clips ? clippedRect(element, clips) : clippedRect(element, new Map());
+    const left = Math.max(0, raw.left, clip.left);
+    const top = Math.max(0, raw.top, clip.top);
+    const right = Math.min(innerWidth, raw.right, clip.right);
+    const bottom = Math.min(innerHeight, raw.bottom, clip.bottom);
+    const width = right - left;
+    const height = bottom - top;
+    if (width <= 1 || height <= 1) return null;
+    return { left, top, right, bottom, x: left, y: top, width, height };
+  }
+
+  function scrollerUncovered(element, rect) {
+    if (element === document.scrollingElement) return true;
+    const probes = [
+      [0.5, 0.5],
+      [0.25, 0.25],
+      [0.75, 0.25],
+      [0.25, 0.75],
+      [0.75, 0.75],
+    ];
+    for (const [fx, fy] of probes) {
+      const px = Math.min(innerWidth - 1, Math.max(0, rect.left + rect.width * fx));
+      const py = Math.min(innerHeight - 1, Math.max(0, rect.top + rect.height * fy));
+      const hit = deepElementFromPoint(px, py);
+      if (!hit || hit === element || composedContains(element, hit) || !coveredBy(hit, element)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function describeScroller(element, rect) {
+    if (!element) return "region";
+    if (element === document.scrollingElement) return window.top === window ? "page" : "embedded frame";
+    const clean = text =>
+      String(text || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 28);
+    const ariaLabel = clean(element.getAttribute && element.getAttribute("aria-label"));
+    if (ariaLabel) return ariaLabel;
+    const labelledBy = element.getAttribute && element.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const ids = labelledBy.trim().split(/\s+/);
+      const parts = [];
+      for (const id of ids) {
+        const ref = document.getElementById(id);
+        if (ref && ref.textContent) parts.push(ref.textContent);
+      }
+      const joined = clean(parts.join(" "));
+      if (joined) return joined;
+    }
+    const role = ((element.getAttribute && element.getAttribute("role")) || "").toLowerCase();
+    const tag = (element.localName || "").toLowerCase();
+    if (
+      tag === "dialog" ||
+      role === "dialog" ||
+      role === "alertdialog" ||
+      (element.getAttribute && element.getAttribute("aria-modal") === "true")
+    ) {
+      return "dialog";
+    }
+    if (tag === "aside" || role === "complementary") return "sidebar";
+    if (tag === "nav" || role === "navigation") return "navigation";
+    if (tag === "main" || role === "main") return "main content";
+    if (tag === "pre" || tag === "code") return "code block";
+    if (tag === "table" || role === "table" || role === "grid" || role === "treegrid") return "table";
+    if (tag === "textarea") return "text area";
+    if (role === "listbox" || role === "menu" || role === "tree") return "list";
+    if (rect) {
+      if (rect.height >= innerHeight * 0.45 && rect.width <= innerWidth * 0.42) {
+        if (rect.left <= 48) return "left panel";
+        if (rect.right >= innerWidth - 48) return "right panel";
+      }
+      if (rect.width >= innerWidth * 0.5 && rect.height <= innerHeight * 0.42 && rect.bottom >= innerHeight - 48) {
+        return "bottom panel";
+      }
+    }
+    return "region";
+  }
+
+  function axisCovers(innerAxis, outerAxis) {
+    if (innerAxis === outerAxis || innerAxis === "xy") return true;
+    return false;
+  }
+
+  function rectsNearlySame(a, b) {
+    return (
+      Math.abs(a.left - b.left) <= 8 &&
+      Math.abs(a.top - b.top) <= 8 &&
+      Math.abs(a.right - b.right) <= 8 &&
+      Math.abs(a.bottom - b.bottom) <= 8
+    );
+  }
+
+  function rectsDiffer(a, b) {
+    if (!a || !b) return a !== b;
+    return (
+      Math.abs(a.x - b.x) >= 1 ||
+      Math.abs(a.y - b.y) >= 1 ||
+      Math.abs(a.width - b.width) >= 1 ||
+      Math.abs(a.height - b.height) >= 1
+    );
+  }
+
+  function activePinnedElement() {
+    const el = deref(pinnedElement);
+    if (!el || !el.isConnected) return null;
+    return el;
+  }
+
+  function hasPinnedScroller() {
+    return !!(activePinnedElement() || (pinnedFrame && pinnedFrame.isConnected));
+  }
+
+  function onOutsidePinnedPointerOrWheel(event) {
+    if (!hasPinnedScroller()) {
+      syncPinnedListeners();
+      return;
+    }
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+    const el = activePinnedElement();
+    if (el) {
+      for (const node of path) {
+        if (node === el || (node && node.nodeType === 1 && composedContains(el, node))) return;
+      }
+      clearPinnedScroller("auto_clear", true);
+      return;
+    }
+    if (pinnedFrame && pinnedFrame.isConnected) {
+      for (const node of path) {
+        if (node === pinnedFrame) return;
+      }
+      clearPinnedScroller("auto_clear", true);
+    }
+  }
+
+  function syncPinnedListeners() {
+    if (window.top !== window) return;
+    const need = hasPinnedScroller();
+    if (need === pinnedListenersAttached) return;
+    pinnedListenersAttached = need;
+    for (const type of ["pointerdown", "wheel"]) {
+      if (need) window.addEventListener(type, onOutsidePinnedPointerOrWheel, { capture: true, passive: true });
+      else window.removeEventListener(type, onOutsidePinnedPointerOrWheel, { capture: true });
+    }
+  }
+
+  function clearPinnedScroller(reason, emitEvent) {
+    const prevEl = activePinnedElement();
+    const prevFrame = pinnedFrame && pinnedFrame.isConnected ? pinnedFrame : null;
+    if (prevEl) {
+      lastPinnedElement = makeWeak(prevEl);
+      lastPinnedFrame = null;
+    } else if (prevFrame) {
+      lastPinnedFrame = prevFrame;
+      lastPinnedElement = null;
+    }
+    pinnedElement = null;
+    pinnedFrame = null;
+    lastReportedPinnedRect = null;
+    syncPinnedListeners();
+    if (prevFrame) {
+      evalInFrame(prevFrame, { op: "frame_clear_pinned" });
+    }
+    const payload = {
+      kind: "scroll_focus",
+      active: false,
+      rect: null,
+      axis: null,
+      label: null,
+      reason: reason || "reset",
+    };
+    if (emitEvent && window.top === window) postEvent(payload);
+    return payload;
+  }
+
+  function pinLocalScroller(element, reason) {
+    if (pinnedFrame && pinnedFrame.isConnected) {
+      evalInFrame(pinnedFrame, { op: "frame_clear_pinned" });
+    }
+    pinnedFrame = null;
+    pinnedElement = makeWeak(element);
+    lastPinnedElement = makeWeak(element);
+    lastPinnedFrame = null;
+    const allowRoot = window.top !== window;
+    const rect = visibleScrollerRect(element, null);
+    const axis = scrollerAxis(element, allowRoot) || (canScroll(element, true) ? "y" : "x");
+    const label = describeScroller(element, rect);
+    const plain = rect ? plainRect(rect) : null;
+    lastReportedPinnedRect = plain;
+    syncPinnedListeners();
+    return {
+      kind: "scroll_focus",
+      active: true,
+      rect: plain,
+      axis,
+      label,
+      reason: reason || "lock",
+    };
+  }
+
+  function localScrollerEntries(includeRoot) {
+    const clips = new Map();
+    const raw = [];
+    const allowRoot = !!includeRoot;
+    const currentPinned = activePinnedElement();
+
+    if (allowRoot && document.scrollingElement) {
+      const rootEl = document.scrollingElement;
+      const axis = scrollerAxis(rootEl, true);
+      const rect = axis ? visibleScrollerRect(rootEl, clips) : null;
+      if (axis && rect) {
+        const id = scrollerIdOf(rootEl);
+        scrollerMap.set(id, rootEl);
+        raw.push({
+          id,
+          frame: null,
+          element: rootEl,
+          childId: null,
+          rect,
+          axis,
+          label: describeScroller(rootEl, rect),
+          active: currentPinned === rootEl,
+        });
+      }
+    }
+
+    if (document.body) {
+      for (const element of deepElements(document.body)) {
+        if (element.localName === "input") continue;
+        const axis = scrollerAxis(element, false);
+        if (!axis) continue;
+        if (!isScrollerVisible(element)) continue;
+        const rect = visibleScrollerRect(element, clips);
+        if (!rect) continue;
+        if (rect.width < MIN_SCROLLER_WIDTH || rect.height < MIN_SCROLLER_HEIGHT) continue;
+        if (axis !== "x" && rect.height < MIN_SCROLLER_MAIN_AXIS) continue;
+        if (axis === "x" && rect.width < MIN_SCROLLER_MAIN_AXIS) continue;
+        if (!scrollerUncovered(element, rect)) continue;
+        const id = scrollerIdOf(element);
+        scrollerMap.set(id, element);
+        raw.push({
+          id,
+          frame: null,
+          element,
+          childId: null,
+          rect,
+          axis,
+          label: describeScroller(element, rect),
+          active: currentPinned === element,
+        });
+      }
+    }
+
+    // Drop redundant outer wrappers whose clipped box matches an inner scroller covering the same axis.
+    return raw.filter((candidate, idx) => {
+      if (candidate.element === document.scrollingElement) return true;
+      for (let j = 0; j < raw.length; j++) {
+        if (j === idx) continue;
+        const other = raw[j];
+        if (
+          other.element &&
+          composedContains(candidate.element, other.element) &&
+          rectsNearlySame(candidate.rect, other.rect) &&
+          axisCovers(other.axis, candidate.axis)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  async function allScrollerEntries() {
+    scrollerMap = new Map();
+    const entries = localScrollerEntries(window.top !== window);
+    const frameBatches = await Promise.all(
+      visibleFrames().map(async frame => ({
+        frame,
+        box: frameBox(frame),
+        sub: await evalInFrame(frame, { op: "frame_scrollers" }),
+      }))
+    );
+    for (const { frame, box, sub } of frameBatches) {
+      if (!sub || !Array.isArray(sub.scrollers)) continue;
+      const prefix = frameId(frame) + "/";
+      const frameTitle =
+        ((frame.getAttribute && (frame.getAttribute("aria-label") || frame.getAttribute("title"))) || "").trim().slice(0, 28);
+      for (const item of sub.scrollers) {
+        const mapped = fromFrame(box, item.rect);
+        const left = Math.max(0, mapped.left);
+        const top = Math.max(0, mapped.top);
+        const right = Math.min(innerWidth, mapped.right);
+        const bottom = Math.min(innerHeight, mapped.bottom);
+        const width = right - left;
+        const height = bottom - top;
+        if (width < MIN_SCROLLER_WIDTH || height < MIN_SCROLLER_HEIGHT) continue;
+        const clamped = { left, top, right, bottom, x: left, y: top, width, height };
+        if (!uncoveredInFrame(frame, box, clamped)) continue;
+        const label =
+          item.label === "embedded frame" && frameTitle ? frameTitle : item.label || frameTitle || "embedded frame";
+        entries.push({
+          id: prefix + item.id,
+          frame,
+          element: null,
+          childId: item.id,
+          rect: clamped,
+          axis: item.axis || "y",
+          label,
+          active: pinnedFrame === frame && !!item.active,
+        });
+      }
+    }
+    return entries.sort((a, b) =>
+      Math.abs(a.rect.top - b.rect.top) > ROW_TOLERANCE ? a.rect.top - b.rect.top : a.rect.left - b.rect.left
+    );
+  }
+
+  async function focusScrollerEntry(entry, reason) {
+    if (!entry) return { kind: "scroll_focus", active: false, reason: "none" };
+    if (!entry.frame) {
+      if (!entry.element || !entry.element.isConnected) return { kind: "scroll_focus", active: false, reason: "none" };
+      return pinLocalScroller(entry.element, reason || "lock");
+    }
+    if (!entry.frame.isConnected) return { kind: "scroll_focus", active: false, reason: "none" };
+    if (pinnedFrame && pinnedFrame !== entry.frame && pinnedFrame.isConnected) {
+      evalInFrame(pinnedFrame, { op: "frame_clear_pinned" });
+    }
+    pinnedElement = null;
+    pinnedFrame = entry.frame;
+    lastPinnedElement = null;
+    lastPinnedFrame = entry.frame;
+    const sub = await evalInFrame(entry.frame, { op: "frame_focus_scroller", id: entry.childId });
+    const box = frameBox(entry.frame);
+    const mapped = sub && sub.rect ? fromFrame(box, sub.rect) : entry.rect;
+    const plain = {
+      x: Math.max(0, mapped.left),
+      y: Math.max(0, mapped.top),
+      width: Math.max(0, Math.min(innerWidth, mapped.right) - Math.max(0, mapped.left)),
+      height: Math.max(0, Math.min(innerHeight, mapped.bottom) - Math.max(0, mapped.top)),
+    };
+    lastReportedPinnedRect = plain;
+    syncPinnedListeners();
+    return {
+      kind: "scroll_focus",
+      active: true,
+      rect: plain,
+      axis: (sub && sub.axis) || entry.axis || "y",
+      label: entry.label || (sub && sub.label) || "embedded frame",
+      reason: reason || "lock",
+    };
+  }
+
+  async function scrollerTargets() {
+    const entries = await allScrollerEntries();
+    const offered = new Map();
+    const from = center();
+    const targets = [];
+    for (const entry of entries) {
+      if (entry.frame) {
+        offered.set(entry.id, { frame: entry.frame, childId: entry.childId, isScroller: true, label: entry.label });
+      } else {
+        offered.set(entry.id, { scroller: entry.element });
+      }
+      targets.push(
+        target(entry.id, entry.rect, "scroller", {
+          distance: distance(entry.rect, from),
+          axis: entry.axis,
+          active: entry.active,
+        })
+      );
+    }
+    pickable = offered;
+    return targets;
+  }
+
+  // `zs`: mirrors `i` (`inputChoose`) — a count locks straight to the count-th area, 1 area toggles straight to it,
+  // and several areas are labeled at once.
+  async function scrollChoose(count) {
+    const entries = await allScrollerEntries();
+    if (count !== null && count !== undefined) {
+      if (!entries.length) return { kind: "scroll_focus", active: false, reason: "none" };
+      const chosen = entries[Math.min(Math.max(count, 1), entries.length) - 1];
+      return focusScrollerEntry(chosen, "lock");
+    }
+    if (entries.length === 0) {
+      if (hasPinnedScroller()) return clearPinnedScroller("reset", false);
+      return { kind: "scroll_focus", active: false, reason: "none" };
+    }
+    if (entries.length === 1) {
+      if (entries[0].active) return clearPinnedScroller("reset", false);
+      return focusScrollerEntry(entries[0], "lock");
+    }
+    const offered = new Map();
+    const from = center();
+    const targets = [];
+    for (const entry of entries) {
+      if (entry.frame) {
+        offered.set(entry.id, { frame: entry.frame, childId: entry.childId, isScroller: true, label: entry.label });
+      } else {
+        offered.set(entry.id, { scroller: entry.element });
+      }
+      targets.push(
+        target(entry.id, entry.rect, "scroller", {
+          distance: distance(entry.rect, from),
+          axis: entry.axis,
+          active: entry.active,
+        })
+      );
+    }
+    pickable = offered;
+    return {
+      kind: "targets",
+      jump: "scrollers",
+      pattern: "",
+      targets,
+      viewport: [innerWidth, innerHeight],
+    };
+  }
+
+  // `zl`: jump back to the last focused scroll area (mirrors `gi`).
+  async function scrollLast(count) {
+    if (lastPinnedFrame && lastPinnedFrame.isConnected) {
+      const sub = await evalInFrame(lastPinnedFrame, { op: "frame_focus_last_scroller" });
+      if (sub && sub.active && sub.rect) {
+        const box = frameBox(lastPinnedFrame);
+        const mapped = fromFrame(box, sub.rect);
+        const plain = {
+          x: Math.max(0, mapped.left),
+          y: Math.max(0, mapped.top),
+          width: Math.max(0, Math.min(innerWidth, mapped.right) - Math.max(0, mapped.left)),
+          height: Math.max(0, Math.min(innerHeight, mapped.bottom) - Math.max(0, mapped.top)),
+        };
+        if (plain.width >= MIN_SCROLLER_WIDTH && plain.height >= MIN_SCROLLER_HEIGHT) {
+          pinnedElement = null;
+          pinnedFrame = lastPinnedFrame;
+          lastReportedPinnedRect = plain;
+          syncPinnedListeners();
+          return {
+            kind: "scroll_focus",
+            active: true,
+            rect: plain,
+            axis: sub.axis || "y",
+            label: sub.label || "embedded frame",
+            reason: "lock",
+          };
+        }
+      }
+    }
+    const last = deref(lastPinnedElement);
+    if (last && last.isConnected && isScrollerVisible(last) && scrollerAxis(last, window.top !== window)) {
+      const rect = visibleScrollerRect(last, null);
+      if (rect && rect.width >= MIN_SCROLLER_WIDTH && rect.height >= MIN_SCROLLER_HEIGHT) {
+        return pinLocalScroller(last, "lock");
+      }
+    }
+    const entries = await allScrollerEntries();
+    if (!entries.length) return { kind: "scroll_focus", active: false, reason: "none" };
+    return focusScrollerEntry(entries[Math.min(Math.max(count || 1, 1), entries.length) - 1], "lock");
+  }
+
+  // `]z` / `[z`: cycle visible scroll areas in reading order (mirrors `]i` / `[i`).
+  async function scrollStep(offset) {
+    const entries = await allScrollerEntries();
+    if (!entries.length) return { kind: "scroll_focus", active: false, reason: "none" };
+    const current = entries.findIndex(entry => entry.active);
+    const index = current === -1 ? (offset > 0 ? offset - 1 : offset) : current + offset;
+    const chosen = entries[((index % entries.length) + entries.length) % entries.length];
+    return focusScrollerEntry(chosen, "lock");
+  }
+
+  function scrollReset() {
+    if (!hasPinnedScroller()) {
+      return { kind: "scroll_focus", active: false, rect: null, axis: null, label: null, reason: "already_page" };
+    }
+    return clearPinnedScroller("reset", false);
+  }
+
+  async function syncPinnedScrollFocus() {
+    if (window.top !== window || !hasPinnedScroller()) return;
+    const el = activePinnedElement();
+    if (el) {
+      if (!isScrollerVisible(el) || !scrollerAxis(el, false)) {
+        clearPinnedScroller("auto_clear", true);
+        return;
+      }
+      const rect = visibleScrollerRect(el, null);
+      if (!rect) {
+        clearPinnedScroller("auto_clear", true);
+        return;
+      }
+      const plain = plainRect(rect);
+      if (rectsDiffer(plain, lastReportedPinnedRect)) {
+        lastReportedPinnedRect = plain;
+        postEvent({
+          kind: "scroll_focus",
+          active: true,
+          rect: plain,
+          axis: scrollerAxis(el, false) || "y",
+          label: describeScroller(el, rect),
+          reason: "sync",
+        });
+      }
+      return;
+    }
+    if (pinnedFrame && pinnedFrame.isConnected) {
+      if (!frameVisible(pinnedFrame)) {
+        clearPinnedScroller("auto_clear", true);
+        return;
+      }
+      const sub = await evalInFrame(pinnedFrame, { op: "frame_pinned_rect" });
+      if (!sub || !sub.active || !sub.rect) {
+        clearPinnedScroller("auto_clear", true);
+        return;
+      }
+      const box = frameBox(pinnedFrame);
+      const mapped = fromFrame(box, sub.rect);
+      const left = Math.max(0, mapped.left);
+      const top = Math.max(0, mapped.top);
+      const right = Math.min(innerWidth, mapped.right);
+      const bottom = Math.min(innerHeight, mapped.bottom);
+      if (right - left <= 1 || bottom - top <= 1) {
+        clearPinnedScroller("auto_clear", true);
+        return;
+      }
+      const plain = { x: left, y: top, width: right - left, height: bottom - top };
+      if (rectsDiffer(plain, lastReportedPinnedRect)) {
+        lastReportedPinnedRect = plain;
+        postEvent({
+          kind: "scroll_focus",
+          active: true,
+          rect: plain,
+          axis: sub.axis || "y",
+          label: sub.label || "embedded frame",
+          reason: "sync",
+        });
+      }
+    }
   }
 
   // The element a page scrolls in when its document does not, like a web app's main pane. Found once per document.
@@ -3466,13 +4073,42 @@
     return best;
   }
 
-  // What the focused element scrolls in, else the document, else the largest scroller of the page.
+  // If a top-most modal dialog covers the center of the viewport, prefer scrolling inside it over the background page.
+  function activeModalScrollTarget(vertical) {
+    if (innerWidth <= 0 || innerHeight <= 0) return null;
+    const hit = deepElementFromPoint(innerWidth / 2, innerHeight / 2);
+    if (!hit) return null;
+    let modal = null;
+    for (let each = hit; each && each !== document.body; each = composedParent(each)) {
+      if (each.nodeType !== 1) continue;
+      const role = ((each.getAttribute && each.getAttribute("role")) || "").toLowerCase();
+      if (
+        (each.localName === "dialog" && each.open) ||
+        (each.getAttribute && each.getAttribute("aria-modal") === "true") ||
+        role === "dialog" ||
+        role === "alertdialog"
+      ) {
+        modal = each;
+        break;
+      }
+    }
+    if (!modal) return null;
+    for (let each = hit; each; each = composedParent(each)) {
+      if (each.nodeType === 1 && canScroll(each, vertical)) return each;
+      if (each === modal) break;
+    }
+    return null;
+  }
+
+  // What the focused element scrolls in, else an open modal, else the document, else the largest scroller of the page.
   function scrollTarget(vertical) {
     let element = deepActiveElement();
     while (element && element !== document.body) {
       if (element.nodeType === 1 && canScroll(element, vertical)) return element;
       element = composedParent(element);
     }
+    const modalScroller = activeModalScrollTarget(vertical);
+    if (modalScroller) return modalScroller;
     const root = document.scrollingElement;
     if (root && canScroll(root, vertical)) return root;
     return largestScrollable(vertical) || root;
@@ -3483,29 +4119,155 @@
     return vertical ? target.clientHeight : target.clientWidth;
   }
 
-  async function scroll(request) {
-    const activeEl = deepActiveElement();
-    if (activeEl && (activeEl.localName === "iframe" || activeEl.localName === "frame")) {
-      const sub = await evalInFrame(activeEl, Object.assign({ op: "scroll_if_able" }, request));
-      if (sub && sub.scrolled) return { kind: "ok" };
+  const scrollGlides = new WeakMap();
+  const GLIDE_RATE = 18;
+
+  function cancelScrollGlide(target) {
+    const state = scrollGlides.get(target);
+    if (!state) return;
+    if (state.rafId) cancelAnimationFrame(state.rafId);
+    scrollGlides.delete(target);
+  }
+
+  function readScrollPos(target) {
+    if (target === document.scrollingElement) {
+      return {
+        x: window.scrollX,
+        y: window.scrollY,
+        maxX: Math.max(0, target.scrollWidth - innerWidth),
+        maxY: Math.max(0, target.scrollHeight - innerHeight),
+      };
     }
+    return {
+      x: target.scrollLeft,
+      y: target.scrollTop,
+      maxX: Math.max(0, target.scrollWidth - target.clientWidth),
+      maxY: Math.max(0, target.scrollHeight - target.clientHeight),
+    };
+  }
+
+  function writeScrollInstant(target, x, y) {
+    const scroller = target === document.scrollingElement ? window : target;
+    if (typeof scroller.scrollTo === "function") {
+      scroller.scrollTo({ left: x, top: y, behavior: "instant" });
+    } else {
+      target.scrollLeft = x;
+      target.scrollTop = y;
+    }
+  }
+
+  // Smooth exponential glide for locked sub-scrollers and automation-routed incremental scrolls: preserves
+  // velocity and accumulates distance across held/spammed keys (whereas repeated programmatic `scrollBy({
+  // behavior: "smooth" })` cancels and restarts from zero velocity on each repeat), while stopping cleanly
+  // on external wheel/scrollbar input or reduced motion.
+  function glideScrollTarget(target, dx, dy, absTop, instant) {
+    const pos = readScrollPos(target);
+    const style = getComputedStyle(target);
+    const isRtl = ((style && style.direction) || "").toLowerCase() === "rtl";
+    const minX = isRtl ? -pos.maxX : 0;
+    let state = scrollGlides.get(target);
+    if (state && (Math.abs(pos.x - state.lastSetX) > 6 || Math.abs(pos.y - state.lastSetY) > 6)) {
+      cancelScrollGlide(target);
+      state = null;
+    }
+    const baseX = state ? state.targetX : pos.x;
+    const baseY = state ? state.targetY : pos.y;
+    const nextTargetX = Math.max(minX, Math.min(pos.maxX, baseX + dx));
+    const nextTargetY =
+      absTop !== null && absTop !== undefined
+        ? Math.max(0, Math.min(pos.maxY, absTop))
+        : Math.max(0, Math.min(pos.maxY, baseY + dy));
+
+    const reducedMotion =
+      instant ||
+      (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+    if (reducedMotion || (Math.abs(nextTargetX - pos.x) < 0.5 && Math.abs(nextTargetY - pos.y) < 0.5)) {
+      cancelScrollGlide(target);
+      writeScrollInstant(target, nextTargetX, nextTargetY);
+      return;
+    }
+
+    if (state) {
+      state.targetX = nextTargetX;
+      state.targetY = nextTargetY;
+      return;
+    }
+
+    state = {
+      posX: pos.x,
+      posY: pos.y,
+      targetX: nextTargetX,
+      targetY: nextTargetY,
+      lastTime: performance.now(),
+      lastSetX: pos.x,
+      lastSetY: pos.y,
+      rafId: 0,
+    };
+    scrollGlides.set(target, state);
+
+    const step = now => {
+      const active = scrollGlides.get(target);
+      if (active !== state) return;
+      if (!target.isConnected) {
+        scrollGlides.delete(target);
+        return;
+      }
+      const cur = readScrollPos(target);
+      if (Math.abs(cur.x - state.lastSetX) > 6 || Math.abs(cur.y - state.lastSetY) > 6) {
+        scrollGlides.delete(target);
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.004, (now - state.lastTime) / 1000));
+      state.lastTime = now;
+      const alpha = 1 - Math.exp(-dt * GLIDE_RATE);
+      const remX = state.targetX - state.posX;
+      const remY = state.targetY - state.posY;
+      const doneX = Math.abs(remX) < 0.75;
+      const doneY = Math.abs(remY) < 0.75;
+      state.posX = doneX ? state.targetX : state.posX + remX * alpha;
+      state.posY = doneY ? state.targetY : state.posY + remY * alpha;
+      writeScrollInstant(target, state.posX, state.posY);
+      const after = readScrollPos(target);
+      state.lastSetX = after.x;
+      state.lastSetY = after.y;
+      const stuckX = !doneX && Math.abs(state.posX - cur.x) >= 2 && Math.abs(after.x - cur.x) < 0.05;
+      const stuckY = !doneY && Math.abs(state.posY - cur.y) >= 2 && Math.abs(after.y - cur.y) < 0.05;
+      if (stuckX) {
+        state.posX = after.x;
+        state.targetX = after.x;
+      }
+      if (stuckY) {
+        state.posY = after.y;
+        state.targetY = after.y;
+      }
+      if ((doneX || stuckX) && (doneY || stuckY)) {
+        scrollGlides.delete(target);
+        return;
+      }
+      state.rafId = requestAnimationFrame(step);
+    };
+    state.rafId = requestAnimationFrame(step);
+  }
+
+  function applyScrollToTarget(target, request) {
     const step = 60;
     const count = Math.max(1, request.count || 1);
-    const behavior = request.smooth === false ? "instant" : "smooth";
+    const instant = request.smooth === false;
     const motion = request.motion;
-    // Call `window.scrollTo`/`window.scrollBy` for the root scroller because Ladybird's `Element::scroll`
-    // (`cssom_view.rs::scroll_window`) drops `options.behavior`, whereas `Window::scroll` forwards
-    // `behavior: "smooth"` straight to the Rust compositor thread's native SmoothScrollAnimation.
-    const scrollerFor = target => (target === document.scrollingElement ? window : target);
     if (motion === "top" || motion === "bottom") {
-      const target = scrollTarget(true);
-      if (!target) return { kind: "ok" };
-      scrollerFor(target).scrollTo({ top: motion === "bottom" ? target.scrollHeight : 0, behavior });
-      return { kind: "ok" };
+      if (target === document.scrollingElement) {
+        // Call `window.scrollTo` for the root scroller so `gg`/`G` runs smoothly on the compositor thread.
+        cancelScrollGlide(target);
+        window.scrollTo({
+          top: motion === "bottom" ? target.scrollHeight : 0,
+          behavior: instant ? "instant" : "smooth",
+        });
+      } else {
+        glideScrollTarget(target, 0, 0, motion === "bottom" ? target.scrollHeight : 0, instant);
+      }
+      return;
     }
     const vertical = motion !== "left" && motion !== "right";
-    const target = scrollTarget(vertical);
-    if (!target) return { kind: "ok" };
     const page = fraction => viewportSize(target, true) * fraction * count;
     const amounts = {
       down: step * count,
@@ -3518,7 +4280,70 @@
       page_up: -page(0.9),
     };
     const amount = amounts[motion] || 0;
-    scrollerFor(target).scrollBy(vertical ? { top: amount, behavior } : { left: amount, behavior });
+    glideScrollTarget(target, vertical ? 0 : amount, vertical ? amount : 0, null, instant);
+  }
+
+  async function scroll(request) {
+    const motion = request.motion;
+    const vertical = motion !== "left" && motion !== "right";
+
+    // Explicit scroll-area focus (`zs`/`zl`/`[z`/`]z`) takes priority on any axis it can scroll.
+    const pinnedEl = activePinnedElement();
+    if (pinnedEl) {
+      const rect = isScrollerVisible(pinnedEl) ? visibleScrollerRect(pinnedEl, null) : null;
+      if (!rect) {
+        clearPinnedScroller("auto_clear", true);
+      } else if (canScroll(pinnedEl, vertical)) {
+        applyScrollToTarget(pinnedEl, request);
+        const plain = plainRect(rect);
+        lastReportedPinnedRect = plain;
+        return {
+          kind: "scroll_focus",
+          active: true,
+          rect: plain,
+          axis: scrollerAxis(pinnedEl, window.top !== window) || (vertical ? "y" : "x"),
+          label: describeScroller(pinnedEl, rect),
+          reason: "scroll",
+        };
+      }
+      // Axis mismatch (e.g. pressing `<C-d>` while a horizontal-only code block is pinned): fall through to default scroll.
+    } else if (pinnedFrame) {
+      if (!pinnedFrame.isConnected || !frameVisible(pinnedFrame)) {
+        clearPinnedScroller("auto_clear", true);
+      } else {
+        const sub = await evalInFrame(pinnedFrame, Object.assign({ op: "frame_scroll_pinned" }, request));
+        if (sub && sub.active === false) {
+          clearPinnedScroller("auto_clear", true);
+        } else if (sub && sub.handled) {
+          const box = frameBox(pinnedFrame);
+          const mapped = sub.rect ? fromFrame(box, sub.rect) : box;
+          const plain = {
+            x: Math.max(0, mapped.left),
+            y: Math.max(0, mapped.top),
+            width: Math.max(0, Math.min(innerWidth, mapped.right) - Math.max(0, mapped.left)),
+            height: Math.max(0, Math.min(innerHeight, mapped.bottom) - Math.max(0, mapped.top)),
+          };
+          lastReportedPinnedRect = plain;
+          return {
+            kind: "scroll_focus",
+            active: true,
+            rect: plain,
+            axis: sub.axis || (vertical ? "y" : "x"),
+            label: sub.label || "embedded frame",
+            reason: "scroll",
+          };
+        }
+      }
+    }
+
+    const activeEl = deepActiveElement();
+    if (activeEl && (activeEl.localName === "iframe" || activeEl.localName === "frame")) {
+      const sub = await evalInFrame(activeEl, Object.assign({ op: "scroll_if_able" }, request));
+      if (sub && sub.scrolled) return { kind: "ok" };
+    }
+    const target = scrollTarget(motion === "top" || motion === "bottom" ? true : vertical);
+    if (!target) return { kind: "ok" };
+    applyScrollToTarget(target, request);
     return { kind: "ok" };
   }
 
@@ -4657,6 +5482,7 @@
         moveRaf = 0;
         moveScrolled = false;
         postEvent({ kind: "page_moved", scrolled: didScroll });
+        syncPinnedScrollFocus();
       });
     };
     window.addEventListener("scroll", () => scheduleMove(true), { capture: true, passive: true });
@@ -4993,8 +5819,18 @@
   async function pick(id, newTab, extend) {
     const entry = pickable.get(id);
     if (!entry) return { kind: "ok" };
+    if (entry.scroller) {
+      if (!entry.scroller.isConnected) return { kind: "scroll_focus", active: false, reason: "none" };
+      return pinLocalScroller(entry.scroller, "lock");
+    }
     if (entry.frame) {
       if (!entry.frame.isConnected) return { kind: "ok" };
+      if (entry.isScroller) {
+        return focusScrollerEntry(
+          { frame: entry.frame, childId: entry.childId, label: entry.label, rect: frameBox(entry.frame), axis: "y" },
+          "lock"
+        );
+      }
       if (entry.isVisual) {
         const sameFrame = activeVisualFrame === entry.frame;
         if (!sameFrame) {
@@ -5019,6 +5855,9 @@
       });
       if (!sub) return { kind: "ok" };
       if (sub.kind === "press") {
+        if (activePinnedElement() || (pinnedFrame && pinnedFrame !== entry.frame)) {
+          clearPinnedScroller("auto_clear", true);
+        }
         return {
           kind: "press",
           x: box.left + sub.x * box.scaleX,
@@ -5037,6 +5876,13 @@
     if (entry.control) {
       const element = entry.control;
       if (!element.isConnected) return { kind: "ok" };
+      // Clicking a control outside the pinned scroll region naturally releases the scroll pin.
+      const pinnedEl = activePinnedElement();
+      if (pinnedEl && !composedContains(pinnedEl, element)) {
+        clearPinnedScroller("auto_clear", true);
+      } else if (pinnedFrame) {
+        clearPinnedScroller("auto_clear", true);
+      }
       if (isEditable(element)) {
         lastFieldFrame = null;
         return focusField(element);
@@ -5238,6 +6084,8 @@
         return controlTargets("include", pattern, "all", topOnly);
       case "inputs":
         return controlTargets("only", "", "all", topOnly);
+      case "scrollers":
+        return scrollerTargets();
       case "text":
         return pattern ? textTargets(pattern) : [];
       case "words":
@@ -5312,6 +6160,90 @@
         case "scroll_if_able":
           response = await scrollIfAble(request);
           break;
+        case "frame_scrollers": {
+          const all = await allScrollerEntries();
+          response = {
+            kind: "frame_scrollers",
+            scrollers: all.map(entry => ({
+              id: entry.id,
+              rect: plainRect(entry.rect),
+              axis: entry.axis,
+              label: entry.label,
+              active: entry.active,
+            })),
+          };
+          break;
+        }
+        case "frame_focus_scroller": {
+          const targetEl = scrollerMap.get(request.id);
+          if (targetEl && targetEl.isConnected) {
+            response = pinLocalScroller(targetEl, "lock");
+          } else {
+            const entries = await allScrollerEntries();
+            const found = entries.find(e => e.id === request.id);
+            response = found ? await focusScrollerEntry(found, "lock") : { kind: "scroll_focus", active: false };
+          }
+          break;
+        }
+        case "frame_focus_last_scroller": {
+          const last = deref(lastPinnedElement);
+          if (last && last.isConnected && isScrollerVisible(last) && scrollerAxis(last, true)) {
+            response = pinLocalScroller(last, "lock");
+          } else {
+            response = { kind: "scroll_focus", active: false };
+          }
+          break;
+        }
+        case "frame_scroll_pinned": {
+          const el = activePinnedElement();
+          if (!el || !isScrollerVisible(el)) {
+            clearPinnedScroller("auto_clear", false);
+            response = { kind: "frame_scroll_pinned", active: false, handled: false };
+            break;
+          }
+          const rect = visibleScrollerRect(el, null);
+          if (!rect) {
+            clearPinnedScroller("auto_clear", false);
+            response = { kind: "frame_scroll_pinned", active: false, handled: false };
+            break;
+          }
+          const vertical = request.motion !== "left" && request.motion !== "right";
+          if (!canScroll(el, vertical)) {
+            response = { kind: "frame_scroll_pinned", active: true, handled: false };
+            break;
+          }
+          applyScrollToTarget(el, request);
+          response = {
+            kind: "frame_scroll_pinned",
+            active: true,
+            handled: true,
+            rect: plainRect(rect),
+            axis: scrollerAxis(el, true) || (vertical ? "y" : "x"),
+            label: describeScroller(el, rect),
+          };
+          break;
+        }
+        case "frame_pinned_rect": {
+          const el = activePinnedElement();
+          const rect = el && isScrollerVisible(el) && scrollerAxis(el, true) ? visibleScrollerRect(el, null) : null;
+          if (!el || !rect) {
+            clearPinnedScroller("auto_clear", false);
+            response = { kind: "frame_pinned_rect", active: false };
+          } else {
+            response = {
+              kind: "frame_pinned_rect",
+              active: true,
+              rect: plainRect(rect),
+              axis: scrollerAxis(el, true) || "y",
+              label: describeScroller(el, rect),
+            };
+          }
+          break;
+        }
+        case "frame_clear_pinned":
+          clearPinnedScroller("reset", false);
+          response = { kind: "ok" };
+          break;
         case "copy_selection":
           response = await copySelection();
           break;
@@ -5370,6 +6302,18 @@
           break;
         case "scroll":
           response = await scroll(request);
+          break;
+        case "scroll_choose":
+          response = await scrollChoose(request.count);
+          break;
+        case "scroll_last":
+          response = await scrollLast(request.count);
+          break;
+        case "scroll_step":
+          response = await scrollStep(request.delta || 1);
+          break;
+        case "scroll_reset":
+          response = scrollReset();
           break;
         case "input_choose":
           response = await inputChoose(request.count);

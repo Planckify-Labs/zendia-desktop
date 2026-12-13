@@ -1135,11 +1135,14 @@ mod tests {
         let ai_children = normal.children_at(leader_a.strokes());
         assert!(ai_children.len() >= 10);
 
-        // Mode filtering isolates explorer bindings from normal mode.
+        // Mode filtering isolates explorer bindings and groups from normal mode.
         let explorer = KeyTable::vim_for_mode("e");
         let fold_group = explorer.group_for(KeySequence::parse("z").unwrap().strokes()).unwrap();
         assert_eq!(fold_group.name, "fold");
-        assert!(normal.group_for(KeySequence::parse("z").unwrap().strokes()).is_none());
+        let scroll_group = normal.group_for(KeySequence::parse("z").unwrap().strokes()).unwrap();
+        assert_eq!(scroll_group.name, "scroll");
+        assert!(normal.node_at(KeySequence::parse("za").unwrap().strokes()).is_none());
+        assert!(explorer.node_at(KeySequence::parse("zs").unwrap().strokes()).is_none());
     }
 
     #[test]

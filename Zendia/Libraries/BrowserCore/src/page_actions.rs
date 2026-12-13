@@ -49,6 +49,10 @@ pub struct PageHintItem {
     pub track: Option<ViewportRect>,
     pub picture: bool,
     pub purpose: Option<String>,
+    /// Scrollable axes for `scroller` targets (`"y"`, `"x"`, `"xy"`).
+    pub axis: Option<String>,
+    /// Whether this `scroller` target is currently focused for scrolling.
+    pub active: bool,
 }
 
 /// A jump in progress on one tab's page.
@@ -552,6 +556,8 @@ fn item(target: PageTarget, label: Option<String>) -> PageHintItem {
         track: target.track,
         picture: target.picture,
         purpose: target.purpose,
+        axis: target.axis,
+        active: target.active,
     }
 }
 
@@ -642,6 +648,24 @@ pub enum PageAction {
     InputPrev {
         count: Option<u32>,
     },
+    /// `zs`: focus a scrollable area, by label when there are several.
+    ScrollChoose {
+        count: Option<u32>,
+    },
+    /// `zl`: focus the last-used scrollable area.
+    ScrollLast {
+        count: Option<u32>,
+    },
+    /// `]z`: focus the next visible scrollable area.
+    ScrollNext {
+        count: Option<u32>,
+    },
+    /// `[z`: focus the previous visible scrollable area.
+    ScrollPrev {
+        count: Option<u32>,
+    },
+    /// `zz` / `<Esc>`: reset scroll focus back to the main page.
+    ScrollReset,
     Captcha {
         op: CaptchaOp,
     },
@@ -667,6 +691,7 @@ impl PageAction {
                 JumpKind::Words => "jump.words",
                 JumpKind::Land => "jump.land",
                 JumpKind::Inputs => "jump.inputs",
+                JumpKind::Scrollers => "jump.scrollers",
                 JumpKind::Captcha | JumpKind::Challenge => "jump.captcha",
             },
             Self::PageHintInput { .. } => "page_hint.input",
@@ -679,6 +704,11 @@ impl PageAction {
             Self::InputLast { .. } => "input.last",
             Self::InputNext { .. } => "input.next",
             Self::InputPrev { .. } => "input.prev",
+            Self::ScrollChoose { .. } => "scroll.choose",
+            Self::ScrollLast { .. } => "scroll.last",
+            Self::ScrollNext { .. } => "scroll.next",
+            Self::ScrollPrev { .. } => "scroll.prev",
+            Self::ScrollReset => "scroll.reset",
             Self::Captcha { op } => match op {
                 CaptchaOp::Verify => "captcha.verify",
                 CaptchaOp::Answer => "captcha.answer",
@@ -820,6 +850,11 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
         "input.last" => PageAction::InputLast { count },
         "input.next" => PageAction::InputNext { count },
         "input.prev" => PageAction::InputPrev { count },
+        "scroll.choose" => PageAction::ScrollChoose { count },
+        "scroll.last" => PageAction::ScrollLast { count },
+        "scroll.next" => PageAction::ScrollNext { count },
+        "scroll.prev" => PageAction::ScrollPrev { count },
+        "scroll.reset" => PageAction::ScrollReset,
         "captcha.verify" => PageAction::Captcha { op: CaptchaOp::Verify },
         "captcha.answer" => PageAction::Captcha { op: CaptchaOp::Answer },
         "captcha.reload" => PageAction::Captcha { op: CaptchaOp::Reload },
@@ -905,6 +940,31 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
         ("input.next", "Next Field", "Focus the next field of the page"),
         ("input.prev", "Prev Field", "Focus the previous field of the page"),
         (
+            "scroll.choose",
+            "Focus a Scroll Area, by Label if There are Several",
+            "Focus a scrollable region of the page",
+        ),
+        (
+            "scroll.reset",
+            "Reset Scroll Focus to Page",
+            "Return scrolling to the main page",
+        ),
+        (
+            "scroll.last",
+            "Focus Last Used Scroll Area",
+            "Focus the scrollable region used last",
+        ),
+        (
+            "scroll.next",
+            "Next Scroll Area",
+            "Focus the next scrollable region of the page",
+        ),
+        (
+            "scroll.prev",
+            "Prev Scroll Area",
+            "Focus the previous scrollable region of the page",
+        ),
+        (
             "captcha.verify",
             "Verify the CAPTCHA (Verify, Next, Skip)",
             "Press the CAPTCHA's verify button",
@@ -970,6 +1030,8 @@ mod tests {
             track: None,
             picture: false,
             purpose: None,
+            axis: None,
+            active: false,
         }
     }
 

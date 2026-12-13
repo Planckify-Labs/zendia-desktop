@@ -8835,6 +8835,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         system_prefers_dark: None,
         page_hints: None,
         visual_caret: None,
+        scroll_focus: None,
         page_flash: None,
         chip_flash: None,
         page_find: crate::model::PageFind::default(),

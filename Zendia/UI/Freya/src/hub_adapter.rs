@@ -2714,39 +2714,39 @@ impl TabSource for HubTabAdapter {
 
     fn run_automation(&self, tab_id: TabId, request: AutomationRequest) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "automation")?;
-        if let AutomationRequest::Scroll { motion, count } = &request {
+        if let Some((motion, count)) =
+            should_use_compositor_wheel_scroll(&request, self.core.scroll_focus_for_tab(tab_id).is_some())
+        {
             use zendia_automation::ScrollMotion;
-            if !matches!(motion, ScrollMotion::Top | ScrollMotion::Bottom) {
-                let (device_size, dpr) =
-                    crate::ui::page::surface_store::viewport_for_view(view_id).unwrap_or_else(|| self.viewport());
-                let dpr = if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 };
-                let css_height = (device_size.1.max(1) as f64) / dpr;
-                let count = (*count).max(1) as f64;
-                const STEP_CSS_PX: f64 = 60.0;
-                const MAX_DELTA_CSS_PX: f64 = 50_000.0;
-                let (dx, dy) = match motion {
-                    ScrollMotion::Down => (0.0, STEP_CSS_PX * count),
-                    ScrollMotion::Up => (0.0, -STEP_CSS_PX * count),
-                    ScrollMotion::Right => (STEP_CSS_PX * count, 0.0),
-                    ScrollMotion::Left => (-STEP_CSS_PX * count, 0.0),
-                    ScrollMotion::HalfPageDown => (0.0, css_height * 0.5 * count),
-                    ScrollMotion::HalfPageUp => (0.0, -css_height * 0.5 * count),
-                    ScrollMotion::PageDown => (0.0, css_height * 0.9 * count),
-                    ScrollMotion::PageUp => (0.0, -css_height * 0.9 * count),
-                    ScrollMotion::Top | ScrollMotion::Bottom => unreachable!(),
-                };
-                let event = crate::input::keyboard_scroll_wheel_event(
-                    device_size,
-                    dx.clamp(-MAX_DELTA_CSS_PX, MAX_DELTA_CSS_PX),
-                    dy.clamp(-MAX_DELTA_CSS_PX, MAX_DELTA_CSS_PX),
-                );
-                hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
-                    view_id,
-                    input_id: 0,
-                    event,
-                });
-                return Ok(());
-            }
+            let (device_size, dpr) =
+                crate::ui::page::surface_store::viewport_for_view(view_id).unwrap_or_else(|| self.viewport());
+            let dpr = if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 };
+            let css_height = (device_size.1.max(1) as f64) / dpr;
+            let count = count.max(1) as f64;
+            const STEP_CSS_PX: f64 = 60.0;
+            const MAX_DELTA_CSS_PX: f64 = 50_000.0;
+            let (dx, dy) = match motion {
+                ScrollMotion::Down => (0.0, STEP_CSS_PX * count),
+                ScrollMotion::Up => (0.0, -STEP_CSS_PX * count),
+                ScrollMotion::Right => (STEP_CSS_PX * count, 0.0),
+                ScrollMotion::Left => (-STEP_CSS_PX * count, 0.0),
+                ScrollMotion::HalfPageDown => (0.0, css_height * 0.5 * count),
+                ScrollMotion::HalfPageUp => (0.0, -css_height * 0.5 * count),
+                ScrollMotion::PageDown => (0.0, css_height * 0.9 * count),
+                ScrollMotion::PageUp => (0.0, -css_height * 0.9 * count),
+                ScrollMotion::Top | ScrollMotion::Bottom => unreachable!(),
+            };
+            let event = crate::input::keyboard_scroll_wheel_event(
+                device_size,
+                dx.clamp(-MAX_DELTA_CSS_PX, MAX_DELTA_CSS_PX),
+                dy.clamp(-MAX_DELTA_CSS_PX, MAX_DELTA_CSS_PX),
+            );
+            hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
+                view_id,
+                input_id: 0,
+                event,
+            });
+            return Ok(());
         }
         self.post_automation(view_id, request, false);
         Ok(())
@@ -3626,6 +3626,32 @@ impl TabSource for HubTabAdapter {
     }
 }
 
+/// Returns the incremental scroll motion to dispatch directly to the compositor's native wheel path.
+///
+/// When a page has an explicit scroll-area focus (`zs`/`zl`/`[z`/`]z`), incremental Vim scroll motions must
+/// bypass the viewport-center wheel shortcut and run through the Automation World so the locked container
+/// scrolls directly (without chaining into the main page or firing outside wheel events) and refreshes its
+/// focus border state.
+fn should_use_compositor_wheel_scroll(
+    request: &AutomationRequest,
+    has_scroll_focus: bool,
+) -> Option<(zendia_automation::ScrollMotion, u32)> {
+    if has_scroll_focus {
+        return None;
+    }
+    match request {
+        AutomationRequest::Scroll { motion, count }
+            if !matches!(
+                motion,
+                zendia_automation::ScrollMotion::Top | zendia_automation::ScrollMotion::Bottom
+            ) =>
+        {
+            Some((*motion, *count))
+        }
+        _ => None,
+    }
+}
+
 /// A tab's new Hub view, whichever session it was created in.
 struct CreatedTabView {
     view_id: u64,
@@ -3663,5 +3689,40 @@ fn create_tab_view(request: Hub_NewViewRequest, container: Option<String>) -> Re
                 state: created.state,
             })
             .map_err(|error| error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zendia_automation::ScrollMotion;
+
+    #[test]
+    fn compositor_wheel_scroll_shortcut_bypasses_when_scroll_focus_is_locked() {
+        let down = AutomationRequest::Scroll {
+            motion: ScrollMotion::Down,
+            count: 3,
+        };
+        let half_down = AutomationRequest::Scroll {
+            motion: ScrollMotion::HalfPageDown,
+            count: 1,
+        };
+        let top = AutomationRequest::Scroll {
+            motion: ScrollMotion::Top,
+            count: 1,
+        };
+
+        assert_eq!(should_use_compositor_wheel_scroll(&down, false), Some((ScrollMotion::Down, 3)));
+        assert_eq!(
+            should_use_compositor_wheel_scroll(&half_down, false),
+            Some((ScrollMotion::HalfPageDown, 1))
+        );
+        assert_eq!(should_use_compositor_wheel_scroll(&top, false), None);
+
+        // When a scroll region is explicitly locked (`zs`), every scroll motion routes through Automation World.
+        assert_eq!(should_use_compositor_wheel_scroll(&down, true), None);
+        assert_eq!(should_use_compositor_wheel_scroll(&half_down, true), None);
+        assert_eq!(should_use_compositor_wheel_scroll(&top, true), None);
+        assert_eq!(should_use_compositor_wheel_scroll(&AutomationRequest::ScrollReset, false), None);
     }
 }

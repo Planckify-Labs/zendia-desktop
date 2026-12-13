@@ -48,6 +48,13 @@ fn insert_binding_requires_field(command: &str) -> bool {
     command.starts_with("edit.") || command.starts_with("yank.put_")
 }
 
+fn is_bare_escape(stroke: Option<KeyStroke>) -> bool {
+    stroke == Some(KeyStroke::new(
+        zendia_keymap::KeyModifiers::NONE,
+        zendia_keymap::KeyCode::Escape,
+    ))
+}
+
 struct VimEngines {
     tables: Arc<ModeTables>,
     pages: HashMap<TabId, KeyEngine>,
@@ -178,6 +185,14 @@ impl KeymapController {
             let was_idle = pending_before.tokens.is_empty() && pending_before.count.is_none();
             let mut matched = Vec::new();
             let mut vim_used = preview.feed(stroke, &mut |_, m| matched.push(m));
+            if !vim_used
+                && was_idle
+                && mode == InputMode::Normal
+                && model.scroll_focus.is_some()
+                && is_bare_escape(stroke)
+            {
+                vim_used = true;
+            }
             if mode == InputMode::Insert
                 && !model.page_editing
                 && matched.len() == 1
@@ -416,6 +431,16 @@ impl KeymapController {
         if vim_consumed {
             return true;
         }
+        if was_idle
+            && mode == InputMode::Normal
+            && is_bare_escape(stroke)
+            && core.model().peek().scroll_focus.is_some()
+        {
+            core.invoke_or_log(Command::Page(
+                zendia_browser_core::page_actions::PageAction::ScrollReset,
+            ));
+            return true;
+        }
         if was_idle {
             return self.resolve_standard(stroke, core);
         }
@@ -456,7 +481,12 @@ impl KeymapController {
                 );
             }
             dispatch_invocation(&invocation, matched.count, core);
-            if invocation.command.starts_with("scroll.") {
+            if invocation.command.starts_with("scroll.")
+                && !matches!(
+                    invocation.command.as_str(),
+                    "scroll.choose" | "scroll.reset" | "scroll.last" | "scroll.next" | "scroll.prev"
+                )
+            {
                 crate::ui::vim::follow_page_scroll(core);
             }
         }

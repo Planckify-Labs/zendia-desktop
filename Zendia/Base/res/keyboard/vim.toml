@@ -93,6 +93,12 @@ name = "goto"
 color = "purple"
 
 [[groups]]
+mode = "n"
+keys = "z"
+name = "scroll"
+color = "teal"
+
+[[groups]]
 mode = "v"
 keys = "<leader>a"
 name = "ask web chat"
@@ -325,6 +331,36 @@ mode = "n"
 keys = "<C-b>"
 command = "scroll.page_up"
 description = "Scroll Page Up"
+
+[[bindings]]
+mode = "n"
+keys = "zs"
+command = "scroll.choose"
+description = "Focus a Scroll Area, by Label if There are Several"
+
+[[bindings]]
+mode = "n"
+keys = "zz"
+command = "scroll.reset"
+description = "Reset Scroll Focus to Page"
+
+[[bindings]]
+mode = "n"
+keys = "zl"
+command = "scroll.last"
+description = "Focus Last Used Scroll Area"
+
+[[bindings]]
+mode = "n"
+keys = "]z"
+command = "scroll.next"
+description = "Next Scroll Area"
+
+[[bindings]]
+mode = "n"
+keys = "[z"
+command = "scroll.prev"
+description = "Prev Scroll Area"
 
 # ---------------------------------------------------------------------------
 # Normal mode — tabs (buffers)

@@ -1460,6 +1460,8 @@ pub struct BrowserModel {
     pub page_hints: Option<crate::page_actions::PageHintSession>,
     /// Current visual-mode caret rectangle reported by the Automation World.
     pub visual_caret: Option<zendia_automation::ViewportRect>,
+    /// Explicitly focused scrollable region (`zs`, `zl`, `[z`, `]z`) on the effective page, if any.
+    pub scroll_focus: Option<PageScrollFocus>,
     /// What a yank or a put just took on the page, which the UI flashes for a moment.
     pub page_flash: Option<PageFlash>,
     /// Transient `1.2 s` pane-chip flash `(tab_id, seq)` triggered by split mutations outside Window mode (`WIN-11`).
@@ -1562,6 +1564,20 @@ pub struct PageFlash {
     pub tab_id: TabId,
     pub rects: Vec<zendia_automation::ViewportRect>,
     pub kind: PageFlashKind,
+}
+
+/// An explicitly focused scrollable area inside a page (`zs`, `zl`, `[z`, `]z`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageScrollFocus {
+    pub tab_id: TabId,
+    /// Clipped viewport rectangle of the focused scroll area in CSS pixels.
+    pub rect: zendia_automation::ViewportRect,
+    /// Scrollable axes: `"y"`, `"x"`, or `"xy"`.
+    pub axis: String,
+    /// Monotonic counter bumped whenever the user locks or switches to a scroll area (drives the lock flash).
+    pub lock_seq: u64,
+    /// Monotonic counter bumped whenever vim scroll motions scroll the locked area (drives the active-scroll border).
+    pub scroll_seq: u64,
 }
 
 /// Puts the buttons the user ordered before every other button of their area.
@@ -3395,6 +3411,10 @@ impl BrowserModel {
             }
             Event::VisualCaretChanged { caret } => {
                 self.visual_caret = *caret;
+                true
+            }
+            Event::ScrollFocusChanged { focus } => {
+                self.scroll_focus = focus.clone();
                 true
             }
             Event::PageFlashed { flash } => {

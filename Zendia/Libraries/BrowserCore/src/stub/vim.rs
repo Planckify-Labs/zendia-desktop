@@ -33,6 +33,7 @@ pub(super) struct PageVimState {
     pub(super) pending_count: Option<u32>,
     pub(super) page_hints: Option<PageHintSession>,
     pub(super) visual_caret: Option<ViewportRect>,
+    pub(super) scroll_focus: Option<crate::model::PageScrollFocus>,
     /// True while an async mode-changing request (`i`, `gi`, `v`, label pick) is in flight (`RT-04`).
     pub(super) mode_transition_pending: bool,
     pub(super) last_url: String,
@@ -48,6 +49,7 @@ impl Default for PageVimState {
             pending_count: None,
             page_hints: None,
             visual_caret: None,
+            scroll_focus: None,
             mode_transition_pending: false,
             last_url: String::new(),
         }
@@ -95,6 +97,10 @@ pub(super) struct VimState {
     pub(super) pending_split_url_bar: Option<(TabId, crate::split::DropZone)>,
     /// Monotonic counter for `1.2 s` pane-chip flashes (`WIN-11`).
     pub(super) chip_flash_seq: u64,
+    /// Monotonic counter for scroll-focus lock/scroll border reveals.
+    pub(super) scroll_focus_seq: u64,
+    /// Last toast shown by scroll-focus commands so rapid switching replaces instead of stacking.
+    pub(super) scroll_toast_id: Option<crate::toasts::ToastId>,
     /// Deduplicated ring of recently yanked texts.
     pub(super) yank_ring: crate::yank_webchat_actions::YankRing,
 }
@@ -323,6 +329,15 @@ impl StubBackend {
         state.vim.pages.get(&tab_id).is_some_and(|p| p.editing)
     }
 
+    /// The locked scrollable region of `tab_id`'s page, if any (`zs`/`zl`/`[z`/`]z`).
+    pub fn scroll_focus_for_tab(&self, tab_id: TabId) -> Option<crate::model::PageScrollFocus> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if !state.model.vim_mode_enabled {
+            return None;
+        }
+        state.vim.pages.get(&tab_id).and_then(|p| p.scroll_focus.clone())
+    }
+
     /// Enters a window-level chrome mode (`Explorer`, `Toolbar`, `Library`, `Window`) while keeping every page's mode.
     /// Also closes any floating or sliding agent/webchat panels (`AGK-06`, `Zendia.sys.mjs:795-840`).
     pub(super) fn set_chrome_mode(&self, mode: InputMode) {
@@ -500,6 +515,7 @@ impl StubBackend {
             page.pending_count = None;
             page.page_hints = None;
             page.visual_caret = None;
+            page.scroll_focus = None;
             page.mode_transition_pending = false;
             state.captcha_watch.clear_tab(tab_id);
             let cleared_captcha = state.model.tab_captcha_findings.remove(&tab_id).is_some();
@@ -561,6 +577,7 @@ impl StubBackend {
                 page.pending_count = None;
                 page.page_hints = None;
                 page.visual_caret = None;
+                page.scroll_focus = None;
                 page.mode_transition_pending = false;
             }
         }
@@ -643,15 +660,20 @@ impl StubBackend {
                     state.model.visual_caret = None;
                     events.push(Event::VisualCaretChanged { caret: None });
                 }
+                if state.model.scroll_focus.is_some() {
+                    state.model.scroll_focus = None;
+                    events.push(Event::ScrollFocusChanged { focus: None });
+                }
                 return self.publish_vim_events(events);
             }
 
-            let (desired_mode, desired_keys, desired_count, desired_hints, desired_caret) =
+            let (desired_mode, desired_keys, desired_count, desired_hints, desired_caret, desired_scroll_focus) =
                 if let Some(chrome_mode) = state.vim.chrome_mode {
                     (
                         chrome_mode,
                         state.vim.chrome_pending_keys.clone(),
                         state.vim.chrome_pending_count,
+                        None,
                         None,
                         None,
                     )
@@ -667,6 +689,7 @@ impl StubBackend {
                         page_snapshot.pending_count,
                         page_snapshot.page_hints,
                         caret,
+                        page_snapshot.scroll_focus,
                     )
                 };
 
@@ -695,6 +718,12 @@ impl StubBackend {
             if state.model.visual_caret != desired_caret {
                 state.model.visual_caret = desired_caret;
                 events.push(Event::VisualCaretChanged { caret: desired_caret });
+            }
+            if state.model.scroll_focus != desired_scroll_focus {
+                state.model.scroll_focus = desired_scroll_focus.clone();
+                events.push(Event::ScrollFocusChanged {
+                    focus: desired_scroll_focus,
+                });
             }
 
             events
@@ -849,6 +878,8 @@ mod tests {
                     track: None,
                     picture: false,
                     purpose: None,
+                    axis: None,
+                    active: false,
                 }],
                 captcha_tokens: 0,
                 captcha_areas: Vec::new(),

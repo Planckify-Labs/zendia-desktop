@@ -538,6 +538,10 @@ pub enum Event {
     VisualCaretChanged {
         caret: Option<zendia_automation::ViewportRect>,
     },
+    /// Focused scroll region reported by the Automation World changed (`zs`, `zz`, `zl`, `[z`, `]z`).
+    ScrollFocusChanged {
+        focus: Option<crate::model::PageScrollFocus>,
+    },
     /// Find in page searched, moved or counted its matches.
     PageFindChanged {
         find: crate::model::PageFind,

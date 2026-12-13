@@ -89,6 +89,8 @@ pub enum JumpKind {
     Land,
     /// The page's fields, when `i` finds several.
     Inputs,
+    /// The page's scrollable regions, when `zs` finds several.
+    Scrollers,
     /// The controls of the page's CAPTCHA (`gc`, `<leader>cc`).
     Captcha,
     /// Only the active CAPTCHA challenge's controls (when `s` transitions into a staying jump on a challenge pick).
@@ -195,6 +197,12 @@ pub struct PageTarget {
     /// What role this control plays inside a CAPTCHA (`verify`, `answer`, `reload`, `audio`, `visual`, `play`).
     #[serde(default)]
     pub purpose: Option<String>,
+    /// Scrollable axes of a `scroller` target (`"y"`, `"x"`, or `"xy"`).
+    #[serde(default)]
+    pub axis: Option<String>,
+    /// Whether this `scroller` target is the currently focused scroll area.
+    #[serde(default)]
+    pub active: bool,
 }
 
 impl PageTarget {
@@ -290,6 +298,22 @@ pub enum AutomationRequest {
         #[serde(default = "default_count")]
         count: u32,
     },
+    /// `zs`: focus a scrollable area — directly when there is one secondary scroller (or with a count), or by label when several.
+    ScrollChoose {
+        #[serde(default)]
+        count: Option<u32>,
+    },
+    /// `zl`: focus the last-used scrollable area.
+    ScrollLast {
+        #[serde(default)]
+        count: Option<u32>,
+    },
+    /// `]z` / `[z`: cycle to the next or previous visible scrollable area.
+    ScrollStep {
+        delta: i32,
+    },
+    /// `zz` / `<Esc>`: reset scroll focus back to the main page.
+    ScrollReset,
     /// `i`: the one field, the field a count names, or labels on several.
     InputChoose {
         #[serde(default)]
@@ -761,6 +785,18 @@ pub enum AutomationResponse {
     PageMoved {
         #[serde(default)]
         scrolled: bool,
+    },
+    /// Active scroll-focus region update (`zs`, `zz`, `zl`, `[z`, `]z`, vim scrolling while focused, or layout sync).
+    ScrollFocus {
+        active: bool,
+        #[serde(default)]
+        rect: Option<ViewportRect>,
+        #[serde(default)]
+        axis: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
     },
     /// Unsolicited: the pointer is over a video or a sound player (in the top page), as fractions of the viewport;
     /// the browser draws its download button there. `src` is the file it plays, when it plays one (not a stream).

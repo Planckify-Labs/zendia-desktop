@@ -15,7 +15,7 @@ use crate::captcha::{
 };
 use crate::commands::{Command, CommandResult};
 use crate::events::Event;
-use crate::model::{InputMode, PageFlash, PageFlashKind, TabId};
+use crate::model::{InputMode, PageFlash, PageFlashKind, PageScrollFocus, TabId};
 use crate::page_actions::{HintKey, HintOutcome, PageAction, PageHintItem, PageHintSession};
 use crate::tab_source::PointerStep;
 use zendia_automation::{AutomationRequest, AutomationResponse, CaptchaOp, JumpKind, PageTarget, ViewportRect};
@@ -129,6 +129,51 @@ impl StubBackend {
                     },
                 )
             }
+            PageAction::ScrollChoose { count } => {
+                let Some(tab_id) = self.effective_keyed_tab() else {
+                    return Ok(());
+                };
+                self.set_page_hints_for_tab(tab_id, None);
+                self.ask_page_mode_changing(tab_id, AutomationRequest::ScrollChoose { count })
+            }
+            PageAction::ScrollLast { count } => {
+                let Some(tab_id) = self.effective_keyed_tab() else {
+                    return Ok(());
+                };
+                self.set_page_hints_for_tab(tab_id, None);
+                self.ask_page_for_tab(tab_id, AutomationRequest::ScrollLast { count })
+            }
+            PageAction::ScrollNext { count } => {
+                let Some(tab_id) = self.effective_keyed_tab() else {
+                    return Ok(());
+                };
+                self.set_page_hints_for_tab(tab_id, None);
+                self.ask_page_for_tab(
+                    tab_id,
+                    AutomationRequest::ScrollStep {
+                        delta: count.unwrap_or(1).min(1000) as i32,
+                    },
+                )
+            }
+            PageAction::ScrollPrev { count } => {
+                let Some(tab_id) = self.effective_keyed_tab() else {
+                    return Ok(());
+                };
+                self.set_page_hints_for_tab(tab_id, None);
+                self.ask_page_for_tab(
+                    tab_id,
+                    AutomationRequest::ScrollStep {
+                        delta: -(count.unwrap_or(1).min(1000) as i32),
+                    },
+                )
+            }
+            PageAction::ScrollReset => {
+                let Some(tab_id) = self.effective_keyed_tab() else {
+                    return Ok(());
+                };
+                self.set_page_hints_for_tab(tab_id, None);
+                self.ask_page_for_tab(tab_id, AutomationRequest::ScrollReset)
+            }
             PageAction::Captcha { op } => {
                 let Some(tab_id) = self.effective_keyed_tab() else {
                     return Ok(());
@@ -145,7 +190,15 @@ impl StubBackend {
 
     /// Acts on an answer from `tab_id`'s Automation World.
     pub fn feed_automation_response(&self, tab_id: TabId, response: AutomationResponse) {
-        if !matches!(
+        let is_unsolicited_scroll_focus = matches!(
+            response,
+            AutomationResponse::ScrollFocus {
+                reason: Some(ref r),
+                ..
+            } if matches!(r.as_str(), "sync" | "auto_clear" | "scroll")
+        );
+        if !is_unsolicited_scroll_focus
+            && !matches!(
             response,
             AutomationResponse::PageMoved { .. }
                 | AutomationResponse::PageYank { .. }
@@ -371,6 +424,15 @@ impl StubBackend {
                 if self.effective_keyed_tab() == Some(tab_id) {
                     let _ = self.refresh_page_hints_for_tab(tab_id);
                 }
+            }
+            AutomationResponse::ScrollFocus {
+                active,
+                rect,
+                axis,
+                label,
+                reason,
+            } => {
+                self.on_scroll_focus(tab_id, active, rect, axis, label, reason);
             }
             AutomationResponse::PageYank { text, host } => {
                 if !text.trim().is_empty() {
@@ -843,6 +905,7 @@ impl StubBackend {
 
     pub(super) fn clear_page_hints_on_vim_disabled(&self) {
         let mut releases: Vec<(TabId, Vec<PointerStep>)> = Vec::new();
+        let mut reset_scroll_tabs: Vec<TabId> = Vec::new();
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             for (&tab_id, page) in state.vim.pages.iter_mut() {
@@ -855,11 +918,17 @@ impl StubBackend {
                     }
                 }
                 page.visual_caret = None;
+                if page.scroll_focus.take().is_some() {
+                    reset_scroll_tabs.push(tab_id);
+                }
                 page.mode_transition_pending = false;
             }
         }
         for (tab_id, steps) in releases {
             self.dispatch_pointer_for_tab(tab_id, &steps);
+        }
+        for tab_id in reset_scroll_tabs {
+            let _ = self.ask_page_for_tab(tab_id, AutomationRequest::ScrollReset);
         }
         self.sync_published_vim_state();
     }
@@ -1156,6 +1225,18 @@ impl StubBackend {
             let mut fields = PageHintSession::new(tab_id, JumpKind::Inputs, false);
             fields.set_targets(targets);
             self.set_page_hints_for_tab(tab_id, Some(fields));
+            return;
+        }
+        if jump == JumpKind::Scrollers {
+            let mut scrollers = PageHintSession::new(tab_id, JumpKind::Scrollers, false);
+            if let Some(vp) = viewport
+                && vp.0 > 0.0
+                && vp.1 > 0.0
+            {
+                scrollers.viewport = vp;
+            }
+            scrollers.set_targets(targets);
+            self.set_page_hints_for_tab(tab_id, Some(scrollers));
             return;
         }
         let mut session = {
@@ -1701,6 +1782,110 @@ impl StubBackend {
         }
     }
 
+    fn on_scroll_focus(
+        &self,
+        tab_id: TabId,
+        active: bool,
+        rect: Option<ViewportRect>,
+        axis: Option<String>,
+        label: Option<String>,
+        reason: Option<String>,
+    ) {
+        if !self.model().vim_mode_enabled {
+            return;
+        }
+        let reason_str = reason.as_deref().unwrap_or("");
+        let axis_str = axis.unwrap_or_else(|| "y".to_string());
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if active && let Some(rect) = rect {
+                let is_lock = reason_str == "lock";
+                let is_scroll = reason_str == "scroll";
+                let next_seq = if is_lock || is_scroll {
+                    state.vim.scroll_focus_seq = state.vim.scroll_focus_seq.wrapping_add(1).max(1);
+                    Some(state.vim.scroll_focus_seq)
+                } else {
+                    None
+                };
+                let page = state.vim.pages.entry(tab_id).or_default();
+                let (prev_lock, prev_scroll) = page
+                    .scroll_focus
+                    .as_ref()
+                    .map_or((0, 0), |f| (f.lock_seq, f.scroll_seq));
+                let lock_seq = if is_lock {
+                    next_seq.unwrap_or(prev_lock)
+                } else {
+                    prev_lock
+                };
+                let scroll_seq = if is_scroll {
+                    next_seq.unwrap_or(prev_scroll)
+                } else {
+                    prev_scroll
+                };
+                page.scroll_focus = Some(PageScrollFocus {
+                    tab_id,
+                    rect,
+                    axis: axis_str.clone(),
+                    lock_seq,
+                    scroll_seq,
+                });
+            } else if !active && reason_str != "none" {
+                let page = state.vim.pages.entry(tab_id).or_default();
+                page.scroll_focus = None;
+            }
+        }
+        self.sync_published_vim_state();
+
+        match reason_str {
+            "lock" if active => {
+                let target_name = label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("region");
+                let desc = match axis_str.as_str() {
+                    "x" => "Horizontal scroll · zz or Esc to reset",
+                    "xy" => "Scroll in any direction · zz or Esc to reset",
+                    _ => "Press zz or Esc to return to page",
+                };
+                self.show_scroll_toast(
+                    format!("Scroll focused on {target_name}"),
+                    Some(desc.to_string()),
+                    2200,
+                );
+            }
+            "reset" => {
+                self.show_scroll_toast("Scroll focus reset to page".to_string(), None, 1800);
+            }
+            "none" => {
+                self.show_scroll_toast("No other scrollable area on this page".to_string(), None, 1800);
+            }
+            "already_page" => {
+                self.show_scroll_toast("Already scrolling the page".to_string(), None, 1500);
+            }
+            _ => {}
+        }
+    }
+
+    fn show_scroll_toast(&self, message: String, description: Option<String>, timeout_ms: u64) {
+        let dismissed = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(prev_id) = state.vim.scroll_toast_id.take() {
+                let before = state.model.toasts.len();
+                state.model.toasts.retain(|t| t.id != prev_id);
+                (state.model.toasts.len() != before).then_some(prev_id)
+            } else {
+                None
+            }
+        };
+        if let Some(toast_id) = dismissed {
+            self.bus.publish(Event::ToastDismissed { toast_id });
+        }
+        let id = self.show_toast_with_description(message, description, None, Some(timeout_ms));
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.vim.scroll_toast_id = Some(id);
+    }
+
     fn flash_page(&self, tab_id: TabId, rects: Vec<ViewportRect>, kind: PageFlashKind) {
         let flash = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -1768,6 +1953,8 @@ mod tests {
             track: None,
             picture: false,
             purpose: None,
+            axis: None,
+            active: false,
         }
     }
 
@@ -2208,6 +2395,8 @@ mod tests {
             track: None,
             picture: false,
             purpose: None,
+            axis: None,
+            active: false,
         };
         core.invoke(Command::from_name_and_args("jump.captcha", &[]).unwrap())
             .unwrap();
@@ -2392,5 +2581,247 @@ mod tests {
             "click-order mode should activate on CAPTCHA pictures"
         );
         assert_eq!(pad.shown_layout().unwrap().kind, PadLayoutKind::FineGrid);
+    }
+
+    #[test]
+    fn scroll_focus_choose_cycle_reset_toasts_and_per_tab_isolation() {
+        struct MockScrollSource {
+            requests: Mutex<Vec<AutomationRequest>>,
+        }
+        impl TabSource for MockScrollSource {
+            fn new_tab(&self, _: Option<&str>, _: Option<TabId>, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn close_tab(&self, _: TabId, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn activate_tab(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn navigate_back(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn navigate_forward(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn reload(&self, _: TabId, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn stop_loading(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn load_url(&self, _: TabId, _: &str) -> CommandResult {
+                Ok(())
+            }
+            fn run_automation(&self, _: TabId, req: AutomationRequest) -> CommandResult {
+                self.requests.lock().unwrap().push(req);
+                Ok(())
+            }
+        }
+
+        let (core, tab1) = vim_core();
+        core.invoke(Command::TabNew {
+            url: Some("https://example.org/second".to_string()),
+            after: None,
+            activate: false,
+        })
+        .unwrap();
+        let tab2 = core
+            .model()
+            .tabs
+            .iter()
+            .find(|t| t.id != tab1)
+            .unwrap()
+            .id;
+        let src = Arc::new(MockScrollSource {
+            requests: Mutex::new(Vec::new()),
+        });
+        core.attach_tab_source(Arc::clone(&src) as Arc<dyn TabSource>);
+
+        let baseline_toasts = core.model().toasts.len();
+
+        // `z` group shows `zs`, `zz`, `zl` in which-key.
+        let z_wk = crate::input_state::which_key_for_prefix(InputMode::Normal, &["z".to_string()])
+            .expect("z prefix should have which-key entries");
+        let z_keys: Vec<&str> = z_wk.items.iter().map(|e| e.key.as_str()).collect();
+        assert!(z_keys.contains(&"s"), "expected zs in z group: {z_keys:?}");
+        assert!(z_keys.contains(&"z"), "expected zz in z group: {z_keys:?}");
+        assert!(z_keys.contains(&"l"), "expected zl in z group: {z_keys:?}");
+
+        // 1. `zs` sends `ScrollChoose` and opens `JumpKind::Scrollers` labels when multiple areas exist.
+        core.invoke(Command::from_name_and_args("scroll.choose", &[]).unwrap())
+            .unwrap();
+        assert!(matches!(
+            src.requests.lock().unwrap().last(),
+            Some(AutomationRequest::ScrollChoose { count: None })
+        ));
+        let mut s1 = target("sc1", 0.0);
+        s1.kind = "scroller".to_string();
+        s1.width = 240.0;
+        s1.height = 600.0;
+        s1.axis = Some("y".to_string());
+        let mut s2 = target("sc2", 260.0);
+        s2.kind = "scroller".to_string();
+        s2.width = 500.0;
+        s2.height = 200.0;
+        s2.axis = Some("x".to_string());
+        core.feed_automation_response(
+            tab1,
+            AutomationResponse::Targets {
+                jump: JumpKind::Scrollers,
+                pattern: String::new(),
+                targets: vec![s1, s2],
+                captcha_tokens: 0,
+                captcha_areas: Vec::new(),
+                viewport: Some((1000.0, 700.0)),
+            },
+        );
+        let hints = core.model().page_hints.expect("scrollers labels open");
+        assert_eq!(hints.kind, JumpKind::Scrollers);
+        assert_eq!(hints.items.len(), 2);
+
+        // Picking `a` sends `JumpPick` and receiving `ScrollFocus { reason: "lock" }` locks + toasts.
+        send_hint_key(&core, "a");
+        assert!(core.model().page_hints.is_none());
+        assert!(matches!(
+            src.requests.lock().unwrap().last(),
+            Some(AutomationRequest::JumpPick { id, .. }) if id == "sc1"
+        ));
+        let sidebar_rect = ViewportRect {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 600.0,
+        };
+        core.feed_automation_response(
+            tab1,
+            AutomationResponse::ScrollFocus {
+                active: true,
+                rect: Some(sidebar_rect),
+                axis: Some("y".to_string()),
+                label: Some("sidebar".to_string()),
+                reason: Some("lock".to_string()),
+            },
+        );
+        let focus = core.model().scroll_focus.expect("scroll focus locked");
+        assert_eq!(focus.tab_id, tab1);
+        assert_eq!(focus.rect, sidebar_rect);
+        assert_eq!(focus.axis, "y");
+        let lock_seq_1 = focus.lock_seq;
+        assert!(lock_seq_1 > 0);
+        assert_eq!(focus.scroll_seq, 0);
+        let toasts = core.model().toasts;
+        assert_eq!(toasts.len(), baseline_toasts + 1);
+        let latest = toasts.last().unwrap();
+        assert_eq!(latest.message, "Scroll focused on sidebar");
+        assert_eq!(
+            latest.description.as_deref(),
+            Some("Press zz or Esc to return to page")
+        );
+
+        // 2. Vim scrolling inside locked scroller bumps `scroll_seq` without stacking toasts or bumping `lock_seq`.
+        core.feed_automation_response(
+            tab1,
+            AutomationResponse::ScrollFocus {
+                active: true,
+                rect: Some(sidebar_rect),
+                axis: Some("y".to_string()),
+                label: Some("sidebar".to_string()),
+                reason: Some("scroll".to_string()),
+            },
+        );
+        let focus = core.model().scroll_focus.expect("still locked");
+        assert_eq!(focus.lock_seq, lock_seq_1);
+        assert!(focus.scroll_seq > 0);
+        assert_eq!(core.model().toasts.len(), baseline_toasts + 1);
+
+        // 3. `]z` steps and replaces the previous scroll toast cleanly (no stacking).
+        core.invoke(Command::from_name_and_args("scroll.next", &[("count".to_string(), "2".to_string())]).unwrap())
+            .unwrap();
+        assert!(matches!(
+            src.requests.lock().unwrap().last(),
+            Some(AutomationRequest::ScrollStep { delta: 2 })
+        ));
+        core.feed_automation_response(
+            tab1,
+            AutomationResponse::ScrollFocus {
+                active: true,
+                rect: Some(ViewportRect {
+                    x: 260.0,
+                    y: 40.0,
+                    width: 500.0,
+                    height: 200.0,
+                }),
+                axis: Some("x".to_string()),
+                label: Some("code block".to_string()),
+                reason: Some("lock".to_string()),
+            },
+        );
+        let toasts = core.model().toasts;
+        assert_eq!(
+            toasts.len(),
+            baseline_toasts + 1,
+            "scroll toasts should replace rather than stack"
+        );
+        let latest = toasts.last().unwrap();
+        assert_eq!(latest.message, "Scroll focused on code block");
+        assert_eq!(
+            latest.description.as_deref(),
+            Some("Horizontal scroll · zz or Esc to reset")
+        );
+
+        // 4. Switching tabs isolates scroll focus per tab (`MD-01`), and returning restores it.
+        assert!(core.scroll_focus_for_tab(tab1).is_some());
+        assert!(core.scroll_focus_for_tab(tab2).is_none());
+        core.feed_tab_activated(Some(tab2));
+        assert!(core.model().scroll_focus.is_none());
+        assert!(core.scroll_focus_for_tab(tab1).is_some());
+        assert!(core.scroll_focus_for_tab(tab2).is_none());
+        core.feed_tab_activated(Some(tab1));
+        assert!(core.model().scroll_focus.is_some());
+
+        // 5. `zz` resets scroll focus and informs the user via toast.
+        core.invoke(Command::from_name_and_args("scroll.reset", &[]).unwrap())
+            .unwrap();
+        assert!(matches!(
+            src.requests.lock().unwrap().last(),
+            Some(AutomationRequest::ScrollReset)
+        ));
+        core.feed_automation_response(
+            tab1,
+            AutomationResponse::ScrollFocus {
+                active: false,
+                rect: None,
+                axis: None,
+                label: None,
+                reason: Some("reset".to_string()),
+            },
+        );
+        assert!(core.model().scroll_focus.is_none());
+        assert!(core.scroll_focus_for_tab(tab1).is_none());
+        let toasts = core.model().toasts;
+        assert_eq!(toasts.len(), baseline_toasts + 1);
+        assert_eq!(toasts.last().unwrap().message, "Scroll focus reset to page");
+
+        // 6. `zl` sends `ScrollLast`, and navigation clears active scroll focus (`MD-02`).
+        core.invoke(Command::from_name_and_args("scroll.last", &[]).unwrap())
+            .unwrap();
+        assert!(matches!(
+            src.requests.lock().unwrap().last(),
+            Some(AutomationRequest::ScrollLast { count: None })
+        ));
+        core.feed_automation_response(
+            tab1,
+            AutomationResponse::ScrollFocus {
+                active: true,
+                rect: Some(sidebar_rect),
+                axis: Some("y".to_string()),
+                label: Some("sidebar".to_string()),
+                reason: Some("lock".to_string()),
+            },
+        );
+        assert!(core.model().scroll_focus.is_some());
+        core.on_tab_navigated(tab1, Some("https://example.org/new-page"));
+        assert!(core.model().scroll_focus.is_none());
     }
 }
