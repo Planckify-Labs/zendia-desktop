@@ -105,12 +105,10 @@ impl Component for WebChatPanel {
             .and_then(|site| webchat_views.and_then(|mut reg| reg.ensure_view_for_site(site)));
 
         let has_presented_frame = active_view_id.is_some_and(|vid| {
-            page_surfaces.as_ref().is_some_and(|ctx| {
-                ctx.surfaces()
-                    .read()
-                    .get(&vid)
-                    .is_some_and(|surface| surface.frame.is_some())
-            })
+            crate::frames::has_presented_frame(vid)
+                || page_surfaces
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.surfaces().read().get(&vid).is_some_and(|surface| surface.has_frame))
         });
         let is_loading = match (&active_site, webchat_views) {
             (Some(site), Some(reg)) => reg.is_loading(&site.id) || !has_presented_frame,

@@ -37,11 +37,6 @@ pub const SWIPE_NAV_ICON_MIN_RADIUS: f32 = 12.0;
 /// Edge indicator maximum circle radius (`browser.swipe.navigation-icon-max-radius`: `20 px`).
 pub const SWIPE_NAV_ICON_MAX_RADIUS: f32 = 20.0;
 
-/// Minimum cumulative pinch magnification in thousandths before zoom activates (`browser.gesture.pinch.threshold`: `25`).
-pub const PINCH_THRESHOLD: f64 = 25.0;
-/// Scale-delta deadzone equivalent to [`PINCH_THRESHOLD`] (`25 / 1000 = 0.025`, i.e. 2.5% scale change).
-pub const PINCH_SCALE_DEADZONE: f64 = PINCH_THRESHOLD / 1000.0;
-
 /// Finger travel in logical pixels before locking a touchpad scroll to horizontal vs vertical.
 const AXIS_LOCK_PX: f64 = 4.0;
 /// Horizontal travel must exceed vertical travel by this factor to start a history swipe.
@@ -592,21 +587,26 @@ fn allowed_range(can_go_back: bool, can_go_forward: bool, direction: SwipeDirect
 /// Action produced by [`PinchZoomTracker`] for one touchpad pinch event.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PinchAction {
-    /// Ignored (disabled, still inside threshold 25 deadzone, or gesture ended).
+    /// Ignored (disabled, zero/non-finite delta, or gesture lifecycle boundary).
     None,
-    /// Forward pinch zoom delta to the engine via `view_enqueue_pinch_event`.
+    /// Forward pinch zoom delta directly to Ladybird's engine via `view_enqueue_pinch_event`.
     Zoom { scale_delta: f64, continues_gesture: bool },
-    /// Shift+pinch past threshold: reset zoom (`browser.gesture.pinch.{in,out}.shift = cmd_fullZoomReset`).
-    ResetZoom,
 }
 
-/// Stateful pinch-to-zoom filter implementing Firefox's `browser.gesture.pinch.threshold` (`25`) and Shift-reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NativePinchState {
+    #[default]
+    None,
+    Began,
+    Zooming,
+}
+
+/// Minimal 3-state pinch pass-through matching Ladybird's `WebContentView::handle_native_gesture_event`
+/// (`UI/Qt/WebContentView.cpp`), forwarding every pinch delta directly to the engine without any
+/// deadzone or custom modifier hijack.
 #[derive(Clone, Debug, Default)]
 pub struct PinchZoomTracker {
-    active: bool,
-    crossed_threshold: bool,
-    latched_shift_reset: bool,
-    accumulated_delta: f64,
+    state: NativePinchState,
 }
 
 impl PinchZoomTracker {
@@ -615,14 +615,11 @@ impl PinchZoomTracker {
     }
 
     pub fn reset(&mut self) {
-        self.active = false;
-        self.crossed_threshold = false;
-        self.latched_shift_reset = false;
-        self.accumulated_delta = 0.0;
+        self.state = NativePinchState::None;
     }
 
-    /// Processes one pinch event with incremental `scale_delta` (e.g. `+0.05` = +5% zoom in, `-0.05` = -5% zoom out).
-    pub fn on_pinch(&mut self, scale_delta: f64, phase: GesturePhase, shift_held: bool, enabled: bool) -> PinchAction {
+    /// Processes one pinch event with multiplicative `scale_delta` (`(scale / prev_scale) - 1.0`).
+    pub fn on_pinch(&mut self, scale_delta: f64, phase: GesturePhase, _shift_held: bool, enabled: bool) -> PinchAction {
         if !enabled {
             self.reset();
             return PinchAction::None;
@@ -635,12 +632,11 @@ impl PinchZoomTracker {
             }
             GesturePhase::Momentum => return PinchAction::None,
             GesturePhase::Started => {
-                self.reset();
-                self.active = true;
+                self.state = NativePinchState::Began;
             }
             GesturePhase::Moved => {
-                if !self.active {
-                    self.active = true;
+                if self.state == NativePinchState::None {
+                    self.state = NativePinchState::Began;
                 }
             }
         }
@@ -649,35 +645,11 @@ impl PinchZoomTracker {
             return PinchAction::None;
         }
 
-        if self.latched_shift_reset {
-            return PinchAction::None;
-        }
-
-        if !self.crossed_threshold {
-            self.accumulated_delta += scale_delta;
-            if self.accumulated_delta.abs() >= PINCH_SCALE_DEADZONE {
-                self.crossed_threshold = true;
-                let flushed = std::mem::take(&mut self.accumulated_delta);
-                if shift_held {
-                    self.latched_shift_reset = true;
-                    return PinchAction::ResetZoom;
-                }
-                return PinchAction::Zoom {
-                    scale_delta: flushed,
-                    continues_gesture: false,
-                };
-            }
-            return PinchAction::None;
-        }
-
-        if shift_held {
-            self.latched_shift_reset = true;
-            return PinchAction::ResetZoom;
-        }
-
+        let continues_gesture = self.state == NativePinchState::Zooming;
+        self.state = NativePinchState::Zooming;
         PinchAction::Zoom {
             scale_delta,
-            continues_gesture: true,
+            continues_gesture,
         }
     }
 }
@@ -1075,55 +1047,53 @@ mod tests {
     }
 
     #[test]
-    fn pinch_respects_threshold_25_and_shift_resets() {
+    fn pinch_forwards_directly_to_engine_without_deadzone() {
         let mut pinch = PinchZoomTracker::new();
 
-        // Below threshold 25 (0.025): ignored.
+        // Gesture begin with zero delta arms the gesture without emitting a zoom event.
         assert_eq!(
-            pinch.on_pinch(0.01, GesturePhase::Started, false, true),
-            PinchAction::None
-        );
-        assert_eq!(
-            pinch.on_pinch(0.01, GesturePhase::Moved, false, true),
+            pinch.on_pinch(0.0, GesturePhase::Started, false, true),
             PinchAction::None
         );
 
-        // Crossing 0.025 flushes accumulated delta (0.03) with continues_gesture = false.
-        match pinch.on_pinch(0.01, GesturePhase::Moved, false, true) {
+        // First non-zero delta streams immediately (no deadzone) with continues_gesture = false.
+        assert_eq!(
+            pinch.on_pinch(0.005, GesturePhase::Moved, false, true),
             PinchAction::Zoom {
-                scale_delta,
-                continues_gesture,
-            } => {
-                assert!((scale_delta - 0.03).abs() < 1e-6);
-                assert!(!continues_gesture);
+                scale_delta: 0.005,
+                continues_gesture: false,
             }
-            other => panic!("expected Zoom, got {other:?}"),
-        }
+        );
 
-        // Subsequent deltas stream smoothly with continues_gesture = true.
-        match pinch.on_pinch(0.02, GesturePhase::Moved, false, true) {
+        // Subsequent deltas stream with continues_gesture = true, even with Shift held (engine decides).
+        assert_eq!(
+            pinch.on_pinch(0.02, GesturePhase::Moved, true, true),
             PinchAction::Zoom {
-                scale_delta,
-                continues_gesture,
-            } => {
-                assert!((scale_delta - 0.02).abs() < 1e-6);
-                assert!(continues_gesture);
+                scale_delta: 0.02,
+                continues_gesture: true,
             }
-            other => panic!("expected Zoom, got {other:?}"),
-        }
+        );
         assert_eq!(pinch.on_pinch(0.0, GesturePhase::Ended, false, true), PinchAction::None);
 
-        // Shift+pinch past threshold triggers ResetZoom once and latches until Ended.
+        // Next gesture starts fresh with continues_gesture = false.
         assert_eq!(
-            pinch.on_pinch(0.015, GesturePhase::Started, true, true),
+            pinch.on_pinch(-0.01, GesturePhase::Started, false, true),
+            PinchAction::Zoom {
+                scale_delta: -0.01,
+                continues_gesture: false,
+            }
+        );
+        assert_eq!(
+            pinch.on_pinch(-0.01, GesturePhase::Moved, false, true),
+            PinchAction::Zoom {
+                scale_delta: -0.01,
+                continues_gesture: true,
+            }
+        );
+        assert_eq!(
+            pinch.on_pinch(0.0, GesturePhase::Cancelled, false, true),
             PinchAction::None
         );
-        assert_eq!(
-            pinch.on_pinch(0.015, GesturePhase::Moved, true, true),
-            PinchAction::ResetZoom
-        );
-        assert_eq!(pinch.on_pinch(0.05, GesturePhase::Moved, true, true), PinchAction::None);
-        assert_eq!(pinch.on_pinch(0.0, GesturePhase::Ended, true, true), PinchAction::None);
 
         // Disabled setting suppresses everything.
         assert_eq!(

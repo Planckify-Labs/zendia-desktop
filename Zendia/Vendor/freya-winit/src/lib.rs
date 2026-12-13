@@ -38,7 +38,22 @@ mod tray_icon;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland_dnd;
 mod window;
-pub use window::{display_refresh_rate, set_frame_rate_cap};
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use drivers::{
+    DmaBufImportParams,
+    ImportedDmaBuf,
+    import_dmabuf,
+};
+pub use drivers::{
+    PresentationGpuInfo,
+    probe_presentation_gpu,
+    supports_dmabuf_presentation,
+};
+pub use window::{
+    display_metadata,
+    display_refresh_rate,
+    set_frame_rate_cap,
+};
 mod winit_mappings;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11_dnd;

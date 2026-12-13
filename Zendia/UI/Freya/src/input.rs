@@ -562,8 +562,12 @@ impl MouseState {
         )
     }
 
-    /// A turn of the wheel or a swipe on a touchpad, as Freya reports it, in logical pixels. Freya counts a line as
-    /// 53 pixels and doubles a touchpad's pixels, and its deltas are positive towards the top and left of the page.
+    /// A turn of the wheel or a swipe on a touchpad, matching Ladybird's `UI/Qt/WheelInput.cpp` and
+    /// `Services/Compositor/Rust/src/input_event.rs`.
+    ///
+    /// Ladybird's Compositor and LibWeb expect `wheel_delta_x/y` in **CSS pixels** (never device pixels).
+    /// Freya reports `Line` deltas multiplied by `53.0` per notch and `Pixel` deltas as winit physical pixels
+    /// multiplied by `2.0`, positive toward the top/left of the page.
     #[allow(clippy::too_many_arguments)]
     pub fn wheel(
         &self,
@@ -575,11 +579,48 @@ impl MouseState {
         phase: Web_ScrollGesturePhase,
         device_pixel_ratio: f64,
     ) -> Web_MouseEvent {
+        #[cfg(target_os = "linux")]
+        let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        #[cfg(not(target_os = "linux"))]
+        let is_wayland = false;
+        self.wheel_for_platform(
+            position,
+            screen_position,
+            delta_x,
+            delta_y,
+            source,
+            phase,
+            device_pixel_ratio,
+            is_wayland,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wheel_for_platform(
+        &self,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        delta_x: f64,
+        delta_y: f64,
+        source: WheelSource,
+        phase: Web_ScrollGesturePhase,
+        device_pixel_ratio: f64,
+        is_wayland: bool,
+    ) -> Web_MouseEvent {
         const FREYA_PIXELS_PER_LINE: f64 = 53.0;
         const FREYA_TOUCHPAD_SPEED: f64 = 2.0;
-        // NB: As the Qt UI does: three lines of 40 pixels to a notch, and a notch is 120 ticks.
+        // Match `UI/Qt/WheelInput.cpp`: 3 lines of 40 CSS px per mouse wheel notch, 120 ticks per notch,
+        // 40 CSS px per precise tick (3 units per CSS pixel), and 4x gain on Wayland touchpad axis units.
         const PIXELS_PER_NOTCH: f64 = 3.0 * 40.0;
+        const PIXELS_PER_PRECISE_TICK: f64 = 40.0;
         const TICKS_PER_NOTCH: f64 = 120.0;
+        const WAYLAND_TOUCHPAD_SCROLL_GAIN: f64 = 4.0;
+
+        let dpr = if device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 {
+            device_pixel_ratio
+        } else {
+            1.0
+        };
 
         let mut event = self.event(
             Web_MouseEvent_Type::MouseWheel,
@@ -592,19 +633,28 @@ impl MouseState {
             WheelSource::Line => {
                 let notches_x = -delta_x / FREYA_PIXELS_PER_LINE;
                 let notches_y = -delta_y / FREYA_PIXELS_PER_LINE;
-                event.wheel_delta_x = notches_x * PIXELS_PER_NOTCH * device_pixel_ratio;
-                event.wheel_delta_y = notches_y * PIXELS_PER_NOTCH * device_pixel_ratio;
+                event.wheel_delta_x = notches_x * PIXELS_PER_NOTCH;
+                event.wheel_delta_y = notches_y * PIXELS_PER_NOTCH;
                 event.wheel_tick_120ths_x = notches_x * TICKS_PER_NOTCH;
                 event.wheel_tick_120ths_y = notches_y * TICKS_PER_NOTCH;
                 event.wheel_delta_precision = Web_WheelDeltaPrecision::Discrete;
             }
             _ => {
-                event.wheel_delta_x = -delta_x / FREYA_TOUCHPAD_SPEED * device_pixel_ratio;
-                event.wheel_delta_y = -delta_y / FREYA_TOUCHPAD_SPEED * device_pixel_ratio;
-                event.wheel_tick_120ths_x = event.wheel_delta_x / PIXELS_PER_NOTCH * TICKS_PER_NOTCH;
-                event.wheel_tick_120ths_y = event.wheel_delta_y / PIXELS_PER_NOTCH * TICKS_PER_NOTCH;
+                // Undo Freya's 2x touchpad speed modifier and winit's `PhysicalPosition` scale factor
+                // to recover logical CSS pixels; apply Ladybird's Wayland touchpad gain on Wayland.
+                let gain = if is_wayland { WAYLAND_TOUCHPAD_SCROLL_GAIN } else { 1.0 };
+                let scale = gain / (FREYA_TOUCHPAD_SPEED * dpr);
+                event.wheel_delta_x = -delta_x * scale;
+                event.wheel_delta_y = -delta_y * scale;
+                event.wheel_tick_120ths_x = event.wheel_delta_x * (TICKS_PER_NOTCH / PIXELS_PER_PRECISE_TICK);
+                event.wheel_tick_120ths_y = event.wheel_delta_y * (TICKS_PER_NOTCH / PIXELS_PER_PRECISE_TICK);
                 event.wheel_delta_precision = Web_WheelDeltaPrecision::Precise;
             }
+        }
+        #[cfg(not(target_os = "macos"))]
+        if (event.modifiers.0 & KeyModifier::Mod_Shift.0) != 0 && event.wheel_delta_x == 0.0 {
+            std::mem::swap(&mut event.wheel_delta_x, &mut event.wheel_delta_y);
+            std::mem::swap(&mut event.wheel_tick_120ths_x, &mut event.wheel_tick_120ths_y);
         }
         event
     }
@@ -643,35 +693,86 @@ mod tests {
     }
 
     #[test]
-    fn mouse_wheel_populates_gesture_phase_and_precision() {
-        let mouse = MouseState::default();
+    fn mouse_wheel_matches_ladybird_css_pixel_units_and_ticks() {
+        let mut mouse = MouseState::default();
         let pt = Web_DevicePixelPoint { x: 100, y: 200 };
 
-        let discrete = mouse.wheel(
+        // Discrete mouse wheel notch is always 120 CSS px and 120 ticks regardless of DPR.
+        let discrete = mouse.wheel_for_platform(
             pt.clone(),
             pt.clone(),
             0.0,
             -53.0,
             WheelSource::Line,
             scroll_gesture_phase(WheelSource::Line, TouchPhase::Moved),
-            1.0,
+            2.0,
+            false,
         );
         assert_eq!(discrete.wheel_delta_precision, Web_WheelDeltaPrecision::Discrete);
         assert_eq!(discrete.scroll_gesture_phase, Web_ScrollGesturePhase::None);
+        assert!((discrete.wheel_delta_y - 120.0).abs() < 1e-6);
+        assert!((discrete.wheel_tick_120ths_y - 120.0).abs() < 1e-6);
 
-        let touchpad = mouse.wheel(
+        // Non-Wayland touchpad: Freya reports 2x winit physical pixels; dividing by 2*dpr yields CSS px,
+        // and precise tick_120ths is 3 units per CSS pixel (120 / 40).
+        let touchpad = mouse.wheel_for_platform(
             pt.clone(),
-            pt,
+            pt.clone(),
             24.0,
             0.0,
             WheelSource::Pixel,
             scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Moved),
             2.0,
+            false,
         );
         assert_eq!(touchpad.wheel_delta_precision, Web_WheelDeltaPrecision::Precise);
         assert_eq!(touchpad.scroll_gesture_phase, Web_ScrollGesturePhase::Ongoing);
-        // Positive Freya delta_x (fingers right) produces negative wheel_delta_x (scroll toward x = 0).
-        assert_eq!(touchpad.wheel_delta_x, -24.0);
+        assert!((touchpad.wheel_delta_x - -6.0).abs() < 1e-6);
+        assert!((touchpad.wheel_tick_120ths_x - -18.0).abs() < 1e-6);
+
+        // Wayland touchpad: applies Ladybird's 4x axis gain in CSS pixels (same across 1x and 2x DPR).
+        let wayland_1x = mouse.wheel_for_platform(
+            pt.clone(),
+            pt.clone(),
+            0.0,
+            -2.0 * 10.0, // 10 logical Wayland units * FREYA_TOUCHPAD_SPEED (2.0) * 1.0 DPR
+            WheelSource::Pixel,
+            scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Moved),
+            1.0,
+            true,
+        );
+        let wayland_2x = mouse.wheel_for_platform(
+            pt.clone(),
+            pt.clone(),
+            0.0,
+            -2.0 * 10.0 * 2.0, // 10 logical Wayland units * FREYA_TOUCHPAD_SPEED (2.0) * 2.0 DPR
+            WheelSource::Pixel,
+            scroll_gesture_phase(WheelSource::Pixel, TouchPhase::Moved),
+            2.0,
+            true,
+        );
+        assert!((wayland_1x.wheel_delta_y - 40.0).abs() < 1e-6);
+        assert!((wayland_2x.wheel_delta_y - 40.0).abs() < 1e-6);
+        assert!((wayland_2x.wheel_tick_120ths_y - 120.0).abs() < 1e-6);
+
+        // Shift + vertical wheel transposes to horizontal on non-macOS (matching UI/Qt/WheelInput.cpp).
+        #[cfg(not(target_os = "macos"))]
+        {
+            mouse.modifiers = KeyModifier::Mod_Shift;
+            let shifted = mouse.wheel_for_platform(
+                pt.clone(),
+                pt,
+                0.0,
+                -53.0,
+                WheelSource::Line,
+                scroll_gesture_phase(WheelSource::Line, TouchPhase::Moved),
+                1.0,
+                false,
+            );
+            assert!((shifted.wheel_delta_x - 120.0).abs() < 1e-6);
+            assert_eq!(shifted.wheel_delta_y, 0.0);
+            assert!((shifted.wheel_tick_120ths_x - 120.0).abs() < 1e-6);
+        }
     }
 
     #[test]

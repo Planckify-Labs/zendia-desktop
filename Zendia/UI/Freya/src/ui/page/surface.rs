@@ -6,6 +6,7 @@
 
 //! [`PageSurface`]: self-measuring, self-routing Freya component displaying one Hub web view.
 
+use crate::frames;
 use crate::input;
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::menus::try_use_menu_state;
@@ -21,10 +22,9 @@ use crate::ui::page::surface_store::{SurfaceRect, use_page_surfaces};
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ThemeRole, use_theme};
 use crate::ui::vim::try_use_vim_statusline_state;
-use freya::elements::image::image;
 use freya::prelude::*;
 use hub_protocol::Web_DevicePixelPoint;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::TabId;
@@ -213,6 +213,26 @@ impl Component for PageSurface {
             }
         };
         let last_rect: Rc<RefCell<Option<SurfaceRect>>> = use_hook(|| Rc::new(RefCell::new(None)));
+        // Subscribe to the window's effective scale factor so Wayland HiDPI fractional scaling and
+        // monitor switches immediately re-send `ViewSetViewport` with the exact physical resolution.
+        let current_dpr = (*Platform::get().current_window().scale_factor.read()).max(0.1);
+        if let Some(view_id) = view_id {
+            let dpr_updated = {
+                let mut rect_slot = last_rect.borrow_mut();
+                if let Some(rect) = rect_slot.as_mut()
+                    && (rect.device_pixel_ratio - current_dpr).abs() > 1e-4
+                {
+                    rect.device_pixel_ratio = current_dpr;
+                    Some(*rect)
+                } else {
+                    None
+                }
+            };
+            if let Some(updated) = dpr_updated {
+                page_ctx.tracker().borrow_mut().set_surface_rect(view_id, updated);
+                page_ctx.on_surface_rect_updated(view_id);
+            }
+        }
 
         // Sync visibility/viewport lifecycle when this component mounts or switches to a different view_id.
         {
@@ -223,7 +243,13 @@ impl Component for PageSurface {
                     page_ctx.tracker().borrow_mut().unmount_surface(old_id);
                 }
                 if let Some(new_id) = view_id {
-                    let cached_rect = *last_rect.borrow();
+                    let cached_rect = last_rect.borrow_mut().map(|mut rect| {
+                        rect.device_pixel_ratio = current_dpr;
+                        rect
+                    });
+                    if let Some(rect) = cached_rect {
+                        *last_rect.borrow_mut() = Some(rect);
+                    }
                     {
                         let mut tracker = page_ctx.tracker().borrow_mut();
                         tracker.mount_surface(new_id);
@@ -322,11 +348,32 @@ impl Component for PageSurface {
                 if dock_state.is_some_and(|ds| ds.is_any_panel_resizing()) {
                     return;
                 }
-                dismiss_validation();
                 a11y_id.request_focus();
                 if let Some(view_id) = view_id {
                     page_ctx.record_focused_surface(a11y_id, view_id);
                 }
+                if let (Some(view_id), Some(button)) = (view_id, e.button) {
+                    let dpr = (*Platform::get().current_window().scale_factor.peek()).max(0.1);
+                    let pt = device_point(e.element_location, dpr);
+                    if node_picker_active_in(&core.model().peek()) {
+                        if button == MouseButton::Left {
+                            let tracker = page_ctx.tracker().borrow();
+                            if tracker.has_ctrl_or_meta() {
+                                tracker.send_node_picker_preview(view_id, pt);
+                            } else {
+                                tracker.send_node_picker_pick(view_id, pt);
+                            }
+                        }
+                    } else {
+                        page_ctx.tracker().borrow_mut().send_mouse_down(
+                            view_id,
+                            pt,
+                            device_point(e.global_location, dpr),
+                            input::mouse_button(button),
+                        );
+                    }
+                }
+                dismiss_validation();
                 match target {
                     SurfaceTarget::Tab(tab_id) => {
                         if core.model().peek().keyed_page.is_some() {
@@ -356,28 +403,6 @@ impl Component for PageSurface {
                         zendia_browser_core::page_actions::PageAction::PageHintCancel,
                     ));
                 }
-                let (Some(view_id), Some(button)) = (view_id, e.button) else {
-                    return;
-                };
-                let dpr = *Platform::get().current_window().scale_factor.peek();
-                let pt = device_point(e.element_location, dpr);
-                if node_picker_active_in(&core.model().peek()) {
-                    if button == MouseButton::Left {
-                        let tracker = page_ctx.tracker().borrow();
-                        if tracker.has_ctrl_or_meta() {
-                            tracker.send_node_picker_preview(view_id, pt);
-                        } else {
-                            tracker.send_node_picker_pick(view_id, pt);
-                        }
-                    }
-                    return;
-                }
-                page_ctx.tracker().borrow_mut().send_mouse_down(
-                    view_id,
-                    pt,
-                    device_point(e.global_location, dpr),
-                    input::mouse_button(button),
-                );
             }
         };
 
@@ -454,33 +479,43 @@ impl Component for PageSurface {
             let dismiss_validation = dismiss_validation.clone();
             let page_gestures = page_gestures.clone();
             move |e: Event<WheelEventData>| {
-                if page_blocked(&core.model().peek()) {
+                let Some(view_id) = view_id else { return };
+                let (blocked, notify_vim_statusline, swipe_ctx) = {
+                    let model = core.model().peek();
+                    let blocked = page_blocked(&model);
+                    let notify_vim = model.vim_mode_enabled && model.statusline.enabled;
+                    let swipe_ctx = if !blocked && !matches!(e.source, WheelSource::Line) {
+                        if let SurfaceTarget::Tab(tab_id) = target {
+                            let tab = model.tab(tab_id);
+                            let can_go_back = tab.is_some_and(|t| t.can_navigate_back);
+                            let can_go_forward = tab.is_some_and(|t| t.can_navigate_forward);
+                            let in_glance = model.glance.as_ref().is_some_and(|g| g.tab_id == tab_id);
+                            let enabled =
+                                model.settings.touchpad_swipe_navigation && !model.fullscreen.is_dom_fullscreen();
+                            (enabled && !in_glance && (can_go_back || can_go_forward)).then_some(
+                                zendia_browser_core::gestures::SwipeContext {
+                                    tab_id,
+                                    view_id,
+                                    can_go_back,
+                                    can_go_forward,
+                                    in_glance,
+                                    enabled,
+                                },
+                            )
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    (blocked, notify_vim, swipe_ctx)
+                };
+                if blocked {
                     return;
                 }
-                dismiss_validation();
-                if let Some(state) = vim_state {
-                    state.notify_page_scroll();
-                }
-                crate::ui::vim::follow_page_scroll(&core);
-                let Some(view_id) = view_id else { return };
-                let dpr = *Platform::get().current_window().scale_factor.peek();
+                let dpr = (*Platform::get().current_window().scale_factor.peek()).max(0.1);
                 let scroll_phase = input::scroll_gesture_phase(e.source, e.phase);
-                let input_id = if !matches!(e.source, WheelSource::Line)
-                    && let SurfaceTarget::Tab(tab_id) = target
-                    && let Some(gestures) = &page_gestures
-                {
-                    let ctx = {
-                        let model = core.model().peek();
-                        let tab = model.tab(tab_id);
-                        zendia_browser_core::gestures::SwipeContext {
-                            tab_id,
-                            view_id,
-                            can_go_back: tab.is_some_and(|t| t.can_navigate_back),
-                            can_go_forward: tab.is_some_and(|t| t.can_navigate_forward),
-                            in_glance: model.glance.as_ref().is_some_and(|g| g.tab_id == tab_id),
-                            enabled: model.settings.touchpad_swipe_navigation && !model.fullscreen.is_dom_fullscreen(),
-                        }
-                    };
+                let input_id = if let (Some(ctx), Some(gestures)) = (swipe_ctx, &page_gestures) {
                     gestures.record_touchpad_wheel(
                         ctx,
                         (e.element_location.x, e.element_location.y),
@@ -502,6 +537,11 @@ impl Component for PageSurface {
                     input_id,
                     dpr,
                 );
+                dismiss_validation();
+                if notify_vim_statusline && let Some(state) = vim_state {
+                    state.notify_page_scroll();
+                }
+                crate::ui::vim::follow_page_scroll(&core);
             }
         };
 
@@ -623,34 +663,36 @@ impl Component for PageSurface {
             }
         };
 
-        let frame_dpr = {
-            let surfaces = page_ctx.surfaces();
-            let surfaces = surfaces.read();
-            view_id
-                .and_then(|id| surfaces.get(&id))
-                .map_or(1.0, |surface| surface.frame_device_pixel_ratio)
-        };
-        let (background, cursor, frame, hovered_link) = {
+        let (background, cursor, hovered_link) = {
             let surfaces = page_ctx.surfaces();
             let surfaces = surfaces.read();
             match view_id.and_then(|id| surfaces.get(&id)) {
-                Some(surface) => (
-                    surface.background,
-                    surface.cursor,
-                    surface
-                        .frame
-                        .clone()
-                        .map(|frame| (frame, surface.frame_size, surface.frame_device_pixel_ratio)),
-                    surface.hovered_link.clone(),
-                ),
-                None => ((255, 255, 255), CursorIcon::Default, None, None),
+                Some(surface) => (surface.background, surface.cursor, surface.hovered_link.clone()),
+                None => ((255, 255, 255), CursorIcon::Default, None),
             }
         };
 
-        // The page's viewport in logical pixels, which jump labels stay inside.
-        let viewport = frame.as_ref().map_or((0.0, 0.0), |(_, (width, height), dpr)| {
-            ((*width as f64 / dpr) as f32, (*height as f64 / dpr) as f32)
-        });
+        let latest_frame = view_id.and_then(frames::latest_presented_frame);
+        let frame_dpr = latest_frame
+            .as_ref()
+            .map(|f| f.device_pixel_ratio)
+            .filter(|&d| d > 0.0)
+            .unwrap_or(current_dpr);
+
+        // The page's viewport in logical pixels, which jump labels and page dialogs stay inside.
+        let viewport = last_rect
+            .borrow()
+            .map(|r| (r.width, r.height))
+            .filter(|&(w, h)| w > 0.0 && h > 0.0)
+            .or_else(|| {
+                latest_frame.as_ref().map(|f| {
+                    (
+                        (f.size.0 as f64 / frame_dpr) as f32,
+                        (f.size.1 as f64 / frame_dpr) as f32,
+                    )
+                })
+            })
+            .unwrap_or((0.0, 0.0));
 
         // An empty tab draws nothing: the window's glass shows through it (`page_shows_window_glass`).
         let (see_through, show_private_empty) = match self.target {
@@ -669,7 +711,88 @@ impl Component for PageSurface {
         } else {
             Color::from_rgb(background.0, background.1, background.2)
         };
-        let frame = frame.filter(|_| !see_through);
+
+        // Stable RenderCallback that draws the latest Compositor backing store 1:1 in physical
+        // device pixels (nearest-neighbor, integer-pixel-snapped, matching original Ladybird's
+        // `WebContentView` / `VulkanRenderer`), bypassing `ImageElement` trilinear blur and
+        // avoiding any Freya component re-render or layout pass when new web frames arrive.
+        let draw_state = use_hook(|| Rc::new(Cell::new((view_id, background, see_through))));
+        draw_state.set((view_id, background, see_through));
+        let page_render_callback = use_hook(|| {
+            let draw_state = Rc::clone(&draw_state);
+            RenderCallback::new(move |ctx| {
+                let freya::prelude::RenderTarget::Background { canvas, .. } = &ctx.target else {
+                    return;
+                };
+                let (view_id, bg, see_through) = draw_state.get();
+                if bg != Color::TRANSPARENT {
+                    let mut bg_paint = skia_safe::Paint::default();
+                    bg_paint.set_color(skia_safe::Color::from_argb(bg.a(), bg.r(), bg.g(), bg.b()));
+                    bg_paint.set_blend_mode(skia_safe::BlendMode::SrcOver);
+                    canvas.draw_paint(&bg_paint);
+                }
+                if see_through {
+                    return;
+                }
+                let Some(view_id) = view_id else {
+                    return;
+                };
+                let Some(frame) = frames::latest_presented_frame(view_id) else {
+                    return;
+                };
+                let (frame_w, frame_h) = frame.size;
+                if frame_w <= 0 || frame_h <= 0 {
+                    return;
+                }
+                let sk_image = frame.sk_image();
+                let src = skia_safe::Rect::from_xywh(0.0, 0.0, frame_w as f32, frame_h as f32);
+                let frame_dpr = if frame.device_pixel_ratio > 0.0 {
+                    frame.device_pixel_ratio as f32
+                } else {
+                    ctx.scale_factor.max(0.1) as f32
+                };
+
+                let ctm = canvas.local_to_device().to_m33();
+                let is_unrotated_1to1 = !ctm.has_perspective()
+                    && ctm.skew_x().abs() < 1e-4
+                    && ctm.skew_y().abs() < 1e-4
+                    && (ctm.scale_x() - frame_dpr).abs() < 0.005
+                    && (ctm.scale_y() - frame_dpr).abs() < 0.005;
+
+                let mut paint = skia_safe::Paint::default();
+                paint.set_anti_alias(false);
+                if is_unrotated_1to1 {
+                    let dst_x = ctm.translate_x().round();
+                    let dst_y = ctm.translate_y().round();
+                    let dst = skia_safe::Rect::from_xywh(dst_x, dst_y, frame_w as f32, frame_h as f32);
+                    let sampling =
+                        skia_safe::SamplingOptions::new(skia_safe::FilterMode::Nearest, skia_safe::MipmapMode::None);
+                    canvas.save();
+                    canvas.reset_matrix();
+                    canvas.draw_image_rect_with_sampling_options(
+                        sk_image,
+                        Some((&src, skia_safe::canvas::SrcRectConstraint::Strict)),
+                        dst,
+                        sampling,
+                        &paint,
+                    );
+                    canvas.restore();
+                } else {
+                    let dst =
+                        skia_safe::Rect::from_xywh(0.0, 0.0, frame_w as f32 / frame_dpr, frame_h as f32 / frame_dpr);
+                    let sampling =
+                        skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None);
+                    canvas.draw_image_rect_with_sampling_options(
+                        sk_image,
+                        Some((&src, skia_safe::canvas::SrcRectConstraint::Strict)),
+                        dst,
+                        sampling,
+                        &paint,
+                    );
+                }
+                frame.record_drawn();
+            })
+        });
 
         let panel_resizing = dock_state.is_some_and(|ds| !ds.slide_resizing.read().is_empty());
         let is_node_picking = node_picker_active_in(&core.model().read());
@@ -685,7 +808,7 @@ impl Component for PageSurface {
             .width(self.width.clone())
             .height(self.height.clone())
             .overflow(Overflow::Clip)
-            .background(background)
+            .background(page_render_callback)
             .a11y_id(a11y_id)
             .a11y_focusable(true)
             .a11y_role(AccessibilityRole::Document)
@@ -699,11 +822,6 @@ impl Component for PageSurface {
             .on_file_drop(on_file_drop)
             .on_key_down(on_key_down)
             .on_key_up(on_key_up)
-            .maybe_child(frame.map(|(frame, (width, height), frame_dpr)| {
-                image(frame)
-                    .width(Size::px((width as f64 / frame_dpr) as f32))
-                    .height(Size::px((height as f64 / frame_dpr) as f32))
-            }))
             .maybe_child(show_private_empty.then_some(crate::ui::chrome::PrivateWindowEmptySurface))
             // Labels are kept under the tab's id (a panel's page: its view's id, as its dialogs are), never the view's:
             // a tab's view id is a different number once tabs come back from a session, and its labels would not show.

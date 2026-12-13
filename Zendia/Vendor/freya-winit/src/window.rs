@@ -127,6 +127,11 @@ pub struct AppWindow {
     pub(crate) process_layout_on_next_render: bool,
     pub(crate) send_mouse_move_on_next_layout: bool,
     pub(crate) event_buffer: EventBuffer<PlatformEvent, Instant>,
+    /// True when a latency-sensitive event (such as wheel scrolling) is queued and must be
+    /// flushed on the current `about_to_wait` turn without waiting for `event_buffer.interval`.
+    pub(crate) immediate_events_pending: bool,
+    /// Last reported `(display_id, refresh_rate_millihertz)` for this window's monitor.
+    pub(crate) display_metadata: Option<(u32, u32)>,
     /// When the window last drew a frame, and when a frame held back by the frame rate cap is due.
     pub(crate) last_present: Option<Instant>,
     pub(crate) deferred_redraw: Option<Instant>,
@@ -477,7 +482,8 @@ impl AppWindow {
             PluginHandle::new(event_loop_proxy),
         );
 
-        let input_interval = frame_interval(&window);
+        let initial_display = query_display_metadata(&window);
+        let input_interval = input_coalesce_interval(&window);
 
         AppWindow {
             runner,
@@ -511,6 +517,8 @@ impl AppWindow {
             process_layout_on_next_render: true,
             send_mouse_move_on_next_layout: false,
             event_buffer: EventBuffer::new(input_interval),
+            immediate_events_pending: false,
+            display_metadata: initial_display,
             last_present: None,
             deferred_redraw: None,
 
@@ -764,7 +772,24 @@ impl AppWindow {
 
     /// Queues input for the next update, preserving discrete event boundaries.
     pub(crate) fn queue_platform_events(&mut self, platform_events: Vec<PlatformEvent>) {
+        if platform_events
+            .iter()
+            .any(|ev| matches!(ev, PlatformEvent::Wheel { .. }))
+        {
+            self.immediate_events_pending = true;
+        }
         self.event_buffer.push(platform_events, Instant::now());
+    }
+
+    /// Re-reads the window's monitor metadata and returns `Some((display_id, refresh_rate_fps))`
+    /// if the display ID or refresh rate changed.
+    pub(crate) fn sync_display_metadata(&mut self) -> Option<(u32, f64)> {
+        let current = query_display_metadata(&self.window)?;
+        if self.display_metadata == Some(current) {
+            return None;
+        }
+        self.display_metadata = Some(current);
+        Some((current.0, current.1 as f64 / 1000.0))
     }
 
     fn process_platform_event(
@@ -818,18 +843,54 @@ impl AppWindow {
     }
 }
 
-pub(crate) fn frame_interval(window: &Window) -> Duration {
-    let refresh_rate = window
+fn monitor_display_id(monitor: &winit::monitor::MonitorHandle) -> u32 {
+    use std::hash::{
+        Hash,
+        Hasher,
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(name) = monitor.name() {
+        name.hash(&mut hasher);
+    } else {
+        let pos = monitor.position();
+        let size = monitor.size();
+        (pos.x, pos.y, size.width, size.height).hash(&mut hasher);
+    }
+    let id = (hasher.finish() as u32) & 0x7FFF_FFFF;
+    if id == 0 { 1 } else { id }
+}
+
+pub(crate) fn query_display_metadata(window: &Window) -> Option<(u32, u32)> {
+    let monitor = window
         .current_monitor()
-        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .or_else(|| window.primary_monitor())
+        .or_else(|| window.available_monitors().next())?;
+    let refresh_rate = monitor
+        .refresh_rate_millihertz()
         .filter(|refresh_rate| *refresh_rate > 1_000)
         .unwrap_or(60_000);
+    let display_id = monitor_display_id(&monitor);
+    DISPLAY_ID.store(display_id, Ordering::Relaxed);
     DISPLAY_REFRESH_MILLIHERTZ.store(refresh_rate, Ordering::Relaxed);
+    Some((display_id, refresh_rate))
+}
+
+pub(crate) fn frame_interval(window: &Window) -> Duration {
+    let refresh_rate = query_display_metadata(window)
+        .map(|(_, rate)| rate)
+        .unwrap_or(60_000);
     let cap = FRAME_RATE_CAP_MILLIHERTZ.load(Ordering::Relaxed);
     let rate = if cap > 0 { refresh_rate.min(cap) } else { refresh_rate };
     Duration::from_secs_f64(1000.0 / rate as f64)
 }
 
+/// Tight coalescing window for continuous pointer motion (MouseMove) so high-rate mice are still
+/// coalesced without holding web hover/drag interactions back for a full display frame interval.
+pub(crate) fn input_coalesce_interval(window: &Window) -> Duration {
+    (frame_interval(window) / 2).min(Duration::from_millis(4))
+}
+
+static DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
 static DISPLAY_REFRESH_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
 static FRAME_RATE_CAP_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
 
@@ -837,6 +898,12 @@ static FRAME_RATE_CAP_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
 pub fn display_refresh_rate() -> Option<f64> {
     let millihertz = DISPLAY_REFRESH_MILLIHERTZ.load(Ordering::Relaxed);
     (millihertz > 0).then(|| millihertz as f64 / 1000.0)
+}
+
+/// The stable display ID and refresh rate (in FPS) of the display the app's windows were last on.
+pub fn display_metadata() -> Option<(u32, f64)> {
+    let millihertz = DISPLAY_REFRESH_MILLIHERTZ.load(Ordering::Relaxed);
+    (millihertz > 0).then(|| (DISPLAY_ID.load(Ordering::Relaxed), millihertz as f64 / 1000.0))
 }
 
 /// Caps how often windows draw and take input (`None`: as often as the display refreshes).

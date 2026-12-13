@@ -273,6 +273,33 @@ fn wait_for_display(window: &Window, last_present: &mut Option<std::time::Instan
     *last_present = Some(Instant::now());
 }
 
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use vulkan::{
+    DmaBufImportParams,
+    ImportedDmaBuf,
+    PresentationGpuInfo,
+    import_dmabuf,
+    probe_presentation_gpu,
+    supports_dmabuf_presentation,
+};
+
+#[cfg(not(all(target_os = "linux", feature = "gpu")))]
+#[derive(Clone, Debug)]
+pub struct PresentationGpuInfo {
+    pub device_identity: [u8; 32],
+    pub drm_format_modifiers: Vec<u64>,
+}
+
+#[cfg(not(all(target_os = "linux", feature = "gpu")))]
+pub fn probe_presentation_gpu() -> Option<PresentationGpuInfo> {
+    None
+}
+
+#[cfg(not(all(target_os = "linux", feature = "gpu")))]
+pub fn supports_dmabuf_presentation() -> bool {
+    false
+}
+
 /// Unrecoverable graphics error requiring a driver rebuild.
 #[derive(Debug)]
 // Used by the Vulkan driver.
@@ -336,6 +363,8 @@ impl GraphicsDriver {
         if renderer == RendererPreference::Software {
             match software::SoftwareDriver::new(event_loop, window_attributes.clone()) {
                 Ok((driver, window)) => {
+                    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+                    vulkan::set_active_driver_non_vulkan();
                     tracing::info!("Selected software renderer");
                     return (Self::Software(driver), window);
                 }
@@ -402,6 +431,7 @@ impl GraphicsDriver {
                     if renderer == RendererPreference::OpenGl
                         || !gpu_name.contains("Microsoft Basic Render Driver")
                     {
+                        vulkan::set_active_driver_non_vulkan();
                         tracing::info!(gpu = %gpu_name, "Selected OpenGL renderer");
                         return (Self::OpenGl(driver), window);
                     }
@@ -418,6 +448,8 @@ impl GraphicsDriver {
 
         let (driver, window) = software::SoftwareDriver::new(event_loop, window_attributes)
             .expect("Failed to initialize software renderer");
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+        vulkan::set_active_driver_non_vulkan();
         tracing::info!("Selected software renderer fallback");
         (Self::Software(driver), window)
     }
@@ -433,6 +465,8 @@ impl GraphicsDriver {
         gpu_resource_cache_limit: usize,
         transparent: bool,
     ) -> Self {
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+        vulkan::set_active_driver_non_vulkan();
         #[cfg(all(
             any(target_os = "linux", target_os = "windows", target_os = "android"),
             feature = "gpu"
@@ -526,6 +560,21 @@ impl GraphicsDriver {
             Self::Vulkan(vk) => Some(vk.gpu_name()),
             _ => None,
         }
+    }
+
+    pub fn poll_completed_fence(&mut self) {
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+        if let Self::Vulkan(vk) = self {
+            vk.poll_completed_fence();
+        }
+    }
+
+    pub fn has_in_flight_resources(&self) -> bool {
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+        if let Self::Vulkan(vk) = self {
+            return vk.has_in_flight_resources();
+        }
+        false
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {

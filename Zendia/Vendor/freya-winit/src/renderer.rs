@@ -2,7 +2,10 @@ use std::{
     borrow::Cow,
     fmt,
     rc::Rc,
-    time::Instant,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 #[cfg(feature = "accessibility")]
@@ -64,7 +67,7 @@ use crate::{
     },
     window::{
         AppWindow,
-        frame_interval,
+        input_coalesce_interval,
     },
     winit_mappings::{
         self,
@@ -142,18 +145,38 @@ impl WinitRenderer {
         }
     }
 
+    /// Notify plugins whenever the window's monitor ID or refresh rate changed.
+    fn emit_display_metadata_if_changed(
+        app: &mut AppWindow,
+        plugins: &mut PluginsManager,
+        proxy: &EventLoopProxy<NativeEvent>,
+    ) {
+        if let Some((display_id, refresh_rate_fps)) = app.sync_display_metadata() {
+            plugins.send(
+                PluginEvent::DisplayMetadataChanged {
+                    window: &app.window,
+                    display_id,
+                    refresh_rate_fps,
+                },
+                PluginHandle::new(proxy),
+            );
+        }
+    }
+
     /// Processes buffered input when its deadline is due and requests redraws for UI changes.
     fn process_pending_events(&mut self) {
         let now = Instant::now();
         for app in self.windows.values_mut() {
-            if !app
-                .event_buffer
-                .deadline()
-                .is_some_and(|deadline| deadline <= now)
+            let immediate = std::mem::take(&mut app.immediate_events_pending);
+            if !immediate
+                && !app
+                    .event_buffer
+                    .deadline()
+                    .is_some_and(|deadline| deadline <= now)
             {
                 continue;
             }
-            app.event_buffer.interval = frame_interval(&app.window);
+            app.event_buffer.interval = input_coalesce_interval(&app.window);
             if app.process_buffered_events(
                 &mut self.font_collection,
                 &self.font_manager,
@@ -463,6 +486,16 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 );
 
                 let wid = app_window.window.id();
+                if let Some((display_id, millihertz)) = app_window.display_metadata {
+                    self.plugins.send(
+                        PluginEvent::DisplayMetadataChanged {
+                            window: &app_window.window,
+                            display_id,
+                            refresh_rate_fps: millihertz as f64 / 1000.0,
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
+                }
                 #[cfg(target_os = "linux")]
                 if let Some(x11_dnd) = &self.x11_dnd
                     && let Some(x11_win) = x11_window_id(&app_window.window)
@@ -616,6 +649,16 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 &mut self.graphics_context,
                             );
                             let window_id = app_window.window.id();
+                            if let Some((display_id, millihertz)) = app_window.display_metadata {
+                                self.plugins.send(
+                                    PluginEvent::DisplayMetadataChanged {
+                                        window: &app_window.window,
+                                        display_id,
+                                        refresh_rate_fps: millihertz as f64 / 1000.0,
+                                    },
+                                    PluginHandle::new(&self.proxy),
+                                );
+                            }
                             #[cfg(target_os = "linux")]
                             if let Some(x11_dnd) = &self.x11_dnd
                                 && let Some(x11_win) = x11_window_id(&app_window.window)
@@ -1124,7 +1167,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 if let Some(wid) = self.window_id_for_wayland_surface(pinch.surface_ptr)
                     && let Some(app) = self.windows.get_mut(&wid)
                 {
-                    let scale = app.window.scale_factor().max(0.1);
+                    let scale = app.effective_scale_factor().max(0.1);
                     let cursor = CursorPoint::from((app.position.x / scale, app.position.y / scale));
                     let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
                     self.plugins.send(
@@ -1177,17 +1220,22 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
         }
         self.process_pending_events();
         let now = Instant::now();
+        let mut any_in_flight_gpu = false;
         for app in self.windows.values_mut() {
+            app.driver.poll_completed_fence();
+            any_in_flight_gpu |= app.driver.has_in_flight_resources();
             if app.deferred_redraw.is_some_and(|due| due <= now) {
                 app.deferred_redraw = None;
                 app.window.request_redraw();
             }
         }
         if !matches!(event_loop.control_flow(), ControlFlow::Poll) {
+            let fence_poll_deadline = any_in_flight_gpu.then(|| now + Duration::from_millis(1));
             let deadline = self
                 .windows
                 .values()
                 .flat_map(|app| [app.event_buffer.deadline(), app.deferred_redraw])
+                .chain(std::iter::once(fence_poll_deadline))
                 .flatten()
                 .min();
             event_loop.set_control_flow(match deadline {
@@ -1216,6 +1264,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
                 WindowEvent::ScaleFactorChanged { .. } => {
                     app.scale_factor_changed();
+                    Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
+                }
+                WindowEvent::Moved(_) => {
+                    Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
                 }
                 WindowEvent::CloseRequested => {
                     let mut on_close_hook = self
@@ -1288,6 +1340,13 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
                 WindowEvent::Focused(is_focused) => {
                     app.platform.is_app_focused.set_if_modified(is_focused);
+                    if is_focused {
+                        Self::emit_display_metadata_if_changed(
+                            app,
+                            &mut self.plugins,
+                            &self.proxy,
+                        );
+                    }
 
                     // Window switches (e.g. Alt+Tab) swallow key releases, so release held keys on focus loss.
                     if !is_focused && !app.pressed_keys.is_empty() {
@@ -1317,6 +1376,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }
                     app.last_present = Some(now);
                     app.deferred_redraw = None;
+                    Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
                     let scale_factor = app.effective_scale_factor();
                     hotpath::measure_block!("RedrawRequested", {
                         app.measure_layout(
@@ -1487,6 +1547,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     });
                 }
                 WindowEvent::Resized(size) => {
+                    Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
                     if let Err(error) = app.driver.resize(size) {
                         tracing::warn!(
                             "Graphics driver lost while resizing ({error:?}), rebuilding on the same window"
@@ -1595,7 +1656,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
 
                 WindowEvent::PinchGesture { delta, phase, .. } => {
-                    let scale = app.window.scale_factor().max(0.1);
+                    let scale = app.effective_scale_factor().max(0.1);
                     let cursor = CursorPoint::from((app.position.x / scale, app.position.y / scale));
                     let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
                     self.plugins.send(

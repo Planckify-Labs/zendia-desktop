@@ -296,24 +296,6 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             });
         }
     });
-    // Pages and Zendia's own interface draw as often as the display refreshes, or 60 times a second under Settings'
-    // limit. The display's rate is known once a window has shown, and changes when a window moves to another display.
-    use_hook({
-        let rt = Arc::clone(&rt);
-        move || {
-            spawn(async move {
-                loop {
-                    let limit = rt.core.model().settings.limit_frame_rate_60;
-                    freya_winit::set_frame_rate_cap(limit.then_some(60.0));
-                    let display = freya_winit::display_refresh_rate().unwrap_or(60.0);
-                    rt.hub_adapter
-                        .set_page_frame_rate(if limit { display.min(60.0) } else { display });
-                    timer(std::time::Duration::from_millis(500)).await;
-                }
-            });
-        }
-    });
-
     let core_slot: std::rc::Rc<std::cell::RefCell<Option<crate::ui::core_view::CoreView>>> =
         use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None)));
 
@@ -329,6 +311,16 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         move || {
             let (tx, rx) = async_channel::unbounded();
             page_ctx.set_os_window_id(os_wid);
+            crate::ui::page::gestures::register_window_pinch_handler(window_id, {
+                let page_gestures = page_gestures.clone();
+                let page_ctx = page_ctx.clone();
+                let core_slot = std::rc::Rc::clone(&core_slot);
+                move |pinch| {
+                    if let Some(core_view) = core_slot.borrow().clone() {
+                        page_gestures.on_pinch(pinch, &core_view, &page_ctx);
+                    }
+                }
+            });
             let initial_surfaces = rt.register_window(window_id, os_wid, tx);
             if !initial_surfaces.is_empty() {
                 let mut surfaces = page_ctx.surfaces();
@@ -341,20 +333,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 let mut surfaces = page_ctx.surfaces();
                 while let Ok(msg) = rx.recv().await {
                     match msg {
-                        WindowInboxMsg::Frame {
-                            view_id,
-                            raw,
-                            size,
-                            dpr,
-                        } => {
-                            if let Some(frame) = raw.to_image_handle() {
-                                let mut map = surfaces.write();
-                                let surface = map.entry(view_id).or_default();
-                                surface.frame = Some(frame);
-                                surface.frame_seq = surface.frame_seq.wrapping_add(1);
-                                surface.frame_size = size;
-                                surface.frame_device_pixel_ratio = dpr;
-                            }
+                        WindowInboxMsg::FirstFrameReady { view_id } => {
+                            let mut map = surfaces.write();
+                            map.entry(view_id).or_default().has_frame = true;
                         }
                         WindowInboxMsg::Background { view_id, rgb } => {
                             surfaces.write().entry(view_id).or_default().background = rgb;
@@ -659,6 +640,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     use_drop({
         let rt = Arc::clone(&rt);
         move || {
+            crate::ui::page::gestures::unregister_window_pinch_handler(window_id);
             rt.unregister_window(window_id);
         }
     });
@@ -2055,6 +2037,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                     delta,
                                     phase,
                                     cursor: CursorPoint::new(x, y),
+                                    cursor_is_physical: false,
                                     modifiers,
                                 });
                             }
@@ -2213,7 +2196,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     return;
                 }
             }
-                        // Escape dismisses any open site or dictation permission prompt.
+            // Escape dismisses any open site or dictation permission prompt.
             if matches!(e.key, Key::Named(NamedKey::Escape)) {
                 let open_prompt = {
                     let model = core.model().peek();
@@ -2434,13 +2417,32 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         }
     };
 
+    // Pages and Zendia's own interface draw at the display's native refresh rate (updated reactively from
+    // winit display metadata), or capped to 60 FPS under Settings' limit.
+    rt.apply_frame_rate_limit(core.model().read().settings.limit_frame_rate_60);
+
+    let current_window_dpr = (*Platform::get().current_window().scale_factor.read()).max(0.1);
+    let last_stage_logical = use_hook(|| std::rc::Rc::new(std::cell::Cell::new((0.0_f32, 0.0_f32))));
+    {
+        let (lw, lh) = last_stage_logical.get();
+        if lw > 0.0 && lh > 0.0 {
+            let width = (f64::from(lw) * current_window_dpr).round() as i32;
+            let height = (f64::from(lh) * current_window_dpr).round() as i32;
+            if hub_adapter.set_default_viewport((width, height), current_window_dpr) && width > 0 && height > 0 {
+                viewport_known.set_if_modified(true);
+            }
+        }
+    }
+
     let last_observed_os_fullscreen = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     let on_stage_sized = {
         let adapter = Arc::clone(&hub_adapter);
         let stub_core_for_stage = Arc::clone(&stub_core);
         let last_os_fs = std::rc::Rc::clone(&last_observed_os_fullscreen);
+        let last_stage_logical = std::rc::Rc::clone(&last_stage_logical);
         move |e: Event<SizedEventData>| {
-            let dpr = *Platform::get().current_window().scale_factor.peek();
+            last_stage_logical.set((e.area.width(), e.area.height()));
+            let dpr = (*Platform::get().current_window().scale_factor.peek()).max(0.1);
             let width = (e.area.width() as f64 * dpr).round() as i32;
             let height = (e.area.height() as f64 * dpr).round() as i32;
             if adapter.set_default_viewport((width, height), dpr) && width > 0 && height > 0 {

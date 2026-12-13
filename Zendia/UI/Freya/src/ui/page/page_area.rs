@@ -438,9 +438,10 @@ impl Component for PageArea {
                 let direction = if to_index > from_index { 1.0 } else { -1.0 };
                 let needs_paint_wait = self.mode == PaneMode::Live
                     && active_tab_view_id.is_some_and(|vid| {
-                        page_ctx
-                            .as_ref()
-                            .is_some_and(|ctx| ctx.surfaces().peek().get(&vid).is_none_or(|s| s.frame.is_none()))
+                        !crate::frames::has_presented_frame(vid)
+                            && page_ctx
+                                .as_ref()
+                                .is_some_and(|ctx| ctx.surfaces().peek().get(&vid).is_none_or(|s| !s.has_frame))
                     });
                 if needs_paint_wait && let Some(vid) = active_tab_view_id {
                     let started_at = now;
@@ -474,11 +475,12 @@ impl Component for PageArea {
         if let Some((target_vid, direction, started_at)) = current_pending
             && let Some(ctx) = &page_ctx
         {
-            let has_frame = ctx
-                .surfaces()
-                .read()
-                .get(&target_vid)
-                .is_some_and(|surface| surface.frame.is_some());
+            let has_frame = crate::frames::has_presented_frame(target_vid)
+                || ctx
+                    .surfaces()
+                    .read()
+                    .get(&target_vid)
+                    .is_some_and(|surface| surface.has_frame);
             if has_frame {
                 pending_slide.set(None);
                 if started_at.elapsed() <= motion::TAB_PENDING {
@@ -637,12 +639,18 @@ impl Component for PageArea {
             }
         };
 
-        let mut content = rect()
-            .width(Size::fill())
-            .height(Size::fill())
-            .offset_y(slide_offset)
-            .opacity(slide_opacity * behind_opacity)
-            .scale((behind_scale * expand_scale, behind_scale * expand_scale));
+        let mut content = rect().width(Size::fill()).height(Size::fill());
+        if slide_offset.abs() > 0.01 {
+            content = content.offset_y(slide_offset);
+        }
+        let total_opacity = slide_opacity * behind_opacity;
+        if (total_opacity - 1.0).abs() > 0.001 {
+            content = content.opacity(total_opacity);
+        }
+        let total_scale = behind_scale * expand_scale;
+        if (total_scale - 1.0).abs() > 0.001 {
+            content = content.scale((total_scale, total_scale));
+        }
         if show_glance_layer {
             // `.zen-glance-background`: the page behind is its own rounded, shadowed card while it shrinks.
             content = content

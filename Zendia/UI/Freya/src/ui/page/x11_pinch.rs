@@ -11,6 +11,7 @@
 use crate::ui::page::gestures::{RawPinchGesture, emit_pinch_gesture};
 use freya::prelude::{CursorPoint, Modifiers, TouchPhase};
 use std::collections::HashSet;
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -75,6 +76,7 @@ pub fn start() {
                     | (1u32 << xinput::GESTURE_PINCH_UPDATE_EVENT)
                     | (1u32 << xinput::GESTURE_PINCH_END_EVENT),
             );
+            let x11_fd = connection.stream().as_raw_fd();
             let mut selected: HashSet<Window> = HashSet::new();
             let mut last_scan = Instant::now() - Duration::from_secs(10);
             let mut last_scale = 1.0f64;
@@ -98,7 +100,22 @@ pub fn start() {
                 let event = match connection.poll_for_event() {
                     Ok(Some(event)) => event,
                     Ok(None) => {
-                        std::thread::sleep(Duration::from_millis(8));
+                        let remaining_ms = Duration::from_secs(2)
+                            .saturating_sub(last_scan.elapsed())
+                            .as_millis()
+                            .clamp(50, 2000) as libc::c_int;
+                        let mut pfd = libc::pollfd {
+                            fd: x11_fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        let res = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+                        if res < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                            return;
+                        }
+                        if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                            return;
+                        }
                         continue;
                     }
                     Err(_) => return,
@@ -121,24 +138,31 @@ pub fn start() {
                     }
                     _ => continue,
                 };
-                // The scale is the gesture's since it began; the pipeline takes the change of each step.
+                // XI 2.4 reports cumulative scale since gesture begin; Ladybird's Compositor multiplies
+                // `old_scale * (1.0 + scale_delta)`, so compute the multiplicative step delta `(scale / prev) - 1.0`.
                 let scale = fixed(event.scale);
-                if phase == TouchPhase::Started {
-                    last_scale = 1.0;
-                }
-                let delta = scale - last_scale;
-                last_scale = scale;
+                let delta = if phase == TouchPhase::Started {
+                    last_scale = if scale > 0.0 { scale } else { 1.0 };
+                    0.0
+                } else if scale > 0.0 && last_scale > 0.0 {
+                    let step = (scale / last_scale) - 1.0;
+                    last_scale = scale;
+                    step
+                } else {
+                    0.0
+                };
                 let mut modifiers = Modifiers::empty();
-                if u32::from(event.mods.effective) & u32::from(x11rb::protocol::xproto::ModMask::SHIFT) != 0 {
+                if event.mods.effective & u32::from(x11rb::protocol::xproto::ModMask::SHIFT) != 0 {
                     modifiers |= Modifiers::SHIFT;
                 }
-                if u32::from(event.mods.effective) & u32::from(x11rb::protocol::xproto::ModMask::CONTROL) != 0 {
+                if event.mods.effective & u32::from(x11rb::protocol::xproto::ModMask::CONTROL) != 0 {
                     modifiers |= Modifiers::CONTROL;
                 }
                 emit_pinch_gesture(RawPinchGesture {
-                    delta: if phase == TouchPhase::Started { 0.0 } else { delta },
+                    delta,
                     phase,
                     cursor: CursorPoint::new(fixed(event.event_x), fixed(event.event_y)),
+                    cursor_is_physical: true,
                     modifiers,
                 });
             }

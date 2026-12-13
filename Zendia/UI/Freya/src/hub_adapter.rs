@@ -51,10 +51,18 @@ struct QueuedPointerAction {
 
 /// How often pages draw, in millihertz: the display's refresh rate, or 60 under Settings' limit.
 static PAGE_FRAME_RATE_MILLIHERTZ: AtomicU32 = AtomicU32::new(60_000);
+/// Stable display ID reported by the host windowing system (0 means unknown / `None`).
+static PAGE_DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
 
 /// How often pages draw, in frames per second.
 pub fn page_frame_rate() -> f64 {
     PAGE_FRAME_RATE_MILLIHERTZ.load(Ordering::Relaxed) as f64 / 1000.0
+}
+
+/// Stable display ID for `CreateView` / `ViewSetDisplayMetadata`, when known.
+pub fn page_display_id() -> Option<u64> {
+    let id = PAGE_DISPLAY_ID.load(Ordering::Relaxed);
+    (id != 0).then(|| u64::from(id))
 }
 
 /// Per-view capability flags cached from `Hub::ViewState` for building context menus.
@@ -1136,15 +1144,23 @@ impl HubTabAdapter {
             .unwrap_or_default()
     }
 
-    /// Sets how often pages draw, in frames per second, and tells every open view (new views start at it).
-    pub fn set_page_frame_rate(&self, frames_per_second: f64) {
+    /// Sets display identity and how often pages draw, in frames per second, and tells every open view (new views start at it).
+    pub fn set_display_metadata(&self, display_id: Option<u32>, frames_per_second: f64) {
         if !frames_per_second.is_finite() || frames_per_second < 1.0 {
             return;
         }
         let millihertz = (frames_per_second * 1000.0).round() as u32;
-        if PAGE_FRAME_RATE_MILLIHERTZ.swap(millihertz, Ordering::Relaxed) == millihertz {
+        let next_display_id = display_id.unwrap_or(0);
+        let prev_rate = PAGE_FRAME_RATE_MILLIHERTZ.swap(millihertz, Ordering::Relaxed);
+        let prev_display_id = if display_id.is_some() {
+            PAGE_DISPLAY_ID.swap(next_display_id, Ordering::Relaxed)
+        } else {
+            PAGE_DISPLAY_ID.load(Ordering::Relaxed)
+        };
+        if prev_rate == millihertz && (display_id.is_none() || prev_display_id == next_display_id) {
             return;
         }
+        let effective_display_id = page_display_id();
         let mut views: HashSet<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
         views.extend(
             self.auxiliary_views
@@ -1171,11 +1187,16 @@ impl HubTabAdapter {
         for view_id in views {
             hub.post_or_log(server::ViewSetDisplayMetadata {
                 view_id,
-                display_id: None,
+                display_id: effective_display_id,
                 maximum_frames_per_second: frames_per_second,
                 high_dynamic_range_headroom: None,
             });
         }
+    }
+
+    /// Sets how often pages draw, in frames per second, and tells every open view (new views start at it).
+    pub fn set_page_frame_rate(&self, frames_per_second: f64) {
+        self.set_display_metadata(None, frames_per_second);
     }
 
     /// Creates a hidden auxiliary Hub view for speech-to-text dictation (`440×620`, matching `.zendia-dictation-browser`).
@@ -1192,7 +1213,7 @@ impl HubTabAdapter {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio: dpr,
                 maximum_frames_per_second: page_frame_rate(),
-                display_id: None,
+                display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
@@ -1249,7 +1270,7 @@ impl HubTabAdapter {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio: dpr,
                 maximum_frames_per_second: page_frame_rate(),
-                display_id: None,
+                display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
                 // NB: Paper is light: the copy is drawn in the light scheme whatever the window's is.
                 system_theme: crate::page_style::system_theme(),
@@ -1666,7 +1687,7 @@ impl HubTabAdapter {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio,
                 maximum_frames_per_second: page_frame_rate(),
-                display_id: None,
+                display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
@@ -1712,7 +1733,7 @@ impl HubTabAdapter {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio,
                 maximum_frames_per_second: page_frame_rate(),
-                display_id: None,
+                display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
                 system_theme: Core_AnonymousBuffer::default(),
                 screen_rects: None,
@@ -1926,9 +1947,10 @@ impl HubTabAdapter {
     fn set_up_view(&self, view_id: u64, reports_session_history: bool) {
         let (viewport, device_pixel_ratio) = self.viewport();
         let hub = hub::connection();
+        let presents_from_cpu_memory = !freya_winit::supports_dmabuf_presentation();
         hub.post_or_log(server::ViewSetPresentsFromCpuMemory {
             view_id,
-            presents_from_cpu_memory: true,
+            presents_from_cpu_memory,
         });
         hub.post_or_log(server::ViewSetHostsRemoteLayer {
             view_id,
@@ -2103,7 +2125,7 @@ impl HubTabAdapter {
             },
             device_pixel_ratio,
             maximum_frames_per_second: page_frame_rate(),
-            display_id: None,
+            display_id: page_display_id(),
             high_dynamic_range_headroom: None,
             system_theme: crate::page_style::system_theme(),
             screen_rects: None,
@@ -2178,7 +2200,7 @@ impl HubTabAdapter {
                 },
                 device_pixel_ratio,
                 maximum_frames_per_second: page_frame_rate(),
-                display_id: None,
+                display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
@@ -2282,6 +2304,7 @@ impl HubTabAdapter {
         self.clear_view_media_tracking(view_id, tab_id);
         self.core.feed_engine_wake_lock(view_id, false);
         crate::ui::page::surface_store::clear_global_view_mounts(view_id);
+        crate::runtime::remove_view_frames_any_thread(view_id);
         hub::connection().post_or_log(server::DestroyView { view_id });
         if let Some(next) = self.core.feed_tab_closed(tab_id) {
             let _ = self.activate_tab(next);
@@ -2976,6 +2999,7 @@ impl TabSource for HubTabAdapter {
         self.clear_view_media_tracking(view_id, tab_id);
         self.core.feed_engine_wake_lock(view_id, false);
         crate::ui::page::surface_store::clear_global_view_mounts(view_id);
+        crate::runtime::remove_view_frames_any_thread(view_id);
         let hub = hub::connection();
         hub.post_or_log(server::ViewPrepareForImmediateClose { view_id });
         hub.post_or_log(server::DestroyView { view_id });
@@ -3094,7 +3118,7 @@ impl TabSource for HubTabAdapter {
                     },
                     device_pixel_ratio,
                     maximum_frames_per_second: page_frame_rate(),
-                    display_id: None,
+                    display_id: page_display_id(),
                     high_dynamic_range_headroom: None,
                     system_theme: crate::page_style::system_theme(),
                     screen_rects: None,
@@ -3113,6 +3137,18 @@ impl TabSource for HubTabAdapter {
             self.core.set_tab_view_id(tab_id, Some(new_view_id));
             self.set_up_view(new_view_id, !is_private);
             self.record_capabilities(new_view_id, &created.state);
+            // Restore sessionStorage & mute state first (matching Ladybird `UI/Qt/Tab.cpp::ensure_loaded`),
+            // then restore session history or fall back to loading the preserved URL directly.
+            let (discarded_tab_state_id, saved_url) = match discarded {
+                Some((id, url)) => (id, Some(url)),
+                None => (None, None),
+            };
+            if let Some(discarded_tab_state_id) = discarded_tab_state_id {
+                hub.post_or_log(server::ViewRestoreStateOfDiscardedTab {
+                    view_id: new_view_id,
+                    discarded_tab_state_id,
+                });
+            }
             let mut restored_from_snapshot = false;
             if let Some(hex) = restored_history_hex
                 && let Ok(snapshot) = hub_protocol::decode_session_history_snapshot_hex(&hex)
@@ -3124,20 +3160,11 @@ impl TabSource for HubTabAdapter {
                 restored_from_snapshot = reply.restored;
             }
             if !restored_from_snapshot {
-                match discarded {
-                    Some((Some(discarded_tab_state_id), _)) => {
-                        hub.post_or_log(server::ViewRestoreStateOfDiscardedTab {
-                            view_id: new_view_id,
-                            discarded_tab_state_id,
-                        });
-                    }
-                    Some((None, saved_url)) if !saved_url.is_empty() => {
-                        load_in_hub(new_view_id, URL_URL::from_serialization(saved_url));
-                    }
-                    _ if !tab.url.is_empty() => {
-                        load_in_hub(new_view_id, URL_URL::from_serialization(tab.url));
-                    }
-                    _ => {}
+                let target_url = saved_url
+                    .filter(|url| !url.is_empty())
+                    .or_else(|| (!tab.url.is_empty()).then_some(tab.url));
+                if let Some(url) = target_url {
+                    load_in_hub(new_view_id, URL_URL::from_serialization(url));
                 }
             }
             self.activate_view_for_tab(new_view_id, tab_id);
@@ -3181,8 +3208,16 @@ impl TabSource for HubTabAdapter {
             return Ok(());
         };
         let Some(view_id) = tab.view_id else {
+            if self.core.model().active_tab.is_none() {
+                hub::connection().post_or_log(server::ActiveViewChanged { view_id: None });
+            }
             return Ok(());
         };
+        if !tab.is_loading
+            && let Some(snapshot_hex) = self.session_history_snapshot_hex(tab_id)
+        {
+            self.set_restored_session_history_hex(tab_id, snapshot_hex);
+        }
         let hub = hub::connection();
         let discarded_id = hub
             .send_sync(server::ViewKeepStateForDiscarding { view_id })
@@ -3206,8 +3241,13 @@ impl TabSource for HubTabAdapter {
             .remove(&view_id);
         self.clear_view_media_tracking(view_id, tab_id);
         self.core.feed_engine_wake_lock(view_id, false);
+        crate::ui::page::surface_store::clear_global_view_mounts(view_id);
+        crate::runtime::remove_view_frames_any_thread(view_id);
         self.core.set_tab_view_id(tab_id, None);
         hub.post_or_log(server::DestroyView { view_id });
+        if self.core.model().active_tab.is_none() {
+            hub.post_or_log(server::ActiveViewChanged { view_id: None });
+        }
         Ok(())
     }
 

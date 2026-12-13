@@ -279,6 +279,13 @@ pub enum PluginEvent<'a> {
         window: &'a Window,
         event: crate::page_a11y::PageA11yActionEvent,
     },
+
+    /// A window's display identity or refresh rate changed (initial map, monitor move, or display mode change).
+    DisplayMetadataChanged {
+        window: &'a Window,
+        display_id: u32,
+        refresh_rate_fps: f64,
+    },
 }
 
 /// Skeleton for Freya plugins.

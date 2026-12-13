@@ -16,12 +16,14 @@ use crate::browser::browser_window_config;
 use crate::dictation::DictationController;
 use crate::downloads::{DownloadAdapter, DownloadUiEvent};
 use crate::extensions::{ExtensionAdapter, ExtensionUiEvent};
-use crate::frames::{PageBackingStores, RawFrame};
+use crate::frames::{self, RawFrame};
 use crate::hub::{self, startup};
 use crate::hub_adapter::HubTabAdapter;
 use crate::sync_adapter::{SyncAdapter, SyncUiEvent};
 use crate::ui::devtools::{CompositorLayersWindowHost, TaskManagerWindowHost};
-use crate::ui::page::surface_store::{PageSurfaceData, ValidationBubble, clear_global_view_mounts};
+use crate::ui::page::surface_store::{
+    PageSurfaceData, ValidationBubble, clear_global_view_mounts, os_windows_for_view,
+};
 use crate::ui::page_info::PageInfoWindowHost;
 use crate::ui::pip::PipWindowHost;
 use crate::ui::settings::SettingsWindowHost;
@@ -31,7 +33,7 @@ use hub_protocol::ipc_types::hub_client::messages as client;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::agent_source::AgentSource;
@@ -48,13 +50,11 @@ use zendia_browser_core::sync_source::SyncSource;
 use zendia_browser_core::tab_source::TabSource;
 use zendia_browser_core::windows::WindowKind;
 
-/// Latest CPU pixel frame and metadata cached per live Hub `view_id` so newly opened windows or Agent screenshots
-/// always have the current painted surface immediately.
+/// Latest surface metadata cached per live Hub `view_id` so newly opened windows inherit
+/// background/cursor/overlay state immediately. Pixel frames themselves live in [`crate::frames`].
 #[derive(Clone, Default)]
 pub struct SharedSurfaceSnapshot {
-    pub raw_frame: Option<RawFrame>,
-    pub frame_size: (i32, i32),
-    pub frame_device_pixel_ratio: f64,
+    pub has_frame: bool,
     pub background: (u8, u8, u8),
     pub cursor: CursorIcon,
     pub hovered_link: Option<String>,
@@ -65,10 +65,7 @@ pub struct SharedSurfaceSnapshot {
 impl SharedSurfaceSnapshot {
     pub fn to_surface_data(&self) -> PageSurfaceData {
         PageSurfaceData {
-            frame: self.raw_frame.as_ref().and_then(RawFrame::to_image_handle),
-            frame_seq: u64::from(self.raw_frame.is_some()),
-            frame_size: self.frame_size,
-            frame_device_pixel_ratio: self.frame_device_pixel_ratio,
+            has_frame: self.has_frame,
             background: self.background,
             cursor: self.cursor,
             hovered_link: self.hovered_link.clone(),
@@ -80,11 +77,9 @@ impl SharedSurfaceSnapshot {
 
 /// View-local updates fanned out from the global Hub / ExtensionServer tasks to open browser OS windows.
 pub enum WindowInboxMsg {
-    Frame {
+    /// Emitted once when a view paints its first frame so pending tab slides / loading spinners release.
+    FirstFrameReady {
         view_id: u64,
-        raw: RawFrame,
-        size: (i32, i32),
-        dpr: f64,
     },
     Background {
         view_id: u64,
@@ -243,7 +238,6 @@ pub struct BrowserRuntime {
     pub page_info_host: PageInfoWindowHost,
     pub task_manager_host: TaskManagerWindowHost,
     pub compositor_layers_host: CompositorLayersWindowHost,
-    backing_stores: Mutex<HashMap<u64, PageBackingStores>>,
     latest_surfaces: Arc<Mutex<HashMap<u64, SharedSurfaceSnapshot>>>,
     page_ime_states: Mutex<HashMap<u64, zendia_browser_core::ime::PageImeState>>,
     page_a11y_trees: Mutex<HashMap<u64, zendia_browser_core::accessibility::PageAccessibilityTree>>,
@@ -261,6 +255,72 @@ pub struct BrowserRuntime {
 }
 
 static RUNTIME: OnceLock<Arc<BrowserRuntime>> = OnceLock::new();
+static LAST_DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
+static LAST_DISPLAY_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
+
+enum UiFrameTask {
+    ReadRawFrame {
+        view_id: u64,
+        reply_tx: std::sync::mpsc::SyncSender<Option<(RawFrame, f64)>>,
+    },
+    RemoveViewFrames {
+        view_id: u64,
+    },
+}
+
+static UI_THREAD_ID: OnceLock<std::thread::ThreadId> = OnceLock::new();
+static UI_FRAME_TASK_TX: OnceLock<async_channel::Sender<UiFrameTask>> = OnceLock::new();
+
+fn ui_frame_task_channel() -> &'static (async_channel::Sender<UiFrameTask>, async_channel::Receiver<UiFrameTask>) {
+    static CHAN: OnceLock<(async_channel::Sender<UiFrameTask>, async_channel::Receiver<UiFrameTask>)> = OnceLock::new();
+    CHAN.get_or_init(async_channel::unbounded)
+}
+
+/// Called from `freya-winit`'s display metadata hook whenever the active window's display ID or
+/// refresh rate is discovered or changes (initial map, monitor drag, display mode change).
+pub fn notify_display_metadata(display_id: u32, refresh_rate_fps: f64) {
+    if !refresh_rate_fps.is_finite() || refresh_rate_fps < 1.0 {
+        return;
+    }
+    LAST_DISPLAY_ID.store(display_id, Ordering::Relaxed);
+    LAST_DISPLAY_MILLIHERTZ.store((refresh_rate_fps * 1000.0).round() as u32, Ordering::Relaxed);
+    if let Some(rt) = RUNTIME.get() {
+        rt.sync_display_frame_rate();
+    }
+}
+
+/// Drops cached GPU/CPU backing stores and presented frames for a destroyed Hub `view_id`, safe to
+/// invoke from either the UI thread or a background thread.
+pub fn remove_view_frames_any_thread(view_id: u64) {
+    if UI_THREAD_ID.get() == Some(&std::thread::current().id()) {
+        frames::remove_view_frames(view_id);
+        if let Some(rt) = RUNTIME.get() {
+            rt.latest_surfaces
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&view_id);
+        }
+        return;
+    }
+    if let Some(tx) = UI_FRAME_TASK_TX.get() {
+        let _ = tx.try_send(UiFrameTask::RemoveViewFrames { view_id });
+    }
+}
+
+/// Fetches a CPU `RawFrame` for `view_id` either directly (if called on the UI thread) or via a
+/// synchronous round-trip to the UI thread (for worker threads doing WebChat image cropping).
+fn read_raw_frame_any_thread(view_id: u64) -> Option<(RawFrame, f64)> {
+    if let Some(frame) = frames::latest_raw_frame(view_id) {
+        return Some(frame);
+    }
+    let tx = UI_FRAME_TASK_TX.get()?;
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    tx.try_send(UiFrameTask::ReadRawFrame { view_id, reply_tx }).ok()?;
+    reply_rx
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .ok()
+        .flatten()
+}
 
 /// Returns the process-wide [`BrowserRuntime`], initializing the core, profile stores, and service adapters once.
 pub fn runtime() -> Arc<BrowserRuntime> {
@@ -340,24 +400,15 @@ impl BrowserRuntime {
         let latest_surfaces = Arc::new(Mutex::new(HashMap::<u64, SharedSurfaceSnapshot>::new()));
         let dictation = DictationController::new(Arc::clone(&stub), Arc::clone(&adapter));
         let webchat_controller = {
-            let surfaces_for_wc = Arc::clone(&latest_surfaces);
             let adapter_for_wc = Arc::clone(&adapter);
             WebChatController::new(
                 Arc::clone(&stub),
                 Arc::clone(&adapter),
                 Arc::new(move |tab_id| {
                     let view_id = adapter_for_wc.view_id_for_tab_opt(tab_id).unwrap_or(tab_id.0);
-                    let snap = surfaces_for_wc
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&view_id)
-                        .cloned()?;
-                    let frame = snap.raw_frame?.to_image_handle()?;
-                    let dpr = if snap.frame_device_pixel_ratio > 0.0 {
-                        snap.frame_device_pixel_ratio
-                    } else {
-                        1.0
-                    };
+                    let (raw, raw_dpr) = read_raw_frame_any_thread(view_id)?;
+                    let frame = raw.to_image_handle()?;
+                    let dpr = if raw_dpr > 0.0 { raw_dpr } else { 1.0 };
                     let zoom = adapter_for_wc.view_capabilities(view_id).zoom_level;
                     Some((frame, dpr, zoom))
                 }),
@@ -413,8 +464,7 @@ impl BrowserRuntime {
         stub.apply_site_store(site_store_path, site_store);
         crate::hub_adapter::push::start_push_service(zendia_browser_core::profiles::active_profile_file("push.json"));
         crate::plugins::start(Arc::clone(&stub));
-        let protocol_handlers_path =
-            zendia_browser_core::profiles::active_profile_file("protocol-handlers.json");
+        let protocol_handlers_path = zendia_browser_core::profiles::active_profile_file("protocol-handlers.json");
         let protocol_handlers = protocol_handlers_path
             .as_deref()
             .map(zendia_browser_core::protocol_handlers::ProtocolHandlers::load)
@@ -586,7 +636,6 @@ impl BrowserRuntime {
             page_info_host: PageInfoWindowHost::default(),
             task_manager_host: TaskManagerWindowHost::default(),
             compositor_layers_host: CompositorLayersWindowHost::default(),
-            backing_stores: Mutex::new(HashMap::new()),
             latest_surfaces,
             page_ime_states: Mutex::new(HashMap::new()),
             page_a11y_trees: Mutex::new(HashMap::new()),
@@ -602,6 +651,30 @@ impl BrowserRuntime {
             dl_save_seq: Arc::new(AtomicU64::new(0)),
             yank_save_seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Applies the current display metadata and Settings' 60 FPS limit to both Freya and Hub views.
+    pub fn sync_display_frame_rate(&self) {
+        let limit = self.core.model().settings.limit_frame_rate_60;
+        self.apply_frame_rate_limit(limit);
+    }
+
+    /// Updates Freya's frame cap and Hub's display metadata reactively (no polling timer).
+    pub fn apply_frame_rate_limit(&self, limit: bool) {
+        freya_winit::set_frame_rate_cap(limit.then_some(60.0));
+        let (display_id, display_fps) = {
+            let millihertz = LAST_DISPLAY_MILLIHERTZ.load(Ordering::Relaxed);
+            if millihertz > 0 {
+                let id = LAST_DISPLAY_ID.load(Ordering::Relaxed);
+                ((id != 0).then_some(id), millihertz as f64 / 1000.0)
+            } else if let Some((id, fps)) = freya_winit::display_metadata() {
+                ((id != 0).then_some(id), fps)
+            } else {
+                (None, freya_winit::display_refresh_rate().unwrap_or(60.0))
+            }
+        };
+        let target_fps = if limit { display_fps.min(60.0) } else { display_fps };
+        self.hub_adapter.set_display_metadata(display_id, target_fps);
     }
 
     /// Registers a mounted browser OS window and returns a snapshot of all currently painted surfaces.
@@ -984,6 +1057,28 @@ impl BrowserRuntime {
         // Task 2: Hub IPC incoming loop.
         {
             let rt = Arc::clone(self);
+            let rt_frames = Arc::clone(self);
+            let _ = UI_THREAD_ID.set(std::thread::current().id());
+            let (task_tx, task_rx) = ui_frame_task_channel();
+            let _ = UI_FRAME_TASK_TX.set(task_tx.clone());
+            spawn_global(async move {
+                while let Ok(task) = task_rx.recv().await {
+                    match task {
+                        UiFrameTask::ReadRawFrame { view_id, reply_tx } => {
+                            let _ = reply_tx.send(frames::latest_raw_frame(view_id));
+                        }
+                        UiFrameTask::RemoveViewFrames { view_id } => {
+                            frames::remove_view_frames(view_id);
+                            rt_frames
+                                .latest_surfaces
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&view_id);
+                        }
+                    }
+                }
+            });
+            self.sync_display_frame_rate();
             spawn_global(async move {
                 let incoming = startup().incoming.clone();
                 while let Ok(incoming) = incoming.recv().await {
@@ -1175,14 +1270,8 @@ impl BrowserRuntime {
                     match event {
                         AgentUiEvent::ScreenshotRequest { tab_id, reply } => {
                             let view_id = rt.core.model().tab(tab_id).and_then(|t| t.view_id).unwrap_or(tab_id.0);
-                            let raw = rt
-                                .latest_surfaces
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .get(&view_id)
-                                .and_then(|s| s.raw_frame.clone());
-                            let res = match raw.and_then(|r| r.to_image_handle()) {
-                                Some(frame) => encode_screenshot_jpeg(&frame),
+                            let res = match frames::latest_image_handle(view_id) {
+                                Some((frame, _, _)) => encode_screenshot_jpeg(&frame),
                                 None => Err("no painted frame available for this tab yet".to_string()),
                             };
                             let _ = reply.send(res);
@@ -1277,10 +1366,7 @@ impl BrowserRuntime {
                 self.schedule_session_save();
             }
             CoreEvent::TabClosed { tab_id } => {
-                self.backing_stores
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&tab_id.0);
+                frames::remove_view_frames(tab_id.0);
                 self.latest_surfaces
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1712,25 +1798,11 @@ impl BrowserRuntime {
             return;
         };
         let view_id = self.hub_adapter.view_id_for_tab_opt(tab_id).unwrap_or(tab_id.0);
-        let snap = self
-            .latest_surfaces
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&view_id)
-            .cloned();
-        let Some(frame) = snap
-            .as_ref()
-            .and_then(|s| s.raw_frame.as_ref())
-            .and_then(RawFrame::to_image_handle)
-        else {
+        let Some((frame, _, raw_dpr)) = frames::latest_image_handle(view_id) else {
             self.core.show_webchat_toast("Could not capture the page frame yet.");
             return;
         };
-        let dpr = snap
-            .as_ref()
-            .map(|s| s.frame_device_pixel_ratio)
-            .filter(|&d| d > 0.0)
-            .unwrap_or(1.0);
+        let dpr = if raw_dpr > 0.0 { raw_dpr } else { 1.0 };
         let zoom = self.hub_adapter.view_capabilities(view_id).zoom_level;
         let Ok((png_bytes, _, _)) = crop_frame_to_png(&frame, capture.rect, capture.whole_page, dpr, zoom) else {
             self.core.show_webchat_toast("Failed to encode the captured region.");
@@ -1790,12 +1862,19 @@ impl BrowserRuntime {
                     return;
                 }
                 adapter.record_page_view(page_id, view_id);
-                self.backing_stores
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(view_id)
-                    .or_default()
-                    .install(page_id, bitmap_ids, backing_stores);
+                let result = frames::install_view_backing_stores(view_id, page_id, bitmap_ids, backing_stores);
+                if let Some(front_id) = result.release_front_id {
+                    hub.post_or_log(server::ReleaseBackingStore {
+                        page_id,
+                        bitmap_id: front_id,
+                    });
+                }
+                if result.dmabuf_import_failed {
+                    hub.post_or_log(server::ViewSetPresentsFromCpuMemory {
+                        view_id,
+                        presents_from_cpu_memory: true,
+                    });
+                }
             }
             HubMessage::ViewAddBackingStores(client::ViewAddBackingStores {
                 view_id,
@@ -1806,40 +1885,26 @@ impl BrowserRuntime {
                     pip_host.add_backing_stores(view_id, bitmap_ids, backing_stores);
                     return;
                 }
-                self.backing_stores
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(view_id)
-                    .or_default()
-                    .add(bitmap_ids, backing_stores);
+                if frames::add_view_backing_stores(view_id, bitmap_ids, backing_stores) {
+                    hub.post_or_log(server::ViewSetPresentsFromCpuMemory {
+                        view_id,
+                        presents_from_cpu_memory: true,
+                    });
+                }
             }
             HubMessage::ViewRetireBackingStores(client::ViewRetireBackingStores { view_id, bitmap_ids }) => {
                 if pip_host.is_pip_view(view_id) {
                     pip_host.retire_backing_stores(view_id, &bitmap_ids);
                     return;
                 }
-                if let Some(stores) = self
-                    .backing_stores
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get_mut(&view_id)
-                {
-                    stores.retire(&bitmap_ids);
-                }
+                frames::retire_view_backing_stores(view_id, &bitmap_ids);
             }
             HubMessage::ViewClearBackingStores(client::ViewClearBackingStores { view_id }) => {
                 if pip_host.is_pip_view(view_id) {
                     pip_host.clear_backing_stores(view_id);
                     return;
                 }
-                if let Some(stores) = self
-                    .backing_stores
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get_mut(&view_id)
-                {
-                    stores.clear();
-                }
+                frames::clear_view_backing_stores(view_id);
             }
             HubMessage::ViewPresentBackingStore(present) => {
                 if pip_host.is_pip_view(present.view_id) {
@@ -1853,37 +1918,35 @@ impl BrowserRuntime {
                     }
                     return;
                 }
-                let (raw_frame, release) = {
-                    let mut map = self.backing_stores.lock().unwrap_or_else(|e| e.into_inner());
-                    match map.get_mut(&present.view_id) {
-                        Some(stores) if stores.page_id() == present.page_id => {
-                            stores.present_raw(present.bitmap_id, present.size.clone())
-                        }
-                        _ => (None, Some(present.bitmap_id)),
-                    }
-                };
-                if let Some(bitmap_id) = release {
+                let result = frames::present_view_backing_store(
+                    present.view_id,
+                    present.page_id,
+                    present.bitmap_id,
+                    present.size,
+                    present.device_pixel_ratio,
+                );
+                if let Some(bitmap_id) = result.immediate_release {
                     hub.post_or_log(server::ReleaseBackingStore {
                         page_id: present.page_id,
                         bitmap_id,
                     });
                 }
-                if let Some(raw) = raw_frame {
-                    let size = (present.size.width, present.size.height);
-                    let dpr = present.device_pixel_ratio;
-                    {
-                        let mut latest = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
-                        let entry = latest.entry(present.view_id).or_default();
-                        entry.raw_frame = Some(raw.clone());
-                        entry.frame_size = size;
-                        entry.frame_device_pixel_ratio = dpr;
+                if result.presented {
+                    if result.first_frame {
+                        {
+                            let mut latest = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
+                            latest.entry(present.view_id).or_default().has_frame = true;
+                        }
+                        self.broadcast_msg(|| WindowInboxMsg::FirstFrameReady {
+                            view_id: present.view_id,
+                        });
                     }
-                    self.broadcast_msg(|| WindowInboxMsg::Frame {
-                        view_id: present.view_id,
-                        raw: raw.clone(),
-                        size,
-                        dpr,
-                    });
+                    let platform = Platform::get();
+                    for os_wid in os_windows_for_view(present.view_id) {
+                        if let Some(window) = platform.try_window(os_wid) {
+                            window.request_redraw();
+                        }
+                    }
                 }
             }
             HubMessage::ViewAcceptPresentedBackingStore(_) => {}
@@ -2241,7 +2304,12 @@ impl BrowserRuntime {
                 high_frequency_magnitude,
                 duration_ms,
             }) => {
-                crate::hub_adapter::gamepads::rumble(handle, low_frequency_magnitude, high_frequency_magnitude, duration_ms);
+                crate::hub_adapter::gamepads::rumble(
+                    handle,
+                    low_frequency_magnitude,
+                    high_frequency_magnitude,
+                    duration_ms,
+                );
             }
             HubMessage::GamepadRumbleTriggers(_) => {
                 // NB: Trigger rumble is not offered (supports_trigger_rumble is false).
@@ -2259,7 +2327,10 @@ impl BrowserRuntime {
                     is_private == WebView_IsPrivate::Yes,
                 );
             }
-            HubMessage::AppOpenNavigationInNewWindow(client::AppOpenNavigationInNewWindow { navigation, is_private }) => {
+            HubMessage::AppOpenNavigationInNewWindow(client::AppOpenNavigationInNewWindow {
+                navigation,
+                is_private,
+            }) => {
                 let kind = if is_private == WebView_IsPrivate::Yes {
                     WindowKind::Private
                 } else {
@@ -3100,5 +3171,6 @@ impl BrowserRuntime {
             plugins.shutdown();
         }
         self.ext_adapter.shutdown();
+        frames::clear_all_view_frames();
     }
 }

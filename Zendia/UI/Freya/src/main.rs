@@ -29,6 +29,11 @@ fn system_locale() -> String {
 fn ui_info(locale: &str) -> Hub_UIInfo {
     let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
     let location_authorization = has_location_source.then_some(Core_GeolocationAuthorization::Authorized);
+    let gpu_info = freya_winit::probe_presentation_gpu();
+    let presentation_gpu_device = gpu_info.as_ref().map(|info| Gfx_GpuDeviceIdentity {
+        bytes: info.device_identity.to_vec(),
+    });
+    let presentation_drm_format_modifiers = gpu_info.map(|info| info.drm_format_modifiers).unwrap_or_default();
     Hub_UIInfo {
         ui_font_family: None,
         system_font_family: None,
@@ -54,8 +59,8 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         prefers_reduced_motion: false,
         prefers_more_contrast: false,
         preferred_languages: vec![Utf8String::from(locale)],
-        presentation_gpu_device: None,
-        presentation_drm_format_modifiers: Vec::new(),
+        presentation_gpu_device,
+        presentation_drm_format_modifiers,
     }
 }
 
@@ -410,12 +415,15 @@ fn main() {
     launch(
         LaunchConfig::new()
             .with_pinch_handler(|delta, phase, cursor, modifiers| {
-                zendia::ui::page::gestures::emit_pinch_gesture(zendia::ui::page::gestures::RawPinchGesture {
-                    delta,
-                    phase,
-                    cursor,
-                    modifiers,
-                });
+                zendia::ui::page::gestures::dispatch_pinch_gesture_immediate(
+                    zendia::ui::page::gestures::RawPinchGesture {
+                        delta,
+                        phase,
+                        cursor,
+                        cursor_is_physical: false,
+                        modifiers,
+                    },
+                );
             })
             .with_external_dnd_handler(|event| {
                 zendia::ui::dnd::emit_external_dnd(event);
@@ -431,6 +439,9 @@ fn main() {
             })
             .with_page_accessibility_action_handler(|event| {
                 zendia::page_a11y::emit_page_a11y_action(event);
+            })
+            .with_display_metadata_handler(|_window_id, display_id, refresh_rate_fps| {
+                zendia::runtime::notify_display_metadata(display_id, refresh_rate_fps);
             })
             .with_window(browser::primary_window_config()),
     );

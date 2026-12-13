@@ -117,18 +117,27 @@ impl Component for GlanceLayer {
         let elapsed = self.elapsed_ms;
 
         // The link's picture, cut from the parent's page (Zen draws a snapshot of it).
+        // Cache one snapshot per Glance opening/closing phase so animating the card does not
+        // perform a GPU readback on every animation tick.
+        let cached_picture = use_hook(|| {
+            std::rc::Rc::new(std::cell::RefCell::new(
+                None::<(u64, GlancePhase, freya::elements::image::ImageHandle, (f32, f32))>,
+            ))
+        });
         let picture = (self.mode == PaneMode::Live && link.width > 0.0 && link.height > 0.0)
             .then(|| {
                 let view = self.parent_view?;
-                let surfaces = page_ctx.as_ref()?.surfaces();
-                let surfaces = surfaces.read();
-                let surface = surfaces.get(&view)?;
-                let frame = surface.frame.clone()?;
-                let dpr = surface.frame_device_pixel_ratio.max(0.1);
-                let page_size = (
-                    (surface.frame_size.0 as f64 / dpr) as f32,
-                    (surface.frame_size.1 as f64 / dpr) as f32,
-                );
+                let mut cache = cached_picture.borrow_mut();
+                if let Some((cached_view, cached_phase, frame, page_size)) = cache.as_ref()
+                    && *cached_view == view
+                    && *cached_phase == self.phase
+                {
+                    return Some((frame.clone(), *page_size));
+                }
+                let (frame, size, dpr) = crate::frames::latest_image_handle(view)?;
+                let dpr = dpr.max(0.1);
+                let page_size = ((size.0 as f64 / dpr) as f32, (size.1 as f64 / dpr) as f32);
+                *cache = Some((view, self.phase, frame.clone(), page_size));
                 Some((frame, page_size))
             })
             .flatten();

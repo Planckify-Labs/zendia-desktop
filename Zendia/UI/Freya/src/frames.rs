@@ -11,12 +11,16 @@
 //! stays the UI's until the next frame replaces it, and then goes back to the Compositor, as `WebView::PageBackingStores`
 //! has it.
 
+use crate::hub;
 use freya::elements::image::ImageHandle;
-use freya::engine::prelude::{AlphaType, ColorType, ISize, ImageInfo, SkData, raster_from_data};
+use freya::engine::prelude::{AlphaType, ColorType, ISize, ImageInfo, SkData, SkImage, raster_from_data};
 use freya::prelude::Bytes;
+use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::{Gfx_IntSize, Gfx_ShareableBitmap, Gfx_SharedImage, SharedBitmap, alpha_type, bitmap_format};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
+use std::rc::Rc;
 
 /// Shared memory, mapped for reading.
 struct Mapping {
@@ -270,4 +274,475 @@ impl PageBackingStores {
         let release = self.front.replace(id);
         (frame, release)
     }
+}
+
+/// Keeps a raster `SkImage` and the `Bytes` buffer backing its `SkData` alive together, dropping
+/// `sk_image` before `_bytes` so the raw pointer inside `SkData` stays valid for its full lifetime.
+struct CpuFrameImage {
+    sk_image: SkImage,
+    _bytes: Bytes,
+}
+
+impl RawFrame {
+    fn to_cpu_frame_image(&self) -> Option<Rc<CpuFrameImage>> {
+        if self.width <= 0 || self.height <= 0 {
+            return None;
+        }
+        let color_type = match self.format {
+            bitmap_format::BGRX8888 | bitmap_format::BGRA8888 => ColorType::BGRA8888,
+            _ => ColorType::RGBA8888,
+        };
+        let alpha = match (self.format, self.alpha_type) {
+            (bitmap_format::BGRX8888 | bitmap_format::RGBX8888, _) => AlphaType::Opaque,
+            (_, alpha_type::PREMULTIPLIED) => AlphaType::Premul,
+            _ => AlphaType::Unpremul,
+        };
+        let info = ImageInfo::new(ISize::new(self.width, self.height), color_type, alpha, None);
+        let bytes = self.bytes.clone();
+        // SAFETY: `CpuFrameImage` drops `sk_image` before `_bytes`.
+        let data = unsafe { SkData::new_bytes(&bytes) };
+        let sk_image = raster_from_data(&info, data, self.pitch)?;
+        Some(Rc::new(CpuFrameImage {
+            sk_image,
+            _bytes: bytes,
+        }))
+    }
+}
+
+/// Releases a presented DMA-BUF backing store back to the Hub Compositor once neither `FrameStore`
+/// nor any in-flight GPU swapchain submission references it.
+pub struct BackingStoreReleaseToken {
+    page_id: u64,
+    bitmap_id: i32,
+    disarmed: Cell<bool>,
+}
+
+impl BackingStoreReleaseToken {
+    fn new(page_id: u64, bitmap_id: i32) -> Rc<Self> {
+        Rc::new(Self {
+            page_id,
+            bitmap_id,
+            disarmed: Cell::new(false),
+        })
+    }
+
+    fn disarm(&self) {
+        self.disarmed.set(true);
+    }
+}
+
+impl Drop for BackingStoreReleaseToken {
+    fn drop(&mut self) {
+        if !self.disarmed.get() {
+            hub::connection().post_or_log(server::ReleaseBackingStore {
+                page_id: self.page_id,
+                bitmap_id: self.bitmap_id,
+            });
+        }
+    }
+}
+
+#[derive(Clone)]
+enum PresentedFrameContent {
+    #[cfg(target_os = "linux")]
+    DmaBuf {
+        imported: Rc<freya_winit::ImportedDmaBuf>,
+        release_guard: Rc<BackingStoreReleaseToken>,
+    },
+    Cpu {
+        image: Rc<CpuFrameImage>,
+        raw: RawFrame,
+    },
+}
+
+/// The most recent frame presented for a view on the UI thread, drawn directly inside
+/// `PageSurface`'s `RenderCallback` with zero Freya component re-renders or layout passes.
+#[derive(Clone)]
+pub struct PresentedFrame {
+    content: PresentedFrameContent,
+    pub size: (i32, i32),
+    pub device_pixel_ratio: f64,
+}
+
+impl PresentedFrame {
+    pub fn sk_image(&self) -> &SkImage {
+        match &self.content {
+            #[cfg(target_os = "linux")]
+            PresentedFrameContent::DmaBuf { imported, .. } => imported.sk_image(),
+            PresentedFrameContent::Cpu { image, .. } => &image.sk_image,
+        }
+    }
+
+    /// Record that this frame was sampled during the active `VulkanDriver::present` pass so the
+    /// DMA-BUF is transitioned back to `(GENERAL, QUEUE_FAMILY_EXTERNAL)` before submit and held
+    /// until the GPU fence completes.
+    pub fn record_drawn(&self) {
+        #[cfg(target_os = "linux")]
+        if let PresentedFrameContent::DmaBuf {
+            imported,
+            release_guard,
+        } = &self.content
+        {
+            imported.record_drawn(Rc::clone(release_guard) as Rc<dyn std::any::Any>);
+        }
+    }
+
+    /// On-demand CPU pixel copy for screenshots, region capture, or WebChat cropping.
+    pub fn to_raw_frame(&self) -> Option<RawFrame> {
+        match &self.content {
+            PresentedFrameContent::Cpu { raw, .. } => Some(raw.clone()),
+            #[cfg(target_os = "linux")]
+            PresentedFrameContent::DmaBuf { imported, .. } => {
+                let (tex_w, tex_h, bgra) = imported.read_bgra_pixels()?;
+                let w = self.size.0.clamp(0, tex_w as i32);
+                let h = self.size.1.clamp(0, tex_h as i32);
+                if w == 0 || h == 0 {
+                    return None;
+                }
+                let src_pitch = tex_w as usize * 4;
+                let dst_pitch = w as usize * 4;
+                let bytes = if w as u32 == tex_w && h as u32 == tex_h {
+                    Bytes::from(bgra)
+                } else {
+                    let mut cropped = Vec::with_capacity(dst_pitch * h as usize);
+                    for row in 0..h as usize {
+                        let start = row * src_pitch;
+                        cropped.extend_from_slice(&bgra[start..start + dst_pitch]);
+                    }
+                    Bytes::from(cropped)
+                };
+                Some(RawFrame {
+                    bytes,
+                    width: w,
+                    height: h,
+                    pitch: dst_pitch,
+                    format: bitmap_format::BGRA8888,
+                    alpha_type: alpha_type::PREMULTIPLIED,
+                })
+            }
+        }
+    }
+
+    /// On-demand Freya [`ImageHandle`] snapshot (used by Glance link preview animation).
+    pub fn to_image_handle(&self) -> Option<ImageHandle> {
+        match &self.content {
+            PresentedFrameContent::Cpu { image, .. } => {
+                Some(ImageHandle::new(image.sk_image.clone(), image._bytes.clone()))
+            }
+            #[cfg(target_os = "linux")]
+            PresentedFrameContent::DmaBuf { .. } => self.to_raw_frame()?.to_image_handle(),
+        }
+    }
+}
+
+enum ViewBackingStore {
+    Cpu(BackingStore),
+    #[cfg(target_os = "linux")]
+    DmaBuf {
+        imported: Rc<freya_winit::ImportedDmaBuf>,
+        size: Gfx_IntSize,
+    },
+}
+
+#[derive(Default)]
+struct ViewBackingStores {
+    page_id: u64,
+    front: Option<i32>,
+    /// True when `front`'s release is owned by a `BackingStoreReleaseToken` stored in `PRESENTED_FRAMES`.
+    front_owned_by_frame_store: bool,
+    stores: HashMap<i32, ViewBackingStore>,
+    other_ids: HashSet<i32>,
+}
+
+/// Outcome of installing a view's backing store set.
+pub struct InstallBackingStoresResult {
+    /// True if any Linux DMA-BUF could not be imported into Vulkan Skia (caller should request CPU fallback).
+    pub dmabuf_import_failed: bool,
+    /// When installation failed completely, release the initial front store right away.
+    pub release_front_id: Option<i32>,
+}
+
+/// Outcome of presenting a backing store on the UI thread.
+pub struct PresentViewResult {
+    pub presented: bool,
+    pub first_frame: bool,
+    pub size: (i32, i32),
+    pub dpr: f64,
+    pub immediate_release: Option<i32>,
+}
+
+impl ViewBackingStores {
+    fn take(&mut self, ids: Vec<i32>, images: Vec<Gfx_SharedImage>) -> bool {
+        let mut dmabuf_import_failed = false;
+        for (id, image) in ids.into_iter().zip(images) {
+            match image {
+                Gfx_SharedImage::ShareableBitmap(Gfx_ShareableBitmap(Some(bitmap))) => {
+                    match BackingStore::new(bitmap) {
+                        Ok(store) => {
+                            self.stores.insert(id, ViewBackingStore::Cpu(store));
+                        }
+                        Err(error) => {
+                            eprintln!("zendia: Unable to map backing store {id}: {error}");
+                            self.other_ids.insert(id);
+                        }
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                Gfx_SharedImage::LinuxDmaBuf(dmabuf) => {
+                    let imported = if dmabuf.objects.len() == 1 && dmabuf.planes.len() == 1 {
+                        let plane = &dmabuf.planes[0];
+                        let fd = dmabuf.objects[0].0.as_raw_fd();
+                        let width = u32::try_from(dmabuf.size.width).unwrap_or(0);
+                        let height = u32::try_from(dmabuf.size.height).unwrap_or(0);
+                        freya_winit::import_dmabuf(&freya_winit::DmaBufImportParams {
+                            fd,
+                            width,
+                            height,
+                            drm_format: dmabuf.drm_format,
+                            modifier: dmabuf.modifier,
+                            offset: plane.offset,
+                            pitch: plane.pitch,
+                        })
+                    } else {
+                        Err("multi-plane DMA-BUF backing stores are unsupported".to_string())
+                    };
+                    match imported {
+                        Ok(imported) => {
+                            self.stores.insert(
+                                id,
+                                ViewBackingStore::DmaBuf {
+                                    imported,
+                                    size: dmabuf.size,
+                                },
+                            );
+                        }
+                        Err(error) => {
+                            eprintln!("zendia: DMA-BUF import failed for store {id} ({error}); falling back to CPU");
+                            dmabuf_import_failed = true;
+                            self.other_ids.insert(id);
+                        }
+                    }
+                }
+                _ => {
+                    self.other_ids.insert(id);
+                }
+            }
+        }
+        dmabuf_import_failed
+    }
+
+    fn install(&mut self, page_id: u64, ids: Vec<i32>, images: Vec<Gfx_SharedImage>) -> InstallBackingStoresResult {
+        let initial_front = ids.first().copied();
+        self.page_id = page_id;
+        self.front = initial_front;
+        self.front_owned_by_frame_store = false;
+        self.stores.clear();
+        self.other_ids.clear();
+        let dmabuf_import_failed = self.take(ids, images);
+        if dmabuf_import_failed && self.stores.is_empty() {
+            self.front = None;
+            return InstallBackingStoresResult {
+                dmabuf_import_failed: true,
+                release_front_id: initial_front,
+            };
+        }
+        InstallBackingStoresResult {
+            dmabuf_import_failed,
+            release_front_id: None,
+        }
+    }
+
+    fn add(&mut self, ids: Vec<i32>, images: Vec<Gfx_SharedImage>) -> bool {
+        self.take(ids, images)
+    }
+
+    fn retire(&mut self, ids: &[i32]) {
+        for id in ids {
+            if Some(*id) == self.front {
+                continue;
+            }
+            self.stores.remove(id);
+            self.other_ids.remove(id);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.front = None;
+        self.front_owned_by_frame_store = false;
+        self.stores.clear();
+        self.other_ids.clear();
+    }
+
+    fn present(&mut self, id: i32, size: Gfx_IntSize, dpr: f64) -> (Option<PresentedFrame>, Option<i32>) {
+        let is_ours = self.stores.contains_key(&id) || self.other_ids.contains(&id);
+        if !is_ours || Some(id) == self.front {
+            return (None, if is_ours { None } else { Some(id) });
+        }
+        let (frame, new_owned_by_frame_store) = match self.stores.get(&id) {
+            Some(ViewBackingStore::Cpu(store)) => {
+                let frame = store.copy_raw_frame(size).and_then(|raw| {
+                    let image = raw.to_cpu_frame_image()?;
+                    let frame_size = (raw.width, raw.height);
+                    Some(PresentedFrame {
+                        content: PresentedFrameContent::Cpu { image, raw },
+                        size: frame_size,
+                        device_pixel_ratio: dpr,
+                    })
+                });
+                (frame, false)
+            }
+            #[cfg(target_os = "linux")]
+            Some(ViewBackingStore::DmaBuf {
+                imported,
+                size: store_size,
+            }) => {
+                let width = size.width.clamp(0, store_size.width);
+                let height = size.height.clamp(0, store_size.height);
+                if width > 0 && height > 0 {
+                    imported.mark_updated();
+                    let release_guard = BackingStoreReleaseToken::new(self.page_id, id);
+                    (
+                        Some(PresentedFrame {
+                            content: PresentedFrameContent::DmaBuf {
+                                imported: Rc::clone(imported),
+                                release_guard,
+                            },
+                            size: (width, height),
+                            device_pixel_ratio: dpr,
+                        }),
+                        true,
+                    )
+                } else {
+                    (None, false)
+                }
+            }
+            None => (None, false),
+        };
+
+        let prev_front = self.front.replace(id);
+        let prev_owned_by_frame_store =
+            std::mem::replace(&mut self.front_owned_by_frame_store, new_owned_by_frame_store);
+        let immediate_release = if prev_owned_by_frame_store { None } else { prev_front };
+        (frame, immediate_release)
+    }
+}
+
+thread_local! {
+    static VIEW_BACKING_STORES: RefCell<HashMap<u64, ViewBackingStores>> = RefCell::new(HashMap::new());
+    static PRESENTED_FRAMES: RefCell<HashMap<u64, PresentedFrame>> = RefCell::new(HashMap::new());
+}
+
+pub fn install_view_backing_stores(
+    view_id: u64,
+    page_id: u64,
+    ids: Vec<i32>,
+    images: Vec<Gfx_SharedImage>,
+) -> InstallBackingStoresResult {
+    VIEW_BACKING_STORES.with(|stores| {
+        stores
+            .borrow_mut()
+            .entry(view_id)
+            .or_default()
+            .install(page_id, ids, images)
+    })
+}
+
+pub fn add_view_backing_stores(view_id: u64, ids: Vec<i32>, images: Vec<Gfx_SharedImage>) -> bool {
+    VIEW_BACKING_STORES.with(|stores| stores.borrow_mut().entry(view_id).or_default().add(ids, images))
+}
+
+pub fn retire_view_backing_stores(view_id: u64, ids: &[i32]) {
+    VIEW_BACKING_STORES.with(|stores| {
+        if let Some(view_stores) = stores.borrow_mut().get_mut(&view_id) {
+            view_stores.retire(ids);
+        }
+    });
+}
+
+pub fn clear_view_backing_stores(view_id: u64) {
+    VIEW_BACKING_STORES.with(|stores| {
+        if let Some(view_stores) = stores.borrow_mut().get_mut(&view_id) {
+            view_stores.clear();
+        }
+    });
+}
+
+pub fn present_view_backing_store(
+    view_id: u64,
+    page_id: u64,
+    bitmap_id: i32,
+    size: Gfx_IntSize,
+    dpr: f64,
+) -> PresentViewResult {
+    let (presented_frame, immediate_release) = VIEW_BACKING_STORES.with(|stores| {
+        let mut map = stores.borrow_mut();
+        match map.get_mut(&view_id) {
+            Some(view_stores) if view_stores.page_id == page_id => view_stores.present(bitmap_id, size, dpr),
+            _ => (None, Some(bitmap_id)),
+        }
+    });
+    if let Some(frame) = presented_frame {
+        let size = frame.size;
+        let dpr = frame.device_pixel_ratio;
+        let first_frame = PRESENTED_FRAMES.with(|frames| frames.borrow_mut().insert(view_id, frame).is_none());
+        PresentViewResult {
+            presented: true,
+            first_frame,
+            size,
+            dpr,
+            immediate_release,
+        }
+    } else {
+        PresentViewResult {
+            presented: false,
+            first_frame: false,
+            size: (0, 0),
+            dpr,
+            immediate_release,
+        }
+    }
+}
+
+pub fn remove_view_frames(view_id: u64) {
+    VIEW_BACKING_STORES.with(|stores| {
+        stores.borrow_mut().remove(&view_id);
+    });
+    PRESENTED_FRAMES.with(|frames| {
+        frames.borrow_mut().remove(&view_id);
+    });
+}
+
+pub fn clear_all_view_frames() {
+    PRESENTED_FRAMES.with(|frames| {
+        for frame in frames.borrow().values() {
+            #[cfg(target_os = "linux")]
+            if let PresentedFrameContent::DmaBuf { release_guard, .. } = &frame.content {
+                release_guard.disarm();
+            }
+        }
+        frames.borrow_mut().clear();
+    });
+    VIEW_BACKING_STORES.with(|stores| {
+        stores.borrow_mut().clear();
+    });
+}
+
+pub fn latest_presented_frame(view_id: u64) -> Option<PresentedFrame> {
+    PRESENTED_FRAMES.with(|frames| frames.borrow().get(&view_id).cloned())
+}
+
+pub fn has_presented_frame(view_id: u64) -> bool {
+    PRESENTED_FRAMES.with(|frames| frames.borrow().contains_key(&view_id))
+}
+
+pub fn latest_raw_frame(view_id: u64) -> Option<(RawFrame, f64)> {
+    let frame = latest_presented_frame(view_id)?;
+    let raw = frame.to_raw_frame()?;
+    Some((raw, frame.device_pixel_ratio))
+}
+
+pub fn latest_image_handle(view_id: u64) -> Option<(ImageHandle, (i32, i32), f64)> {
+    let frame = latest_presented_frame(view_id)?;
+    let handle = frame.to_image_handle()?;
+    Some((handle, frame.size, frame.device_pixel_ratio))
 }

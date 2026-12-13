@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::gestures::{
     GesturePhase, PinchAction, PinchZoomTracker, SWIPE_NAV_ICON_START_POS, SwipeContext, SwipeDirection,
@@ -61,7 +62,50 @@ pub struct RawPinchGesture {
     pub delta: f64,
     pub phase: TouchPhase,
     pub cursor: CursorPoint,
+    /// True when `cursor` is in physical window pixels (e.g. X11 XI2 `event_x`/`event_y`) and
+    /// must be divided by the window's effective scale factor before logical hit-testing.
+    pub cursor_is_physical: bool,
     pub modifiers: Modifiers,
+}
+
+type DirectPinchHandler = Rc<dyn Fn(RawPinchGesture)>;
+
+thread_local! {
+    static DIRECT_PINCH_HANDLERS: RefCell<std::collections::HashMap<zendia_browser_core::model::WindowId, DirectPinchHandler>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Registers a zero-hop UI-thread pinch dispatcher for `window_id`.
+pub fn register_window_pinch_handler(
+    window_id: zendia_browser_core::model::WindowId,
+    handler: impl Fn(RawPinchGesture) + 'static,
+) {
+    DIRECT_PINCH_HANDLERS.with(|handlers| {
+        handlers.borrow_mut().insert(window_id, Rc::new(handler));
+    });
+}
+
+/// Unregisters the zero-hop UI-thread pinch dispatcher for `window_id`.
+pub fn unregister_window_pinch_handler(window_id: zendia_browser_core::model::WindowId) {
+    DIRECT_PINCH_HANDLERS.with(|handlers| {
+        handlers.borrow_mut().remove(&window_id);
+    });
+}
+
+/// Dispatches a pinch gesture synchronously on the UI thread when a handler is registered for the
+/// focused window (eliminating two async channel hops), falling back to [`emit_pinch_gesture`].
+pub fn dispatch_pinch_gesture_immediate(event: RawPinchGesture) {
+    let focused = crate::runtime::runtime()
+        .core
+        .model()
+        .focused_window()
+        .unwrap_or(zendia_browser_core::model::WindowId(1));
+    let handler = DIRECT_PINCH_HANDLERS.with(|handlers| handlers.borrow().get(&focused).cloned());
+    if let Some(handler) = handler {
+        handler(event);
+    } else {
+        emit_pinch_gesture(event);
+    }
 }
 
 fn pinch_channel() -> &'static (
@@ -585,7 +629,19 @@ impl PageGestureState {
             self.pinch
                 .borrow_mut()
                 .on_pinch(pinch.delta, gesture_phase_from_touch(pinch.phase), shift_held, enabled);
-        let (x, y) = (pinch.cursor.x as f32, pinch.cursor.y as f32);
+        let PinchAction::Zoom {
+            scale_delta,
+            continues_gesture,
+        } = action
+        else {
+            return;
+        };
+        let (x, y) = if pinch.cursor_is_physical {
+            let scale = (*Platform::get().current_window().scale_factor.peek()).max(0.1);
+            ((pinch.cursor.x / scale) as f32, (pinch.cursor.y / scale) as f32)
+        } else {
+            (pinch.cursor.x as f32, pinch.cursor.y as f32)
+        };
         let hit = {
             let tracker = page_ctx.tracker().borrow();
             tracker.hit_test_view(x, y).or_else(|| {
@@ -598,30 +654,15 @@ impl PageGestureState {
             return;
         };
 
-        match action {
-            PinchAction::None => {}
-            PinchAction::ResetZoom => {
-                let target_tab = {
-                    let model = core.model().peek();
-                    model.tabs.iter().find(|t| t.view_id == Some(view_id)).map(|t| t.id)
-                };
-                core.invoke_or_log(Command::ZoomReset { tab_id: target_tab });
-            }
-            PinchAction::Zoom {
-                scale_delta,
-                continues_gesture,
-            } => {
-                let local_x = (x - rect.x).clamp(0.0, rect.width) as f64;
-                let local_y = (y - rect.y).clamp(0.0, rect.height) as f64;
-                let position = Web_DevicePixelPoint {
-                    x: (local_x * rect.device_pixel_ratio).round() as i32,
-                    y: (local_y * rect.device_pixel_ratio).round() as i32,
-                };
-                let web_mods = input::key_modifiers(pinch.modifiers);
-                let event = input::pinch_event(position, web_mods, scale_delta, continues_gesture);
-                page_ctx.tracker().borrow().send_pinch(view_id, event);
-            }
-        }
+        let local_x = (x - rect.x).clamp(0.0, rect.width) as f64;
+        let local_y = (y - rect.y).clamp(0.0, rect.height) as f64;
+        let position = Web_DevicePixelPoint {
+            x: (local_x * rect.device_pixel_ratio).round() as i32,
+            y: (local_y * rect.device_pixel_ratio).round() as i32,
+        };
+        let web_mods = input::key_modifiers(pinch.modifiers);
+        let event = input::pinch_event(position, web_mods, scale_delta, continues_gesture);
+        page_ctx.tracker().borrow().send_pinch(view_id, event);
     }
 
     fn apply_swipe_outcome(&self, outcome: SwipeOutcome, core: &CoreView) {

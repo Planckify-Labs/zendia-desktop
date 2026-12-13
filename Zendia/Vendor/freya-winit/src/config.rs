@@ -633,6 +633,40 @@ impl LaunchConfig {
         self.with_plugin(PageA11yActionPlugin(handler))
     }
 
+    /// Register a callback notified when a window's display identity or refresh rate changes.
+    pub fn with_display_metadata_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(WindowId, u32, f64) + 'static,
+    {
+        struct DisplayMetadataPlugin<F>(F);
+
+        impl<F> FreyaPlugin for DisplayMetadataPlugin<F>
+        where
+            F: FnMut(WindowId, u32, f64) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.display_metadata_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::DisplayMetadataChanged {
+                    window,
+                    display_id,
+                    refresh_rate_fps,
+                } = *event
+                {
+                    (self.0)(window.id(), display_id, refresh_rate_fps);
+                }
+            }
+        }
+
+        self.with_plugin(DisplayMetadataPlugin(handler))
+    }
+
     /// Embed a font.
     pub fn with_font(
         mut self,

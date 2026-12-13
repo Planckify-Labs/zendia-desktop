@@ -4247,56 +4247,206 @@ impl StubBackend {
 
     fn handle_tab_unload(&self, tab_id: TabId) -> CommandResult {
         let prev_effective = self.effective_keyed_tab();
-        let (unloaded_tabs, next_active) = {
+        let prev_active = self.model().active_tab;
+        let (
+            unloaded_view_id,
+            unloaded_tabs,
+            next_active_for_focused,
+            focused_active_changed,
+            any_window_changed,
+            split_events,
+            glance_hidden,
+            windows_event,
+        ) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.model.tab(tab_id).is_none() {
+            let Some(tab_snapshot) = state.model.tab(tab_id).cloned() else {
                 return Err(CommandError::TargetNotFound {
                     command: "tab.unload".to_string(),
                     target: format!("tab {}", tab_id.0),
                 });
-            }
+            };
+            let unloaded_view_id = tab_snapshot.view_id;
+            let unloaded_space = tab_snapshot.space_id;
             state.model.unloaded_tabs.insert(tab_id);
             state.model.discarded_tabs.insert(tab_id);
-            let mut next_active = None;
-            if state.model.active_tab == Some(tab_id) {
-                let space_id = state.model.active_space;
-                next_active = state
-                    .model
-                    .tabs
-                    .iter()
-                    .find(|t| {
-                        t.id != tab_id
-                            && !state.model.unloaded_tabs.contains(&t.id)
-                            && (t.space_id == space_id || t.kind == TabKind::Essential)
-                    })
-                    .map(|t| t.id);
-                if let Some(next_id) = next_active {
-                    state.model.active_tab = Some(next_id);
-                    if let Some(window) = state.model.windows.first_mut() {
-                        window.active_tab = Some(next_id);
+
+            // Detach an unloaded tab from any split group so sibling panes do not keep a blank unloaded slot.
+            let mut first_remaining_in_split = None;
+            let mut split_events = Vec::new();
+            let mut dissolved_groups = Vec::new();
+            let model = &mut state.model;
+            for group in &mut model.split_groups {
+                if group.tab_ids.contains(&tab_id) {
+                    let mut tree = crate::split::effective_group_tree(group);
+                    group.tab_ids.retain(|id| *id != tab_id);
+                    if first_remaining_in_split.is_none() {
+                        first_remaining_in_split = group
+                            .tab_ids
+                            .iter()
+                            .copied()
+                            .find(|id| !model.unloaded_tabs.contains(id));
+                    }
+                    if group.tab_ids.len() < 2 {
+                        dissolved_groups.push(group.id);
+                    } else {
+                        if let Some(ref mut t) = tree {
+                            crate::split::remove_leaf(t, tab_id);
+                        }
+                        if let Some(t) = tree {
+                            crate::split::sync_group_from_tree(group, t);
+                        } else {
+                            group.ratios = crate::split::default_ratios(group.direction, group.tab_ids.len());
+                        }
+                        if group.zoomed_tab == Some(tab_id) {
+                            group.zoomed_tab = None;
+                        }
+                        split_events.push(Event::SplitGroupUpdated { group: group.clone() });
                     }
                 }
             }
+            if (!dissolved_groups.is_empty() || !split_events.is_empty())
+                && let Some(tab) = state.model.tabs.iter_mut().find(|t| t.id == tab_id)
+            {
+                tab.split_group_id = None;
+            }
+            for gid in dissolved_groups {
+                state.model.split_groups.retain(|g| g.id != gid);
+                for t in &mut state.model.tabs {
+                    if t.split_group_id == Some(gid) {
+                        t.split_group_id = None;
+                    }
+                }
+                split_events.push(Event::SplitGroupRemoved { group_id: gid });
+            }
+
+            let focused_wid = state.model.focused_window();
+            let pick_next_loaded_for_window = |model: &BrowserModel, wid: WindowId| -> Option<TabId> {
+                let is_candidate = |t: &Tab| {
+                    t.id != tab_id
+                        && !model.unloaded_tabs.contains(&t.id)
+                        && model.is_tab_visible_in_window(t, wid)
+                        && !model.is_glance_tab(t.id)
+                };
+                first_remaining_in_split
+                    .filter(|id| model.tab(*id).is_some_and(is_candidate))
+                    .or_else(|| {
+                        let target_space = model.window(wid).and_then(|w| w.active_space).or(unloaded_space);
+                        // Prefer another loaded tab in the same space first, then another loaded Essential tab.
+                        target_space
+                            .and_then(|space_id| {
+                                model
+                                    .tabs
+                                    .iter()
+                                    .find(|t| is_candidate(t) && t.space_id == Some(space_id))
+                                    .map(|t| t.id)
+                            })
+                            .or_else(|| {
+                                model
+                                    .tabs
+                                    .iter()
+                                    .find(|t| is_candidate(t) && t.kind == TabKind::Essential)
+                                    .map(|t| t.id)
+                            })
+                    })
+            };
+
+            let affected_windows: Vec<WindowId> = state
+                .model
+                .windows
+                .iter()
+                .filter(|w| w.active_tab == Some(tab_id))
+                .map(|w| w.id)
+                .collect();
+            let any_window_changed = !affected_windows.is_empty();
+            let focused_active_changed = state.model.active_tab == Some(tab_id);
+            for wid in affected_windows {
+                let replacement = pick_next_loaded_for_window(&state.model, wid);
+                if let Some(window) = state.model.window_mut(wid) {
+                    window.active_tab = replacement;
+                }
+            }
+            if focused_active_changed {
+                state.model.active_tab = if let Some(fw) = focused_wid {
+                    state.model.window(fw).and_then(|w| w.active_tab)
+                } else {
+                    let space_id = state.model.active_space.or(unloaded_space);
+                    state
+                        .model
+                        .tabs
+                        .iter()
+                        .find(|t| {
+                            t.id != tab_id
+                                && !state.model.unloaded_tabs.contains(&t.id)
+                                && !state.model.is_glance_tab(t.id)
+                                && (t.space_id == space_id || t.kind == TabKind::Essential)
+                        })
+                        .map(|t| t.id)
+                };
+            }
+            let next_active_for_focused = state.model.active_tab;
+            let glance_hidden = if (focused_active_changed || any_window_changed)
+                && state
+                    .model
+                    .glance
+                    .as_ref()
+                    .is_some_and(|g| g.parent_tab_id == Some(tab_id) || g.tab_id == tab_id)
+            {
+                state.model.glance = None;
+                true
+            } else {
+                false
+            };
+            let windows_event = state.model.windows_changed_event();
             (
+                unloaded_view_id,
                 (state.model.unloaded_tabs.clone(), state.model.discarded_tabs.clone()),
-                next_active,
+                next_active_for_focused,
+                focused_active_changed,
+                any_window_changed,
+                split_events,
+                glance_hidden,
+                windows_event,
             )
         };
+
+        for ev in split_events {
+            self.bus.publish(ev);
+        }
+        if glance_hidden {
+            self.publish_glances(crate::split::GlanceTransition::Hidden);
+        }
         if let Some(source) = self.current_tab_source() {
-            if let Some(next_id) = next_active {
-                let _ = source.activate_tab(next_id);
+            if focused_active_changed {
+                if let Some(next_id) = next_active_for_focused {
+                    let _ = source.activate_tab(next_id);
+                } else {
+                    self.bus.publish(windows_event);
+                    self.bus.publish(Event::TabActivated { tab_id: None });
+                    self.on_tab_switched_for_media(prev_active, None);
+                    self.on_tab_switched_for_fullscreen(prev_active, None);
+                    self.on_effective_page_changed(prev_effective);
+                    self.sync_explorer_cursor_on_tab_activated(None);
+                }
+            } else if any_window_changed {
+                self.bus.publish(windows_event);
             }
             let _ = source.unload_tab(tab_id);
-        } else if let Some(next_id) = next_active {
-            self.bus.publish(Event::TabActivated { tab_id: Some(next_id) });
+        } else if focused_active_changed {
+            self.bus.publish(windows_event);
+            self.bus.publish(Event::TabActivated {
+                tab_id: next_active_for_focused,
+            });
+            self.on_tab_switched_for_media(prev_active, next_active_for_focused);
+            self.on_tab_switched_for_fullscreen(prev_active, next_active_for_focused);
             self.on_effective_page_changed(prev_effective);
-            self.sync_explorer_cursor_on_tab_activated(Some(next_id));
+            self.sync_explorer_cursor_on_tab_activated(next_active_for_focused);
+        } else if any_window_changed {
+            self.bus.publish(windows_event);
         }
         self.bus.publish(Event::TabUnloadedChanged {
             unloaded_tabs: unloaded_tabs.0,
             discarded_tabs: unloaded_tabs.1,
         });
-        let unloaded_view_id = self.lock().model.tab(tab_id).and_then(|t| t.view_id);
         self.on_tab_removed_or_unloaded_for_media(tab_id, unloaded_view_id);
         self.on_tab_removed_for_fullscreen(tab_id);
         Ok(())
@@ -4378,11 +4528,15 @@ impl StubBackend {
 
     fn handle_tab_close_multiple(&self, tab_ids: Vec<TabId>, tab_source: Option<&Arc<dyn TabSource>>) -> CommandResult {
         for tab_id in tab_ids {
-            let exists = {
+            let tab_kind = {
                 let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                state.model.tab(tab_id).is_some()
+                state.model.tab(tab_id).map(|tab| tab.kind)
             };
-            if !exists {
+            let Some(kind) = tab_kind else {
+                continue;
+            };
+            if matches!(kind, TabKind::Pinned | TabKind::Essential) {
+                let _ = self.handle_tab_unload(tab_id);
                 continue;
             }
             if let Some(source) = tab_source {
@@ -5926,6 +6080,18 @@ impl BrowserCore for StubBackend {
                     }
                 }
                 let target = self.resolve_target_tab(tab_id, &name)?;
+                let is_pinned_or_essential = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state
+                        .model
+                        .tab(target)
+                        .is_some_and(|tab| matches!(tab.kind, TabKind::Pinned | TabKind::Essential))
+                };
+                // Pressing Ctrl+W / <leader>bd on an Essential or Pinned tab unloads it in place instead of
+                // removing it, preserving its entry and page URL so reopening it reloads cleanly.
+                if !force && is_pinned_or_essential {
+                    return self.handle_tab_unload(target);
+                }
                 if let Some(source) = tab_source {
                     source.close_tab(target, force)
                 } else {
@@ -8865,6 +9031,12 @@ mod tests {
             Ok(())
         }
 
+        fn unload_tab(&self, tab_id: TabId) -> CommandResult {
+            self.calls.lock().unwrap().push(format!("unload_tab:{}", tab_id.0));
+            self.core.set_tab_view_id(tab_id, None);
+            Ok(())
+        }
+
         fn load_url(&self, tab_id: TabId, input: &str) -> CommandResult {
             self.calls
                 .lock()
@@ -11062,6 +11234,141 @@ mod tests {
         .unwrap();
         let url = core.model().active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
         assert_eq!(url, "https://docs.test/?q=tokio");
+    }
+
+    #[test]
+    fn tab_close_unloads_essential_and_pinned_tabs_and_reloads_on_reopen() {
+        let core = StubBackend::new();
+        let essential_id = core.model().essentials[0].tab_id;
+        let pinned_id = core.model().pinned_tabs[0].tab_id;
+        let essential_url = "https://zendia.local/essential-current".to_string();
+        let pinned_url = "https://zendia.local/pinned-current".to_string();
+
+        // Navigate both away from their initial URLs to ensure closing keeps them as-is.
+        core.invoke(Command::NavigationLoadUrl {
+            tab_id: Some(essential_id),
+            input: essential_url.clone(),
+        })
+        .unwrap();
+        core.invoke(Command::NavigationLoadUrl {
+            tab_id: Some(pinned_id),
+            input: pinned_url.clone(),
+        })
+        .unwrap();
+
+        // Activate the Essential tab and close it via Ctrl+W / <leader>bd (`tab.close`, `force: false`).
+        core.invoke(Command::TabActivate { tab_id: essential_id }).unwrap();
+        core.invoke(Command::TabClose {
+            tab_id: None,
+            force: false,
+        })
+        .unwrap();
+
+        let model = core.model();
+        assert!(
+            model.essentials.iter().any(|e| e.tab_id == essential_id),
+            "closing an Essential tab must not remove it from essentials"
+        );
+        assert_eq!(
+            model.tab(essential_id).map(|t| t.url.as_str()),
+            Some(essential_url.as_str()),
+            "closing an Essential tab must keep its current page URL as-is"
+        );
+        assert!(model.is_tab_unloaded(essential_id));
+        assert_ne!(model.active_tab, Some(essential_id));
+
+        // Closing an already-unloaded Essential tab explicitly must still keep it intact.
+        core.invoke(Command::TabClose {
+            tab_id: Some(essential_id),
+            force: false,
+        })
+        .unwrap();
+        assert!(core.model().essentials.iter().any(|e| e.tab_id == essential_id));
+        assert!(core.model().tab(essential_id).is_some());
+
+        // Reopening the Essential tab reloads/restores it with the exact URL preserved.
+        core.invoke(Command::TabActivate { tab_id: essential_id }).unwrap();
+        assert!(!core.model().is_tab_unloaded(essential_id));
+        assert_eq!(core.model().active_tab, Some(essential_id));
+        assert_eq!(
+            core.model().tab(essential_id).map(|t| t.url.as_str()),
+            Some(essential_url.as_str())
+        );
+
+        // Activate the Pinned tab and close it via Ctrl+W / <leader>bd (`tab.close`, `force: false`).
+        core.invoke(Command::TabActivate { tab_id: pinned_id }).unwrap();
+        core.invoke(Command::TabClose {
+            tab_id: None,
+            force: false,
+        })
+        .unwrap();
+
+        let model = core.model();
+        assert!(
+            model.pinned_tabs.iter().any(|p| p.tab_id == pinned_id),
+            "closing a Pinned tab must not remove it from pinned tabs"
+        );
+        assert_eq!(
+            model.tab(pinned_id).map(|t| t.url.as_str()),
+            Some(pinned_url.as_str()),
+            "closing a Pinned tab must keep its current page URL as-is"
+        );
+        assert!(model.is_tab_unloaded(pinned_id));
+        assert_ne!(model.active_tab, Some(pinned_id));
+
+        // Reopening the Pinned tab reloads/restores it with the exact URL preserved.
+        core.invoke(Command::TabActivate { tab_id: pinned_id }).unwrap();
+        assert!(!core.model().is_tab_unloaded(pinned_id));
+        assert_eq!(core.model().active_tab, Some(pinned_id));
+        assert_eq!(
+            core.model().tab(pinned_id).map(|t| t.url.as_str()),
+            Some(pinned_url.as_str())
+        );
+    }
+
+    #[test]
+    fn tab_close_on_last_loaded_essential_clears_active_tab_and_reloads_via_source() {
+        let core = Arc::new(StubBackend::new_for_external_tabs());
+        let source = Arc::new(RecordingTabSource::new(Arc::clone(&core)));
+        core.attach_tab_source(Arc::clone(&source) as Arc<dyn TabSource>);
+
+        core.invoke(Command::TabNew {
+            url: Some("https://mail.example.org/inbox".to_string()),
+            after: None,
+            activate: true,
+        })
+        .unwrap();
+        let tab_id = core.model().active_tab.unwrap();
+        core.invoke(Command::TabAddToEssentials { tab_id: Some(tab_id) })
+            .unwrap();
+
+        // Closing the only loaded tab (an Essential) unloads it and clears active_tab instead of removing it.
+        core.invoke(Command::TabClose {
+            tab_id: None,
+            force: false,
+        })
+        .unwrap();
+        assert!(core.model().essentials.iter().any(|e| e.tab_id == tab_id));
+        assert!(core.model().is_tab_unloaded(tab_id));
+        assert_eq!(core.model().active_tab, None);
+        assert_eq!(core.model().tab(tab_id).and_then(|t| t.view_id), None);
+        assert!(source.calls().iter().any(|c| c == &format!("unload_tab:{}", tab_id.0)));
+        assert!(!source.calls().iter().any(|c| c.starts_with("close_tab:")));
+
+        // Reopening it activates and reloads it via the TabSource.
+        core.invoke(Command::TabActivate { tab_id }).unwrap();
+        assert!(!core.model().is_tab_unloaded(tab_id));
+        assert_eq!(core.model().active_tab, Some(tab_id));
+        assert_eq!(
+            core.model().tab(tab_id).map(|t| t.url.as_str()),
+            Some("https://mail.example.org/inbox")
+        );
+        assert!(
+            source
+                .calls()
+                .iter()
+                .any(|c| c == &format!("activate_tab:{}", tab_id.0))
+        );
     }
 }
 

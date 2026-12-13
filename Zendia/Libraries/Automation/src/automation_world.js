@@ -3483,76 +3483,6 @@
     return vertical ? target.clientHeight : target.clientWidth;
   }
 
-  // Vim scrolls glide on their own, as Vimium's do: a step moves where the box is headed and the box eases there
-  // frame by frame, at the page's frame rate (the display's). A held key keeps moving the destination, so the page
-  // scrolls on without stopping and starting at every repeat, as an engine's short smooth scroll would.
-  const glides = new Map();
-  // The share of the way left after t ms is exp(-t / this): a step is all but done in about 150 ms.
-  const GLIDE_TIME_CONSTANT_MS = 42;
-
-  function scrollRange(target, vertical) {
-    const viewport = target === document.scrollingElement;
-    if (vertical) return Math.max(0, target.scrollHeight - (viewport ? innerHeight : target.clientHeight));
-    return Math.max(0, target.scrollWidth - (viewport ? innerWidth : target.clientWidth));
-  }
-
-  function glideBy(target, vertical, amount) {
-    let g = glides.get(target);
-    if (!g) {
-      g = { x: target.scrollLeft, y: target.scrollTop, toX: target.scrollLeft, toY: target.scrollTop, last: 0, raf: 0 };
-      glides.set(target, g);
-    }
-    const clamp = (value, max) => Math.min(max, Math.max(0, value));
-    if (vertical) g.toY = clamp(g.toY + amount, scrollRange(target, true));
-    else g.toX = clamp(g.toX + amount, scrollRange(target, false));
-    startGlide(target, g);
-  }
-
-  function glideTo(target, top) {
-    let g = glides.get(target);
-    if (!g) {
-      g = { x: target.scrollLeft, y: target.scrollTop, toX: target.scrollLeft, toY: target.scrollTop, last: 0, raf: 0 };
-      glides.set(target, g);
-    }
-    g.toY = Math.min(scrollRange(target, true), Math.max(0, top));
-    startGlide(target, g);
-  }
-
-  function startGlide(target, g) {
-    if (g.raf) return;
-    // The first step goes now, a frame's worth, so the page answers the key at its next frame.
-    g.last = performance.now() - 1000 / 60;
-    const frame = now => {
-      g.raf = 0;
-      // A frame that came late moves as far as the time it stood for, and no further than a few frames' worth.
-      const dt = Math.max(1, Math.min(64, now - g.last));
-      g.last = now;
-      const share = 1 - Math.exp(-dt / GLIDE_TIME_CONSTANT_MS);
-      g.x += (g.toX - g.x) * share;
-      g.y += (g.toY - g.y) * share;
-      const done = Math.abs(g.toX - g.x) < 0.5 && Math.abs(g.toY - g.y) < 0.5;
-      if (done) {
-        g.x = g.toX;
-        g.y = g.toY;
-      }
-      target.scrollTo({ left: g.x, top: g.y, behavior: "instant" });
-      if (done) {
-        glides.delete(target);
-        return;
-      }
-      g.raf = requestAnimationFrame(frame);
-    };
-    frame(performance.now());
-  }
-
-  // An instant scroll ends the box's glide where it is.
-  function stopGlide(target) {
-    const g = glides.get(target);
-    if (!g) return;
-    if (g.raf) cancelAnimationFrame(g.raf);
-    glides.delete(target);
-  }
-
   async function scroll(request) {
     const activeEl = deepActiveElement();
     if (activeEl && (activeEl.localName === "iframe" || activeEl.localName === "frame")) {
@@ -3566,12 +3496,7 @@
     if (motion === "top" || motion === "bottom") {
       const target = scrollTarget(true);
       if (!target) return { kind: "ok" };
-      if (behavior === "smooth") {
-        glideTo(target, motion === "bottom" ? scrollRange(target, true) : 0);
-      } else {
-        stopGlide(target);
-        target.scrollTo({ top: motion === "bottom" ? target.scrollHeight : 0, behavior });
-      }
+      target.scrollTo({ top: motion === "bottom" ? target.scrollHeight : 0, behavior });
       return { kind: "ok" };
     }
     const vertical = motion !== "left" && motion !== "right";
@@ -3589,12 +3514,7 @@
       page_up: -page(0.9),
     };
     const amount = amounts[motion] || 0;
-    if (behavior === "smooth") {
-      glideBy(target, vertical, amount);
-    } else {
-      stopGlide(target);
-      target.scrollBy(vertical ? { top: amount, behavior } : { left: amount, behavior });
-    }
+    target.scrollBy(vertical ? { top: amount, behavior } : { left: amount, behavior });
     return { kind: "ok" };
   }
 

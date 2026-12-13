@@ -14,7 +14,6 @@
 use crate::frames::{PageBackingStores, Presentation};
 use crate::hub;
 use crate::input::MouseState;
-use freya::elements::image::ImageHandle;
 use freya::prelude::*;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::{
@@ -40,9 +39,52 @@ fn global_view_mounts() -> &'static Mutex<HashMap<u64, usize>> {
     MOUNTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Drops any tracked process-wide mount count for a destroyed Hub `view_id`.
+/// Process-wide map of `view_id -> OS WindowId`s currently displaying a mounted `PageSurface` for that view,
+/// used to trigger direct low-latency redraws on `ViewPresentBackingStore` without re-rendering Freya components.
+fn global_view_os_windows() -> &'static Mutex<HashMap<u64, Vec<freya::winit::window::WindowId>>> {
+    static WINDOWS: OnceLock<Mutex<HashMap<u64, Vec<freya::winit::window::WindowId>>>> = OnceLock::new();
+    WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_view_os_window(view_id: u64, os_wid: freya::winit::window::WindowId) {
+    let mut map = global_view_os_windows()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let list = map.entry(view_id).or_default();
+    if !list.contains(&os_wid) {
+        list.push(os_wid);
+    }
+}
+
+fn remove_view_os_window(view_id: u64, os_wid: freya::winit::window::WindowId) {
+    let mut map = global_view_os_windows()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(list) = map.get_mut(&view_id) {
+        list.retain(|&w| w != os_wid);
+        if list.is_empty() {
+            map.remove(&view_id);
+        }
+    }
+}
+
+/// Returns the OS windows currently mounting a [`PageSurface`](crate::ui::page::PageSurface) for `view_id`.
+pub fn os_windows_for_view(view_id: u64) -> Vec<freya::winit::window::WindowId> {
+    global_view_os_windows()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&view_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Drops any tracked process-wide mount count and OS window bindings for a destroyed Hub `view_id`.
 pub fn clear_global_view_mounts(view_id: u64) {
     global_view_mounts()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&view_id);
+    global_view_os_windows()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .remove(&view_id);
@@ -94,12 +136,12 @@ impl SurfaceRect {
 }
 
 /// Reactive view-local rendering state for a single Hub view.
+///
+/// Pixel frames themselves live in [`crate::frames`] so `ViewPresentBackingStore` triggers a direct
+/// OS window redraw without mutating reactive Freya state or re-running layout on every frame.
 #[derive(Clone, PartialEq)]
 pub struct PageSurfaceData {
-    pub frame: Option<ImageHandle>,
-    pub frame_seq: u64,
-    pub frame_size: (i32, i32),
-    pub frame_device_pixel_ratio: f64,
+    pub has_frame: bool,
     pub background: (u8, u8, u8),
     pub cursor: CursorIcon,
     pub hovered_link: Option<String>,
@@ -122,10 +164,7 @@ pub struct ValidationBubble {
 impl Default for PageSurfaceData {
     fn default() -> Self {
         Self {
-            frame: None,
-            frame_seq: 0,
-            frame_size: (0, 0),
-            frame_device_pixel_ratio: 1.0,
+            has_frame: false,
             background: (255, 255, 255),
             cursor: CursorIcon::Default,
             hovered_link: None,
@@ -1042,6 +1081,10 @@ impl PageSurfaceContext {
     /// spliced AccessKit page trees target the right OS window.
     pub fn set_os_window_id(&self, os_window_id: freya::winit::window::WindowId) {
         *self.focus_coord.os_window_id.borrow_mut() = Some(os_window_id);
+        let mounted: Vec<u64> = self.focus_coord.surface_a11y.borrow().keys().copied().collect();
+        for view_id in mounted {
+            record_view_os_window(view_id, os_window_id);
+        }
         self.sync_window_page_ime();
     }
 
@@ -1192,20 +1235,29 @@ impl PageSurfaceContext {
     }
 
     pub fn record_focused_surface(&self, a11y_id: AccessibilityId, view_id: u64) {
+        let was_focused = self.focus_coord.tracker.borrow().focused_view() == Some(view_id);
         let mut last = self.last_focused_a11y;
         last.set_if_modified(Some(a11y_id));
         self.focus_coord.record_focused_surface(view_id);
-        self.sync_window_page_ime();
+        if !was_focused {
+            self.sync_window_page_ime();
+        }
     }
 
     pub fn clear_focused_view_if(&self, view_id: u64) {
+        let was_focused = self.focus_coord.tracker.borrow().focused_view() == Some(view_id);
         self.focus_coord.tracker.borrow_mut().clear_focused_view_if(view_id);
-        self.sync_window_page_ime();
+        if was_focused {
+            self.sync_window_page_ime();
+        }
     }
 
     /// Registers a mounted [`PageSurface`]'s `a11y_id` for `view_id`, granting focus immediately if `view_id` was
     /// queued for focus or if no surface in the window has been focused yet (`INS-04`, `EXT-03`).
     pub fn register_view_surface(&self, view_id: u64, a11y_id: AccessibilityId) {
+        if let Some(os_wid) = *self.focus_coord.os_window_id.borrow() {
+            record_view_os_window(view_id, os_wid);
+        }
         let has_last = self.last_focused_a11y.peek().is_some();
         if self.focus_coord.register_view_surface(view_id, a11y_id, has_last) {
             a11y_id.request_focus();
@@ -1222,10 +1274,14 @@ impl PageSurfaceContext {
 
     pub fn unregister_view_surface(&self, view_id: u64, a11y_id: AccessibilityId) {
         if let Some(os_wid) = *self.focus_coord.os_window_id.borrow() {
+            remove_view_os_window(view_id, os_wid);
             Platform::get().set_page_accessibility_tree(os_wid, a11y_id, None);
         }
+        let was_focused = self.focus_coord.tracker.borrow().focused_view() == Some(view_id);
         self.focus_coord.unregister_view_surface(view_id, a11y_id);
-        self.sync_window_page_ime();
+        if was_focused {
+            self.sync_window_page_ime();
+        }
     }
 
     /// Moves keyboard focus to `view_id`'s [`PageSurface`] (or queues it if the surface mounts on the next render).

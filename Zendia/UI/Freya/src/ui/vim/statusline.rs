@@ -68,16 +68,25 @@ pub struct VimStatuslineState {
 
 impl VimStatuslineState {
     /// Marks the active page as scrolling so the statusline ducks until scrolling settles.
+    /// Spawns at most one active settle task per scroll session rather than one per wheel tick.
     pub fn notify_page_scroll(&self) {
         let mut scrolling = self.scrolling;
         let mut scroll_seq = self.scroll_seq;
-        let seq = *scroll_seq.peek() + 1;
+        let was_scrolling = *scrolling.peek();
+        let seq = scroll_seq.peek().wrapping_add(1);
         scroll_seq.set(seq);
+        if was_scrolling {
+            return;
+        }
         scrolling.set_if_modified(true);
         spawn(async move {
-            timer(STATUSLINE_SCROLL_SETTLE).await;
-            if *scroll_seq.peek() == seq {
-                scrolling.set_if_modified(false);
+            loop {
+                let observed = *scroll_seq.peek();
+                timer(STATUSLINE_SCROLL_SETTLE).await;
+                if *scroll_seq.peek() == observed {
+                    scrolling.set_if_modified(false);
+                    break;
+                }
             }
         });
     }
