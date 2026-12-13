@@ -78,6 +78,24 @@ pub fn os_windows_for_view(view_id: u64) -> Vec<freya::winit::window::WindowId> 
         .unwrap_or_default()
 }
 
+type ViewViewport = ((i32, i32), f64);
+
+/// Process-wide map of `view_id -> ((device_width, device_height), dpr)` updated whenever `ViewSetViewport`
+/// runs, so Split View panes, Glance overlays, and normal tabs all know their exact viewport geometry.
+fn global_view_viewports() -> &'static Mutex<HashMap<u64, ViewViewport>> {
+    static VIEWPORTS: OnceLock<Mutex<HashMap<u64, ViewViewport>>> = OnceLock::new();
+    VIEWPORTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Returns the latest `(device_size, device_pixel_ratio)` sent to Hub for `view_id`.
+pub fn viewport_for_view(view_id: u64) -> Option<ViewViewport> {
+    global_view_viewports()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&view_id)
+        .copied()
+}
+
 /// Drops any tracked process-wide mount count and OS window bindings for a destroyed Hub `view_id`.
 pub fn clear_global_view_mounts(view_id: u64) {
     global_view_mounts()
@@ -85,6 +103,10 @@ pub fn clear_global_view_mounts(view_id: u64) {
         .unwrap_or_else(|error| error.into_inner())
         .remove(&view_id);
     global_view_os_windows()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&view_id);
+    global_view_viewports()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .remove(&view_id);
@@ -202,6 +224,10 @@ pub struct LiveHubSink;
 
 impl PageHubSink for LiveHubSink {
     fn set_viewport(&self, view_id: u64, size: (i32, i32), device_pixel_ratio: f64) {
+        global_view_viewports()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id, (size, device_pixel_ratio));
         hub::connection().post_or_log(server::ViewSetViewport {
             view_id,
             size: Web_DevicePixelSize {

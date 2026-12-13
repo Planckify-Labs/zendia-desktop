@@ -660,6 +660,46 @@ impl MouseState {
     }
 }
 
+/// Builds a discrete CSS-pixel wheel scroll event for Vim keyboard scroll motions
+/// (`j`/`k`/`h`/`l`/`C-d`/`C-u`/`C-f`/`C-b`).
+///
+/// Sending this directly to Ladybird's compositor uses its native `ScrollAnimationKind::Wheel` path
+/// with velocity-preserving `retarget_user_scroll`, so single taps glide smoothly and held/spammed
+/// keys accelerate seamlessly without velocity resets, dropped presses, JS rAF loops, or layout reads.
+/// Modifiers are explicitly cleared (`Mod_None`) so holding `Ctrl` for `C-d`/`C-u`/`C-f`/`C-b` is
+/// never misinterpreted as `Ctrl+wheel` browser zoom.
+pub fn keyboard_scroll_wheel_event(
+    viewport_device_size: (i32, i32),
+    delta_css_x: f64,
+    delta_css_y: f64,
+) -> Web_MouseEvent {
+    let center = Web_DevicePixelPoint {
+        x: viewport_device_size.0.max(0) / 2,
+        y: viewport_device_size.1.max(0) / 2,
+    };
+    Web_MouseEvent {
+        r#type: Web_MouseEvent_Type::MouseWheel,
+        position: center.clone(),
+        screen_position: center,
+        button: WebMouseButton::None,
+        buttons: WebMouseButton::None,
+        modifiers: KeyModifier::Mod_None,
+        wheel_delta_x: delta_css_x,
+        wheel_delta_y: delta_css_y,
+        wheel_tick_120ths_x: delta_css_x,
+        wheel_tick_120ths_y: delta_css_y,
+        wheel_delta_precision: Web_WheelDeltaPrecision::Discrete,
+        scroll_gesture_phase: Web_ScrollGesturePhase::None,
+        click_count: 0,
+        async_scroll_performed_default_action: false,
+        id: 0,
+        scrollbar_dragged_by_compositor: None,
+        pointer_data: Web_PointerInputData { properties: None },
+        wheel_gesture_mark: None,
+        locked_pointer_movement: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +828,18 @@ mod tests {
         assert_eq!(ev.modifiers, KeyModifier::Mod_Ctrl);
         assert!((ev.scale_delta - 0.12).abs() < 1e-9);
         assert!(ev.continues_gesture);
+    }
+
+    #[test]
+    fn keyboard_scroll_wheel_event_uses_discrete_compositor_scroll_without_modifiers() {
+        let ev = keyboard_scroll_wheel_event((1920, 1080), 0.0, 450.0);
+        assert_eq!(ev.r#type, Web_MouseEvent_Type::MouseWheel);
+        assert_eq!(ev.position.x, 960);
+        assert_eq!(ev.position.y, 540);
+        assert_eq!(ev.modifiers, KeyModifier::Mod_None);
+        assert_eq!(ev.wheel_delta_precision, Web_WheelDeltaPrecision::Discrete);
+        assert_eq!(ev.scroll_gesture_phase, Web_ScrollGesturePhase::None);
+        assert!((ev.wheel_delta_y - 450.0).abs() < 1e-6);
+        assert!((ev.wheel_tick_120ths_y - 450.0).abs() < 1e-6);
     }
 }

@@ -2714,6 +2714,40 @@ impl TabSource for HubTabAdapter {
 
     fn run_automation(&self, tab_id: TabId, request: AutomationRequest) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "automation")?;
+        if let AutomationRequest::Scroll { motion, count } = &request {
+            use zendia_automation::ScrollMotion;
+            if !matches!(motion, ScrollMotion::Top | ScrollMotion::Bottom) {
+                let (device_size, dpr) =
+                    crate::ui::page::surface_store::viewport_for_view(view_id).unwrap_or_else(|| self.viewport());
+                let dpr = if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 };
+                let css_height = (device_size.1.max(1) as f64) / dpr;
+                let count = (*count).max(1) as f64;
+                const STEP_CSS_PX: f64 = 60.0;
+                const MAX_DELTA_CSS_PX: f64 = 50_000.0;
+                let (dx, dy) = match motion {
+                    ScrollMotion::Down => (0.0, STEP_CSS_PX * count),
+                    ScrollMotion::Up => (0.0, -STEP_CSS_PX * count),
+                    ScrollMotion::Right => (STEP_CSS_PX * count, 0.0),
+                    ScrollMotion::Left => (-STEP_CSS_PX * count, 0.0),
+                    ScrollMotion::HalfPageDown => (0.0, css_height * 0.5 * count),
+                    ScrollMotion::HalfPageUp => (0.0, -css_height * 0.5 * count),
+                    ScrollMotion::PageDown => (0.0, css_height * 0.9 * count),
+                    ScrollMotion::PageUp => (0.0, -css_height * 0.9 * count),
+                    ScrollMotion::Top | ScrollMotion::Bottom => unreachable!(),
+                };
+                let event = crate::input::keyboard_scroll_wheel_event(
+                    device_size,
+                    dx.clamp(-MAX_DELTA_CSS_PX, MAX_DELTA_CSS_PX),
+                    dy.clamp(-MAX_DELTA_CSS_PX, MAX_DELTA_CSS_PX),
+                );
+                hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
+                    view_id,
+                    input_id: 0,
+                    event,
+                });
+                return Ok(());
+            }
+        }
         self.post_automation(view_id, request, false);
         Ok(())
     }

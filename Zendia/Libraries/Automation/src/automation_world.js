@@ -3493,10 +3493,14 @@
     const count = Math.max(1, request.count || 1);
     const behavior = request.smooth === false ? "instant" : "smooth";
     const motion = request.motion;
+    // Call `window.scrollTo`/`window.scrollBy` for the root scroller because Ladybird's `Element::scroll`
+    // (`cssom_view.rs::scroll_window`) drops `options.behavior`, whereas `Window::scroll` forwards
+    // `behavior: "smooth"` straight to the Rust compositor thread's native SmoothScrollAnimation.
+    const scrollerFor = target => (target === document.scrollingElement ? window : target);
     if (motion === "top" || motion === "bottom") {
       const target = scrollTarget(true);
       if (!target) return { kind: "ok" };
-      target.scrollTo({ top: motion === "bottom" ? target.scrollHeight : 0, behavior });
+      scrollerFor(target).scrollTo({ top: motion === "bottom" ? target.scrollHeight : 0, behavior });
       return { kind: "ok" };
     }
     const vertical = motion !== "left" && motion !== "right";
@@ -3514,7 +3518,7 @@
       page_up: -page(0.9),
     };
     const amount = amounts[motion] || 0;
-    target.scrollBy(vertical ? { top: amount, behavior } : { left: amount, behavior });
+    scrollerFor(target).scrollBy(vertical ? { top: amount, behavior } : { left: amount, behavior });
     return { kind: "ok" };
   }
 
