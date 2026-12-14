@@ -84,7 +84,7 @@ pub use picture::{
     GlassBackdrop, GlassPicture, backdrop_picture, picture, try_use_glass_backdrop, use_provide_glass_backdrop,
 };
 pub use press::{Press, use_press};
-pub use scroll_edge::{ScrollEdge, ScrollEdgeSide, ScrollEdgeStyle};
+pub use scroll_edge::{ScrollEdge, ScrollEdgeSide, ScrollEdgeStyle, SoftClip};
 pub use sheet::GlassSheet;
 pub use slider::GlassSlider;
 pub use tab_bar::{GlassTabBar, TabItem};

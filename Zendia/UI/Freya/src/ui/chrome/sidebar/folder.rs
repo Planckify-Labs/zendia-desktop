@@ -222,6 +222,7 @@ pub struct FolderGroup {
     pub node: FolderNode,
     pub active_tab: Option<TabId>,
     pub collapsed_sidebar: bool,
+    pub floating: bool,
     pub depth: usize,
     key: DiffKey,
 }
@@ -240,9 +241,15 @@ impl FolderGroup {
             node,
             active_tab,
             collapsed_sidebar,
+            floating: false,
             depth: 0,
             key,
         }
+    }
+
+    pub fn floating(mut self, floating: bool) -> Self {
+        self.floating = floating;
+        self
     }
 
     fn nested(mut self, depth: usize) -> Self {
@@ -319,10 +326,12 @@ impl Component for FolderGroup {
             active_tab,
             has_active_child: active_inside,
             collapsed_sidebar: compact,
+            floating: self.floating,
             key: DiffKey::from(&("folder-header", folder_id.0)),
         };
 
         let own_tab_count = self.node.tabs.len();
+        let floating = self.floating;
         let mut items: Vec<Element> = self
             .node
             .tabs
@@ -336,6 +345,7 @@ impl Component for FolderGroup {
                     0.0,
                     TabMoveTarget::Folder { folder_id, index: idx },
                 )
+                .floating(floating)
                 .into_element()
             })
             .collect();
@@ -361,6 +371,7 @@ impl Component for FolderGroup {
         }
         items.extend(self.node.children.iter().map(|child| {
             FolderGroup::new(child.clone(), active_tab, compact)
+                .floating(floating)
                 .nested(self.depth + 1)
                 .into_element()
         }));
@@ -406,7 +417,7 @@ impl Component for FolderGroup {
                 rect()
                     .width(Size::fill())
                     .padding(Gaps::new(2.0, 0.0, 0.0, child_inset))
-                    .child(VerticalTabRow::new((*active).clone(), true, compact, 0.0, target))
+                    .child(VerticalTabRow::new((*active).clone(), true, compact, 0.0, target).floating(floating))
                     .into_element(),
             )
         } else {
@@ -476,22 +487,31 @@ impl Component for FolderGroup {
             }
         };
 
+        let compact_floating = compact && floating;
+        let card_pad = if draws_card {
+            if compact_floating { 3.0 } else { FOLDER_CARD_PADDING }
+        } else {
+            0.0
+        };
+        let card_radius = if compact_floating && draws_card {
+            // Concentric inside the 52px floating capsule rail (`26px - 4px = 22px`).
+            22.0
+        } else if draws_card {
+            FOLDER_CARD_RADIUS
+        } else if compact_floating {
+            18.0
+        } else {
+            TAB_ROW_RADIUS
+        };
+
         rect()
             .width(if compact && draws_card {
-                Size::px(38.0 + 2.0 * FOLDER_CARD_PADDING)
+                Size::px(38.0 + 2.0 * card_pad)
             } else {
                 Size::fill()
             })
-            .padding(if draws_card {
-                Gaps::new_all(FOLDER_CARD_PADDING)
-            } else {
-                Gaps::new_all(0.0)
-            })
-            .corner_radius(CornerRadius::new_all(if draws_card {
-                FOLDER_CARD_RADIUS
-            } else {
-                TAB_ROW_RADIUS
-            }))
+            .padding(Gaps::new_all(card_pad))
+            .corner_radius(CornerRadius::new_all(card_radius))
             .background(card_bg)
             .border(card_border)
             .on_pointer_over(on_card_pointer_over)
@@ -682,6 +702,7 @@ struct FolderHeaderRow {
     active_tab: Option<TabId>,
     has_active_child: bool,
     collapsed_sidebar: bool,
+    floating: bool,
     key: DiffKey,
 }
 
@@ -708,6 +729,12 @@ impl Component for FolderHeaderRow {
             move || {
                 if let Some(ref dnd) = drag_ctx {
                     dnd.unregister_folder(folder_id_for_drop);
+                }
+                if let Some(state) = sidebar_state {
+                    let mut open_fld = state.open_folder_popup;
+                    if *open_fld.peek() == Some(folder_id_for_drop) {
+                        open_fld.set(None);
+                    }
                 }
             }
         });
@@ -1017,6 +1044,14 @@ impl Component for FolderHeaderRow {
         // sidebar mode, and on every folder with tabs in collapsed icon-only sidebar mode.
         // Kept mounted while it closes, so its glass dematerializes (it pops in when it opens).
         let tabs_popup_shown = popup_open() && (folder_collapsed || self.collapsed_sidebar) && tab_count > 0;
+        if let Some(state) = sidebar_state {
+            let mut open_fld = state.open_folder_popup;
+            if tabs_popup_shown {
+                open_fld.set_if_modified(Some(folder_id));
+            } else if *open_fld.peek() == Some(folder_id) {
+                open_fld.set(None);
+            }
+        }
         let tabs_popup_mounted = crate::ui::kit::liquid::use_glass_linger(tabs_popup_shown);
         let tabs_popup = tabs_popup_mounted.then(|| FolderTabsPopup {
             shown: tabs_popup_shown,
@@ -1066,7 +1101,11 @@ impl Component for FolderHeaderRow {
                         .a11y_alt(state_label)
                         .width(Size::px(38.0))
                         .height(Size::px(TAB_ROW_HEIGHT))
-                        .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
+                        .corner_radius(CornerRadius::new_all(if self.floating {
+                            999.0
+                        } else {
+                            TAB_ROW_RADIUS
+                        }))
                         .background(bg)
                         .border(border)
                         .opacity(if is_being_dragged { 0.42 } else { 1.0 })

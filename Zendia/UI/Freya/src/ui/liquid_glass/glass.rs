@@ -1151,8 +1151,8 @@ impl Component for Glass {
         // exact per-corner radii so Skia never scales down the tight inner corners against an oversized outer radius.
         let (clip_radii, clip_max) = match self.corners {
             Corners::Capsule => (CornerRadius::new_all(1.0e4), shorter / 2.0),
-            Corners::Split { .. } => {
-                let clip_h = height.max(1.0);
+            Corners::Split { .. } | Corners::SplitVertical { .. } => {
+                let clip_h = if height > 0.0 { height } else { width.max(1.0) };
                 let clip_w = if width > 0.0 { width } else { clip_h };
                 let [tl, tr, br, bl] = radii_of(clip_w, clip_h);
                 (CornerRadius::new(tl, tr, br, bl), tl.max(tr).max(br).max(bl))

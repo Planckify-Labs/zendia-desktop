@@ -26,9 +26,11 @@ pub use state::{
 };
 
 use crate::ui::chrome::layout::{
-    ChromePalette, RESIZE_HANDLE_WIDTH, SIDEBAR_EXPAND_DURATION, SIDEBAR_PADDING_COLLAPSED, SIDEBAR_PADDING_EXPANDED,
-    SIDEBAR_TOP_ROW_HEIGHT, TAB_ROW_GAP, TAB_ROW_HEIGHT, ToolbarSlots, compute_raw_resized_sidebar_width,
-    compute_resized_sidebar_width_for_layout, show_window_controls_in_sidebar_top,
+    ChromePalette, FLOATING_SIDEBAR_COLLAPSED_WIDTH, FLOATING_SIDEBAR_EXPANDED_RADIUS, FLOATING_SIDEBAR_ISLAND_GAP,
+    FLOATING_SPLIT_GAP, FLOATING_SPLIT_INNER_RADIUS, RESIZE_HANDLE_WIDTH, SIDEBAR_EXPAND_DURATION,
+    SIDEBAR_PADDING_COLLAPSED, SIDEBAR_PADDING_EXPANDED, SIDEBAR_TOP_ROW_HEIGHT, TAB_ROW_GAP, TAB_ROW_HEIGHT,
+    ToolbarSlots, compute_raw_resized_sidebar_width, compute_resized_sidebar_width_for_layout,
+    show_window_controls_in_sidebar_top,
 };
 use crate::ui::chrome::menus::{open_sidebar_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::essentials::EssentialsGrid;
@@ -40,13 +42,14 @@ use crate::ui::chrome::sidebar::spaces::{SpaceHeader, SpaceSwitcher};
 use crate::ui::chrome::sidebar::split_group::SplitGroupRow;
 use crate::ui::chrome::sidebar::tab_row::{DragGhostOverlay, NewTabRow, VerticalTabRow};
 use crate::ui::chrome::toolbar::{
-    COMPACT_WINDOW_CONTROLS_WIDTH, OverflowMenuRow, ToolbarItemView, WindowControls, partition_sidebar_top_row,
+    COMPACT_WINDOW_CONTROLS_WIDTH, OverflowMenuRow, ToolbarItemView, WindowControls, floating_bar_glass,
+    partition_sidebar_top_row,
 };
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, KitTooltip, scroll_item_into_view, use_interactive_feedback};
-use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::{Corners, SoftClip, use_provide_glass_presence};
 use crate::ui::spaces::{
     SpaceAddSwipeOverlay, SpaceCreationForm, SpaceLibrarySwipeOverlay, SpaceSwipeMode, handle_sidebar_wheel,
     try_use_space_editing_state,
@@ -178,6 +181,74 @@ fn partition_sidebar_bottom_row(
     (first_item, visible_middle, last_item, overflow_items, switcher_budget_w)
 }
 
+/// Joins one or more vertical segments into a cohesive floating Liquid Glass split-pill cluster: outer ends are full
+/// capsules (`width / 2`), inner facing corners soften to [`FLOATING_SPLIT_INNER_RADIUS`] (`6 px`), separated by a
+/// crisp [`FLOATING_SPLIT_GAP`] (`3 px`) air gap. Vertical twin of [`crate::ui::chrome::toolbar::FloatingTopBar`]'s
+/// horizontal split-pill clusters.
+fn render_vertical_split_pill_cluster(segments: Vec<Element>) -> Element {
+    let count = segments.len();
+    let wrapped = segments.into_iter().enumerate().map(|(idx, body)| {
+        let corners = if count <= 1 {
+            Corners::Capsule
+        } else if idx == 0 {
+            Corners::split_top(FLOATING_SPLIT_INNER_RADIUS)
+        } else if idx + 1 == count {
+            Corners::split_bottom(FLOATING_SPLIT_INNER_RADIUS)
+        } else {
+            Corners::split_vertical_middle(FLOATING_SPLIT_INNER_RADIUS)
+        };
+        floating_bar_glass(corners)
+            .width(Size::px(FLOATING_SIDEBAR_COLLAPSED_WIDTH))
+            .child(body)
+            .into_element()
+    });
+    rect()
+        .width(Size::px(FLOATING_SIDEBAR_COLLAPSED_WIDTH))
+        .cross_align(Alignment::center())
+        .spacing(FLOATING_SPLIT_GAP)
+        .children(wrapped)
+        .into_element()
+}
+
+/// Floating Liquid Glass compact sidebar revealed on edge hover or pin in compact mode and browser fullscreen autohide.
+///
+/// Mirrors [`crate::ui::chrome::toolbar::FloatingTopBar`]: propagates Liquid Glass materialization via
+/// [`use_provide_glass_presence`] instead of ancestor opacity, disables pointer hits while dematerialized, and renders
+/// collapsed rails as floating Liquid Glass capsule & vertical split-pill islands.
+#[derive(Clone, PartialEq)]
+pub struct FloatingSidebar {
+    pub slots: ToolbarSlots,
+    pub location: State<String>,
+    pub location_a11y_id: AccessibilityId,
+    pub interactive_window_controls: bool,
+    pub is_resizing: State<bool>,
+    /// Liquid Glass materialization progress in `0.0..=1.0`, propagated via [`use_provide_glass_presence`].
+    pub presence: f32,
+}
+
+impl Component for FloatingSidebar {
+    fn render(&self) -> impl IntoElement {
+        let presence = self.presence.clamp(0.0, 1.0);
+        use_provide_glass_presence(presence);
+        let interactive = if presence > 0.1 {
+            Interactive::Yes
+        } else {
+            Interactive::No
+        };
+        rect()
+            .height(Size::fill())
+            .interactive(interactive)
+            .child(SidebarFrame {
+                slots: self.slots.clone(),
+                location: self.location,
+                location_a11y_id: self.location_a11y_id,
+                interactive_window_controls: self.interactive_window_controls,
+                is_resizing: self.is_resizing,
+                floating_compact: true,
+            })
+    }
+}
+
 /// Vertical sidebar frame hosting top controls (single toolbar), essentials, space header, pinned/folder/normal tabs,
 /// sidebar notification card, space switcher, and bottom actions.
 #[derive(Clone, PartialEq)]
@@ -187,6 +258,8 @@ pub struct SidebarFrame {
     pub location_a11y_id: AccessibilityId,
     pub interactive_window_controls: bool,
     pub is_resizing: State<bool>,
+    /// Rendered as floating Liquid Glass islands/card over the page in compact mode (`FloatingSidebar`).
+    pub floating_compact: bool,
 }
 
 impl Component for SidebarFrame {
@@ -305,16 +378,22 @@ impl Component for SidebarFrame {
         });
 
         let anim_factor = expand_anim.get().value().clamp(0.0, 1.0);
+        let collapsed_base_width = if self.floating_compact {
+            FLOATING_SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_COLLAPSED_WIDTH
+        };
         // SB-05: opening Space Creation while collapsed temporarily expands the sidebar so the form is never squished.
         let displayed_width = if create_form_open {
             expanded_width
         } else if resizing {
             effective_sidebar_width_for_window(&layout, root_window_w)
         } else {
-            SIDEBAR_COLLAPSED_WIDTH + (expanded_width - SIDEBAR_COLLAPSED_WIDTH) * anim_factor
+            collapsed_base_width + (expanded_width - collapsed_base_width) * anim_factor
         };
 
         let is_collapsed_visual = !expanded && anim_factor < 0.35 && !create_form_open;
+        let floating_collapsed = self.floating_compact && is_collapsed_visual;
         // With a top toolbar the sidebar has a top row only while it holds the Compact Mode button.
         let show_top_row =
             (!layout.has_top_toolbar() || !self.slots.sidebar_top_start.is_empty()) && !is_collapsed_visual;
@@ -556,10 +635,12 @@ impl Component for SidebarFrame {
                 .maybe_child(pinned_ext_strip)
         });
 
+        let has_essentials = !essentials.is_empty();
         let essentials_section = EssentialsGrid {
             tabs: essentials,
             active_tab: active_tab_id,
             collapsed: is_collapsed_visual,
+            floating: floating_collapsed,
             show_promo: show_essentials_promo,
             sidebar_width: displayed_width,
         };
@@ -591,6 +672,7 @@ impl Component for SidebarFrame {
         let space_header = SpaceHeader {
             space: active_space,
             collapsed: is_collapsed_visual,
+            floating: floating_collapsed,
             has_pinned_tabs: !pinned_tabs.is_empty() || !folder_tree.is_empty(),
         };
 
@@ -599,7 +681,9 @@ impl Component for SidebarFrame {
         let show_new_tab_row = settings.show_new_tab_on_tab_list;
         let new_tab_on_top = settings.new_tab_button_top;
         let row_step = TAB_ROW_HEIGHT + TAB_ROW_GAP;
-        let mut cursor_y = 2.0f32;
+        // In floating collapsed mode `SpaceHeader` scrolls inside the concentric capsule viewport so both top and
+        // bottom caps clip cleanly along the capsule curve.
+        let mut cursor_y = if floating_collapsed { 38.0f32 } else { 2.0f32 };
         let mut active_tab_y: Option<f32> = None;
         let mut explorer_focus_y: Option<f32> = None;
         let mut scroll_target_ys: Vec<(FocusTarget, f32)> = Vec::new();
@@ -662,6 +746,7 @@ impl Component for SidebarFrame {
                             index: idx,
                         },
                     )
+                    .floating(floating_collapsed)
                     .into_element()
                 })
                 .collect()
@@ -672,7 +757,11 @@ impl Component for SidebarFrame {
         } else {
             folder_tree
                 .into_iter()
-                .map(|node| FolderGroup::new(node, active_tab_id, is_collapsed_visual).into_element())
+                .map(|node| {
+                    FolderGroup::new(node, active_tab_id, is_collapsed_visual)
+                        .floating(floating_collapsed)
+                        .into_element()
+                })
                 .collect()
         };
 
@@ -684,9 +773,11 @@ impl Component for SidebarFrame {
 
         let new_tab_row_top = (show_new_tab_row && new_tab_on_top).then_some(NewTabRow {
             collapsed: is_collapsed_visual,
+            floating: floating_collapsed,
         });
         let new_tab_row_bottom = (show_new_tab_row && !new_tab_on_top).then_some(NewTabRow {
             collapsed: is_collapsed_visual,
+            floating: floating_collapsed,
         });
 
         // A split group draws as one row where its first tab sits; its other tabs are left out of the list.
@@ -718,6 +809,7 @@ impl Component for SidebarFrame {
                         tabs,
                         active_tab: active_tab_id,
                         collapsed: is_collapsed_visual,
+                        floating: floating_collapsed,
                     }
                     .into_element(),
                 );
@@ -743,6 +835,7 @@ impl Component for SidebarFrame {
                         index: idx,
                     },
                 )
+                .floating(floating_collapsed)
                 .into_element(),
             );
         }
@@ -834,7 +927,60 @@ impl Component for SidebarFrame {
 
         // XSB-07: Partition bottom bar items into visible + overflow (`»`) while keeping Agents & Chat whole at 186px.
         let mut overflow_items: Vec<ToolbarItem> = Vec::new();
-        let bottom_bar = if is_collapsed_visual {
+        let bottom_bar: Element = if floating_collapsed {
+            let has_bottom_items = !self.slots.sidebar_bottom.is_empty();
+            let mut segments: Vec<Element> = Vec::new();
+            if show_space_switcher {
+                let pad = if has_bottom_items {
+                    Gaps::new(8.0, 0.0, 6.0, 0.0)
+                } else {
+                    Gaps::new(8.0, 0.0, 8.0, 0.0)
+                };
+                segments.push(
+                    rect()
+                        .width(Size::px(FLOATING_SIDEBAR_COLLAPSED_WIDTH))
+                        .padding(pad)
+                        .cross_align(Alignment::center())
+                        .child(SpaceSwitcher {
+                            spaces,
+                            active_space: active_space_id,
+                            compact: false,
+                            vertical: true,
+                            floating: true,
+                            max_width: None,
+                        })
+                        .into_element(),
+                );
+            }
+            if has_bottom_items {
+                let pad = if show_space_switcher {
+                    Gaps::new(6.0, 0.0, 8.0, 0.0)
+                } else {
+                    Gaps::new(8.0, 0.0, 8.0, 0.0)
+                };
+                segments.push(
+                    rect()
+                        .width(Size::px(FLOATING_SIDEBAR_COLLAPSED_WIDTH))
+                        .padding(pad)
+                        .spacing(4.0)
+                        .cross_align(Alignment::center())
+                        .children(self.slots.sidebar_bottom.iter().map(|item| {
+                            ToolbarItemView::new(item.clone(), location, location_a11y_id)
+                                .dense(true)
+                                .floating_bar(true)
+                                .beside_tooltip(true)
+                                .key(format!("floating-sb:{}", item.id.as_str()))
+                                .into_element()
+                        }))
+                        .into_element(),
+                );
+            }
+            if segments.is_empty() {
+                rect().into_element()
+            } else {
+                render_vertical_split_pill_cluster(segments)
+            }
+        } else if is_collapsed_visual {
             rect()
                 .width(Size::fill())
                 .padding(Gaps::new(4.0, 0.0, 2.0, 0.0))
@@ -845,14 +991,17 @@ impl Component for SidebarFrame {
                     active_space: active_space_id,
                     compact: false,
                     vertical: true,
+                    floating: false,
                     max_width: None,
                 }))
                 .children(self.slots.sidebar_bottom.iter().map(|item| {
                     ToolbarItemView::new(item.clone(), location, location_a11y_id)
                         .dense(true)
+                        .beside_tooltip(true)
                         .key(item.id.as_str().to_string())
                         .into_element()
                 }))
+                .into_element()
         } else {
             let gap = if tight_bottom { 2.0 } else { 4.0 };
             let (first_item, visible_middle, last_item, next_overflow, switcher_budget_w) =
@@ -922,6 +1071,7 @@ impl Component for SidebarFrame {
                 active_space: active_space_id,
                 compact: tight_bottom,
                 vertical: false,
+                floating: false,
                 max_width: Some(switcher_budget_w),
             });
             // Match Zen's `flex-direction: row-reverse` on `#zen-sidebar-foot-buttons` when the sidebar is on the
@@ -952,6 +1102,7 @@ impl Component for SidebarFrame {
                 row.child(trailing_group)
                     .maybe_child(switcher_el)
                     .maybe_child(leading_el)
+                    .into_element()
             } else {
                 let trailing_group = rect()
                     .direction(Direction::Horizontal)
@@ -968,6 +1119,7 @@ impl Component for SidebarFrame {
                 row.maybe_child(leading_el)
                     .maybe_child(switcher_el)
                     .child(trailing_group)
+                    .into_element()
             }
         };
 
@@ -1097,6 +1249,18 @@ impl Component for SidebarFrame {
                 });
             }
         }
+        // True Skia `clip_shader` alpha-mask feathering at the top and bottom of the expanded scrollable tab list:
+        // dissolves scrolled rows/borders directly to transparent so the live Liquid Glass behind the list shows
+        // through seamlessly with zero color mismatch or backdrop-layer black flash. Collapsed rails keep their clean
+        // concentric capsule clip without edge fade.
+        let scroll_fade_max = if is_collapsed_visual { 0.0 } else { 28.0 };
+        let top_scroll_fade = scroll_fade_max * (scroll_top / 20.0).clamp(0.0, 1.0);
+        let measured_rows_h = *tab_rows_h.read();
+        let measured_vp_h = *tab_viewport_h.read();
+        let scroll_content_h = measured_rows_h + TAB_LIST_PADDING_Y * 2.0;
+        let bottom_scroll_remaining = (scroll_content_h - (scroll_top + measured_vp_h)).max(0.0);
+        let bottom_scroll_fade = scroll_fade_max * (bottom_scroll_remaining / 20.0).clamp(0.0, 1.0);
+
         let scroll_to_tab_pill = (!is_collapsed_visual && total_tab_content_h > viewport_h + 4.0)
             .then(|| {
                 let item_y = active_tab_y?;
@@ -1114,6 +1278,8 @@ impl Component for SidebarFrame {
                 Some(
                     rect()
                         .position(pill_pos)
+                        .layer(Layer::Relative(25))
+                        .width(Size::percent(100.0))
                         .main_align(Alignment::center())
                         .cross_align(Alignment::center())
                         .child(
@@ -1251,6 +1417,7 @@ impl Component for SidebarFrame {
             let inc_header = SpaceHeader {
                 space: Some(sp.clone()),
                 collapsed: false,
+                floating: false,
                 has_pinned_tabs: !p_tabs.is_empty(),
             };
             let inc_tabs = p_tabs.into_iter().chain(n_tabs).take(8).map(|t| {
@@ -1293,11 +1460,20 @@ impl Component for SidebarFrame {
         let sidebar_body: Element = if let Some(editing) = space_editing.filter(|_| create_form_open) {
             SpaceCreationForm { state: editing }.into_element()
         } else {
+            let (sticky_space_header, scrolled_space_header) = if floating_collapsed {
+                (None, Some(space_header))
+            } else {
+                (Some(space_header), None)
+            };
             let tab_strip_viewport = rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
                 .content(Content::Flex)
-                .overflow(Overflow::Clip)
+                .overflow(if floating_collapsed {
+                    Overflow::None
+                } else {
+                    Overflow::Clip
+                })
                 .on_wheel(move |e: Event<WheelEventData>| {
                     // SWP-05: Space swipe wheel listener attached ONLY to the expanded tab-list region.
                     if !is_collapsed_visual {
@@ -1310,7 +1486,7 @@ impl Component for SidebarFrame {
                         .height(Size::fill())
                         .content(Content::Flex)
                         .offset_x(swipe_strip_offset + space_switch_offset_x)
-                        .child(space_header)
+                        .maybe_child(sticky_space_header)
                         .child(
                             rect()
                                 .width(Size::fill())
@@ -1335,50 +1511,62 @@ impl Component for SidebarFrame {
                                     }
                                 })
                                 .child(
-                                    ScrollView::new_controlled(tab_scroll)
+                                    SoftClip::new()
                                         .width(Size::fill())
                                         .height(Size::fill())
-                                        // No scrollbar on the sidebar's glass (the user, 2026-12-06): the list
-                                        // still scrolls by wheel, keys and the scroll-to-active pill.
-                                        .show_scrollbar(false)
+                                        .top_fade(top_scroll_fade)
+                                        .bottom_fade(bottom_scroll_fade)
                                         .child(
-                                            rect()
+                                            ScrollView::new_controlled(tab_scroll)
                                                 .width(Size::fill())
-                                                // Intercept Alt+Scroll before the ScrollView so the tab list does not
-                                                // scroll vertically while snapping between spaces.
-                                                .on_wheel(on_scroll_alt_wheel)
-                                                // The empty space below the tabs (`empty_below`) fills the rest of
-                                                // the sidebar, so it is all one drop target and window-draggable.
-                                                // No `min_height` here: on this auto-height box Freya added it to
-                                                // the content instead of using it as a floor, so a few tabs scrolled
-                                                // a whole sidebar's height.
-                                                .padding(Gaps::new(TAB_LIST_PADDING_Y, 0.0, TAB_LIST_PADDING_Y, 0.0))
-                                                .spacing(TAB_ROW_GAP)
+                                                .height(Size::fill())
+                                                // No scrollbar on the sidebar's glass (the user, 2026-12-06): the list
+                                                // still scrolls by wheel, keys and the scroll-to-active pill.
+                                                .show_scrollbar(false)
                                                 .child(
                                                     rect()
                                                         .width(Size::fill())
-                                                        .spacing(TAB_ROW_GAP)
-                                                        .cross_align(if is_collapsed_visual {
-                                                            Alignment::center()
+                                                        // Intercept Alt+Scroll before the ScrollView so the tab list does not
+                                                        // scroll vertically while snapping between spaces.
+                                                        .on_wheel(on_scroll_alt_wheel)
+                                                        // The empty space below the tabs (`empty_below`) fills the rest of
+                                                        // the sidebar, so it is all one drop target and window-draggable.
+                                                        // No `min_height` here: on this auto-height box Freya added it to
+                                                        // the content instead of using it as a floor, so a few tabs scrolled
+                                                        // a whole sidebar's height.
+                                                        .padding(if floating_collapsed {
+                                                            Gaps::new(2.0, 0.0, 6.0, 0.0)
                                                         } else {
-                                                            Alignment::Start
+                                                            Gaps::new(TAB_LIST_PADDING_Y, 0.0, TAB_LIST_PADDING_Y, 0.0)
                                                         })
-                                                        .on_sized(move |e: Event<SizedEventData>| {
-                                                            let h = e.area.height();
-                                                            if (*tab_rows_h.peek() - h).abs() > 0.5 {
-                                                                tab_rows_h.set(h);
-                                                            }
-                                                        })
-                                                        .children(pinned_rows)
-                                                        .maybe_child(pinned_tail_drop)
-                                                        .children(folder_rows)
-                                                        .child(separator)
-                                                        .maybe_child(new_tab_row_top)
-                                                        .children(normal_rows)
-                                                        .maybe_child(normal_tail_drop)
-                                                        .maybe_child(new_tab_row_bottom),
-                                                )
-                                                .maybe_child(empty_below),
+                                                        .spacing(TAB_ROW_GAP)
+                                                        .child(
+                                                            rect()
+                                                                .width(Size::fill())
+                                                                .spacing(TAB_ROW_GAP)
+                                                                .cross_align(if is_collapsed_visual {
+                                                                    Alignment::center()
+                                                                } else {
+                                                                    Alignment::Start
+                                                                })
+                                                                .on_sized(move |e: Event<SizedEventData>| {
+                                                                    let h = e.area.height();
+                                                                    if (*tab_rows_h.peek() - h).abs() > 0.5 {
+                                                                        tab_rows_h.set(h);
+                                                                    }
+                                                                })
+                                                                .maybe_child(scrolled_space_header)
+                                                                .children(pinned_rows)
+                                                                .maybe_child(pinned_tail_drop)
+                                                                .children(folder_rows)
+                                                                .child(separator)
+                                                                .maybe_child(new_tab_row_top)
+                                                                .children(normal_rows)
+                                                                .maybe_child(normal_tail_drop)
+                                                                .maybe_child(new_tab_row_bottom),
+                                                        )
+                                                        .maybe_child(empty_below),
+                                                ),
                                         ),
                                 )
                                 .maybe_child(scroll_to_tab_pill),
@@ -1398,23 +1586,81 @@ impl Component for SidebarFrame {
                     }),
                 );
 
-            // SWP-01: Keep EssentialsGrid anchored outside the horizontal space-swipe track.
-            rect()
-                .width(Size::fill())
-                .height(Size::flex(1.0))
-                .content(Content::Flex)
-                .overflow(Overflow::Clip)
-                .maybe_child((!is_private_window).then_some(essentials_section))
-                .child(tab_strip_viewport)
-                .into_element()
+            if floating_collapsed {
+                let has_top_essentials = !is_private_window && has_essentials;
+                let top_essentials_island = has_top_essentials.then(|| {
+                    floating_bar_glass(Corners::split_top(FLOATING_SPLIT_INNER_RADIUS))
+                        .size(FLOATING_SIDEBAR_COLLAPSED_WIDTH, FLOATING_SIDEBAR_COLLAPSED_WIDTH)
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .center()
+                                .child(essentials_section),
+                        )
+                });
+                let outer_cap = FLOATING_SIDEBAR_COLLAPSED_WIDTH * 0.5;
+                let inner_cap = outer_cap - 4.0;
+                let (tabs_corners, tabs_clip_radius) = if has_top_essentials {
+                    let inner_flat = (FLOATING_SPLIT_INNER_RADIUS - 4.0).max(2.0);
+                    (
+                        Corners::split_bottom(FLOATING_SPLIT_INNER_RADIUS),
+                        CornerRadius::new(inner_flat, inner_flat, inner_cap, inner_cap),
+                    )
+                } else {
+                    (Corners::Capsule, CornerRadius::new_all(inner_cap))
+                };
+                let middle_tabs_island = rect()
+                    .width(Size::px(FLOATING_SIDEBAR_COLLAPSED_WIDTH))
+                    .height(Size::flex(1.0))
+                    .child(
+                        floating_bar_glass(tabs_corners)
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .child(
+                                // Inset by 4 px on every side and clip to the exact concentric corner radii so
+                                // scrolled rows and folder cards follow the container's contour smoothly.
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::fill())
+                                    .padding(Gaps::new_all(4.0))
+                                    .child(
+                                        rect()
+                                            .width(Size::fill())
+                                            .height(Size::fill())
+                                            .corner_radius(tabs_clip_radius)
+                                            .content(Content::Flex)
+                                            .overflow(Overflow::Clip)
+                                            .child(tab_strip_viewport),
+                                    ),
+                            ),
+                    );
+                rect()
+                    .width(Size::px(FLOATING_SIDEBAR_COLLAPSED_WIDTH))
+                    .height(Size::flex(1.0))
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(FLOATING_SPLIT_GAP)
+                    .maybe_child(top_essentials_island)
+                    .child(middle_tabs_island)
+                    .into_element()
+            } else {
+                // SWP-01: Keep EssentialsGrid anchored outside the horizontal space-swipe track.
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.0))
+                    .content(Content::Flex)
+                    .overflow(Overflow::Clip)
+                    .maybe_child((!is_private_window).then_some(essentials_section))
+                    .child(tab_strip_viewport)
+                    .into_element()
+            }
         };
 
-        rect()
+        let outer = rect()
             .width(Size::px(displayed_width))
             .height(Size::fill())
-            .padding(Gaps::new(top_pad, pad_right, pad, pad_left))
             .content(Content::Flex)
-            .overflow(Overflow::Clip)
             .on_sized(move |e: Event<SizedEventData>| {
                 if let Some(state) = sidebar_state {
                     let mut bounds = state.sidebar_bounds;
@@ -1471,43 +1717,106 @@ impl Component for SidebarFrame {
                     }
                 }
             })
-            .on_mouse_down(on_sidebar_mouse_down)
-            .maybe_child(sidebar_top_row.map(|row| {
-                if create_form_open {
+            .on_mouse_down(on_sidebar_mouse_down);
+
+        let drag_overlay = active_drag.map(|drag| DragGhostOverlay {
+            drag,
+            sidebar_width: displayed_width,
+        });
+
+        if floating_collapsed {
+            outer
+                .cross_align(Alignment::center())
+                .spacing(FLOATING_SIDEBAR_ISLAND_GAP)
+                .child(sidebar_body)
+                .child(bottom_bar)
+                .maybe_child(drag_overlay)
+        } else if self.floating_compact {
+            let expanded_inner = rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .padding(Gaps::new(8.0, 8.0, 8.0, 8.0))
+                .corner_radius(CornerRadius::new_all(FLOATING_SIDEBAR_EXPANDED_RADIUS))
+                .content(Content::Flex)
+                .overflow(Overflow::Clip)
+                .maybe_child(sidebar_top_row.map(|row| {
+                    if create_form_open {
+                        rect()
+                            .width(Size::fill())
+                            .opacity(0.35)
+                            .interactive(Interactive::No)
+                            .child(row)
+                    } else {
+                        row
+                    }
+                }))
+                .maybe_child(url_bar_row)
+                .child(sidebar_body)
+                .maybe_child((!create_form_open).then_some(sharing_card::SidebarSharingCard {
+                    collapsed: is_collapsed_visual,
+                }))
+                .maybe_child((!create_form_open).then_some(SidebarMediaControls {
+                    collapsed: is_collapsed_visual,
+                }))
+                .maybe_child((!create_form_open).then_some(notification_stack).flatten())
+                .child(if create_form_open {
+                    // CRF-04: Dim and disable conflicting bottom-bar controls while Space Creation Form is open.
                     rect()
                         .width(Size::fill())
                         .opacity(0.35)
                         .interactive(Interactive::No)
-                        .child(row)
+                        .child(bottom_bar)
                 } else {
-                    row
-                }
-            }))
-            .maybe_child(url_bar_row)
-            .child(sidebar_body)
-            .maybe_child((!create_form_open).then_some(sharing_card::SidebarSharingCard {
-                collapsed: is_collapsed_visual,
-            }))
-            .maybe_child((!create_form_open).then_some(SidebarMediaControls {
-                collapsed: is_collapsed_visual,
-            }))
-            .maybe_child((!create_form_open).then_some(notification_stack).flatten())
-            .child(if create_form_open {
-                // CRF-04: Dim and disable conflicting bottom-bar controls while Space Creation Form is open.
-                rect()
-                    .width(Size::fill())
-                    .opacity(0.35)
-                    .interactive(Interactive::No)
-                    .child(bottom_bar)
-            } else {
-                bottom_bar
-            })
-            .maybe_child(top_overflow_popover)
-            .maybe_child(overflow_popover)
-            .maybe_child(active_drag.map(|drag| DragGhostOverlay {
-                drag,
-                sidebar_width: displayed_width,
-            }))
+                    rect().width(Size::fill()).child(bottom_bar)
+                });
+            outer
+                .child(
+                    floating_bar_glass(Corners::Fixed(FLOATING_SIDEBAR_EXPANDED_RADIUS))
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .child(expanded_inner),
+                )
+                .maybe_child(top_overflow_popover)
+                .maybe_child(overflow_popover)
+                .maybe_child(drag_overlay)
+        } else {
+            outer
+                .padding(Gaps::new(top_pad, pad_right, pad, pad_left))
+                .overflow(Overflow::Clip)
+                .maybe_child(sidebar_top_row.map(|row| {
+                    if create_form_open {
+                        rect()
+                            .width(Size::fill())
+                            .opacity(0.35)
+                            .interactive(Interactive::No)
+                            .child(row)
+                    } else {
+                        row
+                    }
+                }))
+                .maybe_child(url_bar_row)
+                .child(sidebar_body)
+                .maybe_child((!create_form_open).then_some(sharing_card::SidebarSharingCard {
+                    collapsed: is_collapsed_visual,
+                }))
+                .maybe_child((!create_form_open).then_some(SidebarMediaControls {
+                    collapsed: is_collapsed_visual,
+                }))
+                .maybe_child((!create_form_open).then_some(notification_stack).flatten())
+                .child(if create_form_open {
+                    // CRF-04: Dim and disable conflicting bottom-bar controls while Space Creation Form is open.
+                    rect()
+                        .width(Size::fill())
+                        .opacity(0.35)
+                        .interactive(Interactive::No)
+                        .child(bottom_bar)
+                } else {
+                    rect().width(Size::fill()).child(bottom_bar)
+                })
+                .maybe_child(top_overflow_popover)
+                .maybe_child(overflow_popover)
+                .maybe_child(drag_overlay)
+        }
     }
 }
 

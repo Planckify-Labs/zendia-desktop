@@ -16,19 +16,19 @@
 use crate::ui::agent::{AgentPanel, AgentsPanel};
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::layout::{
-    BackdropEndpoints, ChromePalette, ELEMENT_SEPARATION, FLOATING_TOP_BAR_HEIGHT, FLOATING_TOP_BAR_SIDE_INSET,
-    FLOATING_TOP_BAR_TOP_INSET, PAGE_CARD_RADIUS, RESIZE_HANDLE_WIDTH, SPACE_GRADIENT_CROSSFADE, TOP_TOOLBAR_HEIGHT,
-    ToolbarSlots, page_card_margins, private_window_backdrop_endpoints, window_backdrop_endpoints_for_appearance,
+    BackdropEndpoints, ChromePalette, ELEMENT_SEPARATION, FLOATING_SIDEBAR_COLLAPSED_WIDTH,
+    FLOATING_SIDEBAR_ISLAND_GAP, FLOATING_TOP_BAR_HEIGHT, FLOATING_TOP_BAR_SIDE_INSET, FLOATING_TOP_BAR_TOP_INSET,
+    PAGE_CARD_RADIUS, RESIZE_HANDLE_WIDTH, SPACE_GRADIENT_CROSSFADE, TOP_TOOLBAR_HEIGHT, ToolbarSlots,
+    page_card_margins, private_window_backdrop_endpoints, window_backdrop_endpoints_for_appearance,
     window_backdrop_extra_stops,
 };
 use crate::ui::chrome::menus::try_use_menu_state;
 use crate::ui::chrome::notification_toasts::WebNotificationHost;
-use crate::ui::chrome::sidebar::{SidebarFrame, SidebarResizeHandle, try_use_sidebar_state};
+use crate::ui::chrome::sidebar::{FloatingSidebar, SidebarFrame, SidebarResizeHandle, try_use_sidebar_state};
 use crate::ui::chrome::toasts::ToastHost;
 use crate::ui::chrome::toolbar::{FloatingTopBar, TopToolbar, WindowControls, floating_bar_glass};
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::ExtensionInstallCard;
-use crate::ui::kit::surface_glass;
 use crate::ui::library::{LIBRARY_SLIDE_DURATION, Library, try_use_library_state};
 use crate::ui::liquid_glass::{
     Corners, GlassTokens, WindowGlass, motion as liquid_motion, spring::use_spring_spec, spring::use_transition,
@@ -57,11 +57,6 @@ use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 const COMPACT_EDGE: f32 = 8.0;
 /// How far past the revealed chrome the pointer may stray before it slides back.
 const COMPACT_SLACK: f32 = 24.0;
-/// Corner radius of the floating compact sidebar (`--zen-native-inner-radius`).
-const COMPACT_RADIUS: f32 = 8.0;
-/// Opacity of the vim mode tint on the floating compact sidebar, as the acrylic surface's `0.80`, a little more so the
-/// mode's color holds over a busy page.
-const COMPACT_TINT_ALPHA: f32 = 0.88;
 /// Hover delay before revealing hidden top-edge window controls in Single + Left mode (`vertical-tabs-topbar.inc.css:19`).
 const TOP_WINDOW_CONTROLS_DELAY: Duration = Duration::from_millis(200);
 /// Overlay level for compact floating chrome: sits above dock panels (`DOCK_OVERLAY_LEVEL = 1`) and below popups
@@ -452,6 +447,8 @@ impl Component for WindowShell {
             s.renaming_tab.read().is_some() || s.renaming_folder.read().is_some() || s.renaming_space.read().is_some()
         });
         let sidebar_dragging = sidebar_state.is_some_and(|s| s.drag_state.read().is_some());
+        let sidebar_popover_open = sidebar_state
+            .is_some_and(|s| *s.essentials_popup_open.read() || s.open_folder_popup.read().is_some());
         let dnd_active = drag_ctx.as_ref().is_some_and(|d| d.is_active());
 
         // Anchored sidebar/toolbar popups, renames, and drags force the surface open; context menus only keep an
@@ -461,7 +458,7 @@ impl Component for WindowShell {
             || space_editor_open
             || create_new_open
             || (!layout.has_top_toolbar() && (app_or_ext_menu_open || site_panel_open || extension_popup_open));
-        let sidebar_keep_open = sidebar_force_open || context_menu_open || dnd_active;
+        let sidebar_keep_open = sidebar_force_open || sidebar_popover_open || context_menu_open || dnd_active;
         let toolbar_force_open = self.location_a11y_id.is_focused()
             || (layout.has_top_toolbar() && (app_or_ext_menu_open || site_panel_open || extension_popup_open));
         let toolbar_keep_open = toolbar_force_open || context_menu_open || dnd_active;
@@ -501,32 +498,37 @@ impl Component for WindowShell {
                 .function(motion::ease_out_fn())
         });
 
-        // CM-03: 250ms spring open, 150ms non-overshooting ease-out hide.
-        let sidebar_slide = use_animation_with_dependencies(&sidebar_out, move |conf, out| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            if *out {
-                let dur = if animate_sidebar {
-                    motion::COMPACT_SIDEBAR_OPEN
-                } else {
-                    Duration::ZERO
-                };
-                AnimNum::new(0.0, 1.0)
-                    .duration(dur)
-                    .ease(Ease::Out)
-                    .function(motion::spring_fn())
+        // Floating compact sidebar geometry runs on Liquid Glass's MORPH_OPEN / MORPH_CLOSE springs (matching
+        // FloatingTopBar: retargetable mid-flight with velocity; Reduce Motion / compact_animate_sidebar=false removes
+        // travel), while materialization runs on a non-bouncing curve fed into `GlassPresence`.
+        let sidebar_animated = animate_sidebar && !glass_appearance.reduce_motion;
+        let mut sidebar_spring = use_spring_spec(
+            if sidebar_out { 1.0 } else { 0.0 },
+            liquid_motion::tokens::MORPH_OPEN.motion(!sidebar_animated),
+        );
+        let sidebar_spring_spec = if sidebar_out {
+            liquid_motion::tokens::MORPH_OPEN
+        } else {
+            liquid_motion::tokens::MORPH_CLOSE
+        }
+        .motion(!sidebar_animated);
+        sidebar_spring.spec(sidebar_spring_spec);
+        let sidebar_target = if sidebar_out { 1.0 } else { 0.0 };
+        if sidebar_spring.peek().target != sidebar_target {
+            sidebar_spring.set(sidebar_target, !sidebar_animated, None);
+        }
+        let mut sidebar_presence_tr = use_transition(if sidebar_out { 1.0 } else { 0.0 });
+        if sidebar_presence_tr.target() != sidebar_target {
+            if !animate_sidebar {
+                sidebar_presence_tr.set(sidebar_target, 0.0, [0.0, 0.0, 1.0, 1.0]);
+            } else if sidebar_out {
+                sidebar_presence_tr.set(1.0, 0.32, [0.2, 0.8, 0.2, 1.0]);
             } else {
-                let dur = if animate_sidebar {
-                    motion::COMPACT_SIDEBAR_HIDE
-                } else {
-                    Duration::ZERO
-                };
-                AnimNum::new(1.0, 0.0)
-                    .duration(dur)
-                    .ease(Ease::Out)
-                    .function(motion::ease_out_fn())
+                sidebar_presence_tr.set(0.0, 0.22, [0.4, 0.0, 1.0, 1.0]);
             }
-        });
+        }
+        let sidebar_spring_val = sidebar_spring.value();
+        let sidebar_presence = sidebar_presence_tr.value().clamp(0.0, 1.0);
 
         // Floating compact top bar geometry runs on Liquid Glass's MORPH_OPEN / MORPH_CLOSE springs (retargetable
         // mid-flight with velocity; Reduce Motion removes bounce), while materialization runs on a non-bouncing curve
@@ -639,17 +641,6 @@ impl Component for WindowShell {
         } else {
             BackdropEndpoints::lerp(&from_endpoints.read(), &to_endpoints.read(), t).to_gradient_with_mid(mid_stop)
         };
-        // With vim mode on, the floating compact sidebar carries the mode's tint as the window does: in compact mode it is
-        // most of the chrome there is, so a plain acrylic card would read as vim mode being off.
-        let compact_card_tint = (vim_mode_enabled && !inactive_dim).then(|| {
-            let endpoints = BackdropEndpoints::lerp(&from_endpoints.read(), &to_endpoints.read(), t);
-            BackdropEndpoints {
-                start: endpoints.start.with_alpha(COMPACT_TINT_ALPHA),
-                end: endpoints.end.with_alpha(COMPACT_TINT_ALPHA),
-                ..endpoints
-            }
-            .to_gradient()
-        });
         let third_stop_overlay = (!inactive_dim).then_some(overlay_stop).flatten().map(|tint| {
             let grad = LinearGradient::new()
                 .angle(180.0)
@@ -738,11 +729,12 @@ impl Component for WindowShell {
         let sidebar_width = effective_sidebar_width_for_window(&layout, window_w);
 
         let sidebar = SidebarFrame {
-            slots,
+            slots: slots.clone(),
             location: self.location,
             location_a11y_id: self.location_a11y_id,
             interactive_window_controls: self.interactive_window_controls,
             is_resizing,
+            floating_compact: false,
         };
 
         let resize_handle = SidebarResizeHandle {
@@ -1050,76 +1042,63 @@ impl Component for WindowShell {
             .maybe_child(floating_top_bar);
 
         let sidebar_side = layout.sidebar_side;
-        // XCM-01: keep floating compact sidebar cleanly below the top toolbar or any overlapping floating top bar pills.
+        // Align floating compact sidebar insets with `FloatingTopBar`: same `FLOATING_TOP_BAR_SIDE_INSET` from the
+        // page card's side edge, `FLOATING_TOP_BAR_TOP_INSET` from top/bottom edges, and an 8 px gap cleanly below
+        // any revealed floating top bar pills.
+        let floating_sidebar_side_inset = match sidebar_side {
+            SidebarSide::Left => card_left + FLOATING_TOP_BAR_SIDE_INSET,
+            SidebarSide::Right => card_right + FLOATING_TOP_BAR_SIDE_INSET,
+        };
         let floating_sidebar_top_inset = if layout.has_top_toolbar() && !compact_toolbar {
-            TOP_TOOLBAR_HEIGHT + ELEMENT_SEPARATION
+            TOP_TOOLBAR_HEIGHT + FLOATING_TOP_BAR_TOP_INSET
         } else if has_collapsible_top_bar {
+            let base_top = card_top + FLOATING_TOP_BAR_TOP_INSET;
             let overlaps_sidebar = compact_toolbar || (compact_single_top_bar && sidebar_side == SidebarSide::Right);
             if overlaps_sidebar {
-                ELEMENT_SEPARATION
-                    + (FLOATING_TOP_BAR_TOP_INSET + FLOATING_TOP_BAR_HEIGHT + ELEMENT_SEPARATION)
-                        * toolbar_spring_val.clamp(0.0, 1.0)
+                base_top
+                    + (FLOATING_TOP_BAR_HEIGHT + FLOATING_SIDEBAR_ISLAND_GAP) * toolbar_spring_val.clamp(0.0, 1.0)
             } else {
-                ELEMENT_SEPARATION
+                base_top
             }
         } else {
-            ELEMENT_SEPARATION
+            card_top + FLOATING_TOP_BAR_TOP_INSET
         };
-        let floating_sidebar = (compact_sidebar && sidebar_slide.get().value() > 0.001).then(|| {
-            let shown = sidebar_slide.get().value();
-            let hidden_offset = sidebar_width + 2.0 * ELEMENT_SEPARATION + COMPACT_SLACK;
+        let floating_sidebar_bottom_inset = card_bottom + FLOATING_TOP_BAR_TOP_INSET;
+        let floating_sidebar = (compact_sidebar && (sidebar_out || sidebar_presence > 0.002)).then(|| {
+            let travel = if !sidebar_animated {
+                0.0
+            } else {
+                18.0 * (1.0 - sidebar_spring_val)
+            };
             let (position, offset) = match sidebar_side {
                 SidebarSide::Left => (
-                    Position::new_absolute().left(0.0).top(0.0),
-                    -hidden_offset * (1.0 - shown),
+                    Position::new_absolute().left(floating_sidebar_side_inset).top(0.0),
+                    -travel,
                 ),
                 SidebarSide::Right => (
-                    Position::new_absolute().right(0.0).top(0.0),
-                    hidden_offset * (1.0 - shown),
+                    Position::new_absolute().right(floating_sidebar_side_inset).top(0.0),
+                    travel,
                 ),
             };
-            // CM-04 & XCM-08: translucent acrylic surface (`rgba(19,19,19,0.80)` dark / `rgba(233,233,233,0.80)` light)
-            // with `42px` backdrop blur, 8px radius, subtle inner outline, and `--zen-big-shadow`.
-            let acrylic_bg = match theme.scheme {
-                ResolvedScheme::Dark => Color::from_argb(204, 19, 19, 19),
-                ResolvedScheme::Light => Color::from_argb(204, 233, 233, 233),
-            };
-            let compact_border = match theme.scheme {
-                ResolvedScheme::Dark => Color::from_argb(38, 255, 255, 255),
-                ResolvedScheme::Light => Color::from_argb(30, 0, 0, 0),
-            };
-            // The sidebar sliding over the page in compact mode is liquid glass (LiquidGlassEverywhere.md), tinted by
-            // the vim mode's colour when vim is on.
-            let tint_layer = compact_card_tint.clone().map(|tint| {
-                rect()
-                    .position(Position::new_absolute().top(0.0).left(0.0))
-                    .width(Size::percent(100.0))
-                    .height(Size::percent(100.0))
-                    .corner_radius(CornerRadius::new_all(COMPACT_RADIUS))
-                    .background(tint)
-                    .interactive(Interactive::No)
-            });
-            let _ = (acrylic_bg, compact_border);
-            let card = surface_glass(COMPACT_RADIUS).pops_in(false).height(Size::fill()).child(
-                rect()
-                    .height(Size::fill())
-                    .corner_radius(CornerRadius::new_all(COMPACT_RADIUS))
-                    .overflow(Overflow::Clip)
-                    .maybe_child(tint_layer)
-                    .child(sidebar.clone()),
-            );
             rect()
                 .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
                 .position(position)
                 .height(Size::percent(100.0))
                 .padding(Gaps::new(
                     floating_sidebar_top_inset,
-                    ELEMENT_SEPARATION,
-                    ELEMENT_SEPARATION,
-                    ELEMENT_SEPARATION,
+                    0.0,
+                    floating_sidebar_bottom_inset,
+                    0.0,
                 ))
                 .offset_x(offset)
-                .child(card)
+                .child(FloatingSidebar {
+                    slots: slots.clone(),
+                    location: self.location,
+                    location_a11y_id: self.location_a11y_id,
+                    interactive_window_controls: self.interactive_window_controls,
+                    is_resizing,
+                    presence: sidebar_presence,
+                })
         });
 
         // WIN-05: top-right hover window controls in Single + Left layout, styled as a floating Liquid Glass capsule.
@@ -1353,6 +1332,12 @@ impl Component for WindowShell {
             || library_open
             || panel_resizing;
 
+        let floating_sidebar_width = if !layout.sidebar_expanded {
+            FLOATING_SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            sidebar_width
+        };
+        let floating_sidebar_reach = floating_sidebar_side_inset + floating_sidebar_width + COMPACT_SLACK;
         let drag_ctx_move = drag_ctx.clone();
         let drag_core_move = core.clone();
         let drag_page_move = page_ctx.clone();
@@ -1371,10 +1356,8 @@ impl Component for WindowShell {
             let x = e.global_location().x as f32 - x0;
             let y = e.global_location().y as f32 - y0;
             let in_sidebar_zone = match sidebar_side {
-                SidebarSide::Left => x >= 0.0 && x <= sidebar_width + 2.0 * ELEMENT_SEPARATION + COMPACT_SLACK,
-                SidebarSide::Right => {
-                    x <= width && x >= width - (sidebar_width + 2.0 * ELEMENT_SEPARATION + COMPACT_SLACK)
-                }
+                SidebarSide::Left => x >= 0.0 && x <= floating_sidebar_reach,
+                SidebarSide::Right => x <= width && x >= width - floating_sidebar_reach,
             };
             last_pointer_in_sidebar.set_if_modified(in_sidebar_zone);
 
@@ -1404,7 +1387,7 @@ impl Component for WindowShell {
             }
 
             if compact_sidebar && let Some(state) = sidebar_state {
-                let reach = sidebar_width + 2.0 * ELEMENT_SEPARATION + COMPACT_SLACK;
+                let reach = floating_sidebar_reach;
                 let (at_edge, inside_zone, away) = match sidebar_side {
                     SidebarSide::Left => (x <= COMPACT_EDGE, x <= reach, x > reach),
                     SidebarSide::Right => (x >= width - COMPACT_EDGE, x >= width - reach, x < width - reach),

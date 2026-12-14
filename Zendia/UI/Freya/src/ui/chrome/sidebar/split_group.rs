@@ -30,6 +30,7 @@ pub struct SplitGroupRow {
     pub tabs: Vec<Tab>,
     pub active_tab: Option<TabId>,
     pub collapsed: bool,
+    pub floating: bool,
 }
 
 impl Component for SplitGroupRow {
@@ -97,7 +98,11 @@ impl Component for SplitGroupRow {
         let row = rect()
             .padding(Gaps::new_all(3.0))
             .spacing(3.0)
-            .corner_radius(CornerRadius::new_all(8.0))
+            .corner_radius(CornerRadius::new_all(if self.collapsed && self.floating {
+                18.0
+            } else {
+                8.0
+            }))
             .background(bg)
             .border(border)
             .a11y_role(AccessibilityRole::Group)

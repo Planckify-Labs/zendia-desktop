@@ -18,7 +18,7 @@ use freya::prelude::*;
 use std::sync::Arc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::media;
-use zendia_browser_core::model::{BrowserModel, CompactHide, MediaSessionId, SpaceId, TabId, ToolbarLayout};
+use zendia_browser_core::model::{BrowserModel, CompactHide, MediaSessionId, SidebarSide, SpaceId, TabId, ToolbarLayout};
 use zendia_browser_core::stub::sample_update_notification;
 use zendia_browser_core::toasts::{Toast, ToastAction, ToastId, messages};
 use zendia_module_api::ui::UiTone;
@@ -107,6 +107,14 @@ fn configure_fixture(
             model.layout.toolbar_layout = ToolbarLayout::Single;
             model.layout.compact_mode = true;
             model.layout.compact_hide = CompactHide::Both;
+        }
+        "compact-floating-collapsed" => {
+            model.layout.toolbar_layout = ToolbarLayout::Multiple;
+            model.layout.sidebar_side = SidebarSide::Right;
+            model.layout.sidebar_expanded = false;
+            model.layout.compact_mode = true;
+            model.layout.compact_hide = CompactHide::Both;
+            reveal = true;
         }
         "media-playing" => add_media(&mut model, true, false),
         "media-expanded" => {
@@ -278,7 +286,7 @@ impl Component for LayoutsSection {
                             WindowShell::new(location, location_a11y_id, page).interactive_window_controls(false);
                         if matches!(
                             self.state_id.as_str(),
-                            "compact-floating-topbar" | "compact-single-topbar"
+                            "compact-floating-topbar" | "compact-single-topbar" | "compact-floating-collapsed"
                         ) {
                             shell.pin_toolbar_revealed(true)
                         } else {

@@ -52,6 +52,8 @@ pub struct ToolbarItemView {
     pub tight: bool,
     /// Styled concentrically inside a floating Liquid Glass compact top bar island.
     pub floating_bar: bool,
+    /// Places the hover tooltip beside the button (used in vertical collapsed sidebar rails).
+    pub beside_tooltip: bool,
     /// Collapses the `"Chat"` pill text label when the top bar is narrower than `720 px` (`TB-01`).
     pub hide_chat_label: bool,
     key: DiffKey,
@@ -73,6 +75,7 @@ impl ToolbarItemView {
             dense: false,
             tight: false,
             floating_bar: false,
+            beside_tooltip: false,
             hide_chat_label: false,
             key: DiffKey::None,
         }
@@ -80,6 +83,11 @@ impl ToolbarItemView {
 
     pub fn floating_bar(mut self, floating: bool) -> Self {
         self.floating_bar = floating;
+        self
+    }
+
+    pub fn beside_tooltip(mut self, beside: bool) -> Self {
+        self.beside_tooltip = beside;
         self
     }
 
@@ -637,6 +645,7 @@ impl Component for ToolbarItemView {
                 pill.into_element()
             };
             return KitTooltip::new(a11y_label)
+                .beside(self.beside_tooltip)
                 .maybe_shortcut(tooltip_shortcut)
                 .enabled(tooltip_enabled)
                 .child(pill_with_dot)
@@ -894,6 +903,7 @@ impl Component for ToolbarItemView {
             .into_element();
 
         KitTooltip::new(a11y_label)
+            .beside(self.beside_tooltip)
             .maybe_shortcut(tooltip_shortcut)
             .enabled(tooltip_enabled)
             .child(wrapped)

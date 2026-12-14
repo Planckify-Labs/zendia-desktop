@@ -31,7 +31,7 @@ pub use layout::{ChromePalette, ToolbarSlots};
 #[allow(unused_imports)]
 pub use private_window::{PrivateWindowBadge, PrivateWindowEmptySurface};
 #[allow(unused_imports)]
-pub use sidebar::{SidebarFrame, SidebarResizeHandle};
+pub use sidebar::{FloatingSidebar, SidebarFrame, SidebarResizeHandle};
 #[allow(unused_imports)]
 pub use toolbar::{FloatingTopBar, LocationBar, ToolbarItemView, TopToolbar, WindowControls};
 #[allow(unused_imports)]

@@ -29,6 +29,12 @@ pub const FLOATING_TOP_BAR_SIDE_INSET: f32 = 12.0;
 pub const FLOATING_SPLIT_GAP: f32 = 3.0;
 /// Inner facing corner radius for adjacent segments inside a floating split-pill cluster.
 pub const FLOATING_SPLIT_INNER_RADIUS: f32 = 6.0;
+/// Width of the floating Liquid Glass collapsed sidebar rail in compact mode (capsule radius `26 px`).
+pub const FLOATING_SIDEBAR_COLLAPSED_WIDTH: f32 = 52.0;
+/// Corner radius of the floating Liquid Glass expanded sidebar card in compact mode (matches `FLOATING_TOP_BAR_HEIGHT / 2`).
+pub const FLOATING_SIDEBAR_EXPANDED_RADIUS: f32 = 18.0;
+/// Vertical air gap between distinct floating Liquid Glass islands in the compact sidebar rail.
+pub const FLOATING_SIDEBAR_ISLAND_GAP: f32 = 8.0;
 /// Top action row height inside the single-toolbar sidebar (`vertical-tabs.css:1122`).
 pub const SIDEBAR_TOP_ROW_HEIGHT: f32 = 36.0;
 /// Horizontal and bottom padding inside the expanded sidebar (`--zen-toolbox-padding`).

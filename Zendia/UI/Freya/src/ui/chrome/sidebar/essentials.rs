@@ -53,6 +53,7 @@ pub struct EssentialsGrid {
     pub tabs: Vec<Tab>,
     pub active_tab: Option<TabId>,
     pub collapsed: bool,
+    pub floating: bool,
     pub show_promo: bool,
     pub sidebar_width: f32,
 }
@@ -112,6 +113,7 @@ impl Component for EssentialsGrid {
             return CollapsedEssentialsButton {
                 tabs: self.tabs.clone(),
                 active_tab: self.active_tab,
+                floating: self.floating,
                 dnd_border,
             }
             .into_element();
@@ -165,6 +167,7 @@ impl Component for EssentialsGrid {
 struct CollapsedEssentialsButton {
     tabs: Vec<Tab>,
     active_tab: Option<TabId>,
+    floating: bool,
     dnd_border: Border,
 }
 
@@ -181,84 +184,222 @@ impl Component for CollapsedEssentialsButton {
         let liquid = use_liquid_press(true);
 
         let is_open = *popup_open.read();
+        if let Some(state) = sidebar_state {
+            let mut open_flag = state.essentials_popup_open;
+            open_flag.set_if_modified(is_open);
+        }
+        use_drop(move || {
+            if let Some(state) = sidebar_state {
+                let mut open_flag = state.essentials_popup_open;
+                open_flag.set_if_modified(false);
+            }
+        });
         let popup_mounted = use_glass_linger(is_open);
         let ess_count = self.tabs.len();
         let any_active = self.tabs.iter().any(|t| self.active_tab == Some(t.id));
 
-        let (rest_bg, hover_bg, border_color) = match theme.scheme {
-            ResolvedScheme::Dark => (
-                if is_open || any_active {
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color()
-                } else {
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.085).to_color()
-                },
-                Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color(),
-                if is_open || any_active {
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.24).to_color()
-                } else {
-                    Color::TRANSPARENT
-                },
-            ),
-            ResolvedScheme::Light => (
-                if is_open || any_active {
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.78).to_color()
-                } else {
-                    Rgba::from_rgb_alpha(0, 0, 0, 0.055).to_color()
-                },
-                Rgba::from_rgb_alpha(255, 255, 255, 0.68).to_color(),
-                if is_open || any_active {
-                    Rgba::from_rgb_alpha(0, 0, 0, 0.12).to_color()
-                } else {
-                    Color::TRANSPARENT
-                },
-            ),
+        let (rest_bg, hover_bg, border_color) = if self.floating {
+            match theme.scheme {
+                ResolvedScheme::Dark => (
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    palette.surface_pill,
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.24).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ),
+                ResolvedScheme::Light => (
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.72).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    palette.surface_pill,
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(0, 0, 0, 0.10).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ),
+            }
+        } else {
+            match theme.scheme {
+                ResolvedScheme::Dark => (
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color()
+                    } else {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.085).to_color()
+                    },
+                    Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color(),
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.24).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ),
+                ResolvedScheme::Light => (
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.78).to_color()
+                    } else {
+                        Rgba::from_rgb_alpha(0, 0, 0, 0.055).to_color()
+                    },
+                    Rgba::from_rgb_alpha(255, 255, 255, 0.68).to_color(),
+                    if is_open || any_active {
+                        Rgba::from_rgb_alpha(0, 0, 0, 0.12).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ),
+            }
         };
         let active_press = theme.rgba(ThemeRole::Text).with_alpha(0.22).to_color();
         let tile_bg = feedback.background(rest_bg, hover_bg, active_press);
 
-        // Mini 2×2 mosaic of up to 4 essential favicons inside the 38×38 trigger tile.
-        let preview_tabs: Vec<&Tab> = self.tabs.iter().take(4).collect();
-        let render_mini = |tab: &Tab| {
+        // Stacked fan of up to 3 essential favicons, placing the active essential on top when present.
+        let fanned = feedback.is_hovered() || is_open;
+        let fan_anim = use_animation_with_dependencies(&fanned, move |conf, open| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let (from, to) = if *open { (0.0, 1.0) } else { (1.0, 0.0) };
+            AnimNum::new(from, to)
+                .duration(Duration::from_millis(160))
+                .ease(Ease::Out)
+                .function(Function::Quad)
+        });
+        let spread = fan_anim.get().value().clamp(0.0, 1.0);
+
+        // Order up to 3 preview tabs with the active essential first (front), then remaining essentials behind it.
+        let mut ordered: Vec<&Tab> = Vec::with_capacity(3);
+        if let Some(active_id) = self.active_tab
+            && let Some(active) = self.tabs.iter().find(|t| t.id == active_id)
+        {
+            ordered.push(active);
+        }
+        for tab in &self.tabs {
+            if ordered.len() >= 3 {
+                break;
+            }
+            if !ordered.iter().any(|t| t.id == tab.id) {
+                ordered.push(tab);
+            }
+        }
+
+        let (stage_w, stage_h, card_sz) = if self.floating {
+            (38.0_f32, 34.0_f32, 20.0_f32)
+        } else {
+            (34.0_f32, 30.0_f32, 18.0_f32)
+        };
+        let cx = (stage_w - card_sz) * 0.5;
+        let cy = (stage_h - card_sz) * 0.5;
+
+        let (card_bg, card_border_rest, card_shadow) = match theme.scheme {
+            ResolvedScheme::Dark => (
+                Rgba::from_rgb_alpha(44, 44, 52, 0.94).to_color(),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color(),
+                Shadow::new().x(0.0).y(1.5).blur(4.0).color(Color::from_argb(115, 0, 0, 0)),
+            ),
+            ResolvedScheme::Light => (
+                Rgba::from_rgb_alpha(255, 255, 255, 0.95).to_color(),
+                Rgba::from_rgb_alpha(0, 0, 0, 0.10).to_color(),
+                Shadow::new().x(0.0).y(1.5).blur(4.0).color(Color::from_argb(46, 0, 0, 0)),
+            ),
+        };
+
+        let render_card = |tab: &Tab, dx: f32, dy: f32, deg: f32, scale: f32, alpha: f32| {
             let is_tab_active = self.active_tab == Some(tab.id);
+            let border_col = if is_tab_active {
+                theme.rgba(ThemeRole::Accent).with_alpha(0.75).to_color()
+            } else {
+                card_border_rest
+            };
             rect()
-                .width(Size::px(13.0))
-                .height(Size::px(13.0))
-                .corner_radius(CornerRadius::new_all(3.5))
-                .background(if is_tab_active {
-                    theme.rgba(ThemeRole::Accent).with_alpha(0.22).to_color()
-                } else {
-                    Color::TRANSPARENT
-                })
+                .key(("ess-stack", tab.id.0))
+                .position(Position::new_absolute().left(cx + dx).top(cy + dy))
+                .width(Size::px(card_sz))
+                .height(Size::px(card_sz))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .background(card_bg)
+                .border(
+                    Border::new()
+                        .width(if is_tab_active { 1.25 } else { 0.75 })
+                        .alignment(BorderAlignment::Inner)
+                        .fill(border_col),
+                )
+                .shadow(card_shadow.clone())
+                .rotate(deg)
+                .scale(scale)
+                .opacity(alpha)
                 .center()
+                .interactive(Interactive::No)
                 .child(
                     TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone())
-                        .tile(12.0, 9.0, 3.0),
+                        .tile(card_sz - 4.0, card_sz - 7.0, 4.0),
                 )
                 .into_element()
         };
-        let top_row: Vec<Element> = preview_tabs.iter().take(2).map(|t| render_mini(t)).collect();
-        let bottom_row: Vec<Element> = preview_tabs.iter().skip(2).take(2).map(|t| render_mini(t)).collect();
+
+        // Paint back-to-front so the front card sits cleanly on top of the fanned stack.
+        let mut stack_cards: Vec<Element> = Vec::with_capacity(ordered.len());
+        match ordered.len() {
+            1 => {
+                stack_cards.push(render_card(ordered[0], 0.0, 0.0, 0.0, 1.04 + 0.04 * spread, 1.0));
+            }
+            2 => {
+                stack_cards.push(render_card(
+                    ordered[1],
+                    -4.5 - 1.8 * spread,
+                    -2.0 - 0.5 * spread,
+                    -11.0 - 4.0 * spread,
+                    0.90,
+                    0.94,
+                ));
+                stack_cards.push(render_card(
+                    ordered[0],
+                    4.0 + 1.5 * spread,
+                    2.0 - 0.5 * spread,
+                    6.0 + 2.5 * spread,
+                    1.0,
+                    1.0,
+                ));
+            }
+            _ => {
+                stack_cards.push(render_card(
+                    ordered[2],
+                    -6.5 - 2.0 * spread,
+                    -2.5 - 0.5 * spread,
+                    -14.0 - 4.5 * spread,
+                    0.86,
+                    0.90,
+                ));
+                stack_cards.push(render_card(
+                    ordered[1],
+                    6.5 + 2.0 * spread,
+                    -1.5 - 0.5 * spread,
+                    13.0 + 4.5 * spread,
+                    0.90,
+                    0.94,
+                ));
+                stack_cards.push(render_card(
+                    ordered[0],
+                    0.0,
+                    3.0 - 1.0 * spread,
+                    0.0,
+                    1.0,
+                    1.0,
+                ));
+            }
+        }
 
         let mosaic = rect()
-            .spacing(2.0)
-            .cross_align(Alignment::center())
-            .main_align(Alignment::center())
-            .child(
-                rect()
-                    .direction(Direction::Horizontal)
-                    .spacing(2.0)
-                    .cross_align(Alignment::center())
-                    .main_align(Alignment::center())
-                    .children(top_row),
-            )
-            .maybe_child((!bottom_row.is_empty()).then(|| {
-                rect()
-                    .direction(Direction::Horizontal)
-                    .spacing(2.0)
-                    .cross_align(Alignment::center())
-                    .main_align(Alignment::center())
-                    .children(bottom_row)
-            }));
+            .width(Size::px(stage_w))
+            .height(Size::px(stage_h))
+            .interactive(Interactive::No)
+            .children(stack_cards);
 
         let tooltip = if ess_count == 1 {
             "Essentials (1)".to_string()
@@ -266,16 +407,22 @@ impl Component for CollapsedEssentialsButton {
             format!("Essentials ({ess_count})")
         };
 
+        let (tile_size, tile_radius, lift_corners) = if self.floating {
+            (44.0, CornerRadius::new(22.0, 22.0, 4.0, 4.0), Corners::split_top(4.0))
+        } else {
+            (38.0, CornerRadius::new_all(10.0), Corners::Fixed(10.0))
+        };
+
         let trigger = KitTooltip::new(tooltip.clone()).beside(true).enabled(!is_open).child(
             liquid.attach(
                 rect()
-                    .child(liquid.lift(Corners::Fixed(10.0)))
+                    .child(liquid.lift(lift_corners))
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt(tooltip)
-                    .width(Size::px(38.0))
-                    .height(Size::px(38.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
+                    .width(Size::px(tile_size))
+                    .height(Size::px(tile_size))
+                    .corner_radius(tile_radius)
                     .background(tile_bg)
                     .border(
                         Border::new()

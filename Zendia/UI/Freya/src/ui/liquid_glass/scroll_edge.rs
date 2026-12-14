@@ -16,15 +16,24 @@
 //! scrolling content, under the bar, as tall as the bar plus the distance the effect fades over, and set
 //! [`ScrollEdge::amount`] from how far the content has scrolled under (0 at rest, when nothing is under the bar).
 
-use freya::prelude::*;
-use skia_safe::canvas::SaveLayerRec;
+use std::any::Any;
+use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::rc::Rc;
 
+use freya::prelude::*;
+use freya_core::data::{AccessibilityData, EffectData, LayoutData, StyleState, TextStyleData};
+use freya_core::diff_key::DiffKey;
+use freya_core::element::{ClipContext, ElementExt, EventHandlers, EventMeasurementContext, RenderContext};
+use freya_core::layers::Layer;
+use freya_core::tree::DiffModifies;
+use skia_safe::canvas::SaveLayerRec;
 use skia_safe::runtime_effect::RuntimeShaderBuilder;
-use skia_safe::{ImageFilter, Paint, Point, Rect as SkRect, RuntimeEffect, TileMode, image_filters};
+use skia_safe::{ClipOp, Color4f, ImageFilter, Paint, Point, Rect as SkRect, RuntimeEffect, TileMode, image_filters};
 
 use super::adapt::{Probe, use_probe};
 use super::glass::Visual;
+use super::skia::linear;
 use super::spring::{EASE, Transition, use_transition};
 use super::tokens::{Rgba, rgb};
 
@@ -172,8 +181,10 @@ fn paint_edge(
             let blur = image_filters::blur((6.0 * amount, 6.0 * amount), TileMode::Clamp, None, None);
             let filter = soft_filter(edge, near.y, far.y, blur);
             if let Some(filter) = filter {
+                let count = canvas.save();
+                canvas.clip_rect(whole, None, true);
                 canvas.save_layer(&SaveLayerRec::default().bounds(&whole).backdrop(&filter));
-                canvas.restore();
+                canvas.restore_to_count(count);
             }
         }
         ScrollEdgeStyle::Hard => {
@@ -233,6 +244,279 @@ half4 main(float2 p) {
 
 thread_local! {
     static SOFT_EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
+}
+
+/// Builds a vertical alpha-mask gradient shader over `[top_y, bottom_y]` (physical px) that smoothly dissolves
+/// children from `0%` alpha at the clipped top/bottom boundaries to `100%` alpha inside.
+fn soft_clip_alpha_shader(top_y: f32, bottom_y: f32, top_px: f32, bottom_px: f32) -> Option<skia_safe::Shader> {
+    let height = (bottom_y - top_y).max(1.0);
+    let top_px = top_px.clamp(0.0, height * 0.45);
+    let bottom_px = bottom_px.clamp(0.0, height * 0.45);
+    if top_px <= 0.5 && bottom_px <= 0.5 {
+        return None;
+    }
+
+    let stop_color = |a: f32| Color4f::new(1.0, 1.0, 1.0, a);
+    let mut colors: Vec<Color4f> = Vec::with_capacity(10);
+    let mut stops: Vec<f32> = Vec::with_capacity(10);
+
+    // Smooth cubic ease-in-out curve avoids any visible knee where the fade reaches full opacity.
+    const CURVE: [(f32, f32); 5] = [(0.0, 0.0), (0.25, 0.16), (0.5, 0.50), (0.75, 0.84), (1.0, 1.0)];
+
+    if top_px > 0.5 {
+        let t = (top_px / height).clamp(0.0, 0.48);
+        for (frac, a) in CURVE {
+            stops.push(t * frac);
+            colors.push(stop_color(a));
+        }
+    } else {
+        stops.push(0.0);
+        colors.push(stop_color(1.0));
+    }
+
+    if bottom_px > 0.5 {
+        let b = (bottom_px / height).clamp(0.0, 0.48);
+        let start = (1.0 - b).max(*stops.last().unwrap_or(&0.0));
+        let span = (1.0 - start).max(0.0);
+        for (frac, a) in CURVE {
+            stops.push((start + span * frac).clamp(0.0, 1.0));
+            colors.push(stop_color(1.0 - a));
+        }
+    } else {
+        stops.push(1.0);
+        colors.push(stop_color(1.0));
+    }
+
+    linear((0.0, top_y), (0.0, bottom_y), &colors, &stops)
+}
+
+/// Custom Freya clipping container that applies both rounded-rect clipping AND a hardware Skia `clip_shader`
+/// vertical alpha-mask feather to every child inside it.
+///
+/// Because `clip_shader` fades the alpha of scrolling content directly to `0.0` at the top/bottom boundaries without
+/// painting any tinted overlay, the live translucent Liquid Glass behind the list shows through seamlessly with zero
+/// color mismatch or stiff horizontal seam.
+#[derive(Clone, PartialEq)]
+struct SoftClipElement {
+    layout: LayoutData,
+    style: StyleState,
+    effect: EffectData,
+    text_style_data: TextStyleData,
+    accessibility: AccessibilityData,
+    event_handlers: EventHandlers,
+    relative_layer: Layer,
+    top_fade: f32,
+    bottom_fade: f32,
+}
+
+impl Default for SoftClipElement {
+    fn default() -> Self {
+        let mut accessibility = AccessibilityData::default();
+        accessibility.builder.set_role(AccessibilityRole::GenericContainer);
+        Self {
+            layout: LayoutData::default(),
+            style: StyleState::default(),
+            effect: EffectData {
+                overflow: Overflow::Clip,
+                ..EffectData::default()
+            },
+            text_style_data: TextStyleData::default(),
+            accessibility,
+            event_handlers: EventHandlers::default(),
+            relative_layer: Layer::default(),
+            top_fade: 0.0,
+            bottom_fade: 0.0,
+        }
+    }
+}
+
+impl ElementExt for SoftClipElement {
+    fn changed(&self, other: &Rc<dyn ElementExt>) -> bool {
+        let Some(other) = (other.as_ref() as &dyn Any).downcast_ref::<Self>() else {
+            return true;
+        };
+        self != other
+    }
+
+    fn diff(&self, other: &Rc<dyn ElementExt>) -> DiffModifies {
+        let Some(other) = (other.as_ref() as &dyn Any).downcast_ref::<Self>() else {
+            return DiffModifies::all();
+        };
+        let mut diff = DiffModifies::empty();
+        if self.style != other.style
+            || (self.top_fade - other.top_fade).abs() > 0.25
+            || (self.bottom_fade - other.bottom_fade).abs() > 0.25
+        {
+            diff.insert(DiffModifies::STYLE);
+        }
+        if self.effect != other.effect {
+            diff.insert(DiffModifies::EFFECT);
+        }
+        if !self.layout.self_layout_eq(&other.layout.layout) {
+            diff.insert(DiffModifies::STYLE);
+            diff.insert(DiffModifies::LAYOUT);
+        }
+        if !self.layout.inner_layout_eq(&other.layout.layout) {
+            diff.insert(DiffModifies::STYLE);
+            diff.insert(DiffModifies::INNER_LAYOUT);
+        }
+        if self.accessibility != other.accessibility {
+            diff.insert(DiffModifies::ACCESSIBILITY);
+        }
+        if self.relative_layer != other.relative_layer {
+            diff.insert(DiffModifies::LAYER);
+        }
+        if self.event_handlers != other.event_handlers {
+            diff.insert(DiffModifies::EVENT_HANDLERS);
+        }
+        if self.text_style_data != other.text_style_data {
+            diff.insert(DiffModifies::TEXT_STYLE);
+        }
+        diff
+    }
+
+    fn layout(&'_ self) -> Cow<'_, LayoutData> {
+        Cow::Borrowed(&self.layout)
+    }
+
+    fn effect(&'_ self) -> Option<Cow<'_, EffectData>> {
+        Some(Cow::Borrowed(&self.effect))
+    }
+
+    fn style(&'_ self) -> Cow<'_, StyleState> {
+        Cow::Borrowed(&self.style)
+    }
+
+    fn text_style(&'_ self) -> Cow<'_, TextStyleData> {
+        Cow::Borrowed(&self.text_style_data)
+    }
+
+    fn accessibility(&'_ self) -> Cow<'_, AccessibilityData> {
+        Cow::Borrowed(&self.accessibility)
+    }
+
+    fn layer(&self) -> Layer {
+        self.relative_layer
+    }
+
+    fn events_handlers(&'_ self) -> Option<Cow<'_, EventHandlers>> {
+        Some(Cow::Borrowed(&self.event_handlers))
+    }
+
+    fn is_point_inside(&self, context: EventMeasurementContext) -> bool {
+        let area = context.layout_node.visible_area();
+        let cursor = context.cursor.to_f32();
+        let local_area = freya::prelude::Area::new((0.0, 0.0).into(), area.size);
+        let rounded_rect = self.render_rect(&local_area, context.scale_factor as f32);
+        let local_x = cursor.x - area.min_x();
+        let local_y = cursor.y - area.min_y();
+        rounded_rect.contains(SkRect::new(local_x, local_y, local_x.next_up(), local_y.next_up()))
+    }
+
+    fn clip(&self, context: ClipContext) {
+        let area = context.visible_area;
+        let scale = context.scale_factor as f32;
+        let rounded_rect = self.render_rect(area, scale);
+        context.canvas.clip_rrect(rounded_rect, ClipOp::Intersect, true);
+
+        if let Some(shader) = soft_clip_alpha_shader(
+            area.min_y(),
+            area.max_y(),
+            self.top_fade * scale,
+            self.bottom_fade * scale,
+        ) {
+            context.canvas.clip_shader(shader, ClipOp::Intersect);
+        }
+    }
+
+    fn render(&self, _context: RenderContext) {}
+}
+
+/// Builder for [`SoftClipElement`]: a container that clips children with a smooth vertical alpha feather at its top
+/// and/or bottom edges (true `mask-image`-style fade directly over Liquid Glass).
+#[derive(Default, Clone)]
+pub struct SoftClip {
+    element: SoftClipElement,
+    elements: Vec<Element>,
+    key: DiffKey,
+}
+
+impl SoftClip {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Logical height (px) of the top alpha feather (`0.0` disables the top fade).
+    pub fn top_fade(mut self, px: f32) -> Self {
+        self.element.top_fade = px.max(0.0);
+        self
+    }
+
+    /// Logical height (px) of the bottom alpha feather (`0.0` disables the bottom fade).
+    pub fn bottom_fade(mut self, px: f32) -> Self {
+        self.element.bottom_fade = px.max(0.0);
+        self
+    }
+}
+
+impl ChildrenExt for SoftClip {
+    fn children_mut(&mut self) -> &mut Vec<Element> {
+        &mut self.elements
+    }
+}
+
+impl KeyExt for SoftClip {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl EventHandlersExt for SoftClip {
+    fn event_handlers_mut(&mut self) -> &mut EventHandlers {
+        &mut self.element.event_handlers
+    }
+}
+
+impl StyleExt for SoftClip {
+    fn style_mut(&mut self) -> &mut StyleState {
+        &mut self.element.style
+    }
+}
+
+impl DecorationExt for SoftClip {}
+
+impl LayoutExt for SoftClip {
+    fn layout_mut(&mut self) -> &mut LayoutData {
+        &mut self.element.layout
+    }
+}
+
+impl ContainerExt for SoftClip {}
+impl ContainerWithContentExt for SoftClip {}
+
+impl From<SoftClip> for Element {
+    fn from(value: SoftClip) -> Self {
+        Element::Element {
+            key: value.key,
+            element: Rc::new(value.element),
+            elements: value.elements,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_edge_shaders_compile() {
+        assert!(
+            RuntimeEffect::make_for_shader(SOFT, None).is_ok(),
+            "SOFT scroll edge shader must compile"
+        );
+        assert!(soft_clip_alpha_shader(0.0, 200.0, 0.0, 0.0).is_none());
+        assert!(soft_clip_alpha_shader(0.0, 200.0, 28.0, 28.0).is_some());
+    }
 }
 
 /// The soft edge as a backdrop filter over `blurred` content, fading from `near` (the bar's side) to `far`, local px.

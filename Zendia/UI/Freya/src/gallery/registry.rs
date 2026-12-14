@@ -571,6 +571,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Single-toolbar compact mode with the floating top-right Liquid Glass split-pill revealed over the page.",
             },
             GalleryStateSpec {
+                id: "compact-floating-collapsed",
+                label: "Floating Collapsed Rail",
+                description: "Compact mode with both the floating Liquid Glass top bar and the right-aligned collapsed tab rail revealed as vertical Liquid Glass islands.",
+            },
+            GalleryStateSpec {
                 id: "media-playing",
                 label: "Media Playing",
                 description: "Media controls at the foot of the sidebar for a background tab.",

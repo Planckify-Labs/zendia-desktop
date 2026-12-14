@@ -33,6 +33,7 @@ fn is_emoji_str(s: &str) -> bool {
 pub struct SpaceHeader {
     pub space: Option<Space>,
     pub collapsed: bool,
+    pub floating: bool,
     pub has_pinned_tabs: bool,
 }
 
@@ -109,24 +110,36 @@ impl Component for SpaceHeader {
             } else if !icon.is_empty() {
                 Icon::new(icon)
                     .size(IconSize::Regular)
-                    .role(ThemeRole::TextMuted)
+                    .role(if self.floating {
+                        ThemeRole::Text
+                    } else {
+                        ThemeRole::TextMuted
+                    })
                     .into_element()
             } else {
                 Icon::new("spaces")
                     .size(IconSize::Regular)
-                    .role(ThemeRole::TextMuted)
+                    .role(if self.floating {
+                        ThemeRole::Text
+                    } else {
+                        ThemeRole::TextMuted
+                    })
                     .into_element()
             };
-            return rect()
+            let btn = rect()
                 .a11y_id(a11y_id)
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(format!("Space: {name}"))
-                .width(Size::fill())
-                .height(Size::px(32.0))
-                .corner_radius(CornerRadius::new_all(8.0))
+                .width(if self.floating { Size::px(38.0) } else { Size::fill() })
+                .height(Size::px(if self.floating { 34.0 } else { 32.0 }))
+                .corner_radius(CornerRadius::new_all(if self.floating { 999.0 } else { 8.0 }))
                 .background(if hovered() {
-                    palette.tab_hover_bg
+                    if self.floating {
+                        palette.surface_pill
+                    } else {
+                        palette.tab_hover_bg
+                    }
                 } else {
                     Color::TRANSPARENT
                 })
@@ -134,7 +147,11 @@ impl Component for SpaceHeader {
                 .on_pointer_over(move |_| hovered.set_if_modified(true))
                 .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .on_mouse_down(on_mouse_down)
-                .child(glyph)
+                .child(glyph);
+            return rect()
+                .width(Size::fill())
+                .center()
+                .child(KitTooltip::new(name).beside(true).child(btn))
                 .into_element();
         }
 
@@ -316,6 +333,7 @@ pub struct SpaceSwitcher {
     pub active_space: Option<SpaceId>,
     pub compact: bool,
     pub vertical: bool,
+    pub floating: bool,
     /// Horizontal width budget available between leading and trailing bottom-bar buttons.
     pub max_width: Option<f32>,
 }
@@ -401,6 +419,7 @@ impl Component for SpaceSwitcher {
         };
 
         let vertical = self.vertical;
+        let floating = self.floating;
         let (start, end) = layout.window;
         container
             .on_wheel(on_wheel)
@@ -417,6 +436,7 @@ impl Component for SpaceSwitcher {
                             active: active_space == Some(space.id),
                             compact,
                             vertical,
+                            floating,
                             overflow_mode: layout.overflow,
                             active_w: layout.full,
                             dot_w: layout.dot,
@@ -510,6 +530,7 @@ struct SpaceSwitcherButton {
     active: bool,
     compact: bool,
     vertical: bool,
+    floating: bool,
     overflow_mode: bool,
     /// Main-axis size of the button: its width in the foot row, its height in the vertical switcher.
     active_w: f32,
@@ -759,15 +780,18 @@ impl Component for SpaceSwitcherButton {
         };
         let rendered_opacity = opacity_anim.get().value().clamp(0.15, 1.0);
 
-        KitTooltip::new(self.space.name.clone()).enabled(!reorder_active).child(
-            rect()
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt(format!("Switch to {} space", self.space.name))
-                .width(Size::px(rendered_w))
-                .height(Size::px(rendered_h))
-                .corner_radius(CornerRadius::new_all(6.0))
+        KitTooltip::new(self.space.name.clone())
+            .beside(self.vertical)
+            .enabled(!reorder_active)
+            .child(
+                rect()
+                    .a11y_id(a11y_id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!("Switch to {} space", self.space.name))
+                    .width(Size::px(rendered_w))
+                    .height(Size::px(rendered_h))
+                    .corner_radius(CornerRadius::new_all(if self.floating { 999.0 } else { 6.0 }))
                 .background(bg)
                 .border(focus_border)
                 .opacity(rendered_opacity)

@@ -131,6 +131,10 @@ pub struct SidebarViewState {
     pub tab_anchors: State<HashMap<TabId, AnchorRect>>,
     /// Measured bounds of sidebar folder headers for anchoring `m` context menus (`EXP-11`).
     pub folder_anchors: State<HashMap<FolderId, AnchorRect>>,
+    /// True while the collapsed sidebar's Essentials grid popover is open (keeps compact sidebar revealed).
+    pub essentials_popup_open: State<bool>,
+    /// Folder currently showing its hover tabs popover (keeps compact sidebar revealed).
+    pub open_folder_popup: State<Option<FolderId>>,
 }
 
 impl SidebarViewState {
@@ -342,6 +346,10 @@ impl SidebarViewState {
         flash.set_if_modified(false);
         let mut ignore = self.compact_ignore_next_hover;
         ignore.set_if_modified(false);
+        let mut ess_pop = self.essentials_popup_open;
+        ess_pop.set_if_modified(false);
+        let mut fld_pop = self.open_folder_popup;
+        fld_pop.set_if_modified(None);
     }
 
     /// Commits (or cancels) a finished sidebar tab drag: detach out of bounds, split over the page area,
@@ -677,6 +685,8 @@ pub fn use_provide_sidebar_state() -> SidebarViewState {
     let compact_flash_seq = use_state(|| 0u64);
     let tab_anchors = use_state(HashMap::<TabId, AnchorRect>::new);
     let folder_anchors = use_state(HashMap::<FolderId, AnchorRect>::new);
+    let essentials_popup_open = use_state(|| false);
+    let open_folder_popup = use_state(|| None::<FolderId>);
 
     use_provide_context(|| SidebarViewState {
         renaming_tab,
@@ -712,6 +722,8 @@ pub fn use_provide_sidebar_state() -> SidebarViewState {
         compact_flash_seq,
         tab_anchors,
         folder_anchors,
+        essentials_popup_open,
+        open_folder_popup,
     })
 }
 

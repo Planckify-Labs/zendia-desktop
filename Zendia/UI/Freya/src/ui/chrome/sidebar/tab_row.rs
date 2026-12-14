@@ -52,6 +52,7 @@ pub struct VerticalTabRow {
     pub tab: Tab,
     pub active: bool,
     pub collapsed: bool,
+    pub floating: bool,
     pub indent: f32,
     pub drop_target: TabMoveTarget,
     key: DiffKey,
@@ -70,10 +71,16 @@ impl VerticalTabRow {
             tab,
             active,
             collapsed,
+            floating: false,
             indent,
             drop_target,
             key,
         }
+    }
+
+    pub fn floating(mut self, floating: bool) -> Self {
+        self.floating = floating;
+        self
     }
 }
 
@@ -178,11 +185,14 @@ impl Component for VerticalTabRow {
         if visually_active && !*plate_mounted.peek() {
             plate_mounted.set(true);
         }
+        let inside_glass = crate::ui::liquid_glass::use_inside_glass();
         let plate_tint = {
             let c = palette.tab_selected_bg;
             crate::ui::liquid_glass::tokens::rgba(c.r() as f32, c.g() as f32, c.b() as f32, c.a() as f32 / 255.0)
         };
-        let active_plate_glass = (*plate_mounted.read()).then(|| {
+        // Avoid glass-on-glass inside floating Liquid Glass sidebars: active rows use a crisp frosted pill fill.
+        let use_glass_plate = !inside_glass && !self.collapsed;
+        let active_plate_glass = (use_glass_plate && *plate_mounted.read()).then(|| {
             surface_glass(TAB_ROW_RADIUS)
                 .elevated(false)
                 .variant(GlassVariant::Default)
@@ -197,7 +207,11 @@ impl Component for VerticalTabRow {
         let rest_bg = if is_renaming {
             palette.tab_selected_bg
         } else if visually_active {
-            Color::TRANSPARENT
+            if use_glass_plate {
+                Color::TRANSPARENT
+            } else {
+                palette.tab_selected_bg
+            }
         } else if is_multi_selected {
             multi_select_bg
         } else {
@@ -206,7 +220,11 @@ impl Component for VerticalTabRow {
         let hover_bg = if is_renaming {
             palette.tab_selected_bg
         } else if visually_active {
-            Color::TRANSPARENT
+            if use_glass_plate {
+                Color::TRANSPARENT
+            } else {
+                palette.tab_selected_bg
+            }
         } else if is_multi_selected {
             multi_select_bg
         } else {
@@ -672,7 +690,11 @@ impl Component for VerticalTabRow {
                 .a11y_alt(title)
                 .width(Size::px(38.0))
                 .height(Size::px(TAB_ROW_HEIGHT))
-                .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
+                .corner_radius(CornerRadius::new_all(if self.floating {
+                    999.0
+                } else {
+                    TAB_ROW_RADIUS
+                }))
                 .background(bg)
                 .border(focus_border)
                 .opacity(row_opacity)
@@ -1779,6 +1801,7 @@ fn drop_intent(
 #[derive(Clone, PartialEq)]
 pub struct NewTabRow {
     pub collapsed: bool,
+    pub floating: bool,
 }
 
 impl Component for NewTabRow {
@@ -1832,40 +1855,43 @@ impl Component for NewTabRow {
         };
 
         if self.collapsed {
+            let btn = rect()
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt("New Tab")
+                .width(Size::px(38.0))
+                .height(Size::px(TAB_ROW_HEIGHT))
+                .corner_radius(CornerRadius::new_all(if self.floating {
+                    999.0
+                } else {
+                    TAB_ROW_RADIUS
+                }))
+                .background(bg)
+                .border(focus_border)
+                .center()
+                .cursor(CursorIcon::Pointer)
+                .on_sized({
+                    let drag_ctx = drag_ctx.clone();
+                    move |e: Event<SizedEventData>| {
+                        if let Some(ref dnd) = drag_ctx {
+                            dnd.register_new_tab_row(
+                                crate::ui::dnd::RectBounds::from_area(e.area),
+                                active_space_id,
+                                normal_count,
+                            );
+                        }
+                    }
+                })
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| hovered.set_if_modified(false))
+                .on_press(on_press)
+                .child(Icon::new("add").size(IconSize::Regular).role(fg_role));
             rect()
                 .width(Size::fill())
                 .center()
                 .padding(Gaps::new(2.0, 0.0, 2.0, 0.0))
-                .child(
-                    rect()
-                        .a11y_id(a11y_id)
-                        .a11y_focusable(true)
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt("New Tab")
-                        .width(Size::px(38.0))
-                        .height(Size::px(TAB_ROW_HEIGHT))
-                        .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
-                        .background(bg)
-                        .border(focus_border)
-                        .center()
-                        .cursor(CursorIcon::Pointer)
-                        .on_sized({
-                            let drag_ctx = drag_ctx.clone();
-                            move |e: Event<SizedEventData>| {
-                                if let Some(ref dnd) = drag_ctx {
-                                    dnd.register_new_tab_row(
-                                        crate::ui::dnd::RectBounds::from_area(e.area),
-                                        active_space_id,
-                                        normal_count,
-                                    );
-                                }
-                            }
-                        })
-                        .on_pointer_over(move |_| hovered.set_if_modified(true))
-                        .on_pointer_out(move |_| hovered.set_if_modified(false))
-                        .on_press(on_press)
-                        .child(Icon::new("add").size(IconSize::Regular).role(fg_role)),
-                )
+                .child(KitTooltip::new("New Tab").beside(true).child(btn))
         } else {
             rect()
                 .a11y_id(a11y_id)

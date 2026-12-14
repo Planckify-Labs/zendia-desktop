@@ -29,6 +29,9 @@ pub enum Corners {
     /// Asymmetric horizontal split-pill corners: `None` on a side resolves to full capsule (`half shorter side`),
     /// `Some(r)` uses a fixed corner radius on both top and bottom of that side.
     Split { left: Option<f32>, right: Option<f32> },
+    /// Asymmetric vertical split-pill corners: `None` on an end resolves to full capsule (`half shorter side`),
+    /// `Some(r)` uses a fixed corner radius on both left and right of that end.
+    SplitVertical { top: Option<f32>, bottom: Option<f32> },
 }
 
 impl Corners {
@@ -70,6 +73,30 @@ impl Corners {
         }
     }
 
+    /// Top segment of a vertical split-pill: capsule outer-top corners, tight `inner` bottom corners.
+    pub const fn split_top(inner: f32) -> Self {
+        Corners::SplitVertical {
+            top: None,
+            bottom: Some(inner),
+        }
+    }
+
+    /// Middle segment of a vertical split-pill: tight `inner` corners on both ends.
+    pub const fn split_vertical_middle(inner: f32) -> Self {
+        Corners::SplitVertical {
+            top: Some(inner),
+            bottom: Some(inner),
+        }
+    }
+
+    /// Bottom segment of a vertical split-pill: tight `inner` top corners, capsule outer-bottom corners.
+    pub const fn split_bottom(inner: f32) -> Self {
+        Corners::SplitVertical {
+            top: Some(inner),
+            bottom: None,
+        }
+    }
+
     /// Per-corner radii `[top_left, top_right, bottom_right, bottom_left]` for glass `width` by `height` px inside
     /// `container`.
     pub fn radii(&self, width: f32, height: f32, container: Option<ContainerCorner>) -> [f32; 4] {
@@ -79,6 +106,11 @@ impl Corners {
                 let l = left.map(|r| r.clamp(0.0, most)).unwrap_or(most);
                 let r = right.map(|r| r.clamp(0.0, most)).unwrap_or(most);
                 [l, r, r, l]
+            }
+            Corners::SplitVertical { top, bottom } => {
+                let t = top.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                let b = bottom.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                [t, t, b, b]
             }
             _ => {
                 let r = self.radius(width, height, container);
@@ -102,6 +134,11 @@ impl Corners {
                 let l = left.map(|r| r.clamp(0.0, most)).unwrap_or(most);
                 let r = right.map(|r| r.clamp(0.0, most)).unwrap_or(most);
                 l.max(r)
+            }
+            Corners::SplitVertical { top, bottom } => {
+                let t = top.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                let b = bottom.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                t.max(b)
             }
         }
     }
@@ -171,6 +208,18 @@ mod tests {
         assert_eq!(
             Corners::split_right(6.0).radii(100.0, 36.0, None),
             [6.0, 18.0, 18.0, 6.0]
+        );
+        assert_eq!(
+            Corners::split_top(6.0).radii(52.0, 120.0, None),
+            [26.0, 26.0, 6.0, 6.0]
+        );
+        assert_eq!(
+            Corners::split_vertical_middle(6.0).radii(52.0, 80.0, None),
+            [6.0, 6.0, 6.0, 6.0]
+        );
+        assert_eq!(
+            Corners::split_bottom(6.0).radii(52.0, 120.0, None),
+            [6.0, 6.0, 26.0, 26.0]
         );
     }
 
