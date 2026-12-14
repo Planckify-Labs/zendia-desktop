@@ -486,9 +486,9 @@ def zoom_out(g):
 # Pages, places and content
 
 
-@icon("document", "A file or a page", aliases=("page", "page-portrait", "file"))
+@icon("document", "A file or a page", duotone=True, aliases=("page", "page-portrait", "file"))
 def document(g):
-    return [P(page_shape(g)), L(g.line((8.6, 12.5), (15.4, 12.5)) + g.line((8.6, 16.5), (13.2, 16.5)), "hole")]
+    return [S(page_shape(g)), L(g.line((8.6, 12.5), (15.4, 12.5)) + g.line((8.6, 16.5), (13.2, 16.5)), "cut")]
 
 
 @icon("globe", "A website", duotone=True)
@@ -612,18 +612,18 @@ def new_folder(g):
             L(g.line((12, 11.4), (12, 17.4)) + g.line((9, 14.4), (15, 14.4)), "hole")]
 
 
-@icon("image", "A picture")
+@icon("image", "A picture", duotone=True)
 def image(g):
     return [
-        P(g.rect(2.5, 4, 19, 16, 3.5)),
-        H(g.path("M5 18l4.6-5.4c.5-.6 1.3-.6 1.8 0l2.6 3 1.3-1.4c.5-.5 1.3-.5 1.8 0L19.8 18z")),
-        H(g.circle(15.8, 8.8, 1.9)),
+        S(g.rect(2.5, 4, 19, 16, 3.5)),
+        C(g.path("M5 18l4.6-5.4c.5-.6 1.3-.6 1.8 0l2.6 3 1.3-1.4c.5-.5 1.3-.5 1.8 0L19.8 18z")),
+        C(g.circle(15.8, 8.8, 1.9)),
     ]
 
 
-@icon("video", "A video")
+@icon("video", "A video", duotone=True)
 def video(g):
-    return [P(g.rect(2.5, 5, 19, 14, 3.5)), H(play_shape(g, 12.2, 12, 7.6))]
+    return [S(g.rect(2.5, 5, 19, 14, 3.5)), C(play_shape(g, 12.2, 12, 7.6))]
 
 
 @icon("audio", "Sound or music", aliases=("music",))
@@ -635,12 +635,12 @@ def audio(g):
     ]
 
 
-@icon("archive", "An archive", aliases=("zip",))
+@icon("archive", "An archive", duotone=True, aliases=("zip",))
 def archive(g):
     return [
         P(g.rect(2.5, 3.5, 19, 5.5, 2.2)),
-        P(g.rect(4, 10.5, 16, 10, (1.2, 1.2, 3, 3))),
-        L(g.line((9.5, 14.2), (14.5, 14.2)), "hole"),
+        S(g.rect(4, 10.5, 16, 10, (1.2, 1.2, 3, 3))),
+        L(g.line((9.5, 14.2), (14.5, 14.2)), "cut"),
     ]
 
 
@@ -1754,4 +1754,197 @@ def align_justify(g):
         L(g.line((3.5, 10.0), (20.5, 10.0))),
         L(g.line((3.5, 14.5), (20.5, 14.5))),
         L(g.line((3.5, 19.0), (20.5, 19.0))),
+    ]
+
+
+# =====================================================================================================================
+# Download file types and video quality tiers
+
+
+@icon("file-pdf", "A PDF document", duotone=True)
+def file_pdf(g):
+    # Folded document with a notched ribbon bookmark hanging from the top edge and two crisp lines below.
+    ribbon = g.poly([(8.0, 2.5), (12.8, 2.5), (12.8, 11.4), (10.4, 9.2), (8.0, 11.4)], [0.6, 0.6, 0.6, 0.4, 0.6])
+    return [
+        S(page_shape(g)),
+        C(ribbon),
+        L(g.line((8.2, 14.6), (15.8, 14.6)) + g.line((8.2, 17.8), (13.6, 17.8)), "cut"),
+    ]
+
+
+@icon("file-spreadsheet", "A spreadsheet or table file", duotone=True)
+def file_spreadsheet(g):
+    # Rounded table with a solid top header bar and a crisp 2x2 cell grid below.
+    return [
+        P(g.rect(2.5, 3.5, 19.0, 4.6, (3.0, 3.0, 0.8, 0.8))),
+        S(g.rect(2.5, 9.6, 19.0, 10.9, (0.8, 0.8, 3.0, 3.0))),
+        L(g.line((10.0, 9.6), (10.0, 20.5)) + g.line((2.5, 15.0), (21.5, 15.0)), "cut"),
+    ]
+
+
+@icon("file-presentation", "A slide deck or presentation file", duotone=True)
+def file_presentation(g):
+    # Projection screen hanging from a top bar, tripod legs below, and rising chart bars inside.
+    bars = (
+        g.rect(7.2, 13.0, 2.2, 2.6, 0.8, snap=False)
+        + g.rect(10.9, 10.8, 2.2, 4.8, 0.8, snap=False)
+        + g.rect(14.6, 9.2, 2.2, 6.4, 0.8, snap=False)
+    )
+    return [
+        P(g.rect(2.2, 3.2, 19.6, 2.6, 1.3)),
+        S(g.rect(3.6, 7.0, 16.8, 10.4, (0.8, 0.8, 2.4, 2.4))),
+        C(bars),
+        L(g.line((12.0, 17.6), (12.0, 21.0)) + g.line((8.2, 21.0), (12.0, 18.8), (15.8, 21.0))),
+    ]
+
+
+@icon("file-ebook", "An e-book or publication", duotone=True)
+def file_ebook(g):
+    # Closed bound book with a distinct rounded spine on the left and a notched bookmark at the top.
+    bookmark = g.poly([(13.8, 2.5), (17.8, 2.5), (17.8, 10.6), (15.8, 8.8), (13.8, 10.6)], [0.4, 0.4, 0.5, 0.4, 0.5])
+    return [
+        P(g.rect(3.6, 2.5, 4.2, 19.0, (3.0, 0.8, 0.8, 3.0))),
+        S(g.rect(9.0, 2.5, 11.4, 19.0, (0.8, 3.0, 3.0, 0.8))),
+        C(bookmark),
+    ]
+
+
+@icon("file-package", "An application, installer or package", duotone=True, aliases=("installer", "app-package"))
+def file_package(g):
+    # Isometric rounded 3D package cube: solid top diamond lid above two angled side faces.
+    top = g.poly([(12.0, 2.4), (20.4, 7.0), (12.0, 11.4), (3.6, 7.0)], [1.6, 1.2, 1.0, 1.2])
+    body = g.poly([(3.4, 8.6), (12.0, 13.1), (20.6, 8.6), (20.6, 16.9), (12.0, 21.6), (3.4, 16.9)], [1.0, 0.8, 1.0, 1.8, 1.8, 1.8])
+    return [
+        P(top),
+        S(body),
+        L(g.line((12.0, 12.8), (12.0, 21.4)), "cut"),
+    ]
+
+
+@icon("file-disk", "A disk image file", duotone=True, aliases=("disk-image", "iso"))
+def file_disk(g):
+    # Rounded drive enclosure with a circular disk platter ring (leaving the spindle solid) and base slot.
+    return [
+        S(g.rect(3.8, 2.4, 16.4, 19.2, 3.4)),
+        L(g.circle(12.0, 9.8, 4.4), "cut"),
+        L(g.line((8.0, 18.2), (16.0, 18.2)), "cut"),
+    ]
+
+
+@icon("file-font", "A font or typeface file", duotone=True)
+def file_font(g):
+    # Filled calligraphy fountain-pen nib over a rounded collar (letter-free, per IconGuide section 2).
+    nib = g.poly(
+        [(12.0, 2.6), (18.8, 10.4), (15.4, 16.2), (8.6, 16.2), (5.2, 10.4)],
+        [0.9, 1.6, 1.0, 1.0, 1.6],
+    )
+    return [
+        P(nib),
+        S(g.rect(7.2, 17.6, 9.6, 3.6, 1.6)),
+        H(g.circle(12.0, 10.6, 1.8)),
+        L(g.line((12.0, 2.8), (12.0, 9.4)), "hole", weight=max(g.weight * 0.78, 1.0)),
+    ]
+
+
+@icon("quality-best", "Best available video quality", duotone=True)
+def quality_best(g):
+    # Filled rounded crown over a solid base band: immediately reads as top/recommended pick.
+    crown = g.poly(
+        [(3.2, 15.8), (2.8, 7.6), (8.2, 11.4), (12.0, 5.0), (15.8, 11.4), (21.2, 7.6), (20.8, 15.8)],
+        [1.4, 1.4, 0.9, 1.5, 0.9, 1.4, 1.4],
+    )
+    return [
+        S(crown),
+        P(g.rect(3.6, 17.2, 16.8, 3.0, 1.5)),
+    ]
+
+
+@icon("quality-uhd", "4K Ultra HD video quality (2160p)", duotone=True)
+def quality_uhd(g):
+    # Filled cinema clapperboard: angled striped clap bar over a rounded slate body with a play cut-out.
+    top = g.poly([(3.0, 8.2), (2.4, 5.2), (20.2, 2.4), (20.8, 5.4)], [1.0, 1.2, 1.2, 1.0])
+    body = g.rect(2.6, 8.8, 18.8, 12.2, (1.2, 1.2, 3.2, 3.2))
+    stripes = g.line((8.2, 4.0), (10.0, 7.2)) + g.line((14.2, 3.0), (16.0, 6.2))
+    return [
+        P(top),
+        L(stripes, "hole", weight=max(g.weight * 0.85, 1.0)),
+        S(body),
+        C(play_shape(g, 12.2, 14.9, 6.8)),
+    ]
+
+
+@icon("quality-qhd", "1440p Quad HD video quality", duotone=True)
+def quality_qhd(g):
+    # Four filled rounded 16:9 widescreen tiles arranged in a 2x2 Quad HD grid.
+    w, h = (8.6, 6.0) if g.small else (8.8, 6.0)
+    gx, gy = 2.0, 2.2
+    x0, x1 = 12.0 - gx / 2.0 - w, 12.0 + gx / 2.0
+    y0, y1 = 12.0 - gy / 2.0 - h, 12.0 + gy / 2.0
+    return [
+        P(g.rect(x0, y0, w, h, 2.0, snap=False) + g.rect(x1, y1, w, h, 2.0, snap=False)),
+        S(g.rect(x1, y0, w, h, 2.0, snap=False) + g.rect(x0, y1, w, h, 2.0, snap=False)),
+    ]
+
+
+@icon("quality-fhd", "1080p Full HD video quality", duotone=True)
+def quality_fhd(g):
+    # Filled 16:9 widescreen display on a rounded stand base with a play cut-out (Full HD).
+    return [
+        S(g.rect(2.0, 3.2, 20.0, 13.6, 3.4)),
+        C(play_shape(g, 12.2, 10.0, 7.2)),
+        P(g.rect(7.2, 18.6, 9.6, 2.4, 1.2)),
+    ]
+
+
+@icon("quality-hd", "720p HD video quality", duotone=True)
+def quality_hd(g):
+    # Filled horizontal filmstrip with rounded side sprocket holes and a centered frame cut-out (HD).
+    holes = ""
+    for y in (7.4, 12.0, 16.6):
+        holes += g.rect(4.2, y - 1.1, 2.2, 2.2, 0.8, snap=False)
+        holes += g.rect(17.6, y - 1.1, 2.2, 2.2, 0.8, snap=False)
+    return [
+        S(g.rect(2.2, 4.0, 19.6, 16.0, 3.4)),
+        H(holes),
+        C(g.rect(8.2, 7.2, 7.6, 9.6, 1.6, snap=False)),
+    ]
+
+
+@icon("quality-sd", "480p standard definition video quality", duotone=True)
+def quality_sd(g):
+    # Filled classic 4:3 SD TV with rounded V-antennae on top and a play cut-out (Standard Definition).
+    return [
+        L(g.line((8.2, 2.8), (12.0, 6.6), (15.8, 2.8))),
+        S(g.rect(3.4, 6.6, 17.2, 14.4, 3.6)),
+        C(play_shape(g, 12.2, 13.8, 6.6)),
+    ]
+
+
+@icon("audio-mp3", "MP3 audio format", duotone=True)
+def audio_mp3(g):
+    # Filled vinyl audio disc with center spindle hole and twin groove arcs.
+    return [
+        S(g.circle(12.0, 12.0, 9.2)),
+        L(g.arc(12.0, 12.0, 5.8, 18, 92) + g.arc(12.0, 12.0, 5.8, 198, 272), "cut"),
+        H(g.circle(12.0, 12.0, 2.4)),
+    ]
+
+
+@icon("audio-m4a", "M4A (AAC) audio format", duotone=True)
+def audio_m4a(g):
+    # Rounded album-art square tile with a bold single eighth-note cut out.
+    return [
+        S(g.rect(2.8, 2.8, 18.4, 18.4, 4.6)),
+        C(g.ellipse(10.0, 15.6, 2.8, 2.3)),
+        L(g.line((12.4, 15.2), (12.4, 7.6), (16.8, 6.8)), "cut"),
+    ]
+
+
+@icon("audio-opus", "Opus high-efficiency audio format", duotone=True)
+def audio_opus(g):
+    # Rounded acoustic capsule with a continuous smooth sine wave cut out.
+    wave = g.path("M5.8 12C7.4 7.6 9.6 7.6 12 12C14.4 16.4 16.6 16.4 18.2 12")
+    return [
+        S(g.rect(2.2, 5.2, 19.6, 13.6, 6.8)),
+        L(wave, "cut"),
     ]

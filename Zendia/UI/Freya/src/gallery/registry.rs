@@ -1253,7 +1253,12 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
             GalleryStateSpec {
                 id: "manage-video-button",
                 label: "Video button",
-                description: "The download button over a video in the page (any site), outside its top right corner.",
+                description: "The Liquid Glass download button over a video in the page, with its quality badge.",
+            },
+            GalleryStateSpec {
+                id: "manage-video-button-menu",
+                label: "Video button · Menu",
+                description: "The download button with its Liquid Glass quality and audio format menu open.",
             },
             GalleryStateSpec {
                 id: "manage-video-button-drm",

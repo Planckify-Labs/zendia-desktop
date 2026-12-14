@@ -10,6 +10,7 @@
 
 use crate::ui::chrome::menus::{AnchorRect, OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
+use crate::ui::downloads::icons::{category_icon, download_file_icon, file_group_icon};
 use crate::ui::downloads::try_use_download_details_state;
 use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::{Flag, Icon, IconButton, IconSize, KitChip};
@@ -28,9 +29,8 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::downloads::categories::{ListFilter, StatusFilter};
 use zendia_browser_core::downloads::{
     self, DownloadFileGroup, DownloadFilter, DownloadWhenFilter, build_download_context_menu_with_queues, can_cancel,
-    can_pause, can_resume, can_retry, can_start_over, can_stop_keep, current_unix_seconds, file_group_of,
-    format_display_url, format_status_line, group_downloads_by_day, has_file, is_finished, is_pending,
-    needs_start_over, progress_fraction,
+    can_pause, can_resume, can_retry, can_start_over, can_stop_keep, current_unix_seconds, format_display_url,
+    format_status_line, group_downloads_by_day, has_file, is_finished, is_pending, needs_start_over, progress_fraction,
 };
 use zendia_browser_core::library::LibrarySection;
 use zendia_browser_core::model::{Download, DownloadId, DownloadStatus};
@@ -313,7 +313,9 @@ impl Component for DownloadsSection {
                 "File type",
                 DownloadFileGroup::ALL
                     .into_iter()
-                    .map(|g| LibraryFilterChip::new(g.id(), g.label(), current_groups.contains(&g)))
+                    .map(|g| {
+                        LibraryFilterChip::new(g.id(), g.label(), current_groups.contains(&g)).icon(file_group_icon(g))
+                    })
                     .collect(),
             ),
             LibraryFilterGroup::new(
@@ -335,7 +337,10 @@ impl Component for DownloadsSection {
                 "Category",
                 cat_defs
                     .iter()
-                    .map(|c| LibraryFilterChip::new(c.id.clone(), c.name.clone(), current_categories.contains(&c.id)))
+                    .map(|c| {
+                        LibraryFilterChip::new(c.id.clone(), c.name.clone(), current_categories.contains(&c.id))
+                            .icon(category_icon(&c.id))
+                    })
                     .collect(),
             ),
             LibraryFilterGroup::new(
@@ -1459,15 +1464,7 @@ fn build_download_icon_box(
     let (icon_name, role) = match &download.status {
         DownloadStatus::Failed { .. } | DownloadStatus::Damaged { .. } => ("warning", ThemeRole::Danger),
         DownloadStatus::Cancelled => ("close", ThemeRole::TextMuted),
-        _ => match file_group_of(&download.filename) {
-            Some(DownloadFileGroup::Images) => ("camera", ThemeRole::Accent),
-            Some(DownloadFileGroup::Video) => ("play", ThemeRole::Accent),
-            Some(DownloadFileGroup::Audio) => ("music", ThemeRole::Accent),
-            Some(DownloadFileGroup::Documents) => ("document", ThemeRole::Text),
-            Some(DownloadFileGroup::Archives) => ("folder", ThemeRole::Text),
-            Some(DownloadFileGroup::Apps) => ("bolt", ThemeRole::Text),
-            None => ("downloads", ThemeRole::TextMuted),
-        },
+        _ => download_file_icon(&download.filename, download.kind),
     };
 
     let tile_bg = match theme.scheme {
@@ -1481,7 +1478,7 @@ fn build_download_icon_box(
         .corner_radius(CornerRadius::new_all(8.0))
         .background(tile_bg)
         .center()
-        .child(Icon::new(icon_name).size(IconSize::Regular).role(role))
+        .child(Icon::new(icon_name).size(IconSize::Large).duotone(true).role(role))
         .into_element()
 }
 

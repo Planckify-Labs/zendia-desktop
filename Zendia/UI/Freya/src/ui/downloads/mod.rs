@@ -14,6 +14,7 @@ pub mod automation_settings;
 pub mod click_n_load;
 pub mod details_popover;
 pub mod general_settings;
+pub mod icons;
 pub mod properties;
 pub mod settings;
 pub mod torrent_add;

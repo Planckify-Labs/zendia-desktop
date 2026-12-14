@@ -733,7 +733,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     IconEntry {
         name: "document",
         meaning: "A file or a page",
-        duotone: false,
+        duotone: true,
         motion: IconMotion::Still,
         files: [
             include_bytes!("../../../../../Base/res/icons/ui/12/document.svg"),
@@ -901,7 +901,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     IconEntry {
         name: "image",
         meaning: "A picture",
-        duotone: false,
+        duotone: true,
         motion: IconMotion::Still,
         files: [
             include_bytes!("../../../../../Base/res/icons/ui/12/image.svg"),
@@ -913,7 +913,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     IconEntry {
         name: "video",
         meaning: "A video",
-        duotone: false,
+        duotone: true,
         motion: IconMotion::Still,
         files: [
             include_bytes!("../../../../../Base/res/icons/ui/12/video.svg"),
@@ -937,7 +937,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     IconEntry {
         name: "archive",
         meaning: "An archive",
-        duotone: false,
+        duotone: true,
         motion: IconMotion::Still,
         files: [
             include_bytes!("../../../../../Base/res/icons/ui/12/archive.svg"),
@@ -2602,6 +2602,198 @@ pub const ICON_TABLE: &[IconEntry] = &[
             include_bytes!("../../../../../Base/res/icons/ui/32/align-justify.svg"),
         ],
     },
+    IconEntry {
+        name: "file-pdf",
+        meaning: "A PDF document",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/file-pdf.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/file-pdf.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/file-pdf.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/file-pdf.svg"),
+        ],
+    },
+    IconEntry {
+        name: "file-spreadsheet",
+        meaning: "A spreadsheet or table file",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/file-spreadsheet.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/file-spreadsheet.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/file-spreadsheet.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/file-spreadsheet.svg"),
+        ],
+    },
+    IconEntry {
+        name: "file-presentation",
+        meaning: "A slide deck or presentation file",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/file-presentation.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/file-presentation.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/file-presentation.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/file-presentation.svg"),
+        ],
+    },
+    IconEntry {
+        name: "file-ebook",
+        meaning: "An e-book or publication",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/file-ebook.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/file-ebook.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/file-ebook.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/file-ebook.svg"),
+        ],
+    },
+    IconEntry {
+        name: "file-package",
+        meaning: "An application, installer or package",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/file-package.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/file-package.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/file-package.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/file-package.svg"),
+        ],
+    },
+    IconEntry {
+        name: "file-disk",
+        meaning: "A disk image file",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/file-disk.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/file-disk.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/file-disk.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/file-disk.svg"),
+        ],
+    },
+    IconEntry {
+        name: "file-font",
+        meaning: "A font or typeface file",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/file-font.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/file-font.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/file-font.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/file-font.svg"),
+        ],
+    },
+    IconEntry {
+        name: "quality-best",
+        meaning: "Best available video quality",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/quality-best.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/quality-best.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/quality-best.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/quality-best.svg"),
+        ],
+    },
+    IconEntry {
+        name: "quality-uhd",
+        meaning: "4K Ultra HD video quality (2160p)",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/quality-uhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/quality-uhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/quality-uhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/quality-uhd.svg"),
+        ],
+    },
+    IconEntry {
+        name: "quality-qhd",
+        meaning: "1440p Quad HD video quality",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/quality-qhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/quality-qhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/quality-qhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/quality-qhd.svg"),
+        ],
+    },
+    IconEntry {
+        name: "quality-fhd",
+        meaning: "1080p Full HD video quality",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/quality-fhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/quality-fhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/quality-fhd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/quality-fhd.svg"),
+        ],
+    },
+    IconEntry {
+        name: "quality-hd",
+        meaning: "720p HD video quality",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/quality-hd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/quality-hd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/quality-hd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/quality-hd.svg"),
+        ],
+    },
+    IconEntry {
+        name: "quality-sd",
+        meaning: "480p standard definition video quality",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/quality-sd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/quality-sd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/quality-sd.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/quality-sd.svg"),
+        ],
+    },
+    IconEntry {
+        name: "audio-mp3",
+        meaning: "MP3 audio format",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/audio-mp3.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/audio-mp3.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/audio-mp3.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/audio-mp3.svg"),
+        ],
+    },
+    IconEntry {
+        name: "audio-m4a",
+        meaning: "M4A (AAC) audio format",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/audio-m4a.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/audio-m4a.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/audio-m4a.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/audio-m4a.svg"),
+        ],
+    },
+    IconEntry {
+        name: "audio-opus",
+        meaning: "Opus high-efficiency audio format",
+        duotone: true,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/audio-opus.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/audio-opus.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/audio-opus.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/audio-opus.svg"),
+        ],
+    },
 ];
 
 /// The icons people pick for a space: never used as interface icons.
@@ -3365,6 +3557,10 @@ pub const ICON_ALIASES: &[(&str, &str)] = &[
     ("magnet", "torrent"),
     ("debrid", "cloud"),
     ("rss", "feed"),
+    ("installer", "file-package"),
+    ("app-package", "file-package"),
+    ("disk-image", "file-disk"),
+    ("iso", "file-disk"),
 ];
 
 /// Names spaces were given before the redesign, and the space icon each now shows.

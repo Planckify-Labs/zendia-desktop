@@ -160,7 +160,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
             model.library_media.clear();
             model.library_media_folders.clear();
         }
-        "manage-video-button" | "manage-video-button-drm" => {
+        "manage-video-button" | "manage-video-button-menu" | "manage-video-button-drm" => {
             model.downloads = super::manage_fixtures::sample_rows(now);
             if let Some(tab) = model.active_tab {
                 model.media_hover = Some(super::video_fixtures::sample_media_hover(
@@ -253,6 +253,8 @@ impl Component for LibraryMediaSection {
         use_provide_context(move || crate::ui::library::sections::downloads::DownloadsQueuesHint(queues_open));
         let selection_hint = use_state(Vec::<zendia_browser_core::model::DownloadId>::new);
         use_provide_context(move || crate::ui::library::sections::downloads::DownloadsSelectionHint(selection_hint));
+        let media_menu_hint = use_state(|| false);
+        use_provide_context(move || crate::ui::page::media_button::MediaButtonMenuHint(media_menu_hint));
         let properties_state = try_consume_context::<crate::ui::downloads::properties::DownloadPropertiesState>();
         let archive_password_state =
             try_consume_context::<crate::ui::downloads::archive_password::ArchivePasswordState>();
@@ -280,6 +282,8 @@ impl Component for LibraryMediaSection {
             {
                 let mut q = queues_open;
                 q.set(self.state_id == "manage-queues");
+                let mut mm = media_menu_hint;
+                mm.set(self.state_id == "manage-video-button-menu");
                 let mut sel = selection_hint;
                 sel.set(if self.state_id == "manage-selected" {
                     vec![
@@ -395,6 +399,7 @@ impl Component for LibraryMediaSection {
             "manage-video-failed" => "Video · a private video",
             "downloads-videos" => "Downloads · video rows and their route",
             "manage-video-button" => "Page · the download button over a video",
+            "manage-video-button-menu" => "Page · download button with quality & audio menu open",
             "manage-video-button-drm" => "Page · a copy-protected video",
             "torrent-add-ready" => "Add torrent · file tree with sizes and ticks",
             "torrent-add-failed" => "Add torrent · a damaged torrent",

@@ -788,6 +788,9 @@ impl Component for PageArea {
         // NB: Zen's share links get no preview card: without a share server there is nothing true to show (the card
         //     showed a sample space), so the link's own page loads (`ShareReceiveOverlay` stays in the gallery).
 
+        let media_button_menu_hint = try_consume_context::<crate::ui::page::media_button::MediaButtonMenuHint>()
+            .map(|h| *h.0.read())
+            .unwrap_or(false);
         let media_button = {
             let now = core.model().read().media_hover.clone();
             if now.is_some() && *last_media.peek() != now {
@@ -819,6 +822,7 @@ impl Component for PageArea {
                         lookup,
                         feedback,
                         hovered: media_button_hovered,
+                        initial_menu_open: media_button_menu_hint,
                     }
                     .into_element(),
                 )

@@ -7,7 +7,8 @@
 
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{IconButton, IconSize, KitCheckbox, KitChip, Spinner, TextField};
+use crate::ui::downloads::icons::{category_icon, download_file_icon};
+use crate::ui::kit::{Icon, IconButton, IconSize, KitCheckbox, KitChip, Spinner, TextField};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -15,6 +16,7 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::downloads::format_bytes;
 use zendia_browser_core::downloads::grabber::{GrabFilters, GrabItem, GrabPackage, Lookup, is_zip, visible};
 use zendia_browser_core::menus::ResolvedMenuItem;
+use zendia_browser_core::model::DownloadKind;
 
 /// A placeholder that breathes while a link is looked up.
 #[derive(Clone, PartialEq)]
@@ -162,6 +164,7 @@ impl Component for GrabberPanel {
             let (set, f) = (set_filters.clone(), filters.clone());
             chips.push(
                 KitChip::new(label)
+                    .icon(category_icon(id))
                     .selected(filters.categories.iter().any(|c| c == id))
                     .on_press(move |_| {
                         let mut f = f.clone();
@@ -188,13 +191,25 @@ impl Component for GrabberPanel {
                     .into_element(),
             );
         }
+        // Explicit rows of three: Freya's wrap squeezes the last chip in a narrow column until its label breaks.
+        let mut chip_iter = chips.into_iter().peekable();
+        let mut filter_rows: Vec<Element> = Vec::new();
+        while chip_iter.peek().is_some() {
+            let row: Vec<Element> = chip_iter.by_ref().take(3).collect();
+            filter_rows.push(
+                rect()
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .spacing(5.0)
+                    .children(row)
+                    .into_element(),
+            );
+        }
         let filter_row = rect()
             .width(Size::fill())
             .padding(Gaps::new(0.0, 12.0, 6.0, 12.0))
-            .direction(Direction::Horizontal)
-            .content(Content::wrap_spacing(5.0))
             .spacing(5.0)
-            .children(chips);
+            .children(filter_rows);
 
         // Packages.
         let packages: Vec<Element> = grabber
@@ -477,6 +492,7 @@ impl Component for ItemRow {
                 .into_element(),
         };
         let url = i.url.clone();
+        let (file_icon, file_role) = download_file_icon(&i.path, DownloadKind::Http);
         rect()
             .width(Size::fill())
             .padding(Gaps::new(2.0, 4.0, 2.0, 28.0))
@@ -486,6 +502,11 @@ impl Component for ItemRow {
             .spacing(6.0)
             .child(KitCheckbox::new(i.checked).on_toggle(move |v: bool| {
                 tick_core.invoke_or_log(Command::DownloadGrabberToggle { id, checked: v });
+            }))
+            .child(Icon::new(file_icon).size(IconSize::Regular).role(if i.checked {
+                file_role
+            } else {
+                ThemeRole::TextMuted
             }))
             .child(
                 label()

@@ -6,6 +6,7 @@
 //! post-processing, the file name it gets, and for a playlist its entries with ticks.
 
 use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::downloads::icons::video_pick_icon;
 use crate::ui::kit::{
     GlassPanel, IconButton, IconSize, KitCheckbox, KitChip, PopupPresence, Spinner, TextField, use_last_some,
 };
@@ -536,6 +537,7 @@ fn shown_body(
                 Some(b) => format!("{} · {}", k.label, format_bytes(b)),
                 None => k.label.clone(),
             })
+            .icon(video_pick_icon(&k.id))
             .selected(p.format.is_none() && p.pick == k.id)
             .on_press(move |_| {
                 c.invoke_or_log(Command::DownloadVideoPick { pick: id.clone() });
@@ -543,11 +545,11 @@ fn shown_body(
             .into_element()
         })
         .collect();
-    // Rows of five: a wrapped row squeezes its last chip until the label breaks.
+    // Rows of four: a wrapped row squeezes its last chip until the label breaks.
     let mut chips = chips.into_iter().peekable();
     let mut chip_rows: Vec<Element> = Vec::new();
     while chips.peek().is_some() {
-        let row: Vec<Element> = chips.by_ref().take(5).collect();
+        let row: Vec<Element> = chips.by_ref().take(4).collect();
         chip_rows.push(
             rect()
                 .direction(Direction::Horizontal)
