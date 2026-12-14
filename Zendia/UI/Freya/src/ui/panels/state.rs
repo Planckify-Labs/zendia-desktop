@@ -13,7 +13,7 @@ use crate::ui::theme::motion;
 use freya::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID, InstructionAttachment};
-use zendia_browser_core::contributions::SidePanelId;
+use zendia_browser_core::contributions::{SidePanelId, SidePanelSide};
 use zendia_browser_core::events::ViewRequest;
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 
@@ -69,6 +69,10 @@ pub struct DockHostState {
     pub slide_resizing: State<BTreeSet<SidePanelId>>,
     /// True while a text input or sub-overlay inside the agent panel requests slide auto-hide to stay paused.
     pub slide_keep_open: State<bool>,
+    /// Measured global `(min_x, min_y, width, height)` hit-rect of each currently mounted closed Slide handle stick,
+    /// keyed by `(panel_id, side == SidePanelSide::Right)`. Read with `.peek()` in pointer handlers so hovering a
+    /// stick suppresses compact-sidebar edge reveal without causing re-renders.
+    pub slide_handle_rects: State<BTreeMap<(SidePanelId, bool), (f32, f32, f32, f32)>>,
     /// Measured width of the window's page stage (body excluding sidebar), used for Split fallback checks.
     pub stage_width: State<f32>,
     /// Measured global `(x, y, width, height)` of the model chip trigger for anchoring the model card.
@@ -270,6 +274,44 @@ impl DockHostState {
         !self.slide_resizing.peek().is_empty()
     }
 
+    /// Records the measured global hit-rect `(min_x, min_y, width, height)` of a mounted closed Slide handle stick.
+    pub fn set_slide_handle_rect(&mut self, panel_id: &SidePanelId, side: SidePanelSide, rect: (f32, f32, f32, f32)) {
+        let key = (panel_id.clone(), side == SidePanelSide::Right);
+        let unchanged = self.slide_handle_rects.peek().get(&key).is_some_and(|prev| {
+            (prev.0 - rect.0).abs() <= 0.5
+                && (prev.1 - rect.1).abs() <= 0.5
+                && (prev.2 - rect.2).abs() <= 0.5
+                && (prev.3 - rect.3).abs() <= 0.5
+        });
+        if !unchanged {
+            let mut next = self.slide_handle_rects.peek().clone();
+            next.insert(key, rect);
+            self.slide_handle_rects.set(next);
+        }
+    }
+
+    /// Removes a closed Slide handle stick's measured hit-rect when its handle unmounts.
+    pub fn remove_slide_handle_rect(&mut self, panel_id: &SidePanelId, side: SidePanelSide) {
+        let key = (panel_id.clone(), side == SidePanelSide::Right);
+        if self.slide_handle_rects.peek().contains_key(&key) {
+            let mut next = self.slide_handle_rects.peek().clone();
+            next.remove(&key);
+            self.slide_handle_rects.set(next);
+        }
+    }
+
+    /// Returns whether global window point `(gx, gy)` lies over any mounted closed Slide handle stick on `side`.
+    pub fn is_point_in_slide_handle(&self, side: SidePanelSide, gx: f32, gy: f32) -> bool {
+        let side_is_right = side == SidePanelSide::Right;
+        let open = self.open_panels.peek();
+        self.slide_handle_rects
+            .peek()
+            .iter()
+            .any(|((panel_id, is_right), &rect)| {
+                *is_right == side_is_right && !open.contains(panel_id) && slide_handle_rect_contains(rect, gx, gy)
+            })
+    }
+
     /// Returns `true` when any side panel surface is actively capturing text input (composer, model search,
     /// instructions editor, or web chat add-site field). Used by the window key handler so vim/global bindings do not
     /// intercept typing.
@@ -380,6 +422,7 @@ pub fn use_provide_dock_state() -> DockHostState {
         slide_timer_seq: use_state(BTreeMap::new),
         slide_resizing: use_state(BTreeSet::new),
         slide_keep_open: use_state(|| false),
+        slide_handle_rects: use_state(BTreeMap::new),
         stage_width: use_state(|| 1120.0f32),
         model_chip_anchor: use_state(|| None),
         pinned_ring_phase: use_state(|| None),
@@ -393,4 +436,13 @@ pub fn use_provide_dock_state() -> DockHostState {
 /// Looks up [`DockHostState`] if a parent window or gallery fixture provided one.
 pub fn try_use_dock_state() -> Option<DockHostState> {
     try_consume_context::<DockHostState>()
+}
+
+/// Returns whether global window point `(gx, gy)` hits a measured Slide handle stick rect `(rx, ry, rw, rh)`.
+///
+/// Includes a `1px` horizontal tolerance so subpixel rounding at the outer window edge (`x = 0` or `x = width`)
+/// never leaks a stick hover through to the compact sidebar edge trigger.
+pub fn slide_handle_rect_contains(rect: (f32, f32, f32, f32), gx: f32, gy: f32) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    rw > 0.5 && rh > 0.5 && gx >= rx - 1.0 && gx <= rx + rw + 1.0 && gy >= ry && gy <= ry + rh
 }

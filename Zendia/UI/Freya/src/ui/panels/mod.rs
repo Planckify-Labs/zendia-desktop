@@ -11,8 +11,9 @@
 //! - **Slide**: identical geometry and look to Float (`10px` inset, `16px` radius, same shadow/border/focus ring),
 //!   differing only in behaviour: auto-hides `400ms` after pointer leave (keeping open while resting in the gap
 //!   between the panel and the window edge, or while pinned by typing, pending confirmation, dictation, resizing, or
-//!   a sub-popover), paired with a `10px` edge handle (`4px x 56px` growing to `4px x 88px` on hover/unseen) per closed
-//!   slide panel that re-opens on `100ms` hover or click.
+//!   a sub-popover), paired with a gutter stick (`4px x 56px` growing to `4px x 88px` on hover/unseen) per closed
+//!   slide panel that re-opens only when hovering (`100ms`) or clicking the stick itself, leaving the rest of the
+//!   window edge free for the compact sidebar or sidebar resize strip.
 //! - **Split**: in-flow glass sibling beside the page card with an `8px` gap and `10px` radius; automatically falls
 //!   back to Float (or Slide) when the stage cannot fit both the panel and the minimum page width.
 //! - **Motion**: `360ms` spring entrance and `180ms` ease-in exit (`DF-01`), `150ms` inner accent focus ring (`DF-02`),
@@ -25,9 +26,12 @@
 
 pub mod state;
 
-pub use state::{DictationState, DockHostState, try_use_dock_state, use_provide_dock_state};
+pub use state::{
+    DictationState, DockHostState, slide_handle_rect_contains, try_use_dock_state, use_provide_dock_state,
+};
 
-use crate::ui::core_view::use_core;
+use crate::ui::chrome::sidebar::{SidebarViewState, try_use_sidebar_state};
+use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{DeclaredUi, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
@@ -46,7 +50,7 @@ use zendia_browser_core::agent::{
 };
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{ContributionSource, SidePanelId, SidePanelLayout, SidePanelSide};
-use zendia_browser_core::model::{BrowserModel, ConversationStatus, ServiceId, ServiceStatus, StepKind};
+use zendia_browser_core::model::{BrowserModel, ConversationStatus, ServiceId, ServiceStatus, SidebarSide, StepKind};
 use zendia_browser_core::modules::{PluginId, PluginStatus, service_down_summary, service_status_in};
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 
@@ -63,9 +67,13 @@ pub const SPLIT_GAP: f32 = 8.0;
 const SLIDE_WINDOW_EDGE_GAP: f32 = 8.0;
 /// Hit strip width of the page-facing edge resize grip.
 const RESIZE_HIT_WIDTH: f32 = 8.0;
-/// Height of a Slide-mode handle's hit zone where its gutter is the sidebar's resize strip: only around the stick, so
-/// the rest of the strip still resizes the sidebar.
-const SLIDE_HANDLE_SHARED_HIT: f32 = 104.0;
+/// Resting height of a closed Slide panel's edge stick (`DF-12`).
+const SLIDE_STICK_REST_HEIGHT: f32 = 56.0;
+/// Expanded height of a closed Slide panel's edge stick on hover or unseen activity (`DF-12`).
+const SLIDE_STICK_EXPANDED_HEIGHT: f32 = 88.0;
+/// Vertical padding above and below a Slide handle stick inside its hit zone so hovering its rounded caps feels
+/// reliable while leaving the rest of the edge free for the compact sidebar or sidebar resize strip.
+const SLIDE_HANDLE_HIT_PAD: f32 = 4.0;
 /// Relative paint layer for the page-facing resize grip so it sits above deep nested web views (`PageSurface`).
 const GRIP_RELATIVE_LAYER: i16 = 32;
 /// Relative paint layer for the panel's subtle 1px border outline so web pages never paint over it.
@@ -1770,6 +1778,36 @@ impl Component for SlideHandlePulseBar {
     }
 }
 
+/// Hit height of a closed Slide handle: tightly hugs the stick (`64px` resting, `96px` when hovered or unseen) so
+/// hovering the rest of the edge stays free for the compact sidebar or sidebar resize strip.
+pub fn slide_handle_hit_height(expanded: bool) -> f32 {
+    let stick_h = if expanded {
+        SLIDE_STICK_EXPANDED_HEIGHT
+    } else {
+        SLIDE_STICK_REST_HEIGHT
+    };
+    stick_h + SLIDE_HANDLE_HIT_PAD * 2.0
+}
+
+/// Dismisses an unpinned hover-revealed compact sidebar on `side` when a Slide handle stick opens a panel there, so
+/// grazing the edge on the way to the stick never leaves the sidebar floating on top of the panel.
+fn dismiss_compact_sidebar_on_side(core: &CoreView, sidebar_state: Option<SidebarViewState>, side: SidePanelSide) {
+    let Some(state) = sidebar_state else {
+        return;
+    };
+    let same_side = matches!(
+        (core.model().peek().layout.sidebar_side, side),
+        (SidebarSide::Left, SidePanelSide::Left) | (SidebarSide::Right, SidePanelSide::Right)
+    );
+    if same_side && !*state.compact_pinned.peek() {
+        let mut hide_seq = state.compact_hide_seq;
+        let seq = hide_seq.peek().wrapping_add(1);
+        hide_seq.set(seq);
+        let mut revealed = state.compact_revealed;
+        revealed.set_if_modified(false);
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct SlideHandleEntry {
     panel_id: SidePanelId,
@@ -1781,8 +1819,6 @@ struct SlideHandleEntry {
     share: f32,
     unseen: bool,
     running: bool,
-    /// The gutter is shared with the sidebar's resize strip, so only the stick's surroundings open the panel.
-    shared_gutter: bool,
 }
 
 /// Single Slide-mode edge handle for one closed panel (`DF-11`, `DF-12`).
@@ -1802,7 +1838,16 @@ impl Component for DockSlideHandleItem {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let dock_state = try_use_dock_state();
+        let sidebar_state = try_use_sidebar_state();
         let mut hovered = use_state(|| false);
+
+        let entry_side = self.entry.side;
+        let pid_drop = self.entry.panel_id.clone();
+        use_drop(move || {
+            if let Some(mut ds) = dock_state {
+                ds.remove_slide_handle_rect(&pid_drop, entry_side);
+            }
+        });
 
         let expanded = *hovered.read() || self.entry.unseen;
         let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
@@ -1819,7 +1864,8 @@ impl Component for DockSlideHandleItem {
         });
 
         let t = expand_anim.get().value().clamp(0.0, 1.0);
-        let bar_h = 56.0 + 32.0 * t;
+        let bar_h = SLIDE_STICK_REST_HEIGHT + (SLIDE_STICK_EXPANDED_HEIGHT - SLIDE_STICK_REST_HEIGHT) * t;
+        let hit_h = slide_handle_hit_height(expanded);
         // The stick keeps its panel's own colour at full strength: dimmed, an agent's colour went muddy over the
         // window's glass (the user, 2026-12-06). Hover only lengthens it.
         let bar_opacity = 1.0;
@@ -1827,6 +1873,7 @@ impl Component for DockSlideHandleItem {
 
         let height = Size::percent(self.entry.share);
 
+        let pid_sized = self.entry.panel_id.clone();
         let pid_enter = self.entry.panel_id.clone();
         let pid_leave = self.entry.panel_id.clone();
         let pid_click = self.entry.panel_id.clone();
@@ -1846,24 +1893,31 @@ impl Component for DockSlideHandleItem {
             slide_stick(bar_h, self.entry.accent, scheme).into_element()
         };
 
-        let shared_gutter = self.entry.shared_gutter;
+        // Hit zone hugs only the stick itself so the rest of the edge stays free for the compact sidebar or sidebar
+        // resize strip. A 1/255 alpha fill keeps Freya's hit-tester from leaking hover/drag to a resize strip below.
         let handle = crate::ui::kit::PressWrap::new(Corners::Fixed(0.0))
-            .height(if shared_gutter {
-                Size::px(SLIDE_HANDLE_SHARED_HIT)
-            } else {
-                height.clone()
-            })
+            .height(Size::px(hit_h))
             .width(Size::fill())
             .layer(Layer::OverlayLevel(DOCK_OVERLAY_LEVEL))
-            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+            // Lifts into glass while pressed, sized to the stick hit zone (LiquidGlassEverywhere.md).
             .child(
                 rect()
                     .width(Size::fill())
                     .height(Size::fill())
+                    .background(Color::from_argb(1, 0, 0, 0))
                     .center()
                     .cursor(CursorIcon::Pointer)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt(format!("Open {}", self.entry.title))
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(mut ds) = dock_state {
+                            ds.set_slide_handle_rect(
+                                &pid_sized,
+                                entry_side,
+                                (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height()),
+                            );
+                        }
+                    })
                     .on_pointer_over(move |_| {
                         hovered.set_if_modified(true);
                         if let Some(mut ds) = dock_state {
@@ -1873,6 +1927,7 @@ impl Component for DockSlideHandleItem {
                             spawn(async move {
                                 timer(motion::DOCK_HANDLE_HOVER).await;
                                 if ds.slide_timer_seq_for(&pid) == seq && !ds.is_open(&pid) {
+                                    dismiss_compact_sidebar_on_side(&core_open, sidebar_state, entry_side);
                                     core_open.invoke_or_log(Command::PanelOpen {
                                         panel_id: pid,
                                         focus: false,
@@ -1889,6 +1944,10 @@ impl Component for DockSlideHandleItem {
                     })
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
+                        if let Some(mut ds) = dock_state {
+                            ds.bump_slide_timer_seq(&pid_click);
+                        }
+                        dismiss_compact_sidebar_on_side(&core_click, sidebar_state, entry_side);
                         core_click.invoke_or_log(Command::PanelOpen {
                             panel_id: pid_click.clone(),
                             focus: true,
@@ -1896,8 +1955,8 @@ impl Component for DockSlideHandleItem {
                     })
                     .child(bar),
             );
-        // The segment itself stays transparent and listens to nothing, so outside the hit zone the pointer reaches
-        // whatever lies below: the sidebar's resize strip.
+        // The segment itself stays transparent and listens to nothing, so outside the stick the pointer reaches
+        // whatever lies below: the compact sidebar edge or the sidebar's resize strip.
         rect().height(height).width(Size::fill()).center().child(handle)
     }
 
@@ -1911,8 +1970,6 @@ impl Component for DockSlideHandleItem {
 pub struct SlideGutter {
     /// Width of the strip between the card and whatever is next to it (the window edge or the sidebar).
     pub width: f32,
-    /// The strip is the sidebar's resize strip: handles there leave most of it to resizing.
-    pub shared_with_resize: bool,
 }
 
 /// Builds edge handle elements for EVERY closed side panel whose effective layout is `Slide` (including Split falling
@@ -2002,7 +2059,6 @@ pub fn build_dock_slide_handles(
             share: 100.0,
             unseen,
             running,
-            shared_gutter: false,
         });
     }
 
@@ -2030,7 +2086,6 @@ pub fn build_dock_slide_handles(
             let share = 100.0 / on_side.len() as f32;
             for entry in &mut on_side {
                 entry.share = share;
-                entry.shared_gutter = gutter.shared_with_resize;
             }
             // The sticks sit in the gutter beside the page card, never on the page (the user, 2026-12-06), as the load
             // bar sits in the gap above it.
@@ -2046,7 +2101,7 @@ pub fn build_dock_slide_handles(
                     .width(Size::px(gutter.width))
                     .height(Size::percent(100.0))
                     .children(on_side.into_iter().map(|entry| {
-                        let key = format!("slide-handle:{}", entry.panel_id.0);
+                        let key = format!("slide-handle:{}:{:?}", entry.panel_id.0, entry.side);
                         DockSlideHandleItem {
                             entry,
                             key: DiffKey::None,
@@ -2214,5 +2269,31 @@ mod tests {
         };
         assert_eq!(base.overlay_clearance(), slide.overlay_clearance());
         assert_eq!(slide.overlay_clearance(), 20.0 + 420.0 + FLOAT_INSET);
+    }
+
+    #[test]
+    fn slide_handle_hit_zone_hugs_stick_and_leaves_rest_of_edge_free() {
+        let rest_h = slide_handle_hit_height(false);
+        let expanded_h = slide_handle_hit_height(true);
+        assert_eq!(rest_h, 64.0);
+        assert_eq!(expanded_h, 96.0);
+
+        // Left-edge stick centered vertically in a 900px window (8px gutter).
+        let left_stick = (0.0, 418.0, 8.0, rest_h);
+        assert!(slide_handle_rect_contains(left_stick, 0.0, 450.0));
+        assert!(slide_handle_rect_contains(left_stick, 4.0, 418.0));
+        assert!(slide_handle_rect_contains(left_stick, 8.0, 482.0));
+        // Outside the stick vertically on the same edge -> belongs to the compact sidebar / resize strip.
+        assert!(!slide_handle_rect_contains(left_stick, 3.0, 200.0));
+        assert!(!slide_handle_rect_contains(left_stick, 3.0, 417.0));
+        assert!(!slide_handle_rect_contains(left_stick, 3.0, 483.0));
+        assert!(!slide_handle_rect_contains(left_stick, 3.0, 750.0));
+        // On the page past the gutter -> not on the stick.
+        assert!(!slide_handle_rect_contains(left_stick, 20.0, 450.0));
+
+        // Right-edge stick with slight subpixel offset at the outer window edge.
+        let right_stick = (1591.8, 418.0, 8.0, rest_h);
+        assert!(slide_handle_rect_contains(right_stick, 1600.0, 450.0));
+        assert!(!slide_handle_rect_contains(right_stick, 1600.0, 100.0));
     }
 }

@@ -943,7 +943,6 @@ impl Component for WindowShell {
         // the sidebar's resize strip.
         let gutter_for = |margin: f32| SlideGutter {
             width: if margin > 0.0 { margin } else { RESIZE_HANDLE_WIDTH },
-            shared_with_resize: margin <= 0.0,
         };
         let slide_handle_els = if dom_fs {
             Vec::new()
@@ -1338,23 +1337,26 @@ impl Component for WindowShell {
             sidebar_width
         };
         let floating_sidebar_reach = floating_sidebar_side_inset + floating_sidebar_width + COMPACT_SLACK;
+        let sidebar_panel_side = match sidebar_side {
+            SidebarSide::Left => SidePanelSide::Left,
+            SidebarSide::Right => SidePanelSide::Right,
+        };
+        let slide_panel_open_on_sidebar_side = resolved_panels
+            .iter()
+            .any(|p| !p.closing && p.effective_layout == SidePanelLayout::Slide && p.prefs.side == sidebar_panel_side);
         let drag_ctx_move = drag_ctx.clone();
         let drag_core_move = core.clone();
         let drag_page_move = page_ctx.clone();
         let on_global_pointer_move = move |e: Event<PointerEventData>| {
+            let gx = e.global_location().x as f32;
+            let gy = e.global_location().y as f32;
             if let Some(ref dnd) = drag_ctx_move {
                 let wid = drag_core_move.window_id();
-                dnd.update_internal_pointer(
-                    wid,
-                    e.global_location().x as f32,
-                    e.global_location().y as f32,
-                    &drag_core_move,
-                    drag_page_move.as_ref(),
-                );
+                dnd.update_internal_pointer(wid, gx, gy, &drag_core_move, drag_page_move.as_ref());
             }
             let (x0, y0, width, _) = *shell_area.peek();
-            let x = e.global_location().x as f32 - x0;
-            let y = e.global_location().y as f32 - y0;
+            let x = gx - x0;
+            let y = gy - y0;
             let in_sidebar_zone = match sidebar_side {
                 SidebarSide::Left => x >= 0.0 && x <= floating_sidebar_reach,
                 SidebarSide::Right => x <= width && x >= width - floating_sidebar_reach,
@@ -1396,7 +1398,17 @@ impl Component for WindowShell {
                 let mut hide_seq = state.compact_hide_seq;
                 let ignore_next = state.compact_ignore_next_hover;
 
-                if at_edge && x >= 0.0 && x <= width && !suppress_compact_reveal && !*ignore_next.peek() {
+                let over_slide_handle =
+                    dock_state.is_some_and(|ds| ds.is_point_in_slide_handle(sidebar_panel_side, gx, gy));
+
+                if at_edge
+                    && x >= 0.0
+                    && x <= width
+                    && !suppress_compact_reveal
+                    && !over_slide_handle
+                    && !slide_panel_open_on_sidebar_side
+                    && !*ignore_next.peek()
+                {
                     // Cancel any pending hide timer and reveal.
                     let seq = hide_seq.peek().wrapping_add(1);
                     hide_seq.set(seq);
