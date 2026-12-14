@@ -66,3 +66,7 @@ webext = { path = "../../cgx-webext/crates/webext" }
 # Patched locally to provide Wayland wl_data_device file drag-and-drop alongside clipboard
 # on a single seat data-device, plus immediate X11 XDND file-drop flushing.
 freya-winit = { path = "Vendor/freya-winit" }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

@@ -164,7 +164,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let sidebar_state = use_provide_sidebar_state();
     let address_bar_state = use_provide_address_bar_state();
     let download_arc = use_provide_download_arc();
-    let mut last_click_pos = use_state(|| None::<(f32, f32)>);
+    let last_click_pos = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<(f32, f32)>)));
     let vim_statusline_state = use_provide_vim_statusline_state();
     let vim_picker_state = use_provide_vim_picker_state();
     let region_picker_state = use_provide_region_picker_state();
@@ -334,29 +334,58 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 while let Ok(msg) = rx.recv().await {
                     match msg {
                         WindowInboxMsg::FirstFrameReady { view_id } => {
-                            let mut map = surfaces.write();
-                            map.entry(view_id).or_default().has_frame = true;
+                            let needs_write = !surfaces.peek().get(&view_id).is_some_and(|s| s.has_frame);
+                            if needs_write {
+                                surfaces.write().entry(view_id).or_default().has_frame = true;
+                            }
                         }
                         WindowInboxMsg::Background { view_id, rgb } => {
-                            surfaces.write().entry(view_id).or_default().background = rgb;
+                            let needs_write = surfaces.peek().get(&view_id).map(|s| s.background) != Some(rgb);
+                            if needs_write {
+                                surfaces.write().entry(view_id).or_default().background = rgb;
+                            }
                         }
                         WindowInboxMsg::Cursor { view_id, cursor } => {
-                            surfaces.write().entry(view_id).or_default().cursor = cursor;
+                            page_ctx.set_view_cursor(view_id, cursor);
                         }
                         WindowInboxMsg::LinkHover { view_id, url } => {
-                            surfaces.write().entry(view_id).or_default().hovered_link = url;
+                            let needs_write = match surfaces.peek().get(&view_id) {
+                                Some(s) => s.hovered_link != url,
+                                None => url.is_some(),
+                            };
+                            if needs_write {
+                                surfaces.write().entry(view_id).or_default().hovered_link = url;
+                            }
                         }
                         WindowInboxMsg::Validation { view_id, bubble } => {
-                            surfaces.write().entry(view_id).or_default().validation = bubble;
+                            let needs_write = match surfaces.peek().get(&view_id) {
+                                Some(s) => s.validation != bubble,
+                                None => bubble.is_some(),
+                            };
+                            if needs_write {
+                                surfaces.write().entry(view_id).or_default().validation = bubble;
+                            }
                         }
                         WindowInboxMsg::Tooltip { view_id, text } => {
-                            surfaces.write().entry(view_id).or_default().tooltip = text;
+                            let needs_write = match surfaces.peek().get(&view_id) {
+                                Some(s) => s.tooltip != text,
+                                None => text.is_some(),
+                            };
+                            if needs_write {
+                                surfaces.write().entry(view_id).or_default().tooltip = text;
+                            }
                         }
                         WindowInboxMsg::ClearOverlays { view_id } => {
-                            let mut map = surfaces.write();
-                            let surface = map.entry(view_id).or_default();
-                            surface.validation = None;
-                            surface.tooltip = None;
+                            let needs_write = surfaces
+                                .peek()
+                                .get(&view_id)
+                                .is_some_and(|s| s.validation.is_some() || s.tooltip.is_some());
+                            if needs_write {
+                                let mut map = surfaces.write();
+                                let surface = map.entry(view_id).or_default();
+                                surface.validation = None;
+                                surface.tooltip = None;
+                            }
                         }
                         WindowInboxMsg::ContextMenu {
                             view_id,
@@ -653,6 +682,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         let page_gestures = page_gestures.clone();
         let keymap = keymap.clone();
         let core_slot = std::rc::Rc::clone(&core_slot);
+        let last_click_pos = std::rc::Rc::clone(&last_click_pos);
         let last_arc: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
         move |event| match event {
             CoreEvent::TabClosed { tab_id } => {
@@ -665,7 +695,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     if last.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(400)) {
                         *last = Some(std::time::Instant::now());
                         let size = *Platform::get().current_window().root_size.peek();
-                        let start = (*last_click_pos.peek()).unwrap_or((size.width / 2.0, size.height / 2.0));
+                        let start = last_click_pos.get().unwrap_or((size.width / 2.0, size.height / 2.0));
                         download_arc.launch(start, (24.0, size.height - 24.0));
                     }
                 }
@@ -780,7 +810,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                             let a = *address_bar_state.site_panel_anchor.peek();
                             (a.width > 0.0).then_some((a.x + a.width * 0.5, a.y + a.height))
                         })
-                        .or_else(|| *last_click_pos.peek());
+                        .or_else(|| last_click_pos.get());
                     let ext_ref = Arc::clone(&ext_adapter);
                     if let Some(view_id) = hub_adapter.create_extension_popup_view(popup_url, move |vid| {
                         ext_ref.set_popup_view(vid, true);

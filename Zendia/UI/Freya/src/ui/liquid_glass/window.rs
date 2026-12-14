@@ -16,7 +16,6 @@
 use std::sync::OnceLock;
 
 use freya::prelude::*;
-use skia_safe::canvas::SaveLayerRec;
 use skia_safe::{Canvas, Paint, Rect as SkRect};
 
 use super::appearance::{GlassAppearance, use_glass_appearance};
@@ -169,19 +168,14 @@ fn paint_sheen(canvas: &Canvas, width: f32, height: f32, strength: f32) {
     ) else {
         return;
     };
-    // Brighter towards the light, at the top left.
+    // Brighter towards the light, at the top left. Combine `down` and `across` via `shaders::blend(DstIn)`
+    // in a single draw pass instead of allocating an offscreen `save_layer` FBO on every web frame.
     let Some(across) = linear((0.0, 0.0), (width, 0.0), &[white(1.0), white(0.45)], &[0.0, 1.0]) else {
         return;
     };
-    canvas.save_layer(&SaveLayerRec::default().bounds(&band));
     let mut paint = Paint::default();
-    paint.set_shader(down);
+    paint.set_shader(skia_safe::shaders::blend(skia_safe::BlendMode::DstIn, down, across));
     canvas.draw_rect(band, &paint);
-    let mut falloff = Paint::default();
-    falloff.set_shader(across);
-    falloff.set_blend_mode(skia_safe::BlendMode::DstIn);
-    canvas.draw_rect(band, &falloff);
-    canvas.restore();
 }
 
 fn paint_border(canvas: &Canvas, shape: &Shape, colour: skia_safe::Color) {

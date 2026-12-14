@@ -161,6 +161,15 @@ pub trait WinitPlatformExt {
         host_a11y_id: freya_core::integration::AccessibilityId,
         focused_id: Option<accesskit::NodeId>,
     );
+
+    /// Update (or clear with `None`) the cursor icon for a web-page surface hosted at `host_a11y_id`
+    /// without re-rendering Freya's VirtualDom or triggering a Skia window repaint.
+    fn set_page_cursor(
+        &self,
+        window_id: WindowId,
+        host_a11y_id: freya_core::integration::AccessibilityId,
+        cursor: Option<freya_core::prelude::CursorIcon>,
+    );
 }
 
 /// Winit APIs for the selected window, not necessarily the focused window.
@@ -338,6 +347,21 @@ impl WinitPlatformExt for Platform {
                 window_id,
                 host_a11y_id,
                 focused_id,
+            },
+        ))));
+    }
+
+    fn set_page_cursor(
+        &self,
+        window_id: WindowId,
+        host_a11y_id: freya_core::integration::AccessibilityId,
+        cursor: Option<freya_core::prelude::CursorIcon>,
+    ) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::SetPageCursor {
+                window_id,
+                host_a11y_id,
+                cursor,
             },
         ))));
     }

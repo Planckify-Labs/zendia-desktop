@@ -3218,10 +3218,20 @@ impl BrowserModel {
             }
             Event::ImportStarted { .. } => false,
             Event::ZoomChanged { zoom_level } => {
+                if (self.zoom_level - *zoom_level).abs() < f32::EPSILON {
+                    return false;
+                }
                 self.zoom_level = *zoom_level;
                 true
             }
             Event::TabZoomChanged { tab_id, zoom_level } => {
+                if self
+                    .tab_zoom
+                    .get(tab_id)
+                    .is_some_and(|prev| (*prev - *zoom_level).abs() < f32::EPSILON)
+                {
+                    return false;
+                }
                 self.tab_zoom.insert(*tab_id, *zoom_level);
                 true
             }
@@ -3231,6 +3241,13 @@ impl BrowserModel {
                 explicit_insert,
                 mode_transition_pending,
             } => {
+                if self.keyed_page == *keyed_page
+                    && self.page_editing == *page_editing
+                    && self.explicit_insert == *explicit_insert
+                    && self.mode_transition_pending == *mode_transition_pending
+                {
+                    return false;
+                }
                 self.keyed_page = *keyed_page;
                 self.page_editing = *page_editing;
                 self.explicit_insert = *explicit_insert;

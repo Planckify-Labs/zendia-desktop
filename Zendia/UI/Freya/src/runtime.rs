@@ -1965,13 +1965,29 @@ impl BrowserRuntime {
                     state.page_background_color.green(),
                     state.page_background_color.blue(),
                 );
-                self.latest_surfaces
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(view_id)
-                    .or_default()
-                    .background = rgb;
-                self.broadcast_msg(|| WindowInboxMsg::Background { view_id, rgb });
+                let bg_changed = {
+                    let mut map = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
+                    match map.get_mut(&view_id) {
+                        Some(entry) if entry.background == rgb => false,
+                        Some(entry) => {
+                            entry.background = rgb;
+                            true
+                        }
+                        None => {
+                            map.insert(
+                                view_id,
+                                SharedSurfaceSnapshot {
+                                    background: rgb,
+                                    ..SharedSurfaceSnapshot::default()
+                                },
+                            );
+                            true
+                        }
+                    }
+                };
+                if bg_changed {
+                    self.broadcast_msg(|| WindowInboxMsg::Background { view_id, rgb });
+                }
                 let ime_state = crate::page_a11y::page_ime_state_from_hub(&state.input_method_state);
                 let ime_changed = {
                     let mut map = self.page_ime_states.lock().unwrap_or_else(|e| e.into_inner());
@@ -2015,45 +2031,64 @@ impl BrowserRuntime {
             }
             HubMessage::ViewPageBackgroundColorChange(client::ViewPageBackgroundColorChange { view_id, color }) => {
                 let rgb = (color.red(), color.green(), color.blue());
-                self.latest_surfaces
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(view_id)
-                    .or_default()
-                    .background = rgb;
-                self.broadcast_msg(|| WindowInboxMsg::Background { view_id, rgb });
+                let changed = {
+                    let mut map = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = map.entry(view_id).or_default();
+                    if entry.background != rgb {
+                        entry.background = rgb;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.broadcast_msg(|| WindowInboxMsg::Background { view_id, rgb });
+                }
             }
             HubMessage::ViewCursorChange(client::ViewCursorChange { view_id, cursor }) => {
                 let cursor = cursor_icon(&cursor);
-                self.latest_surfaces
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(view_id)
-                    .or_default()
-                    .cursor = cursor;
-                self.broadcast_msg(|| WindowInboxMsg::Cursor { view_id, cursor });
+                let changed = {
+                    let mut map = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = map.entry(view_id).or_default();
+                    if entry.cursor != cursor {
+                        entry.cursor = cursor;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.broadcast_msg(|| WindowInboxMsg::Cursor { view_id, cursor });
+                }
             }
             HubMessage::ViewLinkHover(client::ViewLinkHover { view_id, url }) => {
                 let url_str = url.as_str().to_string();
-                self.latest_surfaces
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(view_id)
-                    .or_default()
-                    .hovered_link = Some(url_str.clone());
-                self.broadcast_msg(|| WindowInboxMsg::LinkHover {
-                    view_id,
-                    url: Some(url_str.clone()),
-                });
+                let changed = {
+                    let mut map = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = map.entry(view_id).or_default();
+                    if entry.hovered_link.as_deref() != Some(url_str.as_str()) {
+                        entry.hovered_link = Some(url_str.clone());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.broadcast_msg(|| WindowInboxMsg::LinkHover {
+                        view_id,
+                        url: Some(url_str.clone()),
+                    });
+                }
             }
             HubMessage::ViewLinkUnhover(client::ViewLinkUnhover { view_id }) => {
-                self.latest_surfaces
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(view_id)
-                    .or_default()
-                    .hovered_link = None;
-                self.broadcast_msg(|| WindowInboxMsg::LinkHover { view_id, url: None });
+                let changed = {
+                    let mut map = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = map.entry(view_id).or_default();
+                    entry.hovered_link.take().is_some()
+                };
+                if changed {
+                    self.broadcast_msg(|| WindowInboxMsg::LinkHover { view_id, url: None });
+                }
             }
             HubMessage::ViewFinishHandlingKeyEvent(client::ViewFinishHandlingKeyEvent { view_id, event, .. }) => {
                 if let Some(tx) = self.sender_for_view(view_id) {

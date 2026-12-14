@@ -85,7 +85,7 @@ impl HubTabAdapter {
         let request = self.pip_config();
         let views: Vec<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
         for view_id in views {
-            self.post_automation(view_id, request.clone(), true);
+            self.post_automation(view_id, request.clone(), false);
         }
     }
 
@@ -520,25 +520,24 @@ impl HubTabAdapter {
                     break;
                 };
                 let model = adapter.core.model();
+                let active_tab = model.active_tab;
                 let mut views_to_poll: HashSet<u64> = HashSet::new();
                 if let Some(pip) = model.pip.as_ref().filter(|p| !p.hidden) {
                     views_to_poll.insert(pip.owner_view_id);
                 }
+                // Background-tab media cards display live progress in the sidebar; the active tab's card is hidden
+                // (and play/pause/ended/durationchange DOM events push state transitions immediately), so avoid
+                // polling the active tab every second unless Picture-in-Picture is open for it.
                 for session in &model.media_sessions {
                     if !session.dismissed
                         && !session.sharing_mic
                         && !session.sharing_camera
                         && session.is_playing
+                        && Some(session.tab_id) != active_tab
                         && let Some(view_id) = model.tab(session.tab_id).and_then(|t| t.view_id)
                     {
                         views_to_poll.insert(view_id);
                     }
-                }
-                if let Some(active) = model.active_tab
-                    && model.tab_videos.get(&active).is_some_and(|v| v.has_playing_video)
-                    && let Some(view_id) = model.tab(active).and_then(|t| t.view_id)
-                {
-                    views_to_poll.insert(view_id);
                 }
                 for view_id in views_to_poll {
                     adapter.post_automation(view_id, AutomationRequest::MediaSnapshot, false);

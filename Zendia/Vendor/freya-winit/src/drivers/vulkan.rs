@@ -1031,6 +1031,15 @@ impl VulkanInner {
     }
 }
 
+const FRAMES_IN_FLIGHT: usize = 2;
+
+struct FrameInFlight {
+    image_available_semaphore: Semaphore,
+    in_flight_fence: Fence,
+    cmd_buf: CommandBuffer,
+    in_flight_resources: Vec<Rc<dyn Any>>,
+}
+
 /// Graphics driver using Vulkan.
 pub struct VulkanDriver {
     shared: Rc<VulkanInner>,
@@ -1041,13 +1050,11 @@ pub struct VulkanDriver {
     requested_swapchain_size: PhysicalSize<u32>,
     transparent: bool,
     wayland: bool,
-    image_available_semaphore: Semaphore,
-    render_finished_semaphore: Semaphore,
-    in_flight_fence: Fence,
-    cmd_buf: CommandBuffer,
+    frames: [FrameInFlight; FRAMES_IN_FLIGHT],
+    render_finished_semaphores: Vec<Semaphore>,
+    current_frame: usize,
     cmd_pool: CommandPool,
     gpu_cache_purged: bool,
-    in_flight_resources: Vec<Rc<dyn Any>>,
 }
 
 impl Drop for VulkanDriver {
@@ -1057,15 +1064,31 @@ impl Drop for VulkanDriver {
         let device = &self.shared.device;
         unsafe {
             let _ = device.device_wait_idle();
-            self.in_flight_resources.clear();
-            device.destroy_semaphore(self.image_available_semaphore, None);
-            device.destroy_semaphore(self.render_finished_semaphore, None);
-            device.destroy_fence(self.in_flight_fence, None);
-            device.destroy_command_pool(self.cmd_pool, None);
-            self.shared
-                .swapchain_fns
-                .destroy_swapchain(self.swapchain, None);
-            self.shared.surface_fns.destroy_surface(self.surface, None);
+            for frame in &mut self.frames {
+                frame.in_flight_resources.clear();
+                if frame.image_available_semaphore != Semaphore::null() {
+                    device.destroy_semaphore(frame.image_available_semaphore, None);
+                }
+                if frame.in_flight_fence != Fence::null() {
+                    device.destroy_fence(frame.in_flight_fence, None);
+                }
+            }
+            for sem in self.render_finished_semaphores.drain(..) {
+                if sem != Semaphore::null() {
+                    device.destroy_semaphore(sem, None);
+                }
+            }
+            if self.cmd_pool != CommandPool::null() {
+                device.destroy_command_pool(self.cmd_pool, None);
+            }
+            if self.swapchain != SwapchainKHR::null() {
+                self.shared
+                    .swapchain_fns
+                    .destroy_swapchain(self.swapchain, None);
+            }
+            if self.surface != SurfaceKHR::null() {
+                self.shared.surface_fns.destroy_surface(self.surface, None);
+            }
         }
     }
 }
@@ -1096,6 +1119,12 @@ impl VulkanDriver {
 
         let initial_size = window.inner_size();
         // Initialize handles for partial cleanup.
+        let empty_frame = || FrameInFlight {
+            image_available_semaphore: Semaphore::null(),
+            in_flight_fence: Fence::null(),
+            cmd_buf: CommandBuffer::null(),
+            in_flight_resources: Vec::new(),
+        };
         let mut driver = Self {
             shared,
             surface,
@@ -1105,13 +1134,11 @@ impl VulkanDriver {
             requested_swapchain_size: initial_size,
             transparent,
             wayland,
-            image_available_semaphore: Semaphore::null(),
-            render_finished_semaphore: Semaphore::null(),
-            in_flight_fence: Fence::null(),
-            cmd_buf: CommandBuffer::null(),
+            frames: std::array::from_fn(|_| empty_frame()),
+            render_finished_semaphores: Vec::new(),
+            current_frame: 0,
             cmd_pool: CommandPool::null(),
             gpu_cache_purged: false,
-            in_flight_resources: Vec::new(),
         };
 
         let (swapchain, swapchain_images, swapchain_extent) = create_swapchain(
@@ -1126,12 +1153,6 @@ impl VulkanDriver {
         driver.swapchain_images = swapchain_images;
         driver.swapchain_extent = swapchain_extent;
 
-        let (image_available_semaphore, render_finished_semaphore, in_flight_fence) =
-            create_sync_objects(&driver.shared.device)?;
-        driver.image_available_semaphore = image_available_semaphore;
-        driver.render_finished_semaphore = render_finished_semaphore;
-        driver.in_flight_fence = in_flight_fence;
-
         driver.cmd_pool = unsafe {
             driver.shared.device.create_command_pool(
                 &CommandPoolCreateInfo::default().flags(
@@ -1142,14 +1163,24 @@ impl VulkanDriver {
             )?
         };
 
-        driver.cmd_buf = unsafe {
+        let cmd_bufs = unsafe {
             driver.shared.device.allocate_command_buffers(
                 &CommandBufferAllocateInfo::default()
                     .command_pool(driver.cmd_pool)
                     .level(CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )?[0]
+                    .command_buffer_count(FRAMES_IN_FLIGHT as u32),
+            )?
         };
+
+        for (i, frame) in driver.frames.iter_mut().enumerate() {
+            let (image_available_semaphore, in_flight_fence) =
+                create_frame_sync_objects(&driver.shared.device)?;
+            frame.image_available_semaphore = image_available_semaphore;
+            frame.in_flight_fence = in_flight_fence;
+            frame.cmd_buf = cmd_bufs[i];
+        }
+        driver.render_finished_semaphores =
+            create_semaphores(&driver.shared.device, driver.swapchain_images.len())?;
 
         Ok((driver, window))
     }
@@ -1160,18 +1191,28 @@ impl VulkanDriver {
     }
 
     /// Non-blockingly release in-flight DMA-BUF frame guards as soon as the GPU finishes
-    /// sampling from the last presented frame.
+    /// sampling from any in-flight frame slot.
     pub fn poll_completed_fence(&mut self) {
-        if self.in_flight_resources.is_empty() {
-            return;
-        }
-        if unsafe { self.shared.device.get_fence_status(self.in_flight_fence) } == Ok(true) {
-            self.in_flight_resources.clear();
+        for frame in &mut self.frames {
+            if frame.in_flight_resources.is_empty() {
+                continue;
+            }
+            if unsafe { self.shared.device.get_fence_status(frame.in_flight_fence) } == Ok(true) {
+                frame.in_flight_resources.clear();
+            }
         }
     }
 
     pub fn has_in_flight_resources(&self) -> bool {
-        !self.in_flight_resources.is_empty()
+        self.frames
+            .iter()
+            .any(|frame| !frame.in_flight_resources.is_empty())
+    }
+
+    fn clear_all_in_flight_resources(&mut self) {
+        for frame in &mut self.frames {
+            frame.in_flight_resources.clear();
+        }
     }
 
     fn recreate_swapchain(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
@@ -1181,7 +1222,7 @@ impl VulkanDriver {
                 .device_wait_idle()
                 .map_err(Self::vulkan_to_driver_error)?;
         }
-        self.in_flight_resources.clear();
+        self.clear_all_in_flight_resources();
         let old_swapchain = self.swapchain;
         let (swapchain, swapchain_images, swapchain_extent) = create_swapchain(
             &self.shared,
@@ -1200,10 +1241,22 @@ impl VulkanDriver {
         self.swapchain_extent = swapchain_extent;
         self.requested_swapchain_size = size;
         unsafe {
+            for sem in self.render_finished_semaphores.drain(..) {
+                if sem != Semaphore::null() {
+                    self.shared.device.destroy_semaphore(sem, None);
+                }
+            }
             self.shared
                 .swapchain_fns
                 .destroy_swapchain(old_swapchain, None);
         }
+        self.render_finished_semaphores =
+            create_semaphores(&self.shared.device, self.swapchain_images.len()).map_err(
+                |error| {
+                    tracing::error!("Failed to recreate Vulkan present semaphores: {error}");
+                    DriverError::DeviceLost
+                },
+            )?;
         Ok(())
     }
 
@@ -1221,19 +1274,25 @@ impl VulkanDriver {
             self.recreate_swapchain(size)?;
         }
 
+        self.poll_completed_fence();
+        let frame_idx = self.current_frame;
+        let in_flight_fence = self.frames[frame_idx].in_flight_fence;
+        let image_available_semaphore = self.frames[frame_idx].image_available_semaphore;
+        let cmd_buf = self.frames[frame_idx].cmd_buf;
+
         unsafe {
             self.shared
                 .device
-                .wait_for_fences(&[self.in_flight_fence], true, u64::MAX)
+                .wait_for_fences(&[in_flight_fence], true, u64::MAX)
                 .map_err(Self::vulkan_to_driver_error)?;
         }
-        self.in_flight_resources.clear();
+        self.frames[frame_idx].in_flight_resources.clear();
 
         let (image_index, suboptimal) = match unsafe {
             self.shared.swapchain_fns.acquire_next_image(
                 self.swapchain,
                 u64::MAX,
-                self.image_available_semaphore,
+                image_available_semaphore,
                 Fence::null(),
             )
         } {
@@ -1332,14 +1391,17 @@ impl VulkanDriver {
 
         #[cfg(target_os = "linux")]
         {
-            self.in_flight_resources
+            self.frames[frame_idx]
+                .in_flight_resources
                 .extend(drawn_dmabufs.into_iter().map(|drawn| drawn.keep_alive));
         }
+
+        let render_finished_semaphore = self.render_finished_semaphores[image_index as usize];
 
         unsafe {
             self.shared
                 .device
-                .begin_command_buffer(self.cmd_buf, &CommandBufferBeginInfo::default())
+                .begin_command_buffer(cmd_buf, &CommandBufferBeginInfo::default())
                 .map_err(Self::vulkan_to_driver_error)?;
 
             let image_barrier = ImageMemoryBarrier::default()
@@ -1357,7 +1419,7 @@ impl VulkanDriver {
                 });
 
             self.shared.device.cmd_pipeline_barrier(
-                self.cmd_buf,
+                cmd_buf,
                 PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                 PipelineStageFlags::BOTTOM_OF_PIPE,
                 DependencyFlags::empty(),
@@ -1368,33 +1430,35 @@ impl VulkanDriver {
 
             self.shared
                 .device
-                .end_command_buffer(self.cmd_buf)
+                .end_command_buffer(cmd_buf)
                 .map_err(Self::vulkan_to_driver_error)?;
         };
 
-        let wait_semaphores = [self.image_available_semaphore];
+        let wait_semaphores = [image_available_semaphore];
         let wait_stages = [PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
 
-        let signal_semaphores = [self.render_finished_semaphore];
+        let signal_semaphores = [render_finished_semaphore];
 
         let submit_infos = [SubmitInfo::default()
             .wait_semaphores(&wait_semaphores)
             .wait_dst_stage_mask(&wait_stages)
-            .command_buffers(std::slice::from_ref(&self.cmd_buf))
+            .command_buffers(std::slice::from_ref(&cmd_buf))
             .signal_semaphores(&signal_semaphores)];
 
         unsafe {
             // Reset the fence before submission.
             self.shared
                 .device
-                .reset_fences(&[self.in_flight_fence])
+                .reset_fences(&[in_flight_fence])
                 .map_err(Self::vulkan_to_driver_error)?;
 
             self.shared
                 .device
-                .queue_submit(self.shared.queue, &submit_infos, self.in_flight_fence)
+                .queue_submit(self.shared.queue, &submit_infos, in_flight_fence)
                 .map_err(Self::vulkan_to_driver_error)?;
         };
+
+        self.current_frame = (frame_idx + 1) % FRAMES_IN_FLIGHT;
 
         let swapchains = [self.swapchain];
         let image_indices = [image_index];
@@ -1444,7 +1508,12 @@ impl VulkanDriver {
                 .device
                 .device_wait_idle()
                 .map_err(Self::vulkan_to_driver_error)?;
-            self.in_flight_resources.clear();
+            self.clear_all_in_flight_resources();
+            for sem in self.render_finished_semaphores.drain(..) {
+                if sem != Semaphore::null() {
+                    self.shared.device.destroy_semaphore(sem, None);
+                }
+            }
             self.shared
                 .swapchain_fns
                 .destroy_swapchain(self.swapchain, None);
@@ -1697,13 +1766,14 @@ fn create_swapchain(
         })
         .ok_or("No suitable Vulkan surface format found")?;
 
-    // Use MAILBOX on Wayland when available.
+    // Prefer low-latency MAILBOX whenever supported (both Wayland and X11), falling back to FIFO.
     let present_modes = unsafe {
         shared
             .surface_fns
             .get_physical_device_surface_present_modes(shared.physical_device, surface)?
     };
-    let present_mode = if wayland && present_modes.contains(&PresentModeKHR::MAILBOX) {
+    let _ = wayland;
+    let present_mode = if present_modes.contains(&PresentModeKHR::MAILBOX) {
         PresentModeKHR::MAILBOX
     } else {
         PresentModeKHR::FIFO
@@ -1723,12 +1793,8 @@ fn create_swapchain(
     } else {
         surface_caps.current_extent
     };
-    // Use three images for MAILBOX.
-    let wanted_image_count = if present_mode == PresentModeKHR::MAILBOX {
-        3
-    } else {
-        2
-    };
+    // Request triple buffering (3 images) so `acquire_next_image` does not stall the main input thread on VSync.
+    let wanted_image_count = 3;
     let mut image_count = surface_caps.min_image_count.max(wanted_image_count);
     if surface_caps.max_image_count > 0 {
         image_count = image_count.min(surface_caps.max_image_count);
@@ -1850,19 +1916,27 @@ fn create_gr_context(
     Ok(gr_context)
 }
 
-fn create_sync_objects(
+fn create_frame_sync_objects(
     device: &Device,
-) -> Result<(Semaphore, Semaphore, Fence), Box<dyn std::error::Error>> {
+) -> Result<(Semaphore, Fence), Box<dyn std::error::Error>> {
     let semaphore_info = SemaphoreCreateInfo::default();
     let fence_info = FenceCreateInfo::default().flags(FenceCreateFlags::SIGNALED);
 
     let image_available_semaphore = unsafe { device.create_semaphore(&semaphore_info, None)? };
-    let render_finished_semaphore = unsafe { device.create_semaphore(&semaphore_info, None)? };
     let in_flight_fence = unsafe { device.create_fence(&fence_info, None)? };
 
-    Ok((
-        image_available_semaphore,
-        render_finished_semaphore,
-        in_flight_fence,
-    ))
+    Ok((image_available_semaphore, in_flight_fence))
+}
+
+fn create_semaphores(
+    device: &Device,
+    count: usize,
+) -> Result<Vec<Semaphore>, Box<dyn std::error::Error>> {
+    let semaphore_info = SemaphoreCreateInfo::default();
+    let mut out = Vec::with_capacity(count.max(1));
+    for _ in 0..count.max(1) {
+        let sem = unsafe { device.create_semaphore(&semaphore_info, None)? };
+        out.push(sem);
+    }
+    Ok(out)
 }

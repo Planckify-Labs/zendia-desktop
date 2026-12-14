@@ -131,15 +131,46 @@
     return NOT_TEXT_TAGS.has((node.localName || node.tagName || "").toLowerCase());
   }
 
+  const SHADOW_HOST_TAGS = new Set([
+    "article",
+    "aside",
+    "blockquote",
+    "body",
+    "div",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "main",
+    "nav",
+    "p",
+    "section",
+    "span",
+  ]);
+  const closedShadowCache = new WeakMap();
+
   function shadowRootOf(node) {
     if (!node || node.nodeType !== 1) return null;
+    const open = node.shadowRoot;
+    if (open) return open;
+    const cached = closedShadowCache.get(node);
+    if (cached) return cached;
+    const tag = (node.localName || node.tagName || "").toLowerCase();
+    if (!tag.includes("-") && !SHADOW_HOST_TAGS.has(tag)) return null;
     if (typeof globalThis.__zendiaShadowRoot === "function") {
       try {
         const root = globalThis.__zendiaShadowRoot(node);
-        if (root) return root;
+        if (root) {
+          closedShadowCache.set(node, root);
+          return root;
+        }
       } catch (_) {}
     }
-    return node.shadowRoot || null;
+    return null;
   }
 
   function postEvent(payload) {
@@ -1196,10 +1227,17 @@
     return window.parent !== window && nameOfUrl(document.documentURI || location.href || "") !== null;
   }
 
+  let activeWatchScanMemo = null;
+
   function watchFramesOf() {
+    if (activeWatchScanMemo && activeWatchScanMemo.frames) {
+      return activeWatchScanMemo.frames;
+    }
     const frames = new Set(document.querySelectorAll("iframe, frame"));
     for (const frame of allFrames()) frames.add(frame);
-    return [...frames];
+    const list = [...frames];
+    if (activeWatchScanMemo) activeWatchScanMemo.frames = list;
+    return list;
   }
 
   function watchIsShown(element) {
@@ -1295,7 +1333,27 @@
     return box;
   }
 
+  const PROMPT_SKIP_TAGS = new Set(["script", "style", "noscript", "template", "textarea", "title"]);
+  const PROMPT_WORD_RE =
+    /\b(?:select|click|tap|pick|type|enter|slide|drag|rotate|turn|robot|human|press|what is|solve|calculate|how much)\b/i;
+
   function widgetsOf(all) {
+    if (activeWatchScanMemo) {
+      if (!activeWatchScanMemo.widgetsAll) {
+        try {
+          activeWatchScanMemo.widgetsAll = [...document.querySelectorAll(WIDGETS)];
+        } catch (_) {
+          activeWatchScanMemo.widgetsAll = [];
+        }
+      }
+      if (all) return activeWatchScanMemo.widgetsAll;
+      if (!activeWatchScanMemo.widgetsTop) {
+        activeWatchScanMemo.widgetsTop = activeWatchScanMemo.widgetsAll.filter(
+          element => !(element.parentElement && element.parentElement.closest(WIDGETS))
+        );
+      }
+      return activeWatchScanMemo.widgetsTop;
+    }
     try {
       const found = [...document.querySelectorAll(WIDGETS)];
       return all ? found : found.filter(element => !(element.parentElement && element.parentElement.closest(WIDGETS)));
@@ -1305,30 +1363,33 @@
   }
 
   function promptTextNodes() {
-    const lower = "translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')";
-    const words = PROMPT_WORDS.map(word => `contains(${lower}, '${word}')`).join(" or ");
-    const query =
-      `//body//text()[string-length(normalize-space(.)) > 3 and ` +
-      `string-length(.) < ${PROMPT_MAX * 3} and (${words}) and ` +
-      `not(ancestor::script or ancestor::style or ancestor::noscript or ` +
-      `ancestor::template or ancestor::textarea or ancestor::title)]`;
-    try {
-      if (typeof document.evaluate === "function") {
-        const found = document.evaluate(query, document, null, 7, null);
+    if (!document.body) return [];
+    if (typeof document.createTreeWalker === "function") {
+      try {
         const texts = [];
-        const limit = Math.min(found.snapshotLength, WATCH_MAX_PROMPT_TEXTS);
-        for (let i = 0; i < limit; i++) texts.push(found.snapshotItem(i));
+        const walker = document.createTreeWalker(document.body, 5, {
+          acceptNode(node) {
+            if (node.nodeType === 1) {
+              return PROMPT_SKIP_TAGS.has((node.localName || node.tagName || "").toLowerCase()) ? 2 : 3;
+            }
+            const raw = node.data;
+            if (!raw || raw.length >= PROMPT_MAX * 3 || !PROMPT_WORD_RE.test(raw)) return 3;
+            return raw.trim().length > 3 ? 1 : 3;
+          },
+        });
+        let cur;
+        while (texts.length < WATCH_MAX_PROMPT_TEXTS && (cur = walker.nextNode())) {
+          texts.push(cur);
+        }
         return texts;
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
     const fallback = [];
-    if (!document.body) return fallback;
     for (const node of deepTextNodes(document.body)) {
       if (fallback.length >= WATCH_MAX_PROMPT_TEXTS) break;
       const raw = node.data || "";
-      if (raw.length >= PROMPT_MAX * 3 || raw.trim().length <= 3) continue;
-      const lc = raw.toLowerCase();
-      if (PROMPT_WORDS.some(w => lc.includes(w))) fallback.push(node);
+      if (raw.length >= PROMPT_MAX * 3 || !PROMPT_WORD_RE.test(raw) || raw.trim().length <= 3) continue;
+      fallback.push(node);
     }
     return fallback;
   }
@@ -1339,12 +1400,17 @@
 
   function ownChallenges() {
     if (!document.body || isCaptchaFrame()) return [];
+    if (activeWatchScanMemo && activeWatchScanMemo.own) {
+      return activeWatchScanMemo.own;
+    }
     const found = [];
     for (const text of promptTextNodes()) {
       let element = text.parentElement;
-      if (!element || element.closest(WATCH_NOT_PROMPT) || !checkVisibleStrict(element)) continue;
+      if (!element) continue;
       const kind = promptKind(text.data) || promptKind(element.textContent);
-      if (!kind) continue;
+      if (!kind || element.closest(WATCH_NOT_PROMPT)) continue;
+      if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
+      if (!checkVisibleStrict(element)) continue;
       const matched = element;
       for (
         let level = 0;
@@ -1357,6 +1423,7 @@
         element = element.parentElement;
       }
       if (element.closest(WIDGETS)) continue;
+      if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
       const box = boxAround(element, WATCH_PROMPT_LEVELS);
       if (!watchIsShown(box) || !box.querySelector(WATCH_CONTROLS)) continue;
       const line = cleanText(element.innerText);
@@ -1368,17 +1435,32 @@
     )) {
       const label = element.getAttribute("placeholder") || element.getAttribute("aria-label") || element.getAttribute("alt");
       const kind = promptKind(label);
-      if (!kind || kind === "checkbox" || element.closest(WIDGETS) || !checkVisibleStrict(element)) continue;
+      if (!kind || kind === "checkbox" || element.closest(WIDGETS)) continue;
+      if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
+      if (!checkVisibleStrict(element)) continue;
       const box = boxAround(element, WATCH_PROMPT_LEVELS);
       if (watchIsShown(box) && (kind !== "text" || box.querySelector("img, canvas, svg"))) {
         found.push({ box, kind, prompt: cleanText(label) });
       }
     }
     for (const picture of document.querySelectorAll("img, canvas")) {
-      const names = ["src", "alt", "id", "class", "name", "title", "aria-label"]
-        .map(n => picture.getAttribute(n) || "")
-        .join(" ");
-      if (!namesOwnCaptcha(names) || picture.closest(WIDGETS) || !watchIsShown(picture)) continue;
+      const names =
+        (picture.getAttribute("src") || "") +
+        " " +
+        (picture.getAttribute("alt") || "") +
+        " " +
+        (picture.getAttribute("id") || "") +
+        " " +
+        (picture.getAttribute("class") || "") +
+        " " +
+        (picture.getAttribute("name") || "") +
+        " " +
+        (picture.getAttribute("title") || "") +
+        " " +
+        (picture.getAttribute("aria-label") || "");
+      if (!namesOwnCaptcha(names) || picture.closest(WIDGETS)) continue;
+      if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
+      if (!watchIsShown(picture)) continue;
       let box = picture.parentElement;
       for (let level = 0; box && level < OWN_CAPTCHA_LEVELS && !box.querySelector(WATCH_ANSWER_FIELDS); level++) {
         box = box.parentElement;
@@ -1403,7 +1485,11 @@
         other.prompt = item.prompt;
       }
     }
-    return kept.filter(item => !kept.some(other => other !== item && other.box.contains(item.box))).slice(0, WATCH_MAX_OWN);
+    const result = kept
+      .filter(item => !kept.some(other => other !== item && other.box.contains(item.box)))
+      .slice(0, WATCH_MAX_OWN);
+    if (activeWatchScanMemo) activeWatchScanMemo.own = result;
+    return result;
   }
 
   const inlineScriptUrlsCache = new WeakMap();
@@ -2043,6 +2129,8 @@
   const WATCH_SHOWN_BY = ["style", "class", "hidden", "open", "aria-hidden", "aria-checked", "data-state"];
   const WATCH_NOTHING = JSON.stringify([[], { state: "none" }]);
 
+  const WATCH_FRAME_OR_LOADER_TAGS = new Set(["iframe", "frame", "script"]);
+
   let watchObserver = null;
   let watchTimer = 0;
   let watchReshowTimer = 0;
@@ -2050,6 +2138,24 @@
   let watchStateTimer = 0;
   let watchSent = WATCH_NOTHING;
   let watchLastState = "";
+  let watchHasDormantCaptcha = false;
+
+  function watchAddsFramesOrLoaders(records) {
+    for (const record of records) {
+      for (const node of record.addedNodes || []) {
+        if (node.nodeType !== 1) continue;
+        if (
+          WATCH_FRAME_OR_LOADER_TAGS.has(node.localName) ||
+          (node.matches && node.matches(WIDGETS)) ||
+          ((node.localName === "input" || node.localName === "textarea") && isTokenField(node.name)) ||
+          (node.querySelector && (node.querySelector("iframe, frame, script") || node.querySelector(WIDGETS)))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   function watchBringsCaptcha(records) {
     for (const record of records) {
@@ -2067,9 +2173,26 @@
   }
 
   function watchShowsSomething(records) {
-    return records.some(
-      record => record.type === "attributes" || (record.type === "childList" && record.addedNodes && record.addedNodes.length)
-    );
+    for (const record of records) {
+      if (record.type === "childList") {
+        if (record.addedNodes && record.addedNodes.length) return true;
+        continue;
+      }
+      if (record.type === "attributes") {
+        if (watchHasDormantCaptcha) return true;
+        const target = record.target;
+        if (
+          record.attributeName === "class" &&
+          target &&
+          target.nodeType === 1 &&
+          target.matches &&
+          target.matches(WIDGETS)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   function watchFollowState(found) {
@@ -2090,9 +2213,25 @@
 
   function watchScan(force) {
     if (!document) return;
-    const detections = scanPage();
-    const state = captchaState();
+    const memo = {
+      frames: null,
+      widgetsAll: null,
+      widgetsTop: null,
+      own: null,
+      hasDormantOwn: false,
+    };
+    activeWatchScanMemo = memo;
+    let detections;
+    let state;
+    try {
+      detections = scanPage();
+      state = captchaState();
+    } finally {
+      activeWatchScanMemo = null;
+    }
     const found = detections.length > 0 || state.state !== "none";
+    const hasWidgets = !!(memo.widgetsAll && memo.widgetsAll.length > 0);
+    watchHasDormantCaptcha = found || isCaptchaFrame() || hasWidgets || memo.hasDormantOwn;
     const sent = JSON.stringify([detections, state]);
     if (force ? found : sent !== watchSent) {
       const info = docInfo();
@@ -2135,10 +2274,20 @@
     if (forceScan) watchScan(true);
     if (watchObserver || typeof MutationObserver !== "function" || !document.documentElement) return;
     watchObserver = new MutationObserver(records => {
-      if (watchBringsCaptcha(records)) {
+      if (watchAddsFramesOrLoaders(records)) {
         initChildFrames(false);
         clearTimeout(watchTimer);
-        watchTimer = setTimeout(() => watchScan(false), WATCH_RESCAN_DELAY_MS);
+        watchTimer = setTimeout(() => {
+          watchTimer = 0;
+          watchScan(false);
+        }, WATCH_RESCAN_DELAY_MS);
+      } else if (watchBringsCaptcha(records)) {
+        if (!watchTimer) {
+          watchTimer = setTimeout(() => {
+            watchTimer = 0;
+            watchScan(false);
+          }, WATCH_RESCAN_DELAY_MS);
+        }
       } else if (watchShowsSomething(records) && !watchReshowTimer) {
         watchReshowTimer = setTimeout(() => {
           watchReshowTimer = 0;
@@ -2177,6 +2326,7 @@
     watchStop();
     watchSent = WATCH_NOTHING;
     watchLastState = "";
+    watchHasDormantCaptcha = false;
     const info = docInfo();
     postEvent({ kind: "captcha_watch_gone", frame_id: info.frameId });
   });
@@ -5428,12 +5578,18 @@
     window.addEventListener(
       "mousedown",
       event => {
-        // The link's box is recorded whether Glance opens or not: a Glance opened from the page's menu grows out of
-        // it too.
-        glanceSendClickData(glanceLinkForEvent(event).node, event.composedPath ? event.composedPath()[0] : event.target);
         glanceMouseDown = { x: event.clientX, y: event.clientY };
       },
-      true
+      { capture: true, passive: true }
+    );
+    window.addEventListener(
+      "contextmenu",
+      event => {
+        const { node } = glanceLinkForEvent(event);
+        const orig = event.composedPath ? event.composedPath()[0] : event.target;
+        glanceSendClickData(node, orig);
+      },
+      { capture: true, passive: true }
     );
     window.addEventListener(
       "click",
@@ -5446,15 +5602,40 @@
           if (deltaX > GLANCE_CLICK_DRAG_THRESHOLD_PX || deltaY > GLANCE_CLICK_DRAG_THRESHOLD_PX) return;
         }
         const { node, href } = glanceLinkForEvent(event);
+        const orig = event.composedPath ? event.composedPath()[0] : event.target;
         // Only an odd number of modifiers, so one alone (`#ensureOnlyKeyModifiers`).
         const oddModifiers = event.ctrlKey ^ event.altKey ^ event.shiftKey ^ event.metaKey;
-        if (event.button !== 0 || !node || event.defaultPrevented || !oddModifiers) return;
-        const pressed = { ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey };
-        if (!glanceTrigger || !pressed[glanceTrigger]) return;
-        if (!href || /^\s*javascript:/i.test(href) || !glanceMayLoad(href)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        postEvent({ kind: "glance_open", url: href });
+        if (
+          event.button === 0 &&
+          node &&
+          !event.defaultPrevented &&
+          oddModifiers &&
+          glanceTrigger &&
+          { ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey }[glanceTrigger] &&
+          href &&
+          !/^\s*javascript:/i.test(href) &&
+          glanceMayLoad(href)
+        ) {
+          glanceSendClickData(node, orig);
+          event.preventDefault();
+          event.stopPropagation();
+          postEvent({ kind: "glance_open", url: href });
+          return;
+        }
+        // Record link/interactive element box after click dispatch for Pinned/Essential tab `target="_blank"` /
+        // `window.open` Glances without forcing synchronous layout + IPC during `mousedown`.
+        if (
+          node ||
+          (orig &&
+            orig.closest &&
+            orig.closest("button, [role=button], [role=link], input[type=button], input[type=submit]"))
+        ) {
+          setTimeout(() => {
+            if ((node && node.isConnected) || (orig && orig.isConnected)) {
+              glanceSendClickData(node, orig);
+            }
+          }, 0);
+        }
       },
       true
     );
@@ -9796,7 +9977,19 @@
         const button = event.target && event.target.closest ? event.target.closest("button, input[type=submit], [role=button]") : null;
         if (!button) return;
         const scope = button.form || button.closest("form") || doc;
-        const input = scope.querySelector && scope.querySelector("input[type=password]");
+        let input = null;
+        if (scope.getElementsByTagName) {
+          const inputs = scope.getElementsByTagName("input");
+          for (let i = 0; i < inputs.length; i++) {
+            const candidate = inputs[i];
+            if ((candidate.type || "").toLowerCase() === "password" && candidate.value) {
+              input = candidate;
+              break;
+            }
+          }
+        } else if (scope.querySelector) {
+          input = scope.querySelector("input[type=password]");
+        }
         if (!input || !input.value) return;
         const found = loginGroupOf(input);
         if (found) setTimeout(() => loginCapture(found.owner, found.group), 0);
@@ -11506,12 +11699,36 @@
     return null;
   }
 
+  let lightMediaCache = null;
+  let lightMediaObserverAttached = false;
+  let allMediaCache = null;
+  let allMediaCacheAt = 0;
+  const ALL_MEDIA_CACHE_TTL_MS = 2000;
+
+  function invalidateMediaCaches() {
+    lightMediaCache = null;
+    allMediaCache = null;
+    allMediaCacheAt = 0;
+  }
+
+  function getLightMediaElements() {
+    if (lightMediaObserverAttached && lightMediaCache) {
+      return lightMediaCache;
+    }
+    const found = [...document.querySelectorAll("video, audio")];
+    if (lightMediaObserverAttached) {
+      lightMediaCache = found;
+    }
+    return found;
+  }
+
   function mediaUnder(x, y) {
     // By geometry, not hit testing: players lay their controls over the picture, and many make the <video> itself
     // ignore the pointer (pointer-events: none), which hides it from elementsFromPoint.
     let best = null;
     let bestArea = Infinity;
-    for (const el of document.querySelectorAll("video, audio")) {
+    for (const el of getLightMediaElements()) {
+      if (!el.isConnected) continue;
       const box = mediaBox(el, x, y);
       if (!box) continue;
       const found = { el, rect: box.rect, hidden: box.hidden };
@@ -11624,6 +11841,10 @@
   }
 
   function allMediaElements() {
+    const now = Date.now();
+    if (allMediaCache && now - allMediaCacheAt < ALL_MEDIA_CACHE_TTL_MS) {
+      return allMediaCache.filter(el => el && el.isConnected);
+    }
     const out = [];
     const seen = new Set();
     const visit = root => {
@@ -11643,7 +11864,8 @@
         all = root.querySelectorAll("*");
       } catch (_) {}
       for (const node of all) {
-        if (node.shadowRoot) visit(node.shadowRoot);
+        const sr = shadowRootOf(node);
+        if (sr) visit(sr);
       }
     };
     visit(document);
@@ -11654,6 +11876,8 @@
         } catch (_) {}
       }
     } catch (_) {}
+    allMediaCache = out;
+    allMediaCacheAt = now;
     return out;
   }
 
@@ -12133,8 +12357,11 @@
       document.addEventListener(
         evName,
         ev => {
-          const t = ev && ev.target;
+          const t = (ev && ev.composedPath && ev.composedPath()[0]) || (ev && ev.target);
           if (t && (t.localName === "video" || t.localName === "audio")) {
+            if (allMediaCache && !allMediaCache.includes(t)) {
+              invalidateMediaCaches();
+            }
             scheduleMediaSnapshotPush();
           }
         },
@@ -12159,7 +12386,7 @@
     document.addEventListener(
       "emptied",
       ev => {
-        const t = ev && ev.target;
+        const t = (ev && ev.composedPath && ev.composedPath()[0]) || (ev && ev.target);
         if (t && t.localName === "video") {
           if (document.pictureInPictureElement === t) {
             postEvent({ kind: "pip_video_gone" });
@@ -12169,9 +12396,11 @@
       },
       { capture: true, passive: true }
     );
-    // Watch DOM removals for an active PiP video (triggers the 1 s auto-close timer in the core).
+    // Watch DOM removals for an active PiP video (triggers the 1 s auto-close timer in the core), and invalidate
+    // cached media element lists on light-DOM structural mutations.
     try {
       const pipRemovalObserver = new MutationObserver(() => {
+        invalidateMediaCaches();
         const pipEl = document.pictureInPictureElement;
         if (pipEl && !pipEl.isConnected) {
           postEvent({ kind: "pip_video_gone" });
@@ -12179,6 +12408,7 @@
       });
       if (document.documentElement) {
         pipRemovalObserver.observe(document.documentElement, { childList: true, subtree: true });
+        lightMediaObserverAttached = true;
       }
     } catch (_) {}
   }
@@ -13612,21 +13842,37 @@
 
   // The top page only (an isolated world's window wrappers do not compare equal, so ask the browser).
   if (docInfo().top !== false) {
+    const scheduleMediaFrame = fn => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(fn);
+      } else {
+        fn();
+      }
+    };
     const onMove = event => {
       mediaPointer = { x: event.clientX, y: event.clientY };
-      if (!mediaFrame) mediaFrame = setTimeout(mediaCheck, 50);
+      if (!mediaFrame) {
+        mediaFrame = setTimeout(() => scheduleMediaFrame(mediaCheck), 80);
+      }
     };
-    document.addEventListener("pointermove", onMove, { capture: true, passive: true });
-    document.addEventListener("mousemove", onMove, { capture: true, passive: true });
+    if ("PointerEvent" in window) {
+      document.addEventListener("pointermove", onMove, { capture: true, passive: true });
+    } else {
+      document.addEventListener("mousemove", onMove, { capture: true, passive: true });
+    }
     document.addEventListener(
       "scroll",
       () => {
-        if (mediaHovered && !mediaFrame) mediaFrame = setTimeout(() => {
-          mediaFrame = 0;
-          const again = mediaPointer && mediaUnder(mediaPointer.x, mediaPointer.y);
-          if (again) mediaReport(again);
-          else mediaLeave();
-        }, 50);
+        if (mediaHovered && !mediaFrame) {
+          mediaFrame = setTimeout(() => {
+            scheduleMediaFrame(() => {
+              mediaFrame = 0;
+              const again = mediaPointer && mediaUnder(mediaPointer.x, mediaPointer.y);
+              if (again) mediaReport(again);
+              else mediaLeave();
+            });
+          }, 80);
+        }
       },
       { capture: true, passive: true }
     );

@@ -612,16 +612,18 @@ impl HubTabAdapter {
             return;
         }
         if self.has_view(view_id) && !self.has_pip_view(view_id) {
+            // Send the 518 KB Automation World runtime once on `Init`; the immediately following
+            // configuration/probe messages run in the same world (with transparent `NeedRuntime` retry).
             self.post_automation(view_id, AutomationRequest::Init { watch_mutations: false }, true);
-            self.post_automation(view_id, self.glance_config(), true);
-            self.post_automation(view_id, self.download_keys_config(), true);
-            self.post_automation(view_id, self.pip_config(), true);
+            self.post_automation(view_id, self.glance_config(), false);
+            self.post_automation(view_id, self.download_keys_config(), false);
+            self.post_automation(view_id, self.pip_config(), false);
             // The site panel shows its reader button only on pages that can be read in reader view.
-            self.post_automation(view_id, AutomationRequest::ReaderableCheck, true);
+            self.post_automation(view_id, AutomationRequest::ReaderableCheck, false);
             // The password manager watches the page's login forms: it fills, offers and saves logins.
             if !self.is_auxiliary_view(view_id) {
-                self.post_automation(view_id, AutomationRequest::LoginWatch, true);
-                self.post_automation(view_id, AutomationRequest::MediaSnapshot, true);
+                self.post_automation(view_id, AutomationRequest::LoginWatch, false);
+                self.post_automation(view_id, AutomationRequest::MediaSnapshot, false);
                 let url_now = self
                     .view_media
                     .lock()
@@ -655,7 +657,7 @@ impl HubTabAdapter {
                     channel_id,
                     message_json,
                 },
-                true,
+                false,
             );
         }
     }
@@ -681,7 +683,7 @@ impl HubTabAdapter {
                 allowed_origin: origin,
                 channel_id: zendia_sync_protocol::FXA_WEBCHANNEL_ID.to_string(),
             },
-            true,
+            false,
         );
     }
 
@@ -709,7 +711,7 @@ impl HubTabAdapter {
         let request = self.download_keys_config();
         let views: Vec<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
         for view_id in views {
-            self.post_automation(view_id, request.clone(), true);
+            self.post_automation(view_id, request.clone(), false);
         }
     }
 
@@ -718,7 +720,7 @@ impl HubTabAdapter {
         let request = self.glance_config();
         let views: Vec<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
         for view_id in views {
-            self.post_automation(view_id, request.clone(), true);
+            self.post_automation(view_id, request.clone(), false);
         }
     }
 

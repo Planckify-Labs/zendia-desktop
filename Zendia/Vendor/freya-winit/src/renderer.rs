@@ -347,6 +347,11 @@ pub enum NativePlatformErasedEventAction {
         host_a11y_id: AccessibilityId,
         focused_id: Option<accesskit::NodeId>,
     },
+    SetPageCursor {
+        window_id: WindowId,
+        host_a11y_id: AccessibilityId,
+        cursor: Option<freya_core::prelude::CursorIcon>,
+    },
 }
 
 #[derive(Debug)]
@@ -804,6 +809,21 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 app.flush_page_a11y_if_active();
                             }
                         }
+                        NativePlatformErasedEventAction::SetPageCursor {
+                            window_id,
+                            host_a11y_id,
+                            cursor,
+                        } => {
+                            if let Some(app) = self.windows.get_mut(&window_id) {
+                                let changed = match cursor {
+                                    Some(icon) => app.page_cursors.insert(host_a11y_id, icon) != Some(icon),
+                                    None => app.page_cursors.remove(&host_a11y_id).is_some(),
+                                };
+                                if changed {
+                                    app.update_cursor_icon();
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -874,6 +894,12 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 app.window.request_redraw();
                             }
                             UserEvent::FocusAccessibilityNode(strategy) => {
+                                if let AccessibilityFocusStrategy::Node(id) = &strategy
+                                    && *app.platform.focused_accessibility_id.peek() == *id
+                                    && app.accessibility.focused_node_id().is_some()
+                                {
+                                    return;
+                                }
                                 let task = match strategy {
                                     AccessibilityFocusStrategy::Backward(_)
                                     | AccessibilityFocusStrategy::Forward(_) => {
@@ -1230,7 +1256,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             }
         }
         if !matches!(event_loop.control_flow(), ControlFlow::Poll) {
-            let fence_poll_deadline = any_in_flight_gpu.then(|| now + Duration::from_millis(1));
+            let fence_poll_deadline = any_in_flight_gpu.then(|| now + Duration::from_millis(2));
             let deadline = self
                 .windows
                 .values()
@@ -1376,7 +1402,6 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }
                     app.last_present = Some(now);
                     app.deferred_redraw = None;
-                    Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
                     let scale_factor = app.effective_scale_factor();
                     hotpath::measure_block!("RedrawRequested", {
                         app.measure_layout(

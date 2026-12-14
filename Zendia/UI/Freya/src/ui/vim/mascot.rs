@@ -476,11 +476,31 @@ fn build_letter_path(letter: &LetterFrame) -> freya::engine::prelude::Path {
 }
 
 /// Paints `frame` into `canvas`, uniformly scaled to fit `(width, height)`.
-pub fn paint_mascot_frame(
+pub struct PreparedMascotPaths {
+    cell_paths: [freya::engine::prelude::Path; 6],
+    head_path: freya::engine::prelude::Path,
+    letter_paths: Vec<freya::engine::prelude::Path>,
+    eyes: [([f32; 2], [f32; 2], f32); 2],
+    color_t: f32,
+}
+
+impl PreparedMascotPaths {
+    fn from_frame(frame: &MascotFrame) -> Self {
+        Self {
+            cell_paths: std::array::from_fn(|i| build_polygon_path(&frame.cells[i])),
+            head_path: build_polygon_path(&frame.head),
+            letter_paths: frame.letters.iter().map(build_letter_path).collect(),
+            eyes: frame.eyes,
+            color_t: frame.color_t,
+        }
+    }
+}
+
+fn paint_prepared_mascot(
     canvas: &Canvas,
     width: f32,
     height: f32,
-    frame: &MascotFrame,
+    prepared: &PreparedMascotPaths,
     from_color: Rgba,
     to_color: Rgba,
     ink_color: Rgba,
@@ -497,9 +517,6 @@ pub fn paint_mascot_frame(
     canvas.scale((scale, scale));
     canvas.translate((-VIEWBOX_X, -VIEWBOX_Y));
 
-    let cell_paths: [freya::engine::prelude::Path; 6] = std::array::from_fn(|i| build_polygon_path(&frame.cells[i]));
-    let head_path = build_polygon_path(&frame.head);
-
     // 1. Dark ink silhouette & stroke behind all cells and the head so pastels remain crisp over light pages.
     let mut edge_fill = Paint::default();
     edge_fill.set_anti_alias(true);
@@ -514,22 +531,22 @@ pub fn paint_mascot_frame(
     edge_stroke.set_stroke_cap(PaintCap::Round);
     edge_stroke.set_color(to_sk_color(ink_color));
 
-    for path in &cell_paths {
+    for path in &prepared.cell_paths {
         if path.bounds().width() > 0.5 || path.bounds().height() > 0.5 {
             canvas.draw_path(path, &edge_fill);
             canvas.draw_path(path, &edge_stroke);
         }
     }
-    if head_path.bounds().width() > 0.5 || head_path.bounds().height() > 0.5 {
-        canvas.draw_path(&head_path, &edge_fill);
-        canvas.draw_path(&head_path, &edge_stroke);
+    if prepared.head_path.bounds().width() > 0.5 || prepared.head_path.bounds().height() > 0.5 {
+        canvas.draw_path(&prepared.head_path, &edge_fill);
+        canvas.draw_path(&prepared.head_path, &edge_stroke);
     }
 
     // 2. Six mode cells in their bright pastel Tokyonight hues.
     let mut fill = Paint::default();
     fill.set_anti_alias(true);
     fill.set_style(PaintStyle::Fill);
-    for (i, path) in cell_paths.iter().enumerate() {
+    for (i, path) in prepared.cell_paths.iter().enumerate() {
         if path.bounds().width() > 0.5 || path.bounds().height() > 0.5 {
             fill.set_color(to_sk_color(RING_CELL_COLORS[i]));
             canvas.draw_path(path, &fill);
@@ -537,10 +554,10 @@ pub fn paint_mascot_frame(
     }
 
     // 3. Head and bolt antenna filled in the interpolated mode color.
-    if head_path.bounds().width() > 0.5 || head_path.bounds().height() > 0.5 {
-        let head_color = from_color.mix(to_color, frame.color_t);
+    if prepared.head_path.bounds().width() > 0.5 || prepared.head_path.bounds().height() > 0.5 {
+        let head_color = from_color.mix(to_color, prepared.color_t);
         fill.set_color(to_sk_color(head_color));
-        canvas.draw_path(&head_path, &fill);
+        canvas.draw_path(&prepared.head_path, &fill);
     }
 
     // 4. Two rounded-cap eyes in night ink.
@@ -549,7 +566,7 @@ pub fn paint_mascot_frame(
     eye_paint.set_style(PaintStyle::Stroke);
     eye_paint.set_stroke_cap(PaintCap::Round);
     eye_paint.set_color(to_sk_color(ink_color));
-    for &(p0, p1, stroke_w) in &frame.eyes {
+    for &(p0, p1, stroke_w) in &prepared.eyes {
         if stroke_w > 0.1 {
             eye_paint.set_stroke_width(stroke_w);
             canvas.draw_line(SkPoint::new(p0[0], p0[1]), SkPoint::new(p1[0], p1[1]), &eye_paint);
@@ -558,12 +575,25 @@ pub fn paint_mascot_frame(
 
     // 5. Mode letter cut into the leading cell in night ink.
     fill.set_color(to_sk_color(ink_color));
-    for letter in &frame.letters {
-        let path = build_letter_path(letter);
-        canvas.draw_path(&path, &fill);
+    for path in &prepared.letter_paths {
+        canvas.draw_path(path, &fill);
     }
 
     canvas.restore_to_count(save);
+}
+
+#[allow(dead_code)]
+fn paint_mascot_frame(
+    canvas: &Canvas,
+    width: f32,
+    height: f32,
+    frame: &MascotFrame,
+    from_color: Rgba,
+    to_color: Rgba,
+    ink_color: Rgba,
+) {
+    let prepared = PreparedMascotPaths::from_frame(frame);
+    paint_prepared_mascot(canvas, width, height, &prepared, from_color, to_color, ink_color);
 }
 
 /// Interactive animated Zendia mascot component with jelly morphing between vim modes and periodic blinking.
@@ -712,17 +742,18 @@ impl Component for VimMascot {
             self.shrink_progress,
             self.shrink_growing,
         );
+        let prepared = std::rc::Rc::new(PreparedMascotPaths::from_frame(&frame));
         let from_color = mascot_mode_color(morph_from);
         let to_color = mascot_mode_color(self.mode);
         let ink_color = theme.palette.night;
 
         let callback = RenderCallback::new(move |ctx| {
             if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_mascot_frame(
+                paint_prepared_mascot(
                     canvas,
                     ctx.size.width,
                     ctx.size.height,
-                    &frame,
+                    &prepared,
                     from_color,
                     to_color,
                     ink_color,

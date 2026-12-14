@@ -1348,11 +1348,15 @@ impl StubBackend {
         self.bus.publish(Event::TabUpdated { tab: updated });
     }
 
-    /// Applies incremental field updates from an attached [`TabSource`] and publishes [`Event::TabUpdated`].
+    /// Applies incremental field updates from an attached [`TabSource`] and publishes [`Event::TabUpdated`]
+    /// only when at least one tab field actually changed.
     pub fn feed_tab_updated(&self, tab_id: TabId, update: TabUpdate) {
         let new_url = update.url.clone();
         let loading = update.is_loading;
         let document_reset;
+        let mut tab_changed = false;
+        let mut url_changed = false;
+        let needs_initial_nav_sync;
         let updated_tab = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(tab) = state.model.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
@@ -1364,46 +1368,96 @@ impl StubBackend {
                     .favicon_image
                     .as_ref()
                     .is_some_and(|favicon| *favicon != tab.favicon_image);
-            if let Some(title) = update.title {
+            if let Some(title) = update.title
+                && tab.title != title
+            {
                 tab.title = title;
+                tab_changed = true;
             }
-            if let Some(url) = update.url {
+            if let Some(url) = update.url
+                && tab.url != url
+            {
                 tab.url = url;
+                tab_changed = true;
+                url_changed = true;
             }
-            if let Some(is_loading) = update.is_loading {
+            if let Some(is_loading) = update.is_loading
+                && tab.is_loading != is_loading
+            {
                 tab.is_loading = is_loading;
+                tab_changed = true;
             }
-            if let Some(can_navigate_back) = update.can_navigate_back {
+            if let Some(can_navigate_back) = update.can_navigate_back
+                && tab.can_navigate_back != can_navigate_back
+            {
                 tab.can_navigate_back = can_navigate_back;
+                tab_changed = true;
             }
-            if let Some(can_navigate_forward) = update.can_navigate_forward {
+            if let Some(can_navigate_forward) = update.can_navigate_forward
+                && tab.can_navigate_forward != can_navigate_forward
+            {
                 tab.can_navigate_forward = can_navigate_forward;
+                tab_changed = true;
             }
-            if let Some(can_undo) = update.can_undo {
+            if let Some(can_undo) = update.can_undo
+                && tab.can_undo != can_undo
+            {
                 tab.can_undo = can_undo;
+                tab_changed = true;
             }
-            if let Some(can_redo) = update.can_redo {
+            if let Some(can_redo) = update.can_redo
+                && tab.can_redo != redo_val(can_redo)
+            {
                 tab.can_redo = can_redo;
+                tab_changed = true;
             }
-            if let Some(is_node_picker_active) = update.is_node_picker_active {
+            if let Some(is_node_picker_active) = update.is_node_picker_active
+                && tab.is_node_picker_active != is_node_picker_active
+            {
                 tab.is_node_picker_active = is_node_picker_active;
+                tab_changed = true;
             }
-            if let Some(is_audible) = update.is_audible {
+            if let Some(is_audible) = update.is_audible
+                && tab.is_audible != is_audible
+            {
                 tab.is_audible = is_audible;
+                tab_changed = true;
             }
-            if let Some(is_muted) = update.is_muted {
+            if let Some(is_muted) = update.is_muted
+                && tab.is_muted != is_muted
+            {
                 tab.is_muted = is_muted;
+                tab_changed = true;
             }
-            if let Some(closing) = update.closing {
+            if let Some(closing) = update.closing
+                && tab.closing != closing
+            {
                 tab.closing = closing;
+                tab_changed = true;
             }
-            if let Some(favicon_image) = update.favicon_image {
+            if let Some(favicon_image) = update.favicon_image
+                && tab.favicon_image != favicon_image
+            {
                 tab.favicon_image = favicon_image;
+                tab_changed = true;
             }
-            tab.clone()
+            let snapshot = tab_changed.then(|| tab.clone());
+            needs_initial_nav_sync = state
+                .vim
+                .pages
+                .get(&tab_id)
+                .is_none_or(|p| p.last_url.is_empty());
+            snapshot
         };
 
-        self.bus.publish(Event::TabUpdated { tab: updated_tab });
+        #[inline]
+        fn redo_val(v: bool) -> bool {
+            v
+        }
+
+        if let Some(updated_tab) = updated_tab {
+            self.bus.publish(Event::TabUpdated { tab: updated_tab });
+        }
         // A new document taking over resets the tab's title and favicon: the site answered (`page_load.rs`).
         match loading {
             Some(true) => self.update_page_load(tab_id, |load, seq, now| match load {
@@ -1422,10 +1476,14 @@ impl StubBackend {
                 load.answer(now).then_some(load)
             });
         }
-        if let Some(url) = new_url.as_deref() {
+        if (url_changed || needs_initial_nav_sync)
+            && let Some(url) = new_url.as_deref()
+        {
             self.settle_glance_candidate(tab_id, url);
         }
-        if let Some(url) = new_url {
+        if (url_changed || needs_initial_nav_sync)
+            && let Some(url) = new_url
+        {
             if !url.is_empty() && url != "about:blank" {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                 if state.vim.empty_split_pane.is_some_and(|e| e.empty_tab == tab_id) {
@@ -11370,6 +11428,48 @@ mod tests {
                 .iter()
                 .any(|c| c == &format!("activate_tab:{}", tab_id.0))
         );
+    }
+
+    #[test]
+    fn feed_tab_updated_deduplicates_unchanged_view_state_updates() {
+        let core = StubBackend::new_for_external_tabs();
+        core.invoke(Command::TabNew {
+            url: Some("https://www.youtube.com/watch?v=test".to_string()),
+            after: None,
+            activate: true,
+        })
+        .unwrap();
+        let tab_id = core.model().active_tab.unwrap();
+        let sub = core.subscribe();
+
+        let update = TabUpdate {
+            title: Some("Test Video - YouTube".to_string()),
+            url: Some("https://www.youtube.com/watch?v=test".to_string()),
+            is_loading: Some(false),
+            can_navigate_back: Some(true),
+            can_navigate_forward: Some(false),
+            ..TabUpdate::default()
+        };
+
+        // First update modifies title and can_navigate_back, publishing one Event::TabUpdated.
+        core.feed_tab_updated(tab_id, update.clone());
+        let mut tab_updated_count = 0;
+        while let Ok(ev) = sub.try_recv() {
+            if matches!(ev, Event::TabUpdated { ref tab } if tab.id == tab_id) {
+                tab_updated_count += 1;
+            }
+        }
+        assert_eq!(tab_updated_count, 1);
+
+        // Identical ViewStateChanged IPC updates (e.g. triggered on every click/keypress by
+        // WebContent's update_input_method_state) must not republish Event::TabUpdated.
+        core.feed_tab_updated(tab_id, update.clone());
+        core.feed_tab_updated(tab_id, update);
+        while let Ok(ev) = sub.try_recv() {
+            if matches!(ev, Event::TabUpdated { ref tab } if tab.id == tab_id) {
+                panic!("redundant Event::TabUpdated published for unchanged tab fields");
+            }
+        }
     }
 }
 

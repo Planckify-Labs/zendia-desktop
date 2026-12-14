@@ -120,6 +120,7 @@ pub fn use_provide_core_with_observer(
         let core = Arc::clone(&core);
         move || {
             let subscription = core.subscribe();
+            let mut writable = Writable::from(model);
             spawn_in_window(async move {
                 while let Ok(event) = subscription.recv().await {
                     match &event {
@@ -136,7 +137,7 @@ pub fn use_provide_core_with_observer(
                             model.set(core.model());
                         }
                         _ => {
-                            model.write().apply_event(&event);
+                            writable.write_if(|mut m| m.apply_event(&event));
                         }
                     }
                     on_event(&event);
@@ -161,6 +162,7 @@ pub fn use_provide_core_for_window(
         let core = Arc::clone(&core);
         move || {
             let subscription = core.subscribe();
+            let mut writable = Writable::from(model);
             spawn_in_window(async move {
                 while let Ok(event) = subscription.recv().await {
                     match &event {
@@ -190,7 +192,7 @@ pub fn use_provide_core_for_window(
                             model.set(core.model().project_for_window(window_id));
                         }
                         _ => {
-                            model.write().apply_event(&event);
+                            writable.write_if(|mut m| m.apply_event(&event));
                         }
                     }
                     on_event(&event);

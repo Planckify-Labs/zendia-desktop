@@ -74,6 +74,46 @@ fn device_point(location: CursorPoint, device_pixel_ratio: f64) -> Web_DevicePix
     }
 }
 
+/// Isolated status pill for hovered links so `LinkHover` updates never re-render [`PageSurface`].
+#[derive(Clone, Copy, PartialEq)]
+struct PageHoveredLinkPill {
+    view_id: Option<u64>,
+}
+
+impl Component for PageHoveredLinkPill {
+    fn render(&self) -> impl IntoElement {
+        let page_ctx = use_page_surfaces();
+        let theme = use_theme();
+        let hovered_link = self
+            .view_id
+            .and_then(|id| page_ctx.surfaces().read().get(&id).and_then(|s| s.hovered_link.clone()));
+        let Some(link) = hovered_link else {
+            return rect().into_element();
+        };
+        rect()
+            .position(Position::new_absolute().left(0.).bottom(0.))
+            .interactive(Interactive::No)
+            .child(
+                surface_glass(6.0).child(
+                    rect()
+                        .max_width(Size::percent(85.0))
+                        .overflow(Overflow::Clip)
+                        .padding(Gaps::new(3., 8., 3., 8.))
+                        .color(theme.color(ThemeRole::Text))
+                        .corner_radius(CornerRadius::new_all(4.))
+                        .child(
+                            label()
+                                .text(link)
+                                .font_size(12.)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
+                ),
+            )
+            .into_element()
+    }
+}
+
 /// Displays a single Hub web view at its own measured layout rect, manages its visibility, and routes pointer, wheel,
 /// and keyboard events exclusively to that view.
 #[derive(Clone, PartialEq)]
@@ -348,7 +388,9 @@ impl Component for PageSurface {
                 if dock_state.is_some_and(|ds| ds.is_any_panel_resizing()) {
                     return;
                 }
-                a11y_id.request_focus();
+                if *Platform::get().current_window().focused_accessibility_id.peek() != a11y_id {
+                    a11y_id.request_focus();
+                }
                 if let Some(view_id) = view_id {
                     page_ctx.record_focused_surface(a11y_id, view_id);
                 }
@@ -663,14 +705,15 @@ impl Component for PageSurface {
             }
         };
 
-        let (background, cursor, hovered_link) = {
+        // Read only `background` via `use_memo` so link hovers, tooltips, and validation updates in `surfaces`
+        // never trigger a full `PageSurface` re-render.
+        let background_rgb = use_memo(move || {
             let surfaces = page_ctx.surfaces();
             let surfaces = surfaces.read();
-            match view_id.and_then(|id| surfaces.get(&id)) {
-                Some(surface) => (surface.background, surface.cursor, surface.hovered_link.clone()),
-                None => ((255, 255, 255), CursorIcon::Default, None),
-            }
-        };
+            view_id
+                .and_then(|id| surfaces.get(&id).map(|s| s.background))
+                .unwrap_or((255, 255, 255))
+        })();
 
         let latest_frame = view_id.and_then(frames::latest_presented_frame);
         let frame_dpr = latest_frame
@@ -709,7 +752,7 @@ impl Component for PageSurface {
         let background = if see_through {
             Color::TRANSPARENT
         } else {
-            Color::from_rgb(background.0, background.1, background.2)
+            Color::from_rgb(background_rgb.0, background_rgb.1, background_rgb.2)
         };
 
         // Stable RenderCallback that draws the latest Compositor backing store 1:1 in physical
@@ -796,23 +839,26 @@ impl Component for PageSurface {
 
         let panel_resizing = dock_state.is_some_and(|ds| !ds.slide_resizing.read().is_empty());
         let is_node_picking = node_picker_active_in(&core.model().read());
-        let effective_cursor = if panel_resizing {
-            CursorIcon::ColResize
+        let cursor_override = if panel_resizing {
+            Some(CursorIcon::ColResize)
         } else if is_node_picking {
-            CursorIcon::Crosshair
+            Some(CursorIcon::Crosshair)
         } else {
-            cursor
+            None
         };
 
-        let surface_rect = rect()
+        let mut surface_rect = rect()
             .width(self.width.clone())
             .height(self.height.clone())
             .overflow(Overflow::Clip)
             .background(page_render_callback)
             .a11y_id(a11y_id)
             .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Document)
-            .cursor(effective_cursor)
+            .a11y_role(AccessibilityRole::Document);
+        if let Some(cursor_override) = cursor_override {
+            surface_rect = surface_rect.cursor(cursor_override);
+        }
+        let surface_rect = surface_rect
             .on_sized(on_sized)
             .on_mouse_down(on_mouse_down)
             .on_mouse_up(on_mouse_up)
@@ -827,25 +873,7 @@ impl Component for PageSurface {
             // a tab's view id is a different number once tabs come back from a session, and its labels would not show.
             .child(crate::ui::vim::page_hints::PageHintsOverlay::new(dialog_tab, viewport))
             .child(PageTips::new(view_id, pointer.clone(), viewport, frame_dpr))
-            .maybe_child(hovered_link.map(|link| {
-                rect().position(Position::new_absolute().left(0.).bottom(0.)).child(
-                    surface_glass(6.0).child(
-                        rect()
-                            .max_width(Size::percent(85.0))
-                            .overflow(Overflow::Clip)
-                            .padding(Gaps::new(3., 8., 3., 8.))
-                            .color(theme.color(ThemeRole::Text))
-                            .corner_radius(CornerRadius::new_all(4.))
-                            .child(
-                                label()
-                                    .text(link)
-                                    .font_size(12.)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            ),
-                    ),
-                )
-            }))
+            .child(PageHoveredLinkPill { view_id })
             .maybe_child(dialog_tab.map(|tab_id| PageDialogLayer::new(tab_id, viewport)))
             .maybe_child(
                 dialog_tab.map(|tab_id| crate::ui::page::login_dropdown::LoginDropdownLayer::new(tab_id, viewport)),

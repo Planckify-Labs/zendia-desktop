@@ -975,6 +975,7 @@ struct SurfaceFocusCoordinator<Id: Copy + PartialEq = AccessibilityId> {
     os_window_id: Rc<RefCell<Option<freya::winit::window::WindowId>>>,
     ime_states: Rc<RefCell<HashMap<u64, zendia_browser_core::ime::PageImeState>>>,
     a11y_trees: Rc<RefCell<HashMap<u64, zendia_browser_core::accessibility::PageAccessibilityTree>>>,
+    cursors: Rc<RefCell<HashMap<u64, CursorIcon>>>,
 }
 
 impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
@@ -989,6 +990,7 @@ impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
             os_window_id: Rc::new(RefCell::new(None)),
             ime_states: Rc::new(RefCell::new(HashMap::new())),
             a11y_trees: Rc::new(RefCell::new(HashMap::new())),
+            cursors: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -1066,6 +1068,7 @@ impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
 
     fn remove_closed_view(&self, view_id: u64) {
         self.surface_a11y.borrow_mut().remove(&view_id);
+        self.cursors.borrow_mut().remove(&view_id);
         let clear_pref = *self.preferred_view.borrow() == Some(view_id);
         if clear_pref {
             *self.preferred_view.borrow_mut() = None;
@@ -1110,8 +1113,36 @@ impl PageSurfaceContext {
         let mounted: Vec<u64> = self.focus_coord.surface_a11y.borrow().keys().copied().collect();
         for view_id in mounted {
             record_view_os_window(view_id, os_window_id);
+            self.sync_view_page_cursor(view_id);
         }
         self.sync_window_page_ime();
+    }
+
+    /// Pushes `view_id`'s current cursor icon directly to `freya-winit` without dirtying Freya VirtualDom state
+    /// or scheduling a Skia window repaint.
+    pub fn sync_view_page_cursor(&self, view_id: u64) {
+        let Some(os_wid) = *self.focus_coord.os_window_id.borrow() else {
+            return;
+        };
+        let Some(host_a11y_id) = self.focus_coord.surface_a11y.borrow().get(&view_id).copied() else {
+            return;
+        };
+        let cursor = self
+            .focus_coord
+            .cursors
+            .borrow()
+            .get(&view_id)
+            .copied()
+            .unwrap_or(CursorIcon::Default);
+        Platform::get().set_page_cursor(os_wid, host_a11y_id, Some(cursor));
+    }
+
+    /// Records an updated cursor icon from Hub for `view_id` and applies it directly to the OS window if mounted.
+    pub fn set_view_cursor(&self, view_id: u64, cursor: CursorIcon) {
+        let changed = self.focus_coord.cursors.borrow_mut().insert(view_id, cursor) != Some(cursor);
+        if changed {
+            self.sync_view_page_cursor(view_id);
+        }
     }
 
     /// Pushes the active focused page's IME allow-state and candidate-window caret rect to `freya-winit`.
@@ -1284,6 +1315,11 @@ impl PageSurfaceContext {
         if let Some(os_wid) = *self.focus_coord.os_window_id.borrow() {
             record_view_os_window(view_id, os_wid);
         }
+        if !self.focus_coord.cursors.borrow().contains_key(&view_id)
+            && let Some(initial_cursor) = self.surfaces.peek().get(&view_id).map(|s| s.cursor)
+        {
+            self.focus_coord.cursors.borrow_mut().insert(view_id, initial_cursor);
+        }
         let has_last = self.last_focused_a11y.peek().is_some();
         if self.focus_coord.register_view_surface(view_id, a11y_id, has_last) {
             a11y_id.request_focus();
@@ -1291,6 +1327,7 @@ impl PageSurfaceContext {
             last.set_if_modified(Some(a11y_id));
             self.sync_window_page_ime();
         }
+        self.sync_view_page_cursor(view_id);
         if self.focus_coord.a11y_trees.borrow().contains_key(&view_id) {
             self.sync_view_page_a11y(view_id);
         } else if crate::page_a11y::is_screen_reader_active() {
@@ -1302,6 +1339,7 @@ impl PageSurfaceContext {
         if let Some(os_wid) = *self.focus_coord.os_window_id.borrow() {
             remove_view_os_window(view_id, os_wid);
             Platform::get().set_page_accessibility_tree(os_wid, a11y_id, None);
+            Platform::get().set_page_cursor(os_wid, a11y_id, None);
         }
         let was_focused = self.focus_coord.tracker.borrow().focused_view() == Some(view_id);
         self.focus_coord.unregister_view_surface(view_id, a11y_id);

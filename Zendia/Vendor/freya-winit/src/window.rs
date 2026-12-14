@@ -123,6 +123,7 @@ pub struct AppWindow {
     pub(crate) last_freya_ime_allowed: bool,
     pub(crate) last_freya_ime_area: Option<(f64, f64, f64, f64)>,
     pub(crate) page_a11y: crate::page_a11y::PageA11yRegistry,
+    pub(crate) page_cursors: rustc_hash::FxHashMap<AccessibilityId, CursorIcon>,
 
     pub(crate) process_layout_on_next_render: bool,
     pub(crate) send_mouse_move_on_next_layout: bool,
@@ -513,6 +514,7 @@ impl AppWindow {
             last_freya_ime_allowed: false,
             last_freya_ime_area: None,
             page_a11y: crate::page_a11y::PageA11yRegistry::default(),
+            page_cursors: rustc_hash::FxHashMap::default(),
 
             process_layout_on_next_render: true,
             send_mouse_move_on_next_layout: false,
@@ -547,12 +549,46 @@ impl AppWindow {
         }
     }
 
+    fn resolve_cursor_icon(&self) -> CursorIcon {
+        if self.page_cursors.is_empty() {
+            return self.tree.cursor_icon(&self.nodes_state);
+        }
+        let mut best: Option<(i16, CursorIcon)> = None;
+        for node_id in self.nodes_state.hovered_nodes() {
+            let cursor = self
+                .tree
+                .elements
+                .get(node_id)
+                .and_then(|element| element.effect())
+                .and_then(|effect| effect.cursor)
+                .or_else(|| {
+                    self.tree
+                        .accessibility_state
+                        .get(node_id)
+                        .and_then(|state| self.page_cursors.get(&state.a11y_id).copied())
+                });
+            let Some(cursor) = cursor else {
+                continue;
+            };
+            let layer = self
+                .tree
+                .layer_state
+                .get(node_id)
+                .map(|layer_state| layer_state.layer)
+                .unwrap_or_default();
+            if best.is_none_or(|(best_layer, _)| layer > best_layer) {
+                best = Some((layer, cursor));
+            }
+        }
+        best.map(|(_, cursor)| cursor).unwrap_or_default()
+    }
+
     /// Resolve the cursor icon from the hovered nodes and update the window cursor if it changed.
     pub(crate) fn update_cursor_icon(&mut self) {
         if !self.cursor_in_window {
             return;
         }
-        let cursor_icon = self.tree.cursor_icon(&self.nodes_state);
+        let cursor_icon = self.resolve_cursor_icon();
         if cursor_icon != self.cursor_icon {
             self.cursor_icon = cursor_icon;
             self.window.set_cursor(cursor_icon);
@@ -655,7 +691,13 @@ impl AppWindow {
             .run_in(|| self.tree.apply_mutations(mutations, scale_factor));
         self.update_cursor_icon();
         let needs_redraw = result.needs_render || result.needs_accessibility;
-        self.process_layout_on_next_render |= result.needs_render;
+        let has_dirty_layout = !self.tree.layout.dirty.is_empty();
+        if !has_dirty_layout && !self.tree.events.is_empty() {
+            let _ = self
+                .events_sender
+                .unbounded_send(EventsChunk::Batch(std::mem::take(&mut self.tree.events)));
+        }
+        self.process_layout_on_next_render |= has_dirty_layout;
         #[cfg(feature = "hotreload")]
         let needs_redraw = {
             self.process_layout_on_next_render |= hotreload_triggered;
@@ -746,14 +788,16 @@ impl AppWindow {
         plugins: &mut PluginsManager,
         handle: PluginHandle,
     ) -> bool {
-        let mut needs_redraw = self.poll_runner(plugins, handle.clone());
-        self.measure_layout(
-            font_collection,
-            font_manager,
-            fallback_fonts,
-            plugins,
-            handle.clone(),
-        );
+        let mut needs_redraw = false;
+        if self.process_layout_on_next_render {
+            self.measure_layout(
+                font_collection,
+                font_manager,
+                fallback_fonts,
+                plugins,
+                handle.clone(),
+            );
+        }
 
         for event in self.event_buffer.take(Instant::now()) {
             self.process_platform_event(event, plugins, handle.clone());
@@ -770,12 +814,10 @@ impl AppWindow {
         needs_redraw
     }
 
-    /// Queues input for the next update, preserving discrete event boundaries.
+    /// Queues input for immediate processing at the end of the current winit event batch while
+    /// still coalescing consecutive pointer/wheel motion samples within the batch.
     pub(crate) fn queue_platform_events(&mut self, platform_events: Vec<PlatformEvent>) {
-        if platform_events
-            .iter()
-            .any(|ev| matches!(ev, PlatformEvent::Wheel { .. }))
-        {
+        if !platform_events.is_empty() {
             self.immediate_events_pending = true;
         }
         self.event_buffer.push(platform_events, Instant::now());
@@ -875,19 +917,26 @@ pub(crate) fn query_display_metadata(window: &Window) -> Option<(u32, u32)> {
     Some((display_id, refresh_rate))
 }
 
+#[allow(dead_code)]
 pub(crate) fn frame_interval(window: &Window) -> Duration {
-    let refresh_rate = query_display_metadata(window)
-        .map(|(_, rate)| rate)
-        .unwrap_or(60_000);
+    let cached = DISPLAY_REFRESH_MILLIHERTZ.load(Ordering::Relaxed);
+    let refresh_rate = if cached > 0 {
+        cached
+    } else {
+        query_display_metadata(window)
+            .map(|(_, rate)| rate)
+            .unwrap_or(60_000)
+    };
     let cap = FRAME_RATE_CAP_MILLIHERTZ.load(Ordering::Relaxed);
     let rate = if cap > 0 { refresh_rate.min(cap) } else { refresh_rate };
     Duration::from_secs_f64(1000.0 / rate as f64)
 }
 
-/// Tight coalescing window for continuous pointer motion (MouseMove) so high-rate mice are still
-/// coalesced without holding web hover/drag interactions back for a full display frame interval.
-pub(crate) fn input_coalesce_interval(window: &Window) -> Duration {
-    (frame_interval(window) / 2).min(Duration::from_millis(4))
+/// Zero-delay intra-batch coalescing window: consecutive `CursorMoved` / `MouseWheel` events
+/// delivered within the same winit event-loop turn coalesce in `EventBuffer`, and flush immediately
+/// on `about_to_wait` without introducing an artificial timer delay.
+pub(crate) fn input_coalesce_interval(_window: &Window) -> Duration {
+    Duration::ZERO
 }
 
 static DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
