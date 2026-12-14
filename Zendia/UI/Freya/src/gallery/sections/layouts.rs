@@ -98,6 +98,16 @@ fn configure_fixture(
             model.layout.compact_mode = true;
             model.layout.compact_hide = CompactHide::Toolbar;
         }
+        "compact-floating-topbar" => {
+            model.layout.toolbar_layout = ToolbarLayout::Multiple;
+            model.layout.compact_mode = true;
+            model.layout.compact_hide = CompactHide::Both;
+        }
+        "compact-single-topbar" => {
+            model.layout.toolbar_layout = ToolbarLayout::Single;
+            model.layout.compact_mode = true;
+            model.layout.compact_hide = CompactHide::Both;
+        }
         "media-playing" => add_media(&mut model, true, false),
         "media-expanded" => {
             add_media(&mut model, true, false);
@@ -263,7 +273,18 @@ impl Component for LayoutsSection {
                             .alignment(BorderAlignment::Inner)
                             .fill(theme.color(ThemeRole::Border)),
                     )
-                    .child(WindowShell::new(location, location_a11y_id, page).interactive_window_controls(false)),
+                    .child({
+                        let shell =
+                            WindowShell::new(location, location_a11y_id, page).interactive_window_controls(false);
+                        if matches!(
+                            self.state_id.as_str(),
+                            "compact-floating-topbar" | "compact-single-topbar"
+                        ) {
+                            shell.pin_toolbar_revealed(true)
+                        } else {
+                            shell
+                        }
+                    }),
             )
             .child(DownloadArcLayer { pinned_progress })
     }

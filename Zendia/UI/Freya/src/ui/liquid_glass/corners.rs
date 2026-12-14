@@ -26,6 +26,9 @@ pub enum Corners {
     /// Its container's radius less `inset`, the space between their edges (its container's padding when `None`),
     /// never below `least`.
     Concentric { inset: Option<f32>, least: f32 },
+    /// Asymmetric horizontal split-pill corners: `None` on a side resolves to full capsule (`half shorter side`),
+    /// `Some(r)` uses a fixed corner radius on both top and bottom of that side.
+    Split { left: Option<f32>, right: Option<f32> },
 }
 
 impl Corners {
@@ -43,7 +46,48 @@ impl Corners {
         }
     }
 
-    /// The radius for glass `width` by `height` px inside `container`.
+    /// Leading segment of a horizontal split-pill: capsule outer-left corners, tight `inner` right corners.
+    pub const fn split_left(inner: f32) -> Self {
+        Corners::Split {
+            left: None,
+            right: Some(inner),
+        }
+    }
+
+    /// Middle segment of a horizontal split-pill: tight `inner` corners on both sides.
+    pub const fn split_middle(inner: f32) -> Self {
+        Corners::Split {
+            left: Some(inner),
+            right: Some(inner),
+        }
+    }
+
+    /// Trailing segment of a horizontal split-pill: tight `inner` left corners, capsule outer-right corners.
+    pub const fn split_right(inner: f32) -> Self {
+        Corners::Split {
+            left: Some(inner),
+            right: None,
+        }
+    }
+
+    /// Per-corner radii `[top_left, top_right, bottom_right, bottom_left]` for glass `width` by `height` px inside
+    /// `container`.
+    pub fn radii(&self, width: f32, height: f32, container: Option<ContainerCorner>) -> [f32; 4] {
+        let most = (width.min(height) / 2.0).max(0.0);
+        match *self {
+            Corners::Split { left, right } => {
+                let l = left.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                let r = right.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                [l, r, r, l]
+            }
+            _ => {
+                let r = self.radius(width, height, container);
+                [r, r, r, r]
+            }
+        }
+    }
+
+    /// The radius for glass `width` by `height` px inside `container` (for split corners, the larger outer radius).
     pub fn radius(&self, width: f32, height: f32, container: Option<ContainerCorner>) -> f32 {
         // A box not laid out yet (or a halo around one) can come out negative.
         let most = (width.min(height) / 2.0).max(0.0);
@@ -54,6 +98,11 @@ impl Corners {
                 Some(container) => concentric(container.radius, inset.unwrap_or(container.inset), least).min(most),
                 None => least.min(most),
             },
+            Corners::Split { left, right } => {
+                let l = left.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                let r = right.map(|r| r.clamp(0.0, most)).unwrap_or(most);
+                l.max(r)
+            }
         }
     }
 }
@@ -114,6 +163,15 @@ mod tests {
         assert_eq!(Corners::concentric(12.0).radius(200.0, 40.0, Some(window)), MIN_RADIUS);
         assert_eq!(Corners::Capsule.radius(120.0, 32.0, None), 16.0);
         assert_eq!(Corners::Fixed(40.0).radius(60.0, 30.0, None), 15.0);
+        assert_eq!(
+            Corners::split_left(6.0).radii(100.0, 36.0, None),
+            [18.0, 6.0, 6.0, 18.0]
+        );
+        assert_eq!(Corners::split_middle(6.0).radii(80.0, 36.0, None), [6.0, 6.0, 6.0, 6.0]);
+        assert_eq!(
+            Corners::split_right(6.0).radii(100.0, 36.0, None),
+            [6.0, 18.0, 18.0, 6.0]
+        );
     }
 
     #[test]

@@ -8,8 +8,9 @@
 
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::layout::{
-    COMPACT_TOP_BAR_HEIGHT, ChromePalette, TOP_TOOLBAR_HEIGHT, ToolbarSlots, URL_BAR_HEIGHT_SINGLE, URL_BAR_HEIGHT_TOP,
-    show_window_controls_in_top_bar,
+    ChromePalette, FLOATING_SPLIT_GAP, FLOATING_SPLIT_INNER_RADIUS, FLOATING_TOP_BAR_HEIGHT,
+    FLOATING_TOP_BAR_SIDE_INSET, RESIZE_HANDLE_WIDTH, TOP_TOOLBAR_HEIGHT, ToolbarSlots, URL_BAR_HEIGHT_SINGLE,
+    URL_BAR_HEIGHT_TOP, show_window_controls_in_top_bar,
 };
 use crate::ui::chrome::menus::{AnchorRect, open_extension_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
@@ -19,7 +20,9 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, mix_color, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
-use crate::ui::liquid_glass::{GlassMaterial, use_glass_tokens};
+use crate::ui::liquid_glass::{
+    Glass, GlassMaterial, GlassTune, GlassVariant, use_glass_tokens, use_provide_glass_presence,
+};
 use crate::ui::page::download_arc::try_use_download_arc;
 use crate::ui::panels::{active_agent_accent, try_use_dock_state};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
@@ -47,6 +50,8 @@ pub struct ToolbarItemView {
     pub compact_urlbar: bool,
     pub dense: bool,
     pub tight: bool,
+    /// Styled concentrically inside a floating Liquid Glass compact top bar island.
+    pub floating_bar: bool,
     /// Collapses the `"Chat"` pill text label when the top bar is narrower than `720 px` (`TB-01`).
     pub hide_chat_label: bool,
     key: DiffKey,
@@ -67,9 +72,15 @@ impl ToolbarItemView {
             compact_urlbar: false,
             dense: false,
             tight: false,
+            floating_bar: false,
             hide_chat_label: false,
             key: DiffKey::None,
         }
+    }
+
+    pub fn floating_bar(mut self, floating: bool) -> Self {
+        self.floating_bar = floating;
+        self
     }
 
     pub fn compact_urlbar(mut self, compact: bool) -> Self {
@@ -238,6 +249,7 @@ impl Component for ToolbarItemView {
             return crate::ui::sync::AccountToolbarButton::new()
                 .dense(self.dense)
                 .tight(self.tight)
+                .circular(self.floating_bar)
                 .into_element();
         }
         let core = use_core();
@@ -433,6 +445,7 @@ impl Component for ToolbarItemView {
                 location: self.location,
                 location_a11y_id: self.location_a11y_id,
                 compact_sidebar: self.compact_urlbar,
+                floating: self.floating_bar,
             }
             .into_element();
         }
@@ -523,17 +536,27 @@ impl Component for ToolbarItemView {
                 (focus_fill, focus_fill)
             } else if is_pressed {
                 (active_press_fill, active_press_fill)
+            } else if self.floating_bar {
+                (Color::TRANSPARENT, palette.surface_pill)
             } else {
                 (palette.surface_pill, palette.surface_pill_hover)
             };
             let base_bg = feedback.background(rest_bg, hover_bg, active_press_fill);
             let bg = apply_toolbar_cursor_bg(base_bg, &core.model().read(), self.item.id.as_str(), &theme);
-            let pill_h = if self.tight { 24.0 } else { 26.0 };
+            let pill_h = if self.tight {
+                24.0
+            } else if self.floating_bar {
+                28.0
+            } else {
+                26.0
+            };
             let hide_label = is_chat_button && self.hide_chat_label;
             let pill_pad = if hide_label {
                 Gaps::new(0.0, 6.0, 0.0, 6.0)
             } else if self.tight {
                 Gaps::new(0.0, 7.0, 0.0, 6.0)
+            } else if self.floating_bar {
+                Gaps::new(0.0, 8.0, 0.0, 7.0)
             } else {
                 Gaps::new(0.0, 11.0, 0.0, 8.0)
             };
@@ -635,7 +658,16 @@ impl Component for ToolbarItemView {
             28.0
         };
         let icon_size = IconSize::Regular;
-        let radius = if is_zendia_capsule { 999.0 } else { 6.0 };
+        let radius = if self.floating_bar || is_zendia_capsule {
+            999.0
+        } else {
+            6.0
+        };
+        let lift_corners = if self.floating_bar || is_zendia_capsule {
+            Corners::Capsule
+        } else {
+            Corners::Fixed(radius)
+        };
 
         let bg = {
             let (rest, hover) = if explorer_footer_focused {
@@ -643,7 +675,7 @@ impl Component for ToolbarItemView {
                 (focus_fill, focus_fill)
             } else if is_pressed {
                 (active_press_fill, active_press_fill)
-            } else if is_zendia_capsule {
+            } else if is_zendia_capsule && !self.floating_bar {
                 (palette.surface_pill, palette.surface_pill_hover)
             } else {
                 (Color::TRANSPARENT, palette.surface_pill)
@@ -655,7 +687,7 @@ impl Component for ToolbarItemView {
         let icon_role = if extension_paused {
             ThemeRole::Warning
         } else if effective_enabled {
-            if is_zendia_capsule || feedback.is_hovered() || is_pressed {
+            if self.floating_bar || is_zendia_capsule || feedback.is_hovered() || is_pressed {
                 ThemeRole::Text
             } else {
                 ThemeRole::TextMuted
@@ -762,17 +794,17 @@ impl Component for ToolbarItemView {
         let button = feedback_liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift(Corners::Fixed(radius)))
+                .child(feedback_liquid.lift(lift_corners))
                 .a11y_id(a11y_id)
                 .a11y_focusable(effective_enabled)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(a11y_label.clone())
-                .width(Size::px(if is_zendia_capsule {
+                .width(Size::px(if is_zendia_capsule && !self.floating_bar {
                     if self.tight { 26.0 } else { 30.0 }
                 } else {
                     button_width
                 }))
-                .height(Size::px(if is_zendia_capsule {
+                .height(Size::px(if is_zendia_capsule && !self.floating_bar {
                     if self.tight { 24.0 } else { 26.0 }
                 } else {
                     button_height
@@ -879,6 +911,8 @@ pub struct LocationBar {
     pub location: State<String>,
     pub location_a11y_id: AccessibilityId,
     pub compact_sidebar: bool,
+    /// Floats directly over the web page as an elevated Liquid Glass capsule inside [`FloatingTopBar`].
+    pub floating: bool,
 }
 
 impl Component for LocationBar {
@@ -979,6 +1013,8 @@ impl Component for LocationBar {
 
         let height = if self.compact_sidebar {
             URL_BAR_HEIGHT_SINGLE
+        } else if self.floating {
+            FLOATING_TOP_BAR_HEIGHT
         } else {
             URL_BAR_HEIGHT_TOP
         };
@@ -1628,162 +1664,170 @@ impl Component for LocationBar {
             palette.text
         };
 
-        // The URL field is glass, as a field on glass is (glisse's field glass: its rim lit along the top and
-        // bottom); it keeps the theme's colours, so it doesn't flip.
+        // The URL field is glass: elevated regular floating glass when hovering over the page in compact mode, or
+        // glisse's non-elevated field glass when docked inside the window chrome.
         let field_tokens = use_glass_tokens();
-        let container = surface_glass(radius)
-            .pops_in(false)
-            .elevated(false)
-            .material(GlassMaterial::field(&field_tokens))
-            .width(Size::fill())
-            .child(
-                rect()
-                    .a11y_id(self.location_a11y_id)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::TextInput)
-                    .a11y_alt("Address bar")
-                    .width(Size::fill())
-                    .height(Size::px(height))
-                    .padding(Gaps::new(0.0, 6.0, 0.0, 6.0))
-                    .spacing(4.0)
-                    .font_size(url_font_size)
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .corner_radius(CornerRadius::new_all(radius))
-                    .background(field_wash)
-                    .maybe(focus_border.is_some(), |el| {
-                        let (width, fill) = focus_border.unwrap_or((0.0, Color::TRANSPARENT));
-                        el.border(Border::new().width(width).alignment(BorderAlignment::Inner).fill(fill))
-                    })
-                    .cursor(CursorIcon::Text)
-                    .on_sized({
-                        let drag_ctx = drag_ctx.clone();
-                        move |e: Event<SizedEventData>| {
-                            if let Some(state) = menu_state {
-                                state.set_toolbar_item_anchor("builtin.url_bar", AnchorRect::from_area(e.area));
-                            }
-                            if let Some(ref dnd) = drag_ctx {
-                                dnd.register_address_bar(crate::ui::dnd::RectBounds::from_area(e.area));
-                            }
+        let glass_shell = if self.floating {
+            floating_bar_glass(Corners::Capsule).width(Size::fill())
+        } else {
+            surface_glass(radius)
+                .pops_in(false)
+                .elevated(false)
+                .material(GlassMaterial::field(&field_tokens))
+                .width(Size::fill())
+        };
+        let container = glass_shell.child(
+            rect()
+                .a11y_id(self.location_a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::TextInput)
+                .a11y_alt("Address bar")
+                .width(Size::fill())
+                .height(Size::px(height))
+                .padding(if self.floating {
+                    Gaps::new(0.0, 9.0, 0.0, 9.0)
+                } else {
+                    Gaps::new(0.0, 6.0, 0.0, 6.0)
+                })
+                .spacing(4.0)
+                .font_size(url_font_size)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .corner_radius(CornerRadius::new_all(radius))
+                .background(field_wash)
+                .maybe(focus_border.is_some(), |el| {
+                    let (width, fill) = focus_border.unwrap_or((0.0, Color::TRANSPARENT));
+                    el.border(Border::new().width(width).alignment(BorderAlignment::Inner).fill(fill))
+                })
+                .cursor(CursorIcon::Text)
+                .on_sized({
+                    let drag_ctx = drag_ctx.clone();
+                    move |e: Event<SizedEventData>| {
+                        if let Some(state) = menu_state {
+                            state.set_toolbar_item_anchor("builtin.url_bar", AnchorRect::from_area(e.area));
                         }
-                    })
-                    .on_pointer_down(move |e: Event<PointerEventData>| {
-                        if e.button() == Some(MouseButton::Left) && is_web_page && !floating_open {
-                            link_did_drag.set(false);
-                            link_drag_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+                        if let Some(ref dnd) = drag_ctx {
+                            dnd.register_address_bar(crate::ui::dnd::RectBounds::from_area(e.area));
                         }
-                    })
-                    .on_global_pointer_move({
-                        let drag_ctx = drag_ctx.clone();
-                        let drag_core = core.clone();
-                        let drag_page = page_ctx.clone();
-                        let drag_url = active_url.clone();
-                        let drag_title = active_title.clone();
-                        move |e: Event<PointerEventData>| {
-                            let Some((ox, oy)) = *link_drag_origin.peek() else {
-                                return;
-                            };
-                            let px = e.global_location().x as f32;
-                            let py = e.global_location().y as f32;
-                            let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
-                            if dist >= crate::ui::dnd::ITEM_DRAG_THRESHOLD_PX {
-                                link_drag_origin.set(None);
-                                link_did_drag.set(true);
-                                if let Some(ref dnd) = drag_ctx {
-                                    let wid = drag_core.window_id();
-                                    let title = (!drag_title.trim().is_empty()).then_some(drag_title.clone());
-                                    dnd.start_internal_drag(
-                                        wid,
-                                        zendia_browser_core::dnd::DragPayload::Link {
-                                            url: drag_url.clone(),
-                                            title,
-                                        },
-                                        px,
-                                        py,
-                                        &drag_core,
-                                        drag_page.as_ref(),
-                                    );
-                                }
-                            }
-                        }
-                    })
-                    .on_global_pointer_up(move |_: Event<PointerEventData>| {
-                        if link_drag_origin.peek().is_some() {
-                            link_drag_origin.set(None);
-                        }
-                    })
-                    .on_pointer_over(move |_| hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| {
-                        hovered.set_if_modified(false);
-                        // The copy button unmounts with the bar's hover and never sees its own pointer-out.
-                        copy_hovered.set_if_modified(false);
-                        site_btn_hovered.set_if_modified(false);
-                        {
-                            let mut h = perm_btn_hovered_fb.hovered;
-                            h.set_if_modified(false);
-                        }
-                        {
-                            let mut h = sharing_btn_hovered_fb.hovered;
-                            h.set_if_modified(false);
-                        }
-                        {
-                            let mut h = pip_btn_hovered_fb.hovered;
-                            h.set_if_modified(false);
-                        }
-                        {
-                            let mut h = reader_btn_hovered_fb.hovered;
-                            h.set_if_modified(false);
-                        }
-                        {
-                            let mut h = translate_btn_hovered_fb.hovered;
-                            h.set_if_modified(false);
-                        }
-                    })
-                    .on_press(move |_| {
-                        if *link_did_drag.peek() {
-                            link_did_drag.set(false);
+                    }
+                })
+                .on_pointer_down(move |e: Event<PointerEventData>| {
+                    if e.button() == Some(MouseButton::Left) && is_web_page && !floating_open {
+                        link_did_drag.set(false);
+                        link_drag_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+                    }
+                })
+                .on_global_pointer_move({
+                    let drag_ctx = drag_ctx.clone();
+                    let drag_core = core.clone();
+                    let drag_page = page_ctx.clone();
+                    let drag_url = active_url.clone();
+                    let drag_title = active_title.clone();
+                    move |e: Event<PointerEventData>| {
+                        let Some((ox, oy)) = *link_drag_origin.peek() else {
                             return;
+                        };
+                        let px = e.global_location().x as f32;
+                        let py = e.global_location().y as f32;
+                        let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
+                        if dist >= crate::ui::dnd::ITEM_DRAG_THRESHOLD_PX {
+                            link_drag_origin.set(None);
+                            link_did_drag.set(true);
+                            if let Some(ref dnd) = drag_ctx {
+                                let wid = drag_core.window_id();
+                                let title = (!drag_title.trim().is_empty()).then_some(drag_title.clone());
+                                dnd.start_internal_drag(
+                                    wid,
+                                    zendia_browser_core::dnd::DragPayload::Link {
+                                        url: drag_url.clone(),
+                                        title,
+                                    },
+                                    px,
+                                    py,
+                                    &drag_core,
+                                    drag_page.as_ref(),
+                                );
+                            }
                         }
-                        open_bar_click();
-                    })
-                    .on_key_down(move |e: Event<KeyboardEventData>| {
-                        let is_space = matches!(&e.key, Key::Character(ch) if ch == " ");
-                        if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
-                            e.stop_propagation();
-                            open_bar_key();
-                        }
-                    })
-                    .maybe_child(left_copy_button)
-                    .maybe_child(identity_icon)
-                    .maybe_child(permission_anchor_icon)
-                    .maybe_child(sharing_in_use_icon)
-                    .child(
-                        crate::ui::chrome::fade_text::FadeText::new(
-                            display_label,
-                            url_font_size,
-                            FontWeight::MEDIUM,
-                            url_text_color,
-                        )
-                        .fade_px(22.0),
+                    }
+                })
+                .on_global_pointer_up(move |_: Event<PointerEventData>| {
+                    if link_drag_origin.peek().is_some() {
+                        link_drag_origin.set(None);
+                    }
+                })
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| {
+                    hovered.set_if_modified(false);
+                    // The copy button unmounts with the bar's hover and never sees its own pointer-out.
+                    copy_hovered.set_if_modified(false);
+                    site_btn_hovered.set_if_modified(false);
+                    {
+                        let mut h = perm_btn_hovered_fb.hovered;
+                        h.set_if_modified(false);
+                    }
+                    {
+                        let mut h = sharing_btn_hovered_fb.hovered;
+                        h.set_if_modified(false);
+                    }
+                    {
+                        let mut h = pip_btn_hovered_fb.hovered;
+                        h.set_if_modified(false);
+                    }
+                    {
+                        let mut h = reader_btn_hovered_fb.hovered;
+                        h.set_if_modified(false);
+                    }
+                    {
+                        let mut h = translate_btn_hovered_fb.hovered;
+                        h.set_if_modified(false);
+                    }
+                })
+                .on_press(move |_| {
+                    if *link_did_drag.peek() {
+                        link_did_drag.set(false);
+                        return;
+                    }
+                    open_bar_click();
+                })
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    let is_space = matches!(&e.key, Key::Character(ch) if ch == " ");
+                    if matches!(e.key, Key::Named(NamedKey::Enter)) || is_space {
+                        e.stop_propagation();
+                        open_bar_key();
+                    }
+                })
+                .maybe_child(left_copy_button)
+                .maybe_child(identity_icon)
+                .maybe_child(permission_anchor_icon)
+                .maybe_child(sharing_in_use_icon)
+                .child(
+                    crate::ui::chrome::fade_text::FadeText::new(
+                        display_label,
+                        url_font_size,
+                        FontWeight::MEDIUM,
+                        url_text_color,
                     )
-                    .maybe_child(right_copy_button)
-                    .maybe_child(translate_button)
-                    .maybe_child(reader_button)
-                    .maybe_child(pip_button)
-                    .maybe_child(password_key)
-                    .maybe_child(passkey_button)
-                    .maybe_child(shield_button)
-                    .maybe_child(site_button)
-                    .maybe_child(urlbar_hint_badge),
-            );
+                    .fade_px(22.0),
+                )
+                .maybe_child(right_copy_button)
+                .maybe_child(translate_button)
+                .maybe_child(reader_button)
+                .maybe_child(pip_button)
+                .maybe_child(password_key)
+                .maybe_child(passkey_button)
+                .maybe_child(shield_button)
+                .maybe_child(site_button)
+                .maybe_child(urlbar_hint_badge),
+        );
 
         if self.compact_sidebar {
             container.into_element()
         } else {
             rect()
                 .width(Size::fill())
-                .max_width(Size::px(640.0))
+                .max_width(Size::px(if self.floating { 600.0 } else { 640.0 }))
                 .child(container)
                 .into_element()
         }
@@ -2005,7 +2049,7 @@ impl Component for TopToolbar {
             .cross_align(Alignment::center())
             .maybe_child((!rail_items.is_empty()).then(|| {
                 rect()
-                    .width(Size::px(layout.effective_sidebar_width()))
+                    .width(Size::px(layout.effective_sidebar_width() + RESIZE_HANDLE_WIDTH))
                     .height(Size::fill())
                     .direction(Direction::Horizontal)
                     .main_align(Alignment::center())
@@ -2014,7 +2058,7 @@ impl Component for TopToolbar {
             }))
             .child(
                 rect()
-                    .padding(Gaps::new(0.0, 0.0, 0.0, if over_rail { 6.0 } else { 8.0 }))
+                    .padding(Gaps::new(0.0, 0.0, 0.0, if over_rail { 0.0 } else { 8.0 }))
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(2.0)
@@ -2074,66 +2118,308 @@ impl Component for TopToolbar {
     }
 }
 
-/// In-flow collapsible top bar rendered in single-toolbar compact mode (`vertical-tabs-topbar.inc.css`,
-/// `ZendiaChatButton.sys.mjs`, `ZendiaAgentsButton.sys.mjs`).
+/// Elevated Liquid Glass shell for floating compact top bar islands: crisp specular rim, subtle frost, and
+/// floating elevation shadow so edges remain clear over light or dark web pages. Inherits [`GlassPresence`] from
+/// [`FloatingTopBar`] instead of using ancestor opacity.
+pub(crate) fn floating_bar_glass(corners: Corners) -> Glass {
+    Glass::new()
+        .variant(GlassVariant::Regular)
+        .corners(corners)
+        .flips(false)
+        .elevated(true)
+        .pops_in(false)
+        .clarity(0.48)
+        .tune(GlassTune {
+            blur: Some(12.0),
+            saturate: Some(1.9),
+            rim_shine: Some(0.55),
+            ..GlassTune::default()
+        })
+}
+
+/// Joins one or more floating segments into a cohesive segmented split-pill cluster: outer ends are full capsules
+/// (`height / 2`), inner facing corners soften to [`FLOATING_SPLIT_INNER_RADIUS`] (`6 px`), separated by a crisp
+/// [`FLOATING_SPLIT_GAP`] (`3 px`) air gap.
+fn render_split_pill_cluster(segments: Vec<Element>) -> Element {
+    let count = segments.len();
+    let wrapped = segments.into_iter().enumerate().map(|(idx, body)| {
+        let corners = if count <= 1 {
+            Corners::Capsule
+        } else if idx == 0 {
+            Corners::split_left(FLOATING_SPLIT_INNER_RADIUS)
+        } else if idx + 1 == count {
+            Corners::split_right(FLOATING_SPLIT_INNER_RADIUS)
+        } else {
+            Corners::split_middle(FLOATING_SPLIT_INNER_RADIUS)
+        };
+        floating_bar_glass(corners)
+            .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+            .child(body)
+            .into_element()
+    });
+    rect()
+        .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+        .direction(Direction::Horizontal)
+        .cross_align(Alignment::center())
+        .spacing(FLOATING_SPLIT_GAP)
+        .children(wrapped)
+        .into_element()
+}
+
+/// Floating Liquid Glass top bar revealed on top-edge hover in compact mode and browser fullscreen autohide.
 ///
-/// Rests at `ELEMENT_SEPARATION` (`8px`) and expands to `COMPACT_TOP_BAR_HEIGHT` (`34px`) when the pointer reaches
-/// the top edge or a popup/focus holds it open, pushing the page down smoothly. Holds Agents, then Chat, before the
-/// window controls at the trailing end.
+/// Floats directly over the page card without shifting page layout:
+/// - In multiple-toolbar / collapsed compact layouts (`single_toolbar == false`): a standalone floating circular
+///   sidebar toggle button + navigation capsule on the left, an elevated floating URL capsule in the center, and a
+///   segmented split-pill cluster (AI tools · Account/Menu · Window controls) on the right.
+/// - In single-toolbar compact layouts (`single_toolbar == true`): a compact top-right segmented split-pill cluster
+///   (AI tools · Account · Window controls).
 #[derive(Clone, PartialEq)]
-pub struct CompactTopBar {
+pub struct FloatingTopBar {
     pub slots: ToolbarSlots,
     pub location: State<String>,
     pub location_a11y_id: AccessibilityId,
     pub interactive_window_controls: bool,
-    /// Reveal animation progress in `0.0..=1.0`.
-    pub revealed: f32,
-    /// Collapsed resting height (`ELEMENT_SEPARATION` in compact mode, `0.0` in browser fullscreen).
-    pub resting_height: f32,
+    /// When true, renders only the compact top-right split-pill cluster (single-toolbar compact mode).
+    pub single_toolbar: bool,
+    /// Liquid Glass materialization progress in `0.0..=1.0`, propagated via [`use_provide_glass_presence`].
+    pub presence: f32,
 }
 
-impl Component for CompactTopBar {
+impl Component for FloatingTopBar {
     fn render(&self) -> impl IntoElement {
-        let t = self.revealed.clamp(0.0, 1.0);
-        let height = self.resting_height + (COMPACT_TOP_BAR_HEIGHT - self.resting_height) * t;
+        let presence = self.presence.clamp(0.0, 1.0);
+        use_provide_glass_presence(presence);
+
+        let core = use_core();
+        let mut bar_width = use_state(|| 1200.0f32);
+        let (layout, is_private_window) = {
+            let model = core.model().read();
+            (model.layout.clone(), model.is_private_window())
+        };
+        let show_controls = show_window_controls_in_top_bar(&layout);
         let location = self.location;
         let location_a11y_id = self.location_a11y_id;
-        let interactive_content = if t > 0.1 { Interactive::Yes } else { Interactive::No };
+        let narrow_top_bar = !self.single_toolbar && *bar_width.read() < 720.0;
+        let interactive = if presence > 0.1 {
+            Interactive::Yes
+        } else {
+            Interactive::No
+        };
 
-        let end_items = self.slots.top_bar_end.iter().map(move |item| {
+        let render_item = move |item: zendia_browser_core::contributions::ToolbarItem| {
             ToolbarItemView::new(item.clone(), location, location_a11y_id)
-                .key(format!("compact-topbar:{}", item.id.as_str()))
+                .floating_bar(true)
+                .hide_chat_label(narrow_top_bar)
+                .key(format!("floating-topbar:{}", item.id.as_str()))
+                .into_element()
+        };
+
+        // Partition right-side end items into distinct floating Liquid Glass groups (8px gap between groups,
+        // 3px gap inside each split-pill pair):
+        // 1) Optional Private badge pill
+        // 2) Agent split-pill pair (`Agents` rounded left · `Chat` rounded right)
+        // 3) Standalone circular `Webchat` button
+        // 4) Utility + Window controls split-pill pair (`Extensions / Account / Menu` rounded left · Window controls rounded right)
+        let mut agent_items = Vec::new();
+        let mut webchat_items = Vec::new();
+        let mut util_items = Vec::new();
+        for item in self.slots.top_bar_end.iter().cloned() {
+            match item.id.as_str() {
+                "zendia.webchat" => webchat_items.push(item),
+                id if id.starts_with("zendia.") => agent_items.push(item),
+                _ => util_items.push(item),
+            }
+        }
+
+        let private_pill = is_private_window.then(|| {
+            floating_bar_glass(Corners::Capsule)
+                .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                .child(
+                    rect()
+                        .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                        .padding(Gaps::new(0.0, 6.0, 0.0, 6.0))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .child(crate::ui::chrome::PrivateWindowBadge::new().compact(narrow_top_bar)),
+                )
                 .into_element()
         });
 
-        let bar = rect()
-            .width(Size::fill())
-            .height(Size::px(height))
-            .overflow(Overflow::Clip)
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::End)
-            .cross_align(Alignment::center())
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .child(
+        let agent_count = agent_items.len();
+        let agent_segments: Vec<Element> = agent_items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let is_first = idx == 0;
+                let is_last = idx + 1 == agent_count;
+                let pad = if is_first && is_last {
+                    Gaps::new(0.0, 4.0, 0.0, 4.0)
+                } else if is_first && item.kind != ToolbarItemKind::PillButton {
+                    Gaps::new(0.0, 4.0, 0.0, 6.0)
+                } else if is_last {
+                    Gaps::new(0.0, 6.0, 0.0, 4.0)
+                } else {
+                    Gaps::new(0.0, 4.0, 0.0, 4.0)
+                };
                 rect()
-                    .height(Size::px(COMPACT_TOP_BAR_HEIGHT))
+                    .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                    .padding(pad)
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
-                    .opacity(t)
-                    .interactive(interactive_content)
+                    .child(render_item(item))
+                    .into_element()
+            })
+            .collect();
+        let agent_cluster = (!agent_segments.is_empty()).then(|| render_split_pill_cluster(agent_segments));
+
+        let webchat_circles: Vec<Element> = webchat_items
+            .into_iter()
+            .map(|item| {
+                floating_bar_glass(Corners::Capsule)
+                    .size(FLOATING_TOP_BAR_HEIGHT, FLOATING_TOP_BAR_HEIGHT)
                     .child(
                         rect()
-                            .margin(Gaps::new(0.0, 6.0, 0.0, 0.0))
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(4.0)
-                            .children(end_items),
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .center()
+                            .child(render_item(item)),
                     )
-                    .child(WindowControls {
-                        interactive: self.interactive_window_controls,
-                        compact: false,
-                    }),
-            );
+                    .into_element()
+            })
+            .collect();
+
+        let mut browser_segments: Vec<Element> = Vec::new();
+        if !util_items.is_empty() {
+            let pad = if util_items.len() == 1 {
+                Gaps::new(0.0, 4.0, 0.0, 6.0)
+            } else {
+                Gaps::new(0.0, 5.0, 0.0, 6.0)
+            };
+            let util_body = rect()
+                .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                .padding(pad)
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(2.0)
+                .children(util_items.into_iter().map(render_item))
+                .into_element();
+            browser_segments.push(util_body);
+        }
+        if show_controls {
+            let controls_body = rect()
+                .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                .padding(Gaps::new(0.0, 9.0, 0.0, 7.0))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .child(WindowControls {
+                    interactive: self.interactive_window_controls,
+                    compact: false,
+                })
+                .into_element();
+            browser_segments.push(controls_body);
+        }
+        let browser_cluster = (!browser_segments.is_empty()).then(|| render_split_pill_cluster(browser_segments));
+
+        let right_cluster = rect()
+            .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .spacing(8.0)
+            .maybe_child(private_pill)
+            .maybe_child(agent_cluster)
+            .children(webchat_circles)
+            .maybe_child(browser_cluster);
+
+        if self.single_toolbar {
+            return rect()
+                .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .interactive(interactive)
+                .child(right_cluster);
+        }
+
+        // Left side: standalone floating circular sidebar toggle (when present) + floating navigation capsule.
+        let (toggle_items, nav_items): (Vec<_>, Vec<_>) = self
+            .slots
+            .top_bar_start
+            .iter()
+            .cloned()
+            .partition(|item| item.id.as_str() == "builtin.sidebar_toggle");
+
+        let left_toggle_pill = (!toggle_items.is_empty()).then(|| {
+            floating_bar_glass(Corners::Capsule)
+                .size(FLOATING_TOP_BAR_HEIGHT, FLOATING_TOP_BAR_HEIGHT)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .center()
+                        .children(toggle_items.into_iter().map(render_item)),
+                )
+        });
+        let left_nav_pill = (!nav_items.is_empty()).then(|| {
+            let pad = if nav_items.len() == 1 {
+                Gaps::new(0.0, 4.0, 0.0, 4.0)
+            } else {
+                Gaps::new(0.0, 5.0, 0.0, 5.0)
+            };
+            floating_bar_glass(Corners::Capsule)
+                .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                .child(
+                    rect()
+                        .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                        .padding(pad)
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(2.0)
+                        .children(nav_items.into_iter().map(render_item)),
+                )
+        });
+
+        let left_cluster = rect()
+            .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .spacing(8.0)
+            .maybe_child(left_toggle_pill)
+            .maybe_child(left_nav_pill);
+
+        let center_items = self.slots.top_bar_center.iter().cloned().map(render_item);
+
+        let bar = rect()
+            .width(Size::fill())
+            .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+            .padding(Gaps::new(
+                0.0,
+                FLOATING_TOP_BAR_SIDE_INSET,
+                0.0,
+                FLOATING_TOP_BAR_SIDE_INSET,
+            ))
+            .spacing(10.0)
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .cross_align(Alignment::center())
+            .interactive(interactive)
+            .on_sized(move |e: Event<SizedEventData>| {
+                let w = e.area.size.width;
+                if w > 0.0 && (w - *bar_width.peek()).abs() > 1.0 {
+                    bar_width.set(w);
+                }
+            })
+            .child(left_cluster)
+            .child(
+                rect()
+                    .width(Size::flex(1.0))
+                    .height(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .main_align(Alignment::center())
+                    .cross_align(Alignment::center())
+                    .padding(Gaps::new(0.0, 6.0, 0.0, 6.0))
+                    .children(center_items),
+            )
+            .child(right_cluster);
 
         if self.interactive_window_controls {
             bar.window_drag()

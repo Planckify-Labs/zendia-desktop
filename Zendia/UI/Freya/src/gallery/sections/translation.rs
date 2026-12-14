@@ -261,6 +261,7 @@ impl Component for TranslationSection {
                                         location,
                                         location_a11y_id,
                                         compact_sidebar: false,
+                                        floating: false,
                                     }),
                             )
                             .child(glass_backdrop(

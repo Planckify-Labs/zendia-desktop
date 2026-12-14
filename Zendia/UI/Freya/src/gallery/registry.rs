@@ -561,6 +561,16 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Multiple toolbars with only the top toolbar hidden by compact mode.",
             },
             GalleryStateSpec {
+                id: "compact-floating-topbar",
+                label: "Floating Top Bar",
+                description: "Multiple toolbars in compact mode with the floating Liquid Glass top bar revealed over the page.",
+            },
+            GalleryStateSpec {
+                id: "compact-single-topbar",
+                label: "Floating Single Top Bar",
+                description: "Single-toolbar compact mode with the floating top-right Liquid Glass split-pill revealed over the page.",
+            },
+            GalleryStateSpec {
                 id: "media-playing",
                 label: "Media Playing",
                 description: "Media controls at the foot of the sidebar for a background tab.",

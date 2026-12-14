@@ -320,13 +320,15 @@ type Puller = Box<dyn Fn(f64, f64, &mut Pull)>;
 fn puller(shape: &Shape, options: &LensOptions) -> Puller {
     let half_width = shape.width as f64 / 2.0;
     let half_height = shape.height as f64 / 2.0;
-    let radius = clamp(shape.radius as f64, 0.0, half_width.min(half_height));
+    let most = half_width.min(half_height);
+    let shape = *shape;
     let exponent = shape.exponent as f64;
-    let depth = depth_of(shape, options);
+    let depth = depth_of(&shape, options);
 
     if options.bezel {
-        let round = clamp(radius.max(depth), 0.0, half_width.min(half_height));
         return Box::new(move |x, y, pull: &mut Pull| {
+            let radius = clamp(shape.radius_at_f64(x, y), 0.0, most);
+            let round = clamp(radius.max(depth), 0.0, most);
             pull.edge = exact::distance(x, y, half_width, half_height, radius, exponent);
             pull.x = 0.0;
             pull.y = 0.0;
@@ -365,7 +367,6 @@ fn puller(shape: &Shape, options: &LensOptions) -> Puller {
     let splay = options.splay;
     let inner_width = (half_width - depth).max(0.0);
     let inner_height = (half_height - depth).max(0.0);
-    let inner_radius = clamp(radius, 0.0, inner_width.min(inner_height));
     let ramp = if depth > 0.0 {
         1.0 / (depth * std::f64::consts::SQRT_2)
     } else {
@@ -377,6 +378,8 @@ fn puller(shape: &Shape, options: &LensOptions) -> Puller {
     let reach = 0.5 * half_width.min(half_height);
 
     Box::new(move |x, y, pull: &mut Pull| {
+        let radius = clamp(shape.radius_at_f64(x, y), 0.0, most);
+        let inner_radius = clamp(radius, 0.0, inner_width.min(inner_height));
         pull.edge = exact::distance(x, y, half_width, half_height, radius, exponent);
         pull.x = 0.0;
         pull.y = 0.0;
@@ -555,7 +558,8 @@ pub fn rim_map(shape: &Shape, shine: f64, density: f64, edge: Colour) -> Rgba {
     let mut out = Rgba::new(columns, rows);
     let half_width = width / 2.0;
     let half_height = height / 2.0;
-    let corner = clamp(shape.radius as f64, 0.0, half_width.min(half_height));
+    let most = half_width.min(half_height);
+    let max_corner = clamp(shape.radius as f64, 0.0, most);
     let exponent = shape.exponent as f64;
     let half = 0.5 / density;
     let mut at = exact::Edge::default();
@@ -564,7 +568,7 @@ pub fn rim_map(shape: &Shape, shine: f64, density: f64, edge: Colour) -> Rgba {
         let y = ((row as f64 + 0.5) / rows as f64) * height - half_height;
         let down = half_height - y.abs();
         let inner = if down > band {
-            half_width - band.max(if down < corner { corner } else { 0.0 })
+            half_width - band.max(if down < max_corner { max_corner } else { 0.0 })
         } else {
             0.0
         };
@@ -580,6 +584,7 @@ pub fn rim_map(shape: &Shape, shine: f64, density: f64, edge: Colour) -> Rgba {
                 column = to;
             }
             let x = ((column as f64 + 0.5) / columns as f64) * width - half_width;
+            let corner = clamp(shape.radius_at_f64(x, y), 0.0, most);
             exact::edge_of(x, y, half_width, half_height, corner, exponent, &mut at);
             let depth = -at.distance;
             if !(depth < -half || depth > 2.0 * RIM_WIDTH) {
@@ -627,7 +632,7 @@ pub fn along_rim_map(shape: &Shape, shine: f64, density: f64) -> Rgba {
     let mut out = Rgba::new(columns, rows);
     let half_width = width / 2.0;
     let half_height = height / 2.0;
-    let corner = clamp(shape.radius as f64, 0.0, half_width.min(half_height));
+    let most = half_width.min(half_height);
     let exponent = shape.exponent as f64;
     let half = 0.5 / density;
     let mut at = exact::Edge::default();
@@ -639,6 +644,7 @@ pub fn along_rim_map(shape: &Shape, shine: f64, density: f64) -> Rgba {
         }
         for column in 0..columns {
             let x = ((column as f64 + 0.5) / columns as f64) * width - half_width;
+            let corner = clamp(shape.radius_at_f64(x, y), 0.0, most);
             exact::edge_of(x, y, half_width, half_height, corner, exponent, &mut at);
             let depth = -at.distance;
             if depth < -half || depth > GLOW_REACH {
@@ -703,12 +709,13 @@ pub fn selection_maps(shape: &Shape, density: f64) -> SelectionMaps {
     let mut shine = Rgba::new(columns, rows);
     let mut bright = Rgba::new(columns, rows);
     let mut at = exact::Edge::default();
-    let radius = shape.radius as f64;
+    let most = (width / 2.0).min(height / 2.0);
     let exponent = shape.exponent as f64;
     for y in 0..rows {
         for x in 0..columns {
             let px = ((x as f64 + 0.5) * width) / columns as f64 - width / 2.0;
             let py = ((y as f64 + 0.5) * height) / rows as f64 - height / 2.0;
+            let radius = clamp(shape.radius_at_f64(px, py), 0.0, most);
             exact::edge_of(px, py, width / 2.0, height / 2.0, radius, exponent, &mut at);
             let distance = -at.distance;
             let nx = at.x * js_sign(px);

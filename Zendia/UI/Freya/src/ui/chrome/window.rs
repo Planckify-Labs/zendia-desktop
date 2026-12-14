@@ -16,20 +16,24 @@
 use crate::ui::agent::{AgentPanel, AgentsPanel};
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::layout::{
-    BackdropEndpoints, COMPACT_TOP_BAR_HEIGHT, ChromePalette, ELEMENT_SEPARATION, PAGE_CARD_RADIUS,
-    RESIZE_HANDLE_WIDTH, SPACE_GRADIENT_CROSSFADE, TOP_TOOLBAR_HEIGHT, ToolbarSlots, page_card_margins,
-    private_window_backdrop_endpoints, window_backdrop_endpoints_for_appearance, window_backdrop_extra_stops,
+    BackdropEndpoints, ChromePalette, ELEMENT_SEPARATION, FLOATING_TOP_BAR_HEIGHT, FLOATING_TOP_BAR_SIDE_INSET,
+    FLOATING_TOP_BAR_TOP_INSET, PAGE_CARD_RADIUS, RESIZE_HANDLE_WIDTH, SPACE_GRADIENT_CROSSFADE, TOP_TOOLBAR_HEIGHT,
+    ToolbarSlots, page_card_margins, private_window_backdrop_endpoints, window_backdrop_endpoints_for_appearance,
+    window_backdrop_extra_stops,
 };
 use crate::ui::chrome::menus::try_use_menu_state;
 use crate::ui::chrome::notification_toasts::WebNotificationHost;
 use crate::ui::chrome::sidebar::{SidebarFrame, SidebarResizeHandle, try_use_sidebar_state};
 use crate::ui::chrome::toasts::ToastHost;
-use crate::ui::chrome::toolbar::{CompactTopBar, TopToolbar, WindowControls};
+use crate::ui::chrome::toolbar::{FloatingTopBar, TopToolbar, WindowControls, floating_bar_glass};
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::ExtensionInstallCard;
 use crate::ui::kit::surface_glass;
 use crate::ui::library::{LIBRARY_SLIDE_DURATION, Library, try_use_library_state};
-use crate::ui::liquid_glass::{GlassTokens, WindowGlass, use_glass_appearance, window_glass_alpha, window_pane_alpha};
+use crate::ui::liquid_glass::{
+    Corners, GlassTokens, WindowGlass, motion as liquid_motion, spring::use_spring_spec, spring::use_transition,
+    use_glass_appearance, window_glass_alpha, window_pane_alpha,
+};
 use crate::ui::page::{FullscreenNoticeLayer, LoadBarGap, PageLoadBar};
 use crate::ui::panels::{
     DockClosedPill, DockFrame, SPLIT_GAP, SlideGutter, active_agent_accent, build_dock_slide_handles,
@@ -73,6 +77,7 @@ pub struct WindowShell {
     page: Element,
     interactive_window_controls: bool,
     pin_fullscreen_notice: Option<bool>,
+    pin_toolbar_revealed: Option<bool>,
     key: DiffKey,
 }
 
@@ -90,8 +95,15 @@ impl WindowShell {
             page: page.into_element(),
             interactive_window_controls: true,
             pin_fullscreen_notice: None,
+            pin_toolbar_revealed: None,
             key: DiffKey::None,
         }
+    }
+
+    /// Pins the compact floating top bar reveal state for deterministic UI gallery previews.
+    pub fn pin_toolbar_revealed(mut self, revealed: bool) -> Self {
+        self.pin_toolbar_revealed = Some(revealed);
+        self
     }
 
     /// Disables OS window minimize/maximize/close actions (used when previewing the shell inside `zendia-gallery`).
@@ -467,9 +479,11 @@ impl Component for WindowShell {
         let sidebar_out = compact_sidebar
             && !library_open
             && (focus_reveals_sidebar || sidebar_hovered || sidebar_pinned || sidebar_flashing || sidebar_force_open);
-        let toolbar_out = (compact_toolbar
-            && (focus_reveals_toolbar || *toolbar_revealed.read() || toolbar_force_open))
-            || (compact_single_top_bar && (focus_reveals_toolbar || *toolbar_revealed.read()));
+        let toolbar_out = has_collapsible_top_bar
+            && self.pin_toolbar_revealed.unwrap_or_else(|| {
+                (compact_toolbar && (focus_reveals_toolbar || *toolbar_revealed.read() || toolbar_force_open))
+                    || (compact_single_top_bar && (focus_reveals_toolbar || *toolbar_revealed.read()))
+            });
 
         // CM-06: animate docked sidebar margin collapse/expand over 100ms when toggling compact mode.
         let compact_margin_anim = use_animation_with_dependencies(&compact_sidebar, move |conf, is_compact| {
@@ -514,16 +528,34 @@ impl Component for WindowShell {
             }
         });
 
-        // CM-03: 150ms ease-in-out height + opacity reveal for compact top toolbar.
-        let toolbar_slide = use_animation_with_dependencies(&toolbar_out, move |conf, out| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            let (from, to) = if *out { (0.0, 1.0) } else { (1.0, 0.0) };
-            AnimNum::new(from, to)
-                .duration(motion::COMPACT_TOOLBAR_TOGGLE)
-                .ease(Ease::InOut)
-                .function(Function::Quad)
-        });
+        // Floating compact top bar geometry runs on Liquid Glass's MORPH_OPEN / MORPH_CLOSE springs (retargetable
+        // mid-flight with velocity; Reduce Motion removes bounce), while materialization runs on a non-bouncing curve
+        // fed into `GlassPresence` so backdrop refraction stays intact throughout.
+        let mut toolbar_spring = use_spring_spec(
+            if toolbar_out { 1.0 } else { 0.0 },
+            liquid_motion::tokens::MORPH_OPEN.motion(glass_appearance.reduce_motion),
+        );
+        let toolbar_spring_spec = if toolbar_out {
+            liquid_motion::tokens::MORPH_OPEN
+        } else {
+            liquid_motion::tokens::MORPH_CLOSE
+        }
+        .motion(glass_appearance.reduce_motion);
+        toolbar_spring.spec(toolbar_spring_spec);
+        let toolbar_target = if toolbar_out { 1.0 } else { 0.0 };
+        if toolbar_spring.peek().target != toolbar_target {
+            toolbar_spring.set(toolbar_target, false, None);
+        }
+        let mut toolbar_presence_tr = use_transition(if toolbar_out { 1.0 } else { 0.0 });
+        if toolbar_presence_tr.target() != toolbar_target {
+            if toolbar_out {
+                toolbar_presence_tr.set(1.0, 0.32, [0.2, 0.8, 0.2, 1.0]);
+            } else {
+                toolbar_presence_tr.set(0.0, 0.22, [0.4, 0.0, 1.0, 1.0]);
+            }
+        }
+        let toolbar_spring_val = toolbar_spring.value();
+        let toolbar_presence = toolbar_presence_tr.value().clamp(0.0, 1.0);
 
         // DF-03: 2px accent ring on page card when any side panel is open and page holds focus.
         let any_panel_focused = resolved_panels.iter().any(|p| p.focused);
@@ -643,9 +675,9 @@ impl Component for WindowShell {
                 card_right = ELEMENT_SEPARATION;
             }
             if has_collapsible_top_bar {
-                // The in-flow collapsible top bar already provides `ELEMENT_SEPARATION` at rest and expands to toolbar
-                // height on hover, pushing the page, open side panels, and toasts down smoothly.
-                card_top = 0.0;
+                // Compact top bars float over the page card on hover instead of pushing layout down, so the page card
+                // keeps a steady `ELEMENT_SEPARATION` top frame strip at all times.
+                card_top = ELEMENT_SEPARATION;
             }
         }
         let card_radius = if dom_fs || fs_autohide { 0.0 } else { PAGE_CARD_RADIUS };
@@ -656,48 +688,51 @@ impl Component for WindowShell {
             location_a11y_id: self.location_a11y_id,
             interactive_window_controls: self.interactive_window_controls,
         };
-        let toolbar_shown = toolbar_slide.get().value().clamp(0.0, 1.0);
-        let top_bar_rest_h = if fs_autohide { 0.0 } else { ELEMENT_SEPARATION };
         let (in_flow_top_bar, in_flow_top_bar_height): (Option<Element>, f32) = if dom_fs {
             (None, 0.0)
         } else if layout.has_top_toolbar() && !compact_toolbar {
             (Some(make_top_bar().into_element()), TOP_TOOLBAR_HEIGHT)
-        } else if compact_toolbar {
-            let h = top_bar_rest_h + (TOP_TOOLBAR_HEIGHT - top_bar_rest_h) * toolbar_shown;
-            let interactive = if toolbar_shown > 0.1 {
-                Interactive::Yes
-            } else {
-                Interactive::No
-            };
-            let bar = rect()
-                .width(Size::fill())
-                .height(Size::px(h))
-                .overflow(Overflow::Clip)
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::px(TOP_TOOLBAR_HEIGHT))
-                        .opacity(toolbar_shown)
-                        .interactive(interactive)
-                        .child(make_top_bar()),
-                )
-                .into_element();
-            (Some(bar), h)
-        } else if compact_single_top_bar {
-            let h = top_bar_rest_h + (COMPACT_TOP_BAR_HEIGHT - top_bar_rest_h) * toolbar_shown;
-            let bar = CompactTopBar {
-                slots: slots.clone(),
-                location: self.location,
-                location_a11y_id: self.location_a11y_id,
-                interactive_window_controls: self.interactive_window_controls,
-                revealed: toolbar_shown,
-                resting_height: top_bar_rest_h,
-            }
-            .into_element();
-            (Some(bar), h)
         } else {
             (None, 0.0)
         };
+        let floating_bar_top_y = card_top + FLOATING_TOP_BAR_TOP_INSET;
+        let floating_bar_bottom_y = floating_bar_top_y + FLOATING_TOP_BAR_HEIGHT;
+        let floating_top_bar: Option<Element> = (has_collapsible_top_bar && (toolbar_out || toolbar_presence > 0.002))
+            .then(|| {
+                let offset_y = if glass_appearance.reduce_motion {
+                    0.0
+                } else {
+                    -18.0 * (1.0 - toolbar_spring_val)
+                };
+                let inner = FloatingTopBar {
+                    slots: slots.clone(),
+                    location: self.location,
+                    location_a11y_id: self.location_a11y_id,
+                    interactive_window_controls: self.interactive_window_controls,
+                    single_toolbar: compact_single_top_bar,
+                    presence: toolbar_presence,
+                };
+                if compact_single_top_bar {
+                    rect()
+                        .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
+                        .position(
+                            Position::new_absolute()
+                                .top(floating_bar_top_y)
+                                .right(card_right + FLOATING_TOP_BAR_SIDE_INSET),
+                        )
+                        .offset_y(offset_y)
+                        .child(inner)
+                        .into_element()
+                } else {
+                    rect()
+                        .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
+                        .position(Position::new_absolute().top(floating_bar_top_y).left(0.0).right(0.0))
+                        .padding(Gaps::new(0.0, card_right, 0.0, card_left))
+                        .offset_y(offset_y)
+                        .child(inner)
+                        .into_element()
+                }
+            });
 
         let window_w = shell_area.read().2;
         let sidebar_width = effective_sidebar_width_for_window(&layout, window_w);
@@ -1011,14 +1046,22 @@ impl Component for WindowShell {
             .maybe_child(column_top_bar.map(|bar| rect().width(Size::fill()).opacity(chrome_opacity).child(bar)))
             .maybe_child((!dom_fs).then(crate::ui::devtools::DevToolsBanner::new))
             .maybe_child((!dom_fs).then(crate::ui::devtools::PerformanceMonitorBar::new))
-            .child(page_card.width(Size::fill()).height(Size::flex(1.0)));
+            .child(page_card.width(Size::fill()).height(Size::flex(1.0)))
+            .maybe_child(floating_top_bar);
 
         let sidebar_side = layout.sidebar_side;
-        // XCM-01: keep floating compact sidebar cleanly below the in-flow top toolbar / compact top bar.
+        // XCM-01: keep floating compact sidebar cleanly below the top toolbar or any overlapping floating top bar pills.
         let floating_sidebar_top_inset = if layout.has_top_toolbar() && !compact_toolbar {
             TOP_TOOLBAR_HEIGHT + ELEMENT_SEPARATION
         } else if has_collapsible_top_bar {
-            in_flow_top_bar_height.max(ELEMENT_SEPARATION)
+            let overlaps_sidebar = compact_toolbar || (compact_single_top_bar && sidebar_side == SidebarSide::Right);
+            if overlaps_sidebar {
+                ELEMENT_SEPARATION
+                    + (FLOATING_TOP_BAR_TOP_INSET + FLOATING_TOP_BAR_HEIGHT + ELEMENT_SEPARATION)
+                        * toolbar_spring_val.clamp(0.0, 1.0)
+            } else {
+                ELEMENT_SEPARATION
+            }
         } else {
             ELEMENT_SEPARATION
         };
@@ -1079,23 +1122,32 @@ impl Component for WindowShell {
                 .child(card)
         });
 
-        // WIN-05: top-right hover window controls in Single + Left layout.
+        // WIN-05: top-right hover window controls in Single + Left layout, styled as a floating Liquid Glass capsule.
         let top_controls_t = top_controls_anim.get().value().clamp(0.0, 1.0);
         let floating_window_controls = (needs_hover_window_controls && top_controls_t > 0.01).then(|| {
             rect()
                 .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
-                .position(Position::new_absolute().right(ELEMENT_SEPARATION).top(4.0))
-                .offset_y(-6.0 * (1.0 - top_controls_t))
+                .position(
+                    Position::new_absolute()
+                        .right(card_right + FLOATING_TOP_BAR_SIDE_INSET)
+                        .top(card_top + FLOATING_TOP_BAR_TOP_INSET),
+                )
+                .offset_y(-12.0 * (1.0 - top_controls_t))
                 .child(
-                    surface_glass(10.0).presence(top_controls_t).child(
-                        rect()
-                            .padding(Gaps::new(2.0, 4.0, 2.0, 4.0))
-                            .corner_radius(CornerRadius::new_all(8.0))
-                            .child(WindowControls {
-                                interactive: self.interactive_window_controls,
-                                compact: true,
-                            }),
-                    ),
+                    floating_bar_glass(Corners::Capsule)
+                        .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                        .presence(top_controls_t)
+                        .child(
+                            rect()
+                                .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
+                                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .child(WindowControls {
+                                    interactive: self.interactive_window_controls,
+                                    compact: false,
+                                }),
+                        ),
                 )
         });
 
@@ -1113,15 +1165,20 @@ impl Component for WindowShell {
             })
             .fold(0.0f32, f32::max);
 
+        let floating_toast_clearance = if has_collapsible_top_bar {
+            (FLOATING_TOP_BAR_TOP_INSET + FLOATING_TOP_BAR_HEIGHT) * toolbar_spring_val.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let toasts = rect()
             .layer(Layer::OverlayLevel(CHROME_OVERLAY_LEVEL))
             .position(match sidebar_side {
                 SidebarSide::Left => Position::new_absolute()
                     .right(card_right + 12.0 + toast_panel_clearance)
-                    .top(card_top + 12.0 + in_flow_top_bar_height),
+                    .top(card_top + 12.0 + in_flow_top_bar_height + floating_toast_clearance),
                 SidebarSide::Right => Position::new_absolute()
                     .left(card_left + 12.0 + toast_panel_clearance)
-                    .top(card_top + 12.0 + in_flow_top_bar_height),
+                    .top(card_top + 12.0 + in_flow_top_bar_height + floating_toast_clearance),
             })
             .spacing(6.0)
             .cross_align(if sidebar_side == SidebarSide::Right {
@@ -1322,7 +1379,9 @@ impl Component for WindowShell {
             last_pointer_in_sidebar.set_if_modified(in_sidebar_zone);
 
             if needs_hover_window_controls {
-                let in_controls_zone = (0.0..=38.0).contains(&y) && x >= (width - 140.0).max(0.0) && x <= width;
+                let controls_bottom = card_top + FLOATING_TOP_BAR_TOP_INSET + FLOATING_TOP_BAR_HEIGHT;
+                let in_controls_zone =
+                    (0.0..=controls_bottom + COMPACT_SLACK).contains(&y) && x >= (width - 140.0).max(0.0) && x <= width;
                 let at_top_edge = (0.0..=COMPACT_EDGE).contains(&y) && x >= (width - 140.0).max(0.0) && x <= width;
                 if at_top_edge && !*top_controls_revealed.peek() && !suppress_compact_reveal {
                     let seq = top_controls_seq.peek().wrapping_add(1);
@@ -1377,11 +1436,7 @@ impl Component for WindowShell {
             }
 
             if has_collapsible_top_bar {
-                let expanded_bar_h = if compact_single_top_bar {
-                    COMPACT_TOP_BAR_HEIGHT
-                } else {
-                    TOP_TOOLBAR_HEIGHT
-                };
+                let expanded_bar_h = floating_bar_bottom_y;
                 if (0.0..=COMPACT_EDGE).contains(&y) && !suppress_compact_reveal {
                     let seq = toolbar_hide_seq.peek().wrapping_add(1);
                     toolbar_hide_seq.set(seq);

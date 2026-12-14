@@ -7,13 +7,17 @@
 //! Shared Essentials tile grid and empty-essentials promo card (`ZenEssentialsPromo`) above the active space.
 
 use crate::ui::chrome::layout::ChromePalette;
-use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
+use crate::ui::chrome::menus::{AnchorRect, open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, favicon_badge_colors, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::VerticalDropIndicatorBar;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, Spinner};
-use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
+use crate::ui::kit::liquid::{use_glass_linger, use_liquid_press};
+use crate::ui::kit::{
+    AnimatedIcon, Icon, IconSize, KitTooltip, Spinner, surface_glass, use_interactive_feedback,
+};
+use crate::ui::liquid_glass::{Corners, use_inside_glass};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
 use crate::ui::vim::hints::hint_badge_for_corner;
 use freya::animation::*;
@@ -105,32 +109,12 @@ impl Component for EssentialsGrid {
         };
 
         if self.collapsed {
-            return rect()
-                .width(Size::fill())
-                .padding(Gaps::new(4.0, 0.0, 4.0, 0.0))
-                .spacing(4.0)
-                .corner_radius(CornerRadius::new_all(8.0))
-                .border(dnd_border)
-                .cross_align(Alignment::center())
-                .on_sized({
-                    let drag_ctx = drag_ctx.clone();
-                    move |e: Event<SizedEventData>| {
-                        if let Some(ref dnd) = drag_ctx {
-                            dnd.register_essentials(crate::ui::dnd::RectBounds::from_area(e.area), ess_count);
-                        }
-                    }
-                })
-                .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
-                    EssentialTile {
-                        tab: tab.clone(),
-                        active: self.active_tab == Some(tab.id),
-                        collapsed: true,
-                        index: idx,
-                        key: DiffKey::from(&tab.id.0),
-                    }
-                    .into_element()
-                }))
-                .into_element();
+            return CollapsedEssentialsButton {
+                tabs: self.tabs.clone(),
+                active_tab: self.active_tab,
+                dnd_border,
+            }
+            .into_element();
         }
 
         let active_tab = self.active_tab;
@@ -149,6 +133,7 @@ impl Component for EssentialsGrid {
                         active: active_tab == Some(tab.id),
                         collapsed: false,
                         index,
+                        close_popup: None,
                         key: DiffKey::from(&tab.id.0),
                     }
                     .into_element()
@@ -174,12 +159,306 @@ impl Component for EssentialsGrid {
     }
 }
 
+/// Single collapsed-sidebar trigger tile showing a 2×2 mini-favicon mosaic of the essentials; clicking opens a
+/// floating Liquid Glass grid popover of every essential tab.
+#[derive(Clone, PartialEq)]
+struct CollapsedEssentialsButton {
+    tabs: Vec<Tab>,
+    active_tab: Option<TabId>,
+    dnd_border: Border,
+}
+
+impl Component for CollapsedEssentialsButton {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let palette = ChromePalette::for_theme(&theme);
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
+        let sidebar_state = try_use_sidebar_state();
+        let mut popup_open = use_state(|| false);
+        let mut trigger_anchor = use_state(AnchorRect::default);
+        let mut popup_area = use_state(|| (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32));
+        let feedback = use_interactive_feedback(true);
+        let liquid = use_liquid_press(true);
+
+        let is_open = *popup_open.read();
+        let popup_mounted = use_glass_linger(is_open);
+        let ess_count = self.tabs.len();
+        let any_active = self.tabs.iter().any(|t| self.active_tab == Some(t.id));
+
+        let (rest_bg, hover_bg, border_color) = match theme.scheme {
+            ResolvedScheme::Dark => (
+                if is_open || any_active {
+                    Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color()
+                } else {
+                    Rgba::from_rgb_alpha(255, 255, 255, 0.085).to_color()
+                },
+                Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color(),
+                if is_open || any_active {
+                    Rgba::from_rgb_alpha(255, 255, 255, 0.24).to_color()
+                } else {
+                    Color::TRANSPARENT
+                },
+            ),
+            ResolvedScheme::Light => (
+                if is_open || any_active {
+                    Rgba::from_rgb_alpha(255, 255, 255, 0.78).to_color()
+                } else {
+                    Rgba::from_rgb_alpha(0, 0, 0, 0.055).to_color()
+                },
+                Rgba::from_rgb_alpha(255, 255, 255, 0.68).to_color(),
+                if is_open || any_active {
+                    Rgba::from_rgb_alpha(0, 0, 0, 0.12).to_color()
+                } else {
+                    Color::TRANSPARENT
+                },
+            ),
+        };
+        let active_press = theme.rgba(ThemeRole::Text).with_alpha(0.22).to_color();
+        let tile_bg = feedback.background(rest_bg, hover_bg, active_press);
+
+        // Mini 2×2 mosaic of up to 4 essential favicons inside the 38×38 trigger tile.
+        let preview_tabs: Vec<&Tab> = self.tabs.iter().take(4).collect();
+        let render_mini = |tab: &Tab| {
+            let is_tab_active = self.active_tab == Some(tab.id);
+            rect()
+                .width(Size::px(13.0))
+                .height(Size::px(13.0))
+                .corner_radius(CornerRadius::new_all(3.5))
+                .background(if is_tab_active {
+                    theme.rgba(ThemeRole::Accent).with_alpha(0.22).to_color()
+                } else {
+                    Color::TRANSPARENT
+                })
+                .center()
+                .child(
+                    TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone())
+                        .tile(12.0, 9.0, 3.0),
+                )
+                .into_element()
+        };
+        let top_row: Vec<Element> = preview_tabs.iter().take(2).map(|t| render_mini(t)).collect();
+        let bottom_row: Vec<Element> = preview_tabs.iter().skip(2).take(2).map(|t| render_mini(t)).collect();
+
+        let mosaic = rect()
+            .spacing(2.0)
+            .cross_align(Alignment::center())
+            .main_align(Alignment::center())
+            .child(
+                rect()
+                    .direction(Direction::Horizontal)
+                    .spacing(2.0)
+                    .cross_align(Alignment::center())
+                    .main_align(Alignment::center())
+                    .children(top_row),
+            )
+            .maybe_child((!bottom_row.is_empty()).then(|| {
+                rect()
+                    .direction(Direction::Horizontal)
+                    .spacing(2.0)
+                    .cross_align(Alignment::center())
+                    .main_align(Alignment::center())
+                    .children(bottom_row)
+            }));
+
+        let tooltip = if ess_count == 1 {
+            "Essentials (1)".to_string()
+        } else {
+            format!("Essentials ({ess_count})")
+        };
+
+        let trigger = KitTooltip::new(tooltip.clone()).beside(true).enabled(!is_open).child(
+            liquid.attach(
+                rect()
+                    .child(liquid.lift(Corners::Fixed(10.0)))
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(tooltip)
+                    .width(Size::px(38.0))
+                    .height(Size::px(38.0))
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .background(tile_bg)
+                    .border(
+                        Border::new()
+                            .width(1.0)
+                            .alignment(BorderAlignment::Inner)
+                            .fill(border_color),
+                    )
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        trigger_anchor.set_if_modified(AnchorRect::from_area(e.area));
+                    })
+                    .on_pointer_over(move |e: Event<PointerEventData>| {
+                        feedback.on_pointer_over()(e);
+                        if let Some(state) = sidebar_state {
+                            state.set_drag_target(TabMoveTarget::Essential { index: ess_count });
+                        }
+                    })
+                    .on_pointer_out(feedback.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        let next = !*popup_open.peek();
+                        popup_open.set(next);
+                    })
+                    .child(mosaic),
+                Some(feedback),
+            ),
+        );
+
+        let popover = popup_mounted.then(|| {
+            let anchor = *trigger_anchor.read();
+            let root_size = *Platform::get().current_window().root_size.read();
+            let win_w = root_size.width.max(400.0);
+            let win_h = root_size.height.max(300.0);
+            let cols: usize = match ess_count {
+                0 | 1 => 1,
+                2 => 2,
+                3 => 3,
+                4 => 2,
+                5 | 6 => 3,
+                _ => 4,
+            };
+            let tile_w = 56.0_f32;
+            let gap = 6.0_f32;
+            let pad = 10.0_f32;
+            let grid_w = (cols as f32) * tile_w + ((cols.saturating_sub(1)) as f32) * gap;
+            let popup_w = (grid_w + 2.0 * pad).max(156.0);
+            let row_count = ess_count.div_ceil(cols).max(1);
+            let est_h = 34.0 + (row_count as f32) * (ESSENTIAL_TILE_HEIGHT + gap) + 2.0 * pad;
+            let anchor_right = anchor.x + anchor.width;
+            let side_x = if anchor_right + 12.0 + popup_w <= win_w - 8.0 {
+                anchor_right + 12.0
+            } else if anchor.x - 12.0 - popup_w >= 8.0 {
+                anchor.x - 12.0 - popup_w
+            } else {
+                anchor.x.clamp(8.0, (win_w - popup_w - 8.0).max(8.0))
+            };
+            let side_y = anchor.y.clamp(8.0, (win_h - est_h - 8.0).max(8.0));
+            let active_tab = self.active_tab;
+
+            let rows = self.tabs.chunks(cols).enumerate().map(move |(row_idx, chunk)| {
+                let mut cells: Vec<Element> = chunk
+                    .iter()
+                    .enumerate()
+                    .map(|(col_idx, tab)| {
+                        let index = row_idx * cols + col_idx;
+                        EssentialTile {
+                            tab: tab.clone(),
+                            active: active_tab == Some(tab.id),
+                            collapsed: false,
+                            index,
+                            close_popup: Some(popup_open),
+                            key: DiffKey::from(&("ess-pop", tab.id.0)),
+                        }
+                        .into_element()
+                    })
+                    .collect();
+                // Keep incomplete final row aligned to the same column widths as full rows.
+                while cells.len() < cols {
+                    cells.push(rect().width(Size::flex(1.0)).into_element());
+                }
+                rect()
+                    .key(("ess-pop-row", row_idx))
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .spacing(gap)
+                    .children(cells)
+            });
+
+            rect()
+                .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                .position(Position::new_global().left(side_x).top(side_y))
+                .width(Size::px(popup_w))
+                .child(
+                    surface_glass(16.0).shown(is_open).child(
+                        rect()
+                            .width(Size::px(popup_w))
+                            .padding(Gaps::new(pad, pad, pad, pad))
+                            .spacing(8.0)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                popup_area.set_if_modified((
+                                    e.area.min_x(),
+                                    e.area.min_y(),
+                                    e.area.width(),
+                                    e.area.height(),
+                                ));
+                            })
+                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                            .on_global_pointer_down(move |e: Event<PointerEventData>| {
+                                if !*popup_open.peek() {
+                                    return;
+                                }
+                                let at = (e.global_location().x as f32, e.global_location().y as f32);
+                                let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
+                                    (x..=x + w).contains(&at.0) && (y..=y + h).contains(&at.1)
+                                };
+                                let a = *trigger_anchor.peek();
+                                let trig_box = (a.x, a.y, a.width, a.height);
+                                if !inside(*popup_area.peek()) && !inside(trig_box) {
+                                    popup_open.set_if_modified(false);
+                                }
+                            })
+                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                                if *popup_open.peek() && matches!(e.key, Key::Named(NamedKey::Escape)) {
+                                    popup_open.set_if_modified(false);
+                                }
+                            })
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .main_align(Alignment::SpaceBetween)
+                                    .cross_align(Alignment::center())
+                                    .child(
+                                        label()
+                                            .text("Essentials")
+                                            .font_size(12.0)
+                                            .font_weight(FontWeight::SEMI_BOLD)
+                                            .color(palette.text),
+                                    )
+                                    .child(
+                                        label()
+                                            .text(ess_count.to_string())
+                                            .font_size(11.0)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .color(palette.text_muted),
+                                    ),
+                            )
+                            .child(rect().width(Size::fill()).spacing(gap).children(rows)),
+                    ),
+                )
+        });
+
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(4.0, 0.0, 4.0, 0.0))
+            .corner_radius(CornerRadius::new_all(8.0))
+            .border(self.dnd_border.clone())
+            .cross_align(Alignment::center())
+            .on_sized({
+                let drag_ctx = drag_ctx.clone();
+                move |e: Event<SizedEventData>| {
+                    if let Some(ref dnd) = drag_ctx {
+                        dnd.register_essentials(crate::ui::dnd::RectBounds::from_area(e.area), ess_count);
+                    }
+                }
+            })
+            .child(trigger)
+            .maybe_child(popover)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct EssentialTile {
     tab: Tab,
     active: bool,
     collapsed: bool,
     index: usize,
+    /// When rendered inside the collapsed Essentials grid popover, selecting a tile closes the popover.
+    close_popup: Option<State<bool>>,
     key: DiffKey,
 }
 
@@ -223,10 +502,15 @@ impl Component for EssentialTile {
         if self.active && !*plate_mounted.peek() {
             plate_mounted.set(true);
         }
+        let inside_glass = use_inside_glass();
         let (tile_bg, tile_border) = match theme.scheme {
             ResolvedScheme::Dark => {
                 let bg = if self.active {
-                    Color::TRANSPARENT
+                    if inside_glass {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    }
                 } else if hovered() {
                     Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color()
                 } else {
@@ -243,7 +527,11 @@ impl Component for EssentialTile {
             }
             ResolvedScheme::Light => {
                 let bg = if self.active {
-                    Color::TRANSPARENT
+                    if inside_glass {
+                        Rgba::from_rgb_alpha(255, 255, 255, 0.82).to_color()
+                    } else {
+                        Color::TRANSPARENT
+                    }
                 } else if hovered() {
                     Rgba::from_rgb_alpha(255, 255, 255, 0.62).to_color()
                 } else {
@@ -261,7 +549,11 @@ impl Component for EssentialTile {
         };
 
         let activate_core = core.clone();
+        let close_popup = self.close_popup;
         let on_press = move |_: Event<PressEventData>| {
+            if let Some(mut open) = close_popup {
+                open.set_if_modified(false);
+            }
             activate_core.invoke_or_log(Command::TabActivate { tab_id });
         };
 
@@ -487,24 +779,26 @@ impl Component for EssentialTile {
 
         let tile_opacity = if is_being_dragged { 0.42 } else { 1.0 };
 
-        // The tile has no padding: the plate covers it as laid out.
-        let active_plate = crate::ui::kit::full_box(Gaps::new_all(0.0))
-            .interactive(Interactive::No)
-            .layer(crate::ui::kit::liquid::UNDER_CONTENT)
-            .maybe_child((*plate_mounted.read()).then(|| {
-                crate::ui::kit::surface_glass(radius)
-                    .elevated(false)
-                    .variant(crate::ui::liquid_glass::GlassVariant::Default)
-                    .tint(active_tint)
-                    .optical(true)
-                    .adaptive(false)
-                    .width(Size::percent(100.0))
-                    .height(Size::percent(100.0))
-                    .pops_in(false)
-                    .shown(self.active)
-            }));
+        // The tile has no padding: the plate covers it as laid out. Inside a glass popover, skip nested glass.
+        let active_plate = (!inside_glass).then(|| {
+            crate::ui::kit::full_box(Gaps::new_all(0.0))
+                .interactive(Interactive::No)
+                .layer(crate::ui::kit::liquid::UNDER_CONTENT)
+                .maybe_child((*plate_mounted.read()).then(|| {
+                    crate::ui::kit::surface_glass(radius)
+                        .elevated(false)
+                        .variant(crate::ui::liquid_glass::GlassVariant::Default)
+                        .tint(active_tint)
+                        .optical(true)
+                        .adaptive(false)
+                        .width(Size::percent(100.0))
+                        .height(Size::percent(100.0))
+                        .pops_in(false)
+                        .shown(self.active)
+                }))
+        });
         let tile = rect()
-            .child(active_plate)
+            .maybe_child(active_plate)
             .a11y_id(a11y_id)
             .a11y_focusable(true)
             .a11y_role(AccessibilityRole::Tab)

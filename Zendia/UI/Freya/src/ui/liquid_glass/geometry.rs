@@ -8,22 +8,26 @@
 //!
 //! Ported from glisse's `internal/lens.ts` (`Shape`, `edgeOf`, `distance`, `squarer`, `outline`).
 
-/// A rounded rectangle: its size, corner radius, and how square its corners are.
+/// A rounded rectangle: its size, corner radius (or per-corner radii `[tl, tr, br, bl]`), and how square its corners are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub width: f32,
     pub height: f32,
     pub radius: f32,
+    /// Per-corner radii `[top_left, top_right, bottom_right, bottom_left]`.
+    pub radii: [f32; 4],
     /// The exponent `e` of each corner's curve, `x^e + y^e = radius^e`: 2 for a circle's, 4 for a squircle's.
     pub exponent: f32,
 }
 
 impl Shape {
     pub fn new(width: f32, height: f32, radius: f32) -> Self {
+        let r = radius.clamp(0.0, (width / 2.0).min(height / 2.0));
         Self {
             width,
             height,
-            radius: radius.clamp(0.0, (width / 2.0).min(height / 2.0)),
+            radius: r,
+            radii: [r, r, r, r],
             exponent: 2.0,
         }
     }
@@ -32,15 +36,23 @@ impl Shape {
     ///
     /// As glisse's `shapeOf`: from k 10 up the corner is square, and anything less square than round is taken as round.
     pub fn with_corner_shape(width: f32, height: f32, radius: f32, k: f32) -> Self {
-        let radius = if k >= SQUARE {
-            0.0
+        Self::with_corner_radii(width, height, [radius, radius, radius, radius], k)
+    }
+
+    /// A shape with per-corner radii `[top_left, top_right, bottom_right, bottom_left]` and superellipse `k`.
+    pub fn with_corner_radii(width: f32, height: f32, radii: [f32; 4], k: f32) -> Self {
+        let most = (width / 2.0).min(height / 2.0).max(0.0);
+        let radii = if k >= SQUARE {
+            [0.0; 4]
         } else {
-            radius.min(width / 2.0).min(height / 2.0).max(0.0)
+            radii.map(|r| r.clamp(0.0, most))
         };
+        let radius = radii.into_iter().fold(0.0f32, f32::max);
         Self {
             width,
             height,
             radius,
+            radii,
             exponent: if k > 1.0 && radius > 0.0 { 2f32.powf(k) } else { 2.0 },
         }
     }
@@ -54,9 +66,52 @@ impl Shape {
         self.width.min(self.height)
     }
 
+    /// Whether all four corners share the same radius.
+    #[inline]
+    pub fn is_uniform(&self) -> bool {
+        let [tl, tr, br, bl] = self.radii;
+        tl == tr && tr == br && br == bl
+    }
+
+    /// Corner radius for the quadrant of `(x, y)` measured from the shape's centre.
+    #[inline]
+    pub fn radius_at(&self, x: f32, y: f32) -> f32 {
+        if x < 0.0 {
+            if y < 0.0 { self.radii[0] } else { self.radii[3] }
+        } else if y < 0.0 {
+            self.radii[1]
+        } else {
+            self.radii[2]
+        }
+    }
+
+    /// f64 twin of [`Shape::radius_at`].
+    #[inline]
+    pub fn radius_at_f64(&self, x: f64, y: f64) -> f64 {
+        if x < 0.0 {
+            if y < 0.0 {
+                self.radii[0] as f64
+            } else {
+                self.radii[3] as f64
+            }
+        } else if y < 0.0 {
+            self.radii[1] as f64
+        } else {
+            self.radii[2] as f64
+        }
+    }
+
     /// A cache key part, stable across frames.
     pub fn key(&self) -> String {
-        format!("{}|{}|{}|{}", self.width, self.height, self.radius, self.exponent)
+        if self.is_uniform() {
+            format!("{}|{}|{}|{}", self.width, self.height, self.radius, self.exponent)
+        } else {
+            let [tl, tr, br, bl] = self.radii;
+            format!(
+                "{}|{}|{},{},{},{}|{}",
+                self.width, self.height, tl, tr, br, bl, self.exponent
+            )
+        }
     }
 }
 
@@ -136,17 +191,18 @@ pub fn outline_points(shape: &Shape) -> Vec<(f32, f32)> {
     let Shape {
         width,
         height,
-        radius,
+        radii: [tl, tr, br, bl],
         exponent,
+        ..
     } = *shape;
     let corners = [
-        (width - radius, radius, 1.0, -1.0),
-        (width - radius, height - radius, 1.0, 1.0),
-        (radius, height - radius, -1.0, 1.0),
-        (radius, radius, -1.0, -1.0),
+        (width - tr, tr, tr, 1.0, -1.0),
+        (width - br, height - br, br, 1.0, 1.0),
+        (bl, height - bl, bl, -1.0, 1.0),
+        (tl, tl, tl, -1.0, -1.0),
     ];
     let mut points = Vec::with_capacity(4 * 33);
-    for (corner, (x, y, across, down)) in corners.into_iter().enumerate() {
+    for (corner, (x, y, radius, across, down)) in corners.into_iter().enumerate() {
         for step in 0..=32 {
             let along = if corner % 2 == 1 { step } else { 32 - step };
             let angle = (along as f32 / 32.0) * std::f32::consts::FRAC_PI_2;

@@ -19,6 +19,16 @@ pub const ELEMENT_SEPARATION: f32 = 8.0;
 pub const TOP_TOOLBAR_HEIGHT: f32 = 38.0;
 /// Collapsible compact top bar height in single-toolbar compact mode (`vertical-tabs-topbar.inc.css:7`).
 pub const COMPACT_TOP_BAR_HEIGHT: f32 = 34.0;
+/// Height of floating Liquid Glass islands in the hover-revealed compact top bar (matches macOS 26 `LARGE_CONTROL`).
+pub const FLOATING_TOP_BAR_HEIGHT: f32 = 36.0;
+/// Vertical clearance below the page card's top edge when the floating compact top bar is revealed.
+pub const FLOATING_TOP_BAR_TOP_INSET: f32 = 10.0;
+/// Horizontal inset from the page card's left and right edges for floating compact top bar islands.
+pub const FLOATING_TOP_BAR_SIDE_INSET: f32 = 12.0;
+/// Hairline air gap between joined segments in a floating split-pill cluster.
+pub const FLOATING_SPLIT_GAP: f32 = 3.0;
+/// Inner facing corner radius for adjacent segments inside a floating split-pill cluster.
+pub const FLOATING_SPLIT_INNER_RADIUS: f32 = 6.0;
 /// Top action row height inside the single-toolbar sidebar (`vertical-tabs.css:1122`).
 pub const SIDEBAR_TOP_ROW_HEIGHT: f32 = 36.0;
 /// Horizontal and bottom padding inside the expanded sidebar (`--zen-toolbox-padding`).

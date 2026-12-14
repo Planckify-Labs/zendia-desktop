@@ -36,9 +36,9 @@ uniform float fielded;
 uniform float range;
 uniform float2 pixel;
 uniform float2 size;
-uniform float radius;
+uniform float4 radii;
 uniform float curve;
-uniform float turn;
+uniform float4 turns;
 uniform float depth;
 uniform float bend;
 uniform float split;
@@ -162,8 +162,14 @@ half4 main(float2 coord) {
                           fieldAt(coord + float2(0.0, 1.0)) - fieldAt(coord - float2(0.0, 1.0)));
     outward = length(slope) > 1e-4 ? normalize(slope) : float2(0.0, -1.0);
   } else {
-    edge = outside(abs(from) - size * 0.5 + radius, radius, curve);
-    float2 corner = abs(from) - size * 0.5 + turn;
+    float r = from.x < 0.0
+      ? (from.y < 0.0 ? radii.x : radii.w)
+      : (from.y < 0.0 ? radii.y : radii.z);
+    float t = from.x < 0.0
+      ? (from.y < 0.0 ? turns.x : turns.w)
+      : (from.y < 0.0 ? turns.y : turns.z);
+    edge = outside(abs(from) - size * 0.5 + r, r, curve);
+    float2 corner = abs(from) - size * 0.5 + t;
     outward = corner.x > 0.0 && corner.y > 0.0
       ? sign(from) * (curve == 2.0 ? normalize(corner) : facing(corner, curve))
       : (corner.x > corner.y ? float2(sign(from.x), 0.0) : float2(0.0, sign(from.y)));
@@ -285,11 +291,9 @@ pub fn draw_optics(canvas: &Canvas, optics: &Optics, picture: Option<(&GlassPict
     let height = (at_height * density).round().max(1.0);
     let shape = &optics.shape;
     let scale = (at_width.min(at_height) / shape.width.min(shape.height)) * density;
-    let round = optics
-        .shape
-        .radius
-        .max(optics.depth)
-        .min(shape.width.min(shape.height) / 2.0);
+    let half_short = shape.width.min(shape.height) / 2.0;
+    let radii_scaled = shape.radii.map(|r| r * scale);
+    let turns_scaled = shape.radii.map(|r| r.max(optics.depth).min(half_short) * scale);
 
     let drawn = with_effect(|effect| {
         let mut uniforms = Uniforms::new(effect);
@@ -297,9 +301,9 @@ pub fn draw_optics(canvas: &Canvas, optics: &Optics, picture: Option<(&GlassPict
         uniforms
             .floats("pixel", &[1.0, 1.0])
             .floats("size", &[width, height])
-            .float("radius", shape.radius * scale)
+            .floats("radii", &radii_scaled)
             .float("curve", shape.exponent)
-            .float("turn", round * scale)
+            .floats("turns", &turns_scaled)
             .float("depth", optics.depth * scale)
             .float("bend", optics.bend * scale)
             .float("split", 0.2 * optics.dispersion)

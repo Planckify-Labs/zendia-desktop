@@ -298,6 +298,8 @@ impl Component for AccountAvatar {
 pub struct AccountToolbarButton {
     pub dense: bool,
     pub tight: bool,
+    /// Uses a circular `28×28` hit target and capsule press lift so it sits concentrically inside floating glass pills.
+    pub circular: bool,
     pub key: DiffKey,
 }
 
@@ -312,8 +314,14 @@ impl AccountToolbarButton {
         Self {
             dense: false,
             tight: false,
+            circular: false,
             key: DiffKey::None,
         }
+    }
+
+    pub fn circular(mut self, circular: bool) -> Self {
+        self.circular = circular;
+        self
     }
 
     pub fn dense(mut self, dense: bool) -> Self {
@@ -364,10 +372,18 @@ impl Component for AccountToolbarButton {
             22.0
         } else if self.dense {
             24.0
+        } else if self.circular {
+            28.0
         } else {
             26.0
         };
         let avatar_dim = if self.tight { 18.0 } else { 20.0 };
+        let radius = if self.circular { 999.0 } else { 6.0 };
+        let lift_corners = if self.circular {
+            Corners::Capsule
+        } else {
+            Corners::Fixed(6.0)
+        };
 
         let rest_bg = if menu_open {
             palette.surface_pill
@@ -378,13 +394,13 @@ impl Component for AccountToolbarButton {
 
         let btn = liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(6.0)))
+                .child(liquid.lift(lift_corners))
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(tooltip.clone())
                 .width(Size::px(dim))
                 .height(Size::px(dim))
-                .corner_radius(CornerRadius::new_all(6.0))
+                .corner_radius(CornerRadius::new_all(radius))
                 .background(bg)
                 .center()
                 .cursor(CursorIcon::Pointer)

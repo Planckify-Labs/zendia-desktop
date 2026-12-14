@@ -1008,6 +1008,18 @@ impl Component for SidebarFrame {
         } else {
             SIDEBAR_PADDING_EXPANDED
         };
+        // In docked collapsed mode the 8px resize handle sits on the inner (page-card) side of the rail while
+        // the window edge sits flush on the outer side. Shift horizontal padding by half the handle width so the
+        // collapsed rail's icons and folder cards sit dead-center between the window edge and the page card.
+        let (pad_left, pad_right) = if is_collapsed_visual && !layout.compact_hides_sidebar() {
+            let half = RESIZE_HANDLE_WIDTH * 0.5;
+            match layout.sidebar_side {
+                SidebarSide::Left => (pad + half, (pad - half).max(0.0)),
+                SidebarSide::Right => ((pad - half).max(0.0), pad + half),
+            }
+        } else {
+            (pad, pad)
+        };
         let top_pad = if layout.has_top_toolbar() && !layout.compact_hides_toolbar() && !show_top_row {
             0.0
         } else {
@@ -1400,7 +1412,7 @@ impl Component for SidebarFrame {
         rect()
             .width(Size::px(displayed_width))
             .height(Size::fill())
-            .padding(Gaps::new(top_pad, pad, pad, pad))
+            .padding(Gaps::new(top_pad, pad_right, pad, pad_left))
             .content(Content::Flex)
             .overflow(Overflow::Clip)
             .on_sized(move |e: Event<SizedEventData>| {

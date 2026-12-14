@@ -735,6 +735,7 @@ impl Component for VerticalTabRow {
                 .maybe_child(is_drop_before.then_some(DropIndicatorBar { indent: 6.0 }))
                 .child(
                     KitTooltip::new(tooltip_label)
+                        .beside(true)
                         .enabled(tooltip_enabled)
                         .child(styled_tile),
                 )

@@ -552,11 +552,15 @@ fn rim_band_mask(shape: &Shape, band: f32, density: f32) -> Option<skia_safe::Im
         let mut surface = skia_safe::surfaces::raster(&info, None, None)?;
         let canvas = surface.canvas();
         canvas.scale((density, density));
-        let radius = shape.radius.min(width.min(height) / 2.0);
+        let most = width.min(height) / 2.0;
+        let outer_radii = shape.radii.map(|r| {
+            let v = r.min(most);
+            skia_safe::Vector::new(v, v)
+        });
         let mut paint = Paint::default();
         paint.set_anti_alias(true);
         canvas.draw_rrect(
-            skia_safe::RRect::new_rect_xy(SkRect::from_wh(width, height), radius, radius),
+            skia_safe::RRect::new_rect_radii(SkRect::from_wh(width, height), &outer_radii),
             &paint,
         );
         // The body, cut out with a soft edge so the bent rim fades into the frost.
@@ -567,7 +571,10 @@ fn rim_band_mask(shape: &Shape, band: f32, density: f32) -> Option<skia_safe::Im
             (width - 2.0 * inset).max(0.0),
             (height - 2.0 * inset).max(0.0),
         );
-        let inner_radius = (radius - inset).max(2.0);
+        let inner_radii = shape.radii.map(|r| {
+            let v = (r.min(most) - inset).max(2.0);
+            skia_safe::Vector::new(v, v)
+        });
         let mut cut = Paint::default();
         cut.set_anti_alias(true);
         cut.set_blend_mode(skia_safe::BlendMode::DstOut);
@@ -576,7 +583,7 @@ fn rim_band_mask(shape: &Shape, band: f32, density: f32) -> Option<skia_safe::Im
             band * 0.3,
             false,
         ));
-        canvas.draw_rrect(skia_safe::RRect::new_rect_xy(inner, inner_radius, inner_radius), &cut);
+        canvas.draw_rrect(skia_safe::RRect::new_rect_radii(inner, &inner_radii), &cut);
         Some(surface.image_snapshot())
     })
 }
@@ -1080,9 +1087,9 @@ impl Component for Glass {
 
         let corners = self.corners;
         let corner_shape = self.corner_shape;
-        let radius_of = move |width: f32, height: f32| corners.radius(width, height, container);
+        let radii_of = move |width: f32, height: f32| corners.radii(width, height, container);
         let shape_of = move |width: f32, height: f32| {
-            Shape::with_corner_shape(width, height, radius_of(width, height), corner_shape)
+            Shape::with_corner_radii(width, height, radii_of(width, height), corner_shape)
         };
         let highlight = press.highlight();
         let face = {
@@ -1140,10 +1147,20 @@ impl Component for Glass {
         };
         let (sx, sy) = (sx * grow, sy * grow);
         let (tx, ty) = if owned { (0.0, 0.0) } else { press.translate() };
-        // Freya's clip is the corner radius; past half the shorter side it's a capsule.
-        let clip = match self.corners {
-            Corners::Capsule => 1.0e4,
-            _ => radius_of(width.max(1.0), height.max(1.0)),
+        // Freya's clip is the corner radius; past half the shorter side it's a capsule. For split corners, resolve
+        // exact per-corner radii so Skia never scales down the tight inner corners against an oversized outer radius.
+        let (clip_radii, clip_max) = match self.corners {
+            Corners::Capsule => (CornerRadius::new_all(1.0e4), shorter / 2.0),
+            Corners::Split { .. } => {
+                let clip_h = height.max(1.0);
+                let clip_w = if width > 0.0 { width } else { clip_h };
+                let [tl, tr, br, bl] = radii_of(clip_w, clip_h);
+                (CornerRadius::new(tl, tr, br, bl), tl.max(tr).max(br).max(bl))
+            }
+            _ => {
+                let r = corners.radius(width.max(1.0), height.max(1.0), container);
+                (CornerRadius::new_all(r), r)
+            }
         };
         let gone = presence <= 0.0 && !self.shown;
         let shadow = glass_shadow(
@@ -1161,18 +1178,14 @@ impl Component for Glass {
             around,
             width: if fill_width { Size::fill() } else { Size::auto() },
             height: if fill_height { Size::fill() } else { Size::auto() },
-            radius: clip,
+            radii: clip_radii,
             padding: self.padding,
             face: Fill::Callback(face),
             shadow,
             border: appearance.increase_contrast.then_some(tokens.edge),
             tokens,
             corner: ContainerCorner {
-                radius: if matches!(self.corners, Corners::Capsule) {
-                    shorter / 2.0
-                } else {
-                    clip
-                },
+                radius: clip_max,
                 inset: self.padding.top(),
             },
             content: if motion {
@@ -1222,7 +1235,7 @@ struct GlassSurface {
     around: Vec<Shadow>,
     width: Size,
     height: Size,
-    radius: f32,
+    radii: CornerRadius,
     padding: Gaps,
     face: Fill,
     shadow: Option<Shadow>,
@@ -1253,7 +1266,7 @@ impl Component for GlassSurface {
             .height(self.height.clone())
             // Over its halo.
             .layer(Layer::Relative(2))
-            .corner_radius(CornerRadius::new_all(self.radius))
+            .corner_radius(self.radii)
             .background(self.face.clone())
             .padding(self.padding)
             .color(self.tokens.foreground.color())

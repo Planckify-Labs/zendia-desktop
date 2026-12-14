@@ -46,16 +46,22 @@ const TOOLTIP_MAX_WIDTH: f32 = 340.0;
 
 /// Estimates tooltip `(width, height)` for window-edge clamping before layout measurement.
 pub fn estimate_tooltip_size(text: &str, shortcut: Option<&str>) -> (f32, f32) {
-    let text_w = text.chars().count() as f32 * 6.8;
     let shortcut_w = shortcut.map_or(0.0, |s| s.chars().count() as f32 * 6.4 + 18.0);
-    let raw_width = text_w + shortcut_w + 20.0;
+    let usable = (TOOLTIP_MAX_WIDTH - 20.0).max(80.0);
+    let mut max_line_w = 0.0_f32;
+    let mut total_lines = 0.0_f32;
+    for part in text.split('\n') {
+        let line_w = part.chars().count() as f32 * 6.8;
+        max_line_w = max_line_w.max(line_w);
+        if shortcut.is_none() && line_w + 20.0 > TOOLTIP_MAX_WIDTH {
+            total_lines += (line_w / usable).ceil().max(1.0);
+        } else {
+            total_lines += 1.0;
+        }
+    }
+    let raw_width = max_line_w + shortcut_w + 20.0;
     let width = raw_width.clamp(48.0, TOOLTIP_MAX_WIDTH);
-    let lines = if shortcut.is_none() && raw_width > TOOLTIP_MAX_WIDTH {
-        let usable = (TOOLTIP_MAX_WIDTH - 20.0).max(80.0);
-        (text_w / usable).ceil().clamp(1.0, 4.0)
-    } else {
-        1.0
-    };
+    let lines = total_lines.clamp(1.0, 4.0);
     let height = 12.0 + lines * 16.0;
     (width, height)
 }
@@ -63,7 +69,8 @@ pub fn estimate_tooltip_size(text: &str, shortcut: Option<&str>) -> (f32, f32) {
 /// Wraps a control and displays a delayed floating tooltip (with optional shortcut hint) on pointer hover.
 ///
 /// The tooltip floats at [`TOOLTIP_OVERLAY_LEVEL`], clamps inside window bounds, flips above controls near the bottom
-/// edge, hides immediately on pointer leave or click, and stops redrawing once hidden.
+/// edge (or opens beside the control when [`KitTooltip::beside`] is set), hides immediately on pointer leave or click,
+/// and stops redrawing once hidden.
 #[derive(Clone, PartialEq)]
 pub struct KitTooltip {
     text: String,
@@ -71,6 +78,8 @@ pub struct KitTooltip {
     delay: Duration,
     enabled: bool,
     fill_width: bool,
+    /// Places the tooltip horizontally beside the control (like sidebar popovers) instead of below/above it.
+    beside: bool,
     children: Vec<Element>,
     key: DiffKey,
 }
@@ -95,9 +104,17 @@ impl KitTooltip {
             delay: motion::TOOLTIP_DELAY,
             enabled: true,
             fill_width: false,
+            beside: false,
             children: Vec::new(),
             key: DiffKey::None,
         }
+    }
+
+    /// Places the tooltip beside the control (left or right depending on available space, like sidebar popovers)
+    /// instead of below/above it so vertical rail neighbors stay unobstructed.
+    pub fn beside(mut self, beside: bool) -> Self {
+        self.beside = beside;
+        self
     }
 
     /// Sets an explicit shortcut hint displayed beside the tooltip text (e.g. `"Ctrl+R"`).
@@ -174,22 +191,49 @@ impl Component for KitTooltip {
                 let root_size = *Platform::get().current_window().root_size.read();
                 let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
                 let est = estimate_tooltip_size(label_text, shortcut);
-                // Prefer centered horizontally over the button when room permits; clamp inside window edges.
-                let centered_anchor = AnchorRect {
-                    x: rect_anchor.x + (rect_anchor.width - est.0) * 0.5,
-                    y: rect_anchor.y,
-                    width: est.0,
-                    height: rect_anchor.height,
+                // Give the global overlay an explicit width of `TOOLTIP_MAX_WIDTH` so Torin never constrains an
+                // auto-sized tooltip to a narrow parent's width (e.g. a 38px collapsed sidebar tab icon), and align
+                // the inner auto-sized Glass card to the edge or center on frame 0 without clamping drift.
+                let slot_w = TOOLTIP_MAX_WIDTH.min((window_size.0 - 16.0).max(80.0));
+                let (slot_x, slot_y, h_align, enter_dx, enter_dy) = if self.beside {
+                    let gap = 10.0;
+                    let anchor_right = rect_anchor.x + rect_anchor.width;
+                    let (sx, align, dx) = if anchor_right + gap + slot_w <= window_size.0 - 8.0 {
+                        (anchor_right + gap, Alignment::Start, -3.0)
+                    } else if rect_anchor.x - gap - slot_w >= 8.0 {
+                        (rect_anchor.x - gap - slot_w, Alignment::End, 3.0)
+                    } else if anchor_right + gap <= window_size.0 - 8.0 {
+                        (
+                            (window_size.0 - slot_w - 8.0).max(8.0),
+                            Alignment::End,
+                            3.0,
+                        )
+                    } else {
+                        (8.0, Alignment::Start, -3.0)
+                    };
+                    let sy = (rect_anchor.y + (rect_anchor.height - est.1) * 0.5)
+                        .clamp(8.0, (window_size.1 - est.1 - 8.0).max(8.0));
+                    (sx, sy, align, dx, 0.0)
+                } else {
+                    let center_x = rect_anchor.x + rect_anchor.width * 0.5;
+                    let (sx, align) = if center_x + slot_w * 0.5 > window_size.0 - 8.0 {
+                        ((window_size.0 - slot_w - 8.0).max(8.0), Alignment::End)
+                    } else if center_x - slot_w * 0.5 < 8.0 {
+                        (8.0, Alignment::Start)
+                    } else {
+                        (center_x - slot_w * 0.5, Alignment::center())
+                    };
+                    let (_, sy) =
+                        anchor_popup_origin(rect_anchor, est, window_size, PopupHorizontalAlign::Start, 6.0, 8.0);
+                    (sx, sy, align, 0.0, 3.0)
                 };
-                let (x, y) =
-                    anchor_popup_origin(centered_anchor, est, window_size, PopupHorizontalAlign::Start, 6.0, 8.0);
 
                 // Small liquid glass (LiquidGlassEverywhere.md): it materializes rather than fading, flips light and
                 // dark with what's behind it, and its text (taking the glass's colour) flips with it.
-                let text_el = if shortcut.is_none() && est.1 > 30.0 {
+                let text_el = if shortcut.is_none() && (est.1 > 30.0 || label_text.contains('\n')) {
                     label()
                         .text(label_text.to_string())
-                        .max_width(Size::px(TOOLTIP_MAX_WIDTH - 18.0))
+                        .max_width(Size::px(slot_w - 18.0))
                         .font_size(12.0)
                         .font_weight(FontWeight::MEDIUM)
                         .max_lines(4)
@@ -203,7 +247,13 @@ impl Component for KitTooltip {
 
                 rect()
                     .layer(Layer::OverlayLevel(TOOLTIP_OVERLAY_LEVEL))
-                    .position(Position::new_global().left(x).top(y + (1.0 - opacity) * 3.0))
+                    .position(
+                        Position::new_global()
+                            .left(slot_x + (1.0 - opacity) * enter_dx)
+                            .top(slot_y + (1.0 - opacity) * enter_dy),
+                    )
+                    .width(Size::px(slot_w))
+                    .cross_align(h_align)
                     .interactive(Interactive::No)
                     .child(
                         Glass::new()
@@ -213,7 +263,7 @@ impl Component for KitTooltip {
                             .padding(Gaps::new(5.0, 9.0, 5.0, 9.0))
                             .child(
                                 rect()
-                                    .max_width(Size::px(TOOLTIP_MAX_WIDTH - 18.0))
+                                    .max_width(Size::px(slot_w - 18.0))
                                     .spacing(7.0)
                                     .direction(Direction::Horizontal)
                                     .cross_align(Alignment::center())

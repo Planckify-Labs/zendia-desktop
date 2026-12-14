@@ -33,7 +33,7 @@ pub use private_window::{PrivateWindowBadge, PrivateWindowEmptySurface};
 #[allow(unused_imports)]
 pub use sidebar::{SidebarFrame, SidebarResizeHandle};
 #[allow(unused_imports)]
-pub use toolbar::{LocationBar, ToolbarItemView, TopToolbar, WindowControls};
+pub use toolbar::{FloatingTopBar, LocationBar, ToolbarItemView, TopToolbar, WindowControls};
 #[allow(unused_imports)]
 pub use update_prompt::{UpdatePromptCard, UpdatePromptOverlay};
 #[allow(unused_imports)]

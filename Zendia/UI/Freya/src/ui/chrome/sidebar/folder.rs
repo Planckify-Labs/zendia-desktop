@@ -733,7 +733,7 @@ impl Component for FolderHeaderRow {
         let tab_count = self.deep_tabs.len();
         let is_renaming = sidebar_state.is_some_and(|s| *s.renaming_folder.read() == Some(folder_id));
 
-        if (!folder_collapsed || is_renaming || tab_count == 0) && *popup_open.peek() {
+        if ((!folder_collapsed && !self.collapsed_sidebar) || is_renaming || tab_count == 0) && *popup_open.peek() {
             popup_open.set(false);
         }
 
@@ -945,6 +945,7 @@ impl Component for FolderHeaderRow {
         };
 
         let expand_core = core.clone();
+        let collapsed_sidebar = self.collapsed_sidebar;
         let on_enter_row = move |_| {
             hovered.set_if_modified(true);
             if let Some(state) = sidebar_state {
@@ -968,7 +969,11 @@ impl Component for FolderHeaderRow {
             let dragging_anything = sidebar_state.is_some_and(|s| {
                 s.dragging_folder.peek().is_some() || s.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
             });
-            if folder_collapsed && tab_count > 0 && !is_renaming && !dragging_anything {
+            // In collapsed icon-only sidebar mode, hovering any folder header with tabs reveals the full searchable
+            // tabs popup (even when the folder is expanded in the rail, since the rail only shows favicons).
+            let allow_popup =
+                (folder_collapsed || collapsed_sidebar) && tab_count > 0 && !is_renaming && !dragging_anything;
+            if allow_popup {
                 let seq = popup_seq.peek().wrapping_add(1);
                 popup_seq.set(seq);
                 spawn(async move {
@@ -1008,9 +1013,10 @@ impl Component for FolderHeaderRow {
             });
         };
 
-        // FLD-01: 250px searchable collapsed-folder hover tabs popup (`#zen-folder-tabs-popup`).
+        // FLD-01: 250px searchable hover tabs popup (`#zen-folder-tabs-popup`): shown on collapsed folders in expanded
+        // sidebar mode, and on every folder with tabs in collapsed icon-only sidebar mode.
         // Kept mounted while it closes, so its glass dematerializes (it pops in when it opens).
-        let tabs_popup_shown = popup_open() && folder_collapsed && tab_count > 0;
+        let tabs_popup_shown = popup_open() && (folder_collapsed || self.collapsed_sidebar) && tab_count > 0;
         let tabs_popup_mounted = crate::ui::kit::liquid::use_glass_linger(tabs_popup_shown);
         let tabs_popup = tabs_popup_mounted.then(|| FolderTabsPopup {
             shown: tabs_popup_shown,
@@ -1384,13 +1390,19 @@ impl Component for FolderTabsPopup {
         let root_size = *Platform::get().current_window().root_size.read();
         let win_w = root_size.width.max(400.0);
         let win_h = root_size.height.max(300.0);
-        let est_h = (42.0 + (filtered.len().max(1) as f32) * 44.0 + 12.0).min(310.0);
+        let list_h = if filtered.is_empty() {
+            48.0
+        } else {
+            (filtered.len() as f32 * 40.0 + (filtered.len().saturating_sub(1)) as f32 * 2.0 + 8.0).min(263.0)
+        };
+        let popup_h = 37.0 + list_h;
+        let est_h = popup_h;
         // Prefer placing beside the sidebar folder row when space allows.
         let anchor_right = self.anchor.x + self.anchor.width;
-        let side_x = if anchor_right + 6.0 + FOLDER_POPUP_WIDTH <= win_w - 8.0 {
-            anchor_right + 6.0
-        } else if self.anchor.x - 6.0 - FOLDER_POPUP_WIDTH >= 8.0 {
-            self.anchor.x - 6.0 - FOLDER_POPUP_WIDTH
+        let side_x = if anchor_right + 10.0 + FOLDER_POPUP_WIDTH <= win_w - 8.0 {
+            anchor_right + 10.0
+        } else if self.anchor.x - 10.0 - FOLDER_POPUP_WIDTH >= 8.0 {
+            self.anchor.x - 10.0 - FOLDER_POPUP_WIDTH
         } else {
             self.anchor.x.clamp(8.0, (win_w - FOLDER_POPUP_WIDTH - 8.0).max(8.0))
         };
@@ -1477,12 +1489,19 @@ impl Component for FolderTabsPopup {
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_global().left(side_x).top(side_y))
+            .width(Size::px(FOLDER_POPUP_WIDTH))
+            .height(Size::px(popup_h))
             .child(
-                surface_glass(14.0).shown(self.shown).child(
-                    rect()
-                        .width(Size::px(FOLDER_POPUP_WIDTH))
-                        .corner_radius(CornerRadius::new_all(10.0))
-                        .overflow(Overflow::Clip)
+                surface_glass(14.0)
+                    .width(Size::px(FOLDER_POPUP_WIDTH))
+                    .height(Size::px(popup_h))
+                    .shown(self.shown)
+                    .child(
+                        rect()
+                            .width(Size::px(FOLDER_POPUP_WIDTH))
+                            .height(Size::px(popup_h))
+                            .corner_radius(CornerRadius::new_all(10.0))
+                            .overflow(Overflow::Clip)
                         .on_pointer_over(move |_| popup_hovered.set_if_modified(true))
                         .on_pointer_out(move |_| {
                             popup_hovered.set_if_modified(false);
@@ -1527,13 +1546,16 @@ impl Component for FolderTabsPopup {
                                 .background(palette.divider),
                         )
                         .child(
-                            ScrollView::new().width(Size::fill()).max_height(Size::px(263.0)).child(
-                                rect()
-                                    .width(Size::fill())
-                                    .padding(Gaps::new_all(4.0))
-                                    .spacing(2.0)
-                                    .children(rows),
-                            ),
+                            ScrollView::new()
+                                .width(Size::fill())
+                                .height(Size::px(list_h))
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .padding(Gaps::new_all(4.0))
+                                        .spacing(2.0)
+                                        .children(rows),
+                                ),
                         ),
                 ),
             )
