@@ -6,15 +6,20 @@
 
 #include <AK/AnyOf.h>
 #include <AK/Checked.h>
+#include <AK/ConditionVariable.h>
 #include <AK/HashMap.h>
+#include <AK/Mutex.h>
 #include <AK/NeverDestroyed.h>
 #include <AK/NumericLimits.h>
+#include <LibCore/EventLoop.h>
 #include <LibCore/Process.h>
+#include <LibMedia/CENC.h>
 #include <LibMedia/DecodeAudioStream.h>
 #include <LibMedia/IncrementallyPopulatedStream.h>
 #include <LibMedia/MediaSourceExtensions/ByteStreamParser.h>
 #include <LibMedia/MediaSupport.h>
 #include <LibMedia/PlaybackManager.h>
+#include <LibMediaClient/CdmClient.h>
 #include <LibMediaCodecs/CodecParameters.h>
 #include <LibMediaCodecs/DecoderCapabilities.h>
 #include <LibMediaCodecs/Limits.h>
@@ -96,6 +101,30 @@ void ConnectionFromClient::video_decoder_server_connection_ready(u64 request_id,
     }
     if (!handle.has_value()) {
         (*callback)(Error::from_string_literal("The Browser did not connect a video decoder server"));
+        return;
+    }
+    (*callback)(handle->create_transport());
+}
+
+void ConnectionFromClient::request_cdm_server_transport(u64 cdm_instance_id, CdmServerTransportCallback callback)
+{
+    VERIFY(m_role == Role::Controller);
+    auto request_id = m_next_cdm_server_transport_request_id++;
+    m_cdm_server_transport_requests.set(request_id, move(callback));
+    async_zendia_request_cdm_server_connection(request_id, cdm_instance_id);
+}
+
+void ConnectionFromClient::zendia_cdm_server_connection_ready(u64 request_id, Optional<IPC::TransportHandle> handle)
+{
+    if (m_role != Role::Controller) {
+        did_misbehave("Only the controller may connect a CDM server");
+        return;
+    }
+    auto callback = m_cdm_server_transport_requests.take(request_id);
+    if (!callback.has_value())
+        return;
+    if (!handle.has_value()) {
+        (*callback)(Error::from_string_literal("The Browser did not connect a CDM server"));
         return;
     }
     (*callback)(handle->create_transport());
@@ -408,6 +437,174 @@ void ConnectionFromClient::zendia_remove_decryption_key(u64 session_id, ByteBuff
 {
     if (auto* session = find_playback_session(session_id))
         session->manager().content_decryption_keys().remove_key(key_id.bytes());
+}
+
+namespace {
+
+class CdmContentDecryptor final : public Media::ContentDecryptor {
+public:
+    static NonnullRefPtr<CdmContentDecryptor> create(Core::EventLoop& main_event_loop, NonnullOwnPtr<IPC::Transport> transport, u64 cdm_instance_id)
+    {
+        return adopt_ref(*new CdmContentDecryptor(main_event_loop, move(transport), cdm_instance_id));
+    }
+
+    ~CdmContentDecryptor() override
+    {
+        fail_all_pending();
+        if (m_client) {
+            auto client = move(m_client);
+            m_main_event_loop.deferred_invoke([client = move(client)] {
+                client->on_decrypted = nullptr;
+                client->on_died = nullptr;
+                client->shutdown();
+            });
+        }
+    }
+
+    Result decrypt(Media::SampleEncryption const& encryption, ReadonlyBytes encrypted_data, i64 timestamp_us) override
+    {
+        struct Pending : public AtomicRefCounted<Pending> {
+            Mutex mutex;
+            ConditionVariable cv { mutex };
+            bool done { false };
+            Result result {};
+        };
+
+        auto pending = adopt_ref(*new Pending);
+        u64 request_id = 0;
+        {
+            MutexLocker locker(m_mutex);
+            if (m_dead)
+                return { Status::Error, {} };
+            request_id = m_next_request_id++;
+            m_pending.set(request_id, [pending](u8 status, ByteBuffer data) {
+                MutexLocker plocker(pending->mutex);
+                if (status == 0)
+                    pending->result = { Status::Success, move(data) };
+                else if (status == 2)
+                    pending->result = { Status::NoKey, {} };
+                else
+                    pending->result = { Status::Error, {} };
+                pending->done = true;
+                pending->cv.broadcast();
+            });
+        }
+
+        u8 scheme = encryption.scheme == Media::SampleEncryption::Scheme::Cbcs ? 2u : 1u;
+        auto key_id = MUST(ByteBuffer::copy(encryption.key_id.span()));
+        auto iv = MUST(ByteBuffer::copy(encryption.iv.span()));
+        Vector<u32> clear_bytes;
+        Vector<u32> protected_bytes;
+        clear_bytes.ensure_capacity(encryption.subsamples.size());
+        protected_bytes.ensure_capacity(encryption.subsamples.size());
+        for (auto const& s : encryption.subsamples) {
+            clear_bytes.unchecked_append(s.clear_bytes);
+            protected_bytes.unchecked_append(s.protected_bytes);
+        }
+        auto payload = MUST(ByteBuffer::copy(encrypted_data));
+        auto crypt_blocks = encryption.crypt_byte_block;
+        auto skip_blocks = encryption.skip_byte_block;
+
+        m_main_event_loop.deferred_invoke([self = NonnullRefPtr(*this), request_id, scheme, key_id = move(key_id), iv = move(iv), clear_bytes = move(clear_bytes), protected_bytes = move(protected_bytes), crypt_blocks, skip_blocks, timestamp_us, payload = move(payload)]() mutable {
+            if (!self->m_client || !self->m_client->is_open()) {
+                self->complete_request(request_id, 4, {});
+                return;
+            }
+            self->m_client->async_decrypt(request_id, self->m_cdm_instance_id, scheme, key_id.bytes(), iv.bytes(), move(clear_bytes), move(protected_bytes), crypt_blocks, skip_blocks, timestamp_us, payload.bytes());
+        });
+
+        MutexLocker plocker(pending->mutex);
+        while (!pending->done)
+            pending->cv.wait();
+        return move(pending->result);
+    }
+
+private:
+    CdmContentDecryptor(Core::EventLoop& main_event_loop, NonnullOwnPtr<IPC::Transport> transport, u64 cdm_instance_id)
+        : m_main_event_loop(main_event_loop)
+        , m_client(make_ref_counted<MediaClient::CdmClient>(move(transport)))
+        , m_cdm_instance_id(cdm_instance_id)
+    {
+        m_client->on_decrypted = [this](u64 request_id, u8 status, ByteBuffer data) {
+            complete_request(request_id, status, move(data));
+        };
+        m_client->on_died = [this] {
+            fail_all_pending();
+        };
+    }
+
+    void complete_request(u64 request_id, u8 status, ByteBuffer data)
+    {
+        Function<void(u8, ByteBuffer)> callback;
+        {
+            MutexLocker locker(m_mutex);
+            if (auto taken = m_pending.take(request_id); taken.has_value())
+                callback = taken.release_value();
+        }
+        if (callback)
+            callback(status, move(data));
+    }
+
+    void fail_all_pending()
+    {
+        HashMap<u64, Function<void(u8, ByteBuffer)>> pending;
+        {
+            MutexLocker locker(m_mutex);
+            m_dead = true;
+            pending = move(m_pending);
+        }
+        for (auto& [_, cb] : pending)
+            cb(4, {});
+    }
+
+    Core::EventLoop& m_main_event_loop;
+    RefPtr<MediaClient::CdmClient> m_client;
+    u64 m_cdm_instance_id { 0 };
+    Mutex m_mutex;
+    bool m_dead { false };
+    u64 m_next_request_id { 1 };
+    HashMap<u64, Function<void(u8, ByteBuffer)>> m_pending;
+};
+
+static ConnectionFromClient* find_controller_connection()
+{
+    for (auto& [_, conn] : *s_connections) {
+        if (conn->is_open() && conn->role() == ConnectionFromClient::Role::Controller)
+            return conn.ptr();
+    }
+    return nullptr;
+}
+
+}
+
+void ConnectionFromClient::zendia_set_cdm_instance(u64 session_id, u64 cdm_instance_id)
+{
+    auto* session = find_playback_session(session_id);
+    if (!session)
+        return;
+    if (cdm_instance_id == 0) {
+        session->manager().content_decryption_keys().set_external_decryptor(nullptr);
+        return;
+    }
+    auto* controller = find_controller_connection();
+    if (!controller)
+        return;
+    auto& event_loop = Core::EventLoop::current();
+    controller->request_cdm_server_transport(cdm_instance_id, [weak_self = make_weak_ptr<ConnectionFromClient>(), &event_loop, session_id, cdm_instance_id](ErrorOr<NonnullOwnPtr<IPC::Transport>> transport) {
+        if (!weak_self || transport.is_error())
+            return;
+        auto* target_session = weak_self->find_playback_session(session_id);
+        if (!target_session)
+            return;
+        auto decryptor = CdmContentDecryptor::create(event_loop, transport.release_value(), cdm_instance_id);
+        target_session->manager().content_decryption_keys().set_external_decryptor(move(decryptor));
+    });
+}
+
+void ConnectionFromClient::zendia_cdm_keys_changed(u64 session_id)
+{
+    if (auto* session = find_playback_session(session_id))
+        session->manager().content_decryption_keys().notify_keys_changed();
 }
 
 void ConnectionFromClient::set_volume(u64 session_id, double volume)

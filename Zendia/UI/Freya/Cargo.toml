@@ -10,6 +10,10 @@ license.workspace = true
 description = "Zendia's window, written with Freya"
 default-run = "zendia"
 
+[features]
+default = ["widevine"]
+widevine = ["zendia-browser-core/widevine"]
+
 [lib]
 name = "zendia"
 path = "src/lib.rs"

@@ -414,4 +414,15 @@ endpoint WebContentServer routed by Web::PageId page_id
 
     // Zendia: the answer to zendia_did_request_service_worker_extra().
     zendia_service_worker_extra_settled(u64 request_id, String answer_json, ByteBuffer bytes) =|
+
+    // Zendia: Widevine CDM callbacks from Hub's WidevineCdmManager back to WebContent's EME implementation.
+    zendia_cdm_created(Web::PageId page_id, u64 request_id, u64 instance_id, bool ok) =|
+    zendia_cdm_promise_resolved(Web::PageId page_id, u64 instance_id, u32 promise_id) =|
+    zendia_cdm_promise_resolved_new_session(Web::PageId page_id, u64 instance_id, u32 promise_id, String session_id) =|
+    zendia_cdm_promise_rejected(Web::PageId page_id, u64 instance_id, u32 promise_id, u8 exception, u32 system_code, String error_message) =|
+    zendia_cdm_session_message(Web::PageId page_id, u64 instance_id, String session_id, u8 message_type, ByteBuffer message) =|
+    zendia_cdm_session_keys_change(Web::PageId page_id, u64 instance_id, String session_id, bool has_additional_usable_key, Vector<ByteBuffer> key_ids, Vector<u8> statuses, Vector<u32> system_codes) =|
+    zendia_cdm_expiration_change(Web::PageId page_id, u64 instance_id, String session_id, double new_expiry_time) =|
+    zendia_cdm_session_closed(Web::PageId page_id, u64 instance_id, String session_id) =|
+    zendia_cdm_crashed(Web::PageId page_id, u64 instance_id) =|
 }

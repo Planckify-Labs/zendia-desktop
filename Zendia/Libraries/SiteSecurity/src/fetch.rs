@@ -23,12 +23,36 @@ impl<T: Read + Write> Stream for T {}
 
 /// GETs `url` (http, https or data), following redirects; fails past `max_bytes`.
 pub fn fetch(url: &str, max_bytes: usize) -> Result<Fetched, String> {
+    fetch_with_timeout(url, max_bytes, Duration::from_secs(10))
+}
+
+/// GETs `url` (http, https or data) with an explicit socket timeout, following redirects; fails past `max_bytes`.
+pub fn fetch_with_timeout(url: &str, max_bytes: usize, timeout: Duration) -> Result<Fetched, String> {
     let mut current = url.to_string();
     for _ in 0..6 {
         if let Some(rest) = current.strip_prefix("data:") {
             return decode_data_url(rest);
         }
-        match get_once(&current, max_bytes)? {
+        match request_once("GET", &current, None, None, max_bytes, timeout)? {
+            Response::Done(fetched) => return Ok(fetched),
+            Response::Redirect(location) => current = resolve(&current, &location),
+        }
+    }
+    Err("too many redirects".to_string())
+}
+
+/// POSTs a JSON payload to `url` (http or https), following redirects; fails past `max_bytes`.
+pub fn post_json(url: &str, body: &[u8], max_bytes: usize, timeout: Duration) -> Result<Fetched, String> {
+    let mut current = url.to_string();
+    for _ in 0..6 {
+        match request_once(
+            "POST",
+            &current,
+            Some("application/json"),
+            Some(body),
+            max_bytes,
+            timeout,
+        )? {
             Response::Done(fetched) => return Ok(fetched),
             Response::Redirect(location) => current = resolve(&current, &location),
         }
@@ -93,9 +117,15 @@ fn resolve(base: &str, location: &str) -> String {
     format!("{scheme}://{authority}{directory}/{location}")
 }
 
-fn get_once(url: &str, max_bytes: usize) -> Result<Response, String> {
+fn request_once(
+    method: &str,
+    url: &str,
+    content_type: Option<&str>,
+    body: Option<&[u8]>,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Response, String> {
     let (tls, host, port, path) = split_url(url)?;
-    let timeout = Duration::from_secs(10);
     let address = (host.as_str(), port)
         .to_socket_addrs()
         .map_err(|error| format!("resolve {host}: {error}"))?
@@ -104,6 +134,9 @@ fn get_once(url: &str, max_bytes: usize) -> Result<Response, String> {
     let socket = TcpStream::connect_timeout(&address, timeout).map_err(|error| error.to_string())?;
     socket
         .set_read_timeout(Some(timeout))
+        .map_err(|error| error.to_string())?;
+    socket
+        .set_write_timeout(Some(timeout))
         .map_err(|error| error.to_string())?;
     let mut stream: Box<dyn Stream> = if tls {
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -122,13 +155,24 @@ fn get_once(url: &str, max_bytes: usize) -> Result<Response, String> {
     } else {
         format!("{host}:{port}")
     };
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n\
-         Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n\
+         Accept-Encoding: identity\r\nConnection: close\r\n"
     );
+    if let Some(ct) = content_type {
+        request.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    if let Some(bytes) = body {
+        request.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
+    }
+    request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
         .map_err(|error| error.to_string())?;
+    if let Some(bytes) = body {
+        stream.write_all(bytes).map_err(|error| error.to_string())?;
+    }
+    stream.flush().map_err(|error| error.to_string())?;
 
     let mut raw = Vec::new();
     let mut buffer = [0u8; 16384];

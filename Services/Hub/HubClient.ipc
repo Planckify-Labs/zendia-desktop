@@ -467,4 +467,7 @@ endpoint HubClient
     // Zendia: a Push request (subscribe, getSubscription, unsubscribe) for the browser UI, which answers it with
     // zendia_answer_service_worker_request().
     zendia_service_worker_request(u64 answer_id, String kind, String details_json) =|
+
+    // Zendia: the sandboxed Widevine CDM process serving this view crashed unexpectedly.
+    zendia_widevine_crashed(u64 view_id, String version) =|
 }

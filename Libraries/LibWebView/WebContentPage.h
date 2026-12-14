@@ -350,6 +350,14 @@ private:
     virtual void did_request_resize_window(Gfx::IntSize size, u64 completion_id) override;
     virtual void zendia_did_request_popup_window_rect(Optional<Gfx::IntPoint> position, Optional<Gfx::IntSize> size) override;
     virtual void zendia_page_asks_embedder(u64 request_id, Web::HTML::CrossProcessId document_id, String kind, String details_json, Vector<ByteBuffer> blobs) override;
+    virtual void zendia_cdm_create(u64 request_id, Web::HTML::CrossProcessId document_id, String key_system, bool allow_distinctive_identifier, bool allow_persistent_state) override;
+    virtual void zendia_cdm_destroy(u64 instance_id) override;
+    virtual void zendia_cdm_set_server_certificate(u64 instance_id, u32 promise_id, ByteBuffer certificate) override;
+    virtual void zendia_cdm_create_session(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data) override;
+    virtual void zendia_cdm_load_session(u64 instance_id, u32 promise_id, u8 session_type, String session_id) override;
+    virtual void zendia_cdm_update_session(u64 instance_id, u32 promise_id, String session_id, ByteBuffer response) override;
+    virtual void zendia_cdm_close_session(u64 instance_id, u32 promise_id, String session_id) override;
+    virtual void zendia_cdm_remove_session(u64 instance_id, u32 promise_id, String session_id) override;
     virtual void did_request_maximize_window(u64 completion_id) override;
     virtual void did_request_minimize_window() override;
     virtual void did_request_fullscreen_window() override;

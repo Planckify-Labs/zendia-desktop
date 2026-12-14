@@ -92,6 +92,7 @@ void ContentDecryptionKeys::set_key(ReadonlyBytes key_id, ReadonlyBytes key)
 {
     MutexLocker locker(m_mutex);
     m_keys.set(MUST(ByteBuffer::copy(key_id)), MUST(ByteBuffer::copy(key)));
+    ++m_key_generation;
     m_condition.broadcast();
 }
 
@@ -99,6 +100,47 @@ void ContentDecryptionKeys::remove_key(ReadonlyBytes key_id)
 {
     MutexLocker locker(m_mutex);
     m_keys.remove(MUST(ByteBuffer::copy(key_id)));
+}
+
+void ContentDecryptionKeys::set_external_decryptor(RefPtr<ContentDecryptor> decryptor)
+{
+    MutexLocker locker(m_mutex);
+    m_external_decryptor = move(decryptor);
+    ++m_key_generation;
+    m_condition.broadcast();
+}
+
+RefPtr<ContentDecryptor> ContentDecryptionKeys::external_decryptor() const
+{
+    MutexLocker locker(m_mutex);
+    return m_external_decryptor;
+}
+
+void ContentDecryptionKeys::notify_keys_changed()
+{
+    MutexLocker locker(m_mutex);
+    ++m_key_generation;
+    m_condition.broadcast();
+}
+
+u64 ContentDecryptionKeys::key_generation() const
+{
+    MutexLocker locker(m_mutex);
+    return m_key_generation;
+}
+
+bool ContentDecryptionKeys::wait_for_change(u64 seen_generation, AK::Duration timeout)
+{
+    auto deadline = MonotonicTime::now() + timeout;
+    MutexLocker locker(m_mutex);
+    while (true) {
+        if (m_key_generation != seen_generation)
+            return true;
+        auto now = MonotonicTime::now();
+        if (m_detached || now >= deadline)
+            return false;
+        m_condition.wait_for(deadline - now);
+    }
 }
 
 Optional<ByteBuffer> ContentDecryptionKeys::key_for(ReadonlyBytes key_id) const

@@ -112,7 +112,7 @@ before it loads (`qa_tab_restore_look.py`).
 - **Web APIs:** document picture-in-picture (`qa_document_pip.py`), keyboard lock (`qa_keyboard_lock.py`), screen
   sharing with the sidebar's Stop (`qa_screen_share.py`), service worker push and notifications (`qa_push.py`), and
   encrypted media with Clear Key through Media Source Extensions and plain playback (`qa_eme.py`, `TestCENC`).
-  Widevine needs Google licensing and waits, like the Mozilla registration.
+  Widevine DRM was ported on 2026-12-14 (`Widevine.md`, `FORK.md`, `TestCdmHost`, `.rport/qa-harness/qa_widevine.py`).
 - **Gamepads:** the Gamepad API from gilrs (`qa_gamepad.py`, a uinput pad).
 - **Pages:** dragging selected text out of a page, with `dragstart` at the Text node (`qa_text_drag.py`), and
   `app_open_navigation_in_new_tab` / `_window`, POST bodies included (`qa_new_tab_navigations.py`).

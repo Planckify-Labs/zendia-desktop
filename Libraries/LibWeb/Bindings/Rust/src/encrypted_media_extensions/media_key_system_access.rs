@@ -11,6 +11,8 @@ use ak::Utf16String;
 use libjs_rust::api::{Trace, Vm};
 
 use super::key_system::KeySystem;
+use super::widevine;
+use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::{CallContext, WebIdlResult};
 
@@ -83,8 +85,9 @@ pub(crate) struct MediaKeySystemAccess {
     #[gc(untraced)]
     configuration: MediaKeySystemConfiguration,
     #[gc(untraced)]
-    #[cfg_attr(web_idl_bindings, allow(dead_code, reason = "Clear Key is the one CDM"))]
+    #[cfg_attr(web_idl_bindings, allow(dead_code, reason = "kept for configuration negotiation"))]
     cdm_implementation: Box<dyn KeySystem>,
+    document: Option<CppCell>,
 }
 
 impl Wrappable for MediaKeySystemAccess {}
@@ -96,10 +99,21 @@ impl MediaKeySystemAccess {
         configuration: MediaKeySystemConfiguration,
         cdm_implementation: Box<dyn KeySystem>,
     ) -> Ref<Self> {
+        Self::create_with_document(vm, key_system, configuration, cdm_implementation, None)
+    }
+
+    pub(crate) fn create_with_document(
+        vm: &Vm,
+        key_system: Utf16String,
+        configuration: MediaKeySystemConfiguration,
+        cdm_implementation: Box<dyn KeySystem>,
+        document: Option<CppCell>,
+    ) -> Ref<Self> {
         allocate(vm, |_| Self {
             key_system,
             configuration,
             cdm_implementation,
+            document,
         })
     }
 
@@ -118,9 +132,34 @@ impl MediaKeySystemAccess {
     ) -> WebIdlResult<crate::bindings::world::Promise<'w>> {
         // 1. Let promise be a new promise.
         let promise = crate::bindings::promise::create_promise(cx.vm(), cx.realm());
+        if self.key_system == widevine::WIDEVINE_KEY_SYSTEM {
+            if let Some(document) = &self.document {
+                widevine::create_widevine_media_keys(
+                    cx.realm(),
+                    promise,
+                    document.as_ptr(),
+                    self.key_system.clone(),
+                    &self.configuration,
+                );
+            } else {
+                crate::bindings::promise::reject_promise_with_exception(
+                    cx.vm(),
+                    promise,
+                    crate::bindings::Exception::Dom(
+                        "InvalidStateError",
+                        Utf16String::from_utf8("No document available for Widevine CDM"),
+                    ),
+                );
+            }
+            return Ok(crate::bindings::world::StoredPromise::from(promise).load(cx));
+        }
         // 2. Run the following steps in parallel: 1-5. Load and initialize the Key System implementation (Clear Key's
         //    is built in). 6. Let media keys be a new MediaKeys object. 7. Resolve promise with media keys.
-        let media_keys = crate::encrypted_media_extensions::media_keys::MediaKeys::create(cx.vm(), cx.realm(), self.key_system.clone());
+        let media_keys = crate::encrypted_media_extensions::media_keys::MediaKeys::create(
+            cx.vm(),
+            cx.realm(),
+            self.key_system.clone(),
+        );
         let value = libjs_rust::api::Value::from_object(crate::bindings::interface::wrap(cx, media_keys));
         crate::bindings::promise::resolve_promise(cx.vm(), promise, value);
         // 3. Return promise.

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use zendia_browser_core::web_share::{self, SharedFile, WebShareRequest};
 
 /// Answers a document's request (`TabSource::answer_page_request`).
-pub(super) fn send_page_request_answer(view_id: u64, answer_id: u64, answer: &str) {
+pub(crate) fn send_page_request_answer(view_id: u64, answer_id: u64, answer: &str) {
     hub::connection().post_or_log(server::ZendiaAnswerPageRequest {
         view_id,
         answer_id,
@@ -155,6 +155,13 @@ impl HubTabAdapter {
                 self.core.feed_keyboard_lock_request(view_id, None);
                 Some("{}".to_string())
             }
+            "widevine.access" => crate::widevine::on_widevine_access_request(
+                std::sync::Arc::clone(&self.core),
+                tab_id,
+                view_id,
+                answer_id,
+                details_json,
+            ),
             _ => Some(r#"{"error":"unavailable"}"#.to_string()),
         };
         if let Some(answer) = answer {
@@ -170,6 +177,13 @@ impl HubTabAdapter {
         self.stop_display_capture_of_view(view_id);
         // NB: A new document holds no lock of the one before.
         self.core.feed_keyboard_lock_request(view_id, None);
+        crate::widevine::on_view_gone(view_id);
+    }
+
+    /// The sandboxed Widevine CDM process exited unexpectedly while serving `view_id`.
+    pub fn on_widevine_crashed(&self, view_id: u64, version: String) {
+        let tab_id = self.tab_id_for_view(view_id);
+        crate::widevine::on_widevine_crashed(&self.core, tab_id, version);
     }
 }
 

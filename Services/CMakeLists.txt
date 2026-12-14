@@ -1,5 +1,8 @@
 add_subdirectory(AudioServer)
 add_subdirectory(CameraServer)
+if (ZENDIA_WIDEVINE)
+    add_subdirectory(CdmServer)
+endif()
 add_subdirectory(Compositor)
 add_subdirectory(Hub)
 add_subdirectory(ImageDecoder)

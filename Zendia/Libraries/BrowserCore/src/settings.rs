@@ -397,6 +397,9 @@ pub struct BrowserSettings {
     // Plugins
     pub plugins_auto_update: bool,
 
+    // Digital Rights Management (DRM / EME: `media.eme.enabled` in Firefox / old Zendia)
+    pub drm_enabled: bool,
+
     // Downloads
     pub downloads_resume_on_start: bool,
     pub downloads_default_connections: u32,
@@ -588,6 +591,7 @@ impl Default for BrowserSettings {
             dictation_preload: true,
 
             plugins_auto_update: true,
+            drm_enabled: true,
             downloads_resume_on_start: true,
             downloads_default_connections: 8,
             downloads_preserve_server_mtime: true,
@@ -1724,6 +1728,15 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingControl::Toggle,
         )
         .keywords(&["spell", "spelling", "spellcheck", "dictionary", "hunspell", "language"]),
+        SettingEntry::new(
+            "media.eme.enabled",
+            SettingsGroupId::General,
+            "Digital Rights Management (DRM) Content",
+            "Play DRM-controlled content",
+            "Allow sites to play protected audio and video using the sandboxed Widevine Content Decryption Module.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["drm", "widevine", "eme", "spotify", "netflix", "protected", "encrypted", "media"]),
         // --- Sync ---
         SettingEntry::new(
             "sync.account",
@@ -1976,6 +1989,7 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "agent.loop_enabled" => Some(s.agent_loop_enabled),
         "plugins.enabled" => Some(model.plugins_enabled),
         "plugins.auto_update" => Some(s.plugins_auto_update),
+        "media.eme.enabled" | "drm.enabled" => Some(s.drm_enabled),
         "downloads.resume_on_start" => Some(s.downloads_resume_on_start),
         "downloads.preserve_server_mtime" => Some(s.downloads_preserve_server_mtime),
         "passwords.remember" => Some(s.passwords_remember),
@@ -2155,6 +2169,9 @@ pub fn command_for_setting_change(key: &str, value: &str) -> Option<Command> {
         "default_browser.set" => Some(Command::DefaultBrowserSet),
         "migration.open" => Some(Command::ImportOpen { source_key: None }),
         "spellcheck.enabled" => Some(Command::SpellCheckSetEnabled {
+            enabled: parse_bool(value)?,
+        }),
+        "media.eme.enabled" | "drm.enabled" => Some(Command::DrmSetEnabled {
             enabled: parse_bool(value)?,
         }),
         "translations.enabled" => Some(Command::Translation(
@@ -2435,6 +2452,7 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         "agent.dictation_debug" | "zendia.dictation.debug" => settings.dictation_debug = bool_val(value)?,
         "agent.dictation_preload" | "zendia.dictation.preload" => settings.dictation_preload = bool_val(value)?,
         "plugins.auto_update" => settings.plugins_auto_update = bool_val(value)?,
+        "media.eme.enabled" | "drm.enabled" => settings.drm_enabled = bool_val(value)?,
         "downloads.resume_on_start" => settings.downloads_resume_on_start = bool_val(value)?,
         "downloads.preserve_server_mtime" => settings.downloads_preserve_server_mtime = bool_val(value)?,
         "downloads.default_connections" => {
@@ -2563,6 +2581,7 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.preferred_languages = defaults.preferred_languages;
             settings.updates_auto_install = defaults.updates_auto_install;
             settings.updates_show_notification = defaults.updates_show_notification;
+            settings.drm_enabled = defaults.drm_enabled;
         }
         SettingsGroupId::LookAndFeel => {
             settings.show_new_tab_on_tab_list = defaults.show_new_tab_on_tab_list;

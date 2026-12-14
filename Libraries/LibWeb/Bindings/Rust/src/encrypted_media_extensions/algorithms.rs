@@ -261,15 +261,15 @@ pub(crate) fn get_supported_configuration_and_consent(
     // 10. Follow the steps for persistent state requirement from the following list:
     match persistent_state_requirement {
         MediaKeysRequirement::Required => {
-            // FIXME: If the implementation does not support persisting state in combination with accumulated configuration
-            //        and restrictions, return NotSupported.
+            if !implementation.supports_persistent_state() {
+                return None;
+            }
         }
         MediaKeysRequirement::Optional => {
             // Continue with the following steps.
         }
         MediaKeysRequirement::NotAllowed => {
-            // FIXME: If the implementation requires persisting state in combination with accumulated configuration
-            //        and restrictions, return NotSupported.
+            // Continue with the following steps.
         }
     }
 
@@ -306,7 +306,10 @@ pub(crate) fn get_supported_configuration_and_consent(
             return None;
         }
 
-        // 3. FIXME: If the implementation does not support session type in combination with accumulated configuration and restrictions for other reasons, return NotSupported.
+        // 3. If the implementation does not support session type in combination with accumulated configuration and restrictions, return NotSupported.
+        if !implementation.supports_session_type(session_type) {
+            return None;
+        }
 
         // 4. If accumulated configuration's persistentState value is "optional" and the result of running the Is persistent session type? algorithm
         //    on session type is true, change accumulated configuration's persistentState value to "required".
@@ -440,14 +443,25 @@ pub(crate) fn get_supported_configuration(
     candidate_configuration: &MediaKeySystemConfiguration,
     origin: &Origin,
 ) -> Option<ConsentConfiguration> {
+    get_supported_configuration_with_restrictions(
+        implementation,
+        candidate_configuration,
+        origin,
+        MediaKeyRestrictions::default(),
+    )
+}
+
+pub(crate) fn get_supported_configuration_with_restrictions(
+    implementation: &dyn KeySystem,
+    candidate_configuration: &MediaKeySystemConfiguration,
+    origin: &Origin,
+    mut restrictions: MediaKeyRestrictions,
+) -> Option<ConsentConfiguration> {
     // 1. Let supported configuration be ConsentDenied.
     let mut supported_configuration = Some(ConsentConfiguration {
         status: ConsentStatus::ConsentDenied,
         configuration: None,
     });
-
-    // 2. Initialize restrictions to indicate that no configurations have had user consent denied.
-    let mut restrictions = MediaKeyRestrictions::default();
 
     let mut loop_count = 0;
 

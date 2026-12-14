@@ -1135,6 +1135,15 @@ public:
     virtual void page_did_stop_geolocation_position_watch([[maybe_unused]] u64 request_id) { }
     // Zendia: see Page::zendia_ask_embedder.
     virtual void zendia_page_did_ask_embedder([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] String const& kind, [[maybe_unused]] String const& details_json, [[maybe_unused]] Vector<ByteBuffer> const& blobs) { }
+    // Zendia: Widevine CDM session control forwarded to Hub's WidevineCdmManager.
+    virtual void zendia_cdm_create([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] String const& key_system, [[maybe_unused]] bool allow_distinctive_identifier, [[maybe_unused]] bool allow_persistent_state) { }
+    virtual void zendia_cdm_destroy([[maybe_unused]] u64 instance_id) { }
+    virtual void zendia_cdm_set_server_certificate([[maybe_unused]] u64 instance_id, [[maybe_unused]] u32 promise_id, [[maybe_unused]] ReadonlyBytes certificate) { }
+    virtual void zendia_cdm_create_session([[maybe_unused]] u64 instance_id, [[maybe_unused]] u32 promise_id, [[maybe_unused]] u8 session_type, [[maybe_unused]] u8 init_data_type, [[maybe_unused]] ReadonlyBytes init_data) { }
+    virtual void zendia_cdm_load_session([[maybe_unused]] u64 instance_id, [[maybe_unused]] u32 promise_id, [[maybe_unused]] u8 session_type, [[maybe_unused]] String const& session_id) { }
+    virtual void zendia_cdm_update_session([[maybe_unused]] u64 instance_id, [[maybe_unused]] u32 promise_id, [[maybe_unused]] String const& session_id, [[maybe_unused]] ReadonlyBytes response) { }
+    virtual void zendia_cdm_close_session([[maybe_unused]] u64 instance_id, [[maybe_unused]] u32 promise_id, [[maybe_unused]] String const& session_id) { }
+    virtual void zendia_cdm_remove_session([[maybe_unused]] u64 instance_id, [[maybe_unused]] u32 promise_id, [[maybe_unused]] String const& session_id) { }
     virtual void page_did_request_permission([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId requesting_document_id, [[maybe_unused]] Utf16String const& name, [[maybe_unused]] bool names_device) { }
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_request_permission_snapshot([[maybe_unused]] URL::Origin const& top_level_origin) { return {}; }
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_set_permission_for_testing([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] String const& name, [[maybe_unused]] String const& state) { return {}; }

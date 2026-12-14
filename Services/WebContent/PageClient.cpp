@@ -1726,6 +1726,46 @@ void PageClient::zendia_embedder_answered(u64 request_id, String const& answer_j
     page().zendia_embedder_answered(request_id, answer_json);
 }
 
+void PageClient::zendia_cdm_create(u64 request_id, Web::HTML::CrossProcessId document_id, String const& key_system, bool allow_distinctive_identifier, bool allow_persistent_state)
+{
+    client().async_zendia_cdm_create(m_id, request_id, document_id, key_system, allow_distinctive_identifier, allow_persistent_state);
+}
+
+void PageClient::zendia_cdm_destroy(u64 instance_id)
+{
+    client().async_zendia_cdm_destroy(m_id, instance_id);
+}
+
+void PageClient::zendia_cdm_set_server_certificate(u64 instance_id, u32 promise_id, ReadonlyBytes certificate)
+{
+    client().async_zendia_cdm_set_server_certificate(m_id, instance_id, promise_id, certificate);
+}
+
+void PageClient::zendia_cdm_create_session(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ReadonlyBytes init_data)
+{
+    client().async_zendia_cdm_create_session(m_id, instance_id, promise_id, session_type, init_data_type, init_data);
+}
+
+void PageClient::zendia_cdm_load_session(u64 instance_id, u32 promise_id, u8 session_type, String const& session_id)
+{
+    client().async_zendia_cdm_load_session(m_id, instance_id, promise_id, session_type, session_id);
+}
+
+void PageClient::zendia_cdm_update_session(u64 instance_id, u32 promise_id, String const& session_id, ReadonlyBytes response)
+{
+    client().async_zendia_cdm_update_session(m_id, instance_id, promise_id, session_id, response);
+}
+
+void PageClient::zendia_cdm_close_session(u64 instance_id, u32 promise_id, String const& session_id)
+{
+    client().async_zendia_cdm_close_session(m_id, instance_id, promise_id, session_id);
+}
+
+void PageClient::zendia_cdm_remove_session(u64 instance_id, u32 promise_id, String const& session_id)
+{
+    client().async_zendia_cdm_remove_session(m_id, instance_id, promise_id, session_id);
+}
+
 void PageClient::page_did_cancel_geolocation_position_request(u64 request_id)
 {
     client().async_did_cancel_geolocation_position_request(m_id, request_id);

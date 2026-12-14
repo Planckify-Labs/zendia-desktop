@@ -364,6 +364,7 @@ void HTMLMediaElement::initialize_element()
 struct ZendiaDecryptionState {
     GC::Ptr<GC::Cell> media_keys;
     HashMap<ByteBuffer, ByteBuffer> keys;
+    u64 cdm_instance_id { 0 };
 };
 static HashMap<HTMLMediaElement const*, ZendiaDecryptionState>& zendia_decryption_states()
 {
@@ -3197,8 +3198,18 @@ void HTMLMediaElement::remove_playback_debug_info_listener(MediaControls& contro
         install_playback_debug_info_reporter();
 }
 
-// Defined in Bindings/Rust/src/encrypted_media_extensions/media_encrypted_event.rs.
+// Defined in Bindings/Rust/src/encrypted_media_extensions/media_encrypted_event.rs and widevine.rs.
 extern "C" void web_rust_eme_fire_encrypted(HTML::EnvironmentSettingsObject&, DOM::EventTarget*, ReadonlyBytes init_data_type, ReadonlyBytes init_data);
+extern "C" void web_rust_eme_embedder_answered(u64 callback_id, ReadonlyBytes answer_json);
+extern "C" void web_rust_eme_cdm_created(u64 request_id, u64 instance_id, bool ok);
+extern "C" void web_rust_eme_cdm_promise_resolved(u64 instance_id, u32 promise_id);
+extern "C" void web_rust_eme_cdm_promise_resolved_new_session(u64 instance_id, u32 promise_id, ReadonlyBytes session_id);
+extern "C" void web_rust_eme_cdm_promise_rejected(u64 instance_id, u32 promise_id, u8 exception, u32 system_code, ReadonlyBytes error_message);
+extern "C" void web_rust_eme_cdm_session_message(u64 instance_id, ReadonlyBytes session_id, u8 message_type, ReadonlyBytes message);
+extern "C" void web_rust_eme_cdm_session_keys_change(u64 instance_id, ReadonlyBytes session_id, bool has_additional_usable_key, ReadonlyBytes const* key_ids, u8 const* statuses, u32 const* system_codes, size_t count);
+extern "C" void web_rust_eme_cdm_expiration_change(u64 instance_id, ReadonlyBytes session_id, double new_expiry_time);
+extern "C" void web_rust_eme_cdm_session_closed(u64 instance_id, ReadonlyBytes session_id);
+extern "C" void web_rust_eme_cdm_crashed(u64 instance_id);
 
 // Zendia: https://w3c.github.io/encrypted-media/#htmlmediaelement-extensions
 void HTMLMediaElement::zendia_set_up_decryption()
@@ -3208,6 +3219,8 @@ void HTMLMediaElement::zendia_set_up_decryption()
     if (auto state = zendia_decryption_states().get(this); state.has_value()) {
         for (auto const& [key_id, key] : state->keys)
             m_playback_manager->zendia_set_decryption_key(key_id, key);
+        if (state->cdm_instance_id != 0)
+            m_playback_manager->zendia_set_cdm_instance(state->cdm_instance_id);
     }
 
     // https://w3c.github.io/encrypted-media/#initdata-encountered
@@ -3267,6 +3280,74 @@ void HTMLMediaElement::zendia_clear_decryption_keys()
             m_playback_manager->zendia_remove_decryption_key(key_id);
     }
     state->keys.clear();
+    if (state->cdm_instance_id != 0) {
+        state->cdm_instance_id = 0;
+        if (m_playback_manager)
+            m_playback_manager->zendia_set_cdm_instance(0);
+    }
+}
+
+void HTMLMediaElement::zendia_set_cdm_instance(u64 cdm_instance_id)
+{
+    zendia_decryption_states().ensure(this).cdm_instance_id = cdm_instance_id;
+    if (m_playback_manager)
+        m_playback_manager->zendia_set_cdm_instance(cdm_instance_id);
+}
+
+void HTMLMediaElement::zendia_cdm_keys_changed()
+{
+    if (m_playback_manager)
+        m_playback_manager->zendia_cdm_keys_changed();
+}
+
+void HTMLMediaElement::zendia_cdm_created(u64 request_id, u64 instance_id, bool ok)
+{
+    web_rust_eme_cdm_created(request_id, instance_id, ok);
+}
+
+void HTMLMediaElement::zendia_cdm_promise_resolved(u64 instance_id, u32 promise_id)
+{
+    web_rust_eme_cdm_promise_resolved(instance_id, promise_id);
+}
+
+void HTMLMediaElement::zendia_cdm_promise_resolved_new_session(u64 instance_id, u32 promise_id, String const& session_id)
+{
+    web_rust_eme_cdm_promise_resolved_new_session(instance_id, promise_id, session_id.bytes());
+}
+
+void HTMLMediaElement::zendia_cdm_promise_rejected(u64 instance_id, u32 promise_id, u8 exception, u32 system_code, String const& error_message)
+{
+    web_rust_eme_cdm_promise_rejected(instance_id, promise_id, exception, system_code, error_message.bytes());
+}
+
+void HTMLMediaElement::zendia_cdm_session_message(u64 instance_id, String const& session_id, u8 message_type, ReadonlyBytes message)
+{
+    web_rust_eme_cdm_session_message(instance_id, session_id.bytes(), message_type, message);
+}
+
+void HTMLMediaElement::zendia_cdm_session_keys_change(u64 instance_id, String const& session_id, bool has_additional_usable_key, Vector<ByteBuffer> const& key_ids, Vector<u8> const& statuses, Vector<u32> const& system_codes)
+{
+    size_t count = min(key_ids.size(), min(statuses.size(), system_codes.size()));
+    Vector<ReadonlyBytes> key_id_spans;
+    key_id_spans.ensure_capacity(count);
+    for (size_t i = 0; i < count; ++i)
+        key_id_spans.unchecked_append(key_ids[i].bytes());
+    web_rust_eme_cdm_session_keys_change(instance_id, session_id.bytes(), has_additional_usable_key, key_id_spans.data(), statuses.data(), system_codes.data(), count);
+}
+
+void HTMLMediaElement::zendia_cdm_expiration_change(u64 instance_id, String const& session_id, double new_expiry_time)
+{
+    web_rust_eme_cdm_expiration_change(instance_id, session_id.bytes(), new_expiry_time);
+}
+
+void HTMLMediaElement::zendia_cdm_session_closed(u64 instance_id, String const& session_id)
+{
+    web_rust_eme_cdm_session_closed(instance_id, session_id.bytes());
+}
+
+void HTMLMediaElement::zendia_cdm_crashed(u64 instance_id)
+{
+    web_rust_eme_cdm_crashed(instance_id);
 }
 
 void HTMLMediaElement::install_playback_debug_info_reporter()
@@ -3323,6 +3404,18 @@ void web_html_media_element_zendia_set_media_keys(HTMLMediaElement*, GC::Cell*);
 void web_html_media_element_zendia_set_decryption_key(HTMLMediaElement*, ReadonlyBytes key_id, ReadonlyBytes key);
 void web_html_media_element_zendia_remove_decryption_key(HTMLMediaElement*, ReadonlyBytes key_id);
 void web_html_media_element_zendia_clear_decryption_keys(HTMLMediaElement*);
+void web_html_media_element_zendia_set_cdm_instance(HTMLMediaElement*, u64 cdm_instance_id);
+void web_html_media_element_zendia_cdm_keys_changed(HTMLMediaElement*);
+void web_document_zendia_ask_embedder(DOM::Document*, ReadonlyBytes kind, ReadonlyBytes details_json, u64 callback_id);
+void* web_document_zendia_page(DOM::Document*);
+void web_document_zendia_cdm_create(DOM::Document*, u64 request_id, ReadonlyBytes key_system, bool allow_distinctive_identifier, bool allow_persistent_state);
+void web_page_zendia_cdm_destroy(Page*, u64 instance_id);
+void web_page_zendia_cdm_set_server_certificate(Page*, u64 instance_id, u32 promise_id, ReadonlyBytes certificate);
+void web_page_zendia_cdm_create_session(Page*, u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ReadonlyBytes init_data);
+void web_page_zendia_cdm_load_session(Page*, u64 instance_id, u32 promise_id, u8 session_type, ReadonlyBytes session_id);
+void web_page_zendia_cdm_update_session(Page*, u64 instance_id, u32 promise_id, ReadonlyBytes session_id, ReadonlyBytes response);
+void web_page_zendia_cdm_close_session(Page*, u64 instance_id, u32 promise_id, ReadonlyBytes session_id);
+void web_page_zendia_cdm_remove_session(Page*, u64 instance_id, u32 promise_id, ReadonlyBytes session_id);
 }
 
 void* web_html_media_element_zendia_media_keys(HTMLMediaElement* element)
@@ -3348,6 +3441,86 @@ void web_html_media_element_zendia_remove_decryption_key(HTMLMediaElement* eleme
 void web_html_media_element_zendia_clear_decryption_keys(HTMLMediaElement* element)
 {
     element->zendia_clear_decryption_keys();
+}
+
+void web_html_media_element_zendia_set_cdm_instance(HTMLMediaElement* element, u64 cdm_instance_id)
+{
+    element->zendia_set_cdm_instance(cdm_instance_id);
+}
+
+void web_html_media_element_zendia_cdm_keys_changed(HTMLMediaElement* element)
+{
+    element->zendia_cdm_keys_changed();
+}
+
+void web_document_zendia_ask_embedder(DOM::Document* document, ReadonlyBytes kind, ReadonlyBytes details_json, u64 callback_id)
+{
+    if (!document) {
+        web_rust_eme_embedder_answered(callback_id, R"({"error":"unavailable"})"sv.bytes());
+        return;
+    }
+    auto kind_str = MUST(String::from_utf8(StringView { kind }));
+    auto details_str = MUST(String::from_utf8(StringView { details_json }));
+    document->page().zendia_ask_embedder(document->id(), kind_str, details_str, {},
+        GC::create_function(document->heap(), GC::captures(callback_id), [](u64 callback_id, String const& answer_json) {
+            web_rust_eme_embedder_answered(callback_id, answer_json.bytes());
+        }));
+}
+
+void* web_document_zendia_page(DOM::Document* document)
+{
+    return document ? &document->page() : nullptr;
+}
+
+void web_document_zendia_cdm_create(DOM::Document* document, u64 request_id, ReadonlyBytes key_system, bool allow_distinctive_identifier, bool allow_persistent_state)
+{
+    if (!document) {
+        web_rust_eme_cdm_created(request_id, 0, false);
+        return;
+    }
+    document->page().client().zendia_cdm_create(request_id, document->id(), MUST(String::from_utf8(StringView { key_system })), allow_distinctive_identifier, allow_persistent_state);
+}
+
+void web_page_zendia_cdm_destroy(Page* page, u64 instance_id)
+{
+    if (page)
+        page->client().zendia_cdm_destroy(instance_id);
+}
+
+void web_page_zendia_cdm_set_server_certificate(Page* page, u64 instance_id, u32 promise_id, ReadonlyBytes certificate)
+{
+    if (page)
+        page->client().zendia_cdm_set_server_certificate(instance_id, promise_id, certificate);
+}
+
+void web_page_zendia_cdm_create_session(Page* page, u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ReadonlyBytes init_data)
+{
+    if (page)
+        page->client().zendia_cdm_create_session(instance_id, promise_id, session_type, init_data_type, init_data);
+}
+
+void web_page_zendia_cdm_load_session(Page* page, u64 instance_id, u32 promise_id, u8 session_type, ReadonlyBytes session_id)
+{
+    if (page)
+        page->client().zendia_cdm_load_session(instance_id, promise_id, session_type, MUST(String::from_utf8(StringView { session_id })));
+}
+
+void web_page_zendia_cdm_update_session(Page* page, u64 instance_id, u32 promise_id, ReadonlyBytes session_id, ReadonlyBytes response)
+{
+    if (page)
+        page->client().zendia_cdm_update_session(instance_id, promise_id, MUST(String::from_utf8(StringView { session_id })), response);
+}
+
+void web_page_zendia_cdm_close_session(Page* page, u64 instance_id, u32 promise_id, ReadonlyBytes session_id)
+{
+    if (page)
+        page->client().zendia_cdm_close_session(instance_id, promise_id, MUST(String::from_utf8(StringView { session_id })));
+}
+
+void web_page_zendia_cdm_remove_session(Page* page, u64 instance_id, u32 promise_id, ReadonlyBytes session_id)
+{
+    if (page)
+        page->client().zendia_cdm_remove_session(instance_id, promise_id, MUST(String::from_utf8(StringView { session_id })));
 }
 
 double web_html_media_element_current_time(HTMLMediaElement* element)

@@ -447,8 +447,8 @@ impl Component for WindowShell {
             s.renaming_tab.read().is_some() || s.renaming_folder.read().is_some() || s.renaming_space.read().is_some()
         });
         let sidebar_dragging = sidebar_state.is_some_and(|s| s.drag_state.read().is_some());
-        let sidebar_popover_open = sidebar_state
-            .is_some_and(|s| *s.essentials_popup_open.read() || s.open_folder_popup.read().is_some());
+        let sidebar_popover_open =
+            sidebar_state.is_some_and(|s| *s.essentials_popup_open.read() || s.open_folder_popup.read().is_some());
         let dnd_active = drag_ctx.as_ref().is_some_and(|d| d.is_active());
 
         // Anchored sidebar/toolbar popups, renames, and drags force the surface open; context menus only keep an
@@ -1037,6 +1037,7 @@ impl Component for WindowShell {
             .maybe_child(column_top_bar.map(|bar| rect().width(Size::fill()).opacity(chrome_opacity).child(bar)))
             .maybe_child((!dom_fs).then(crate::ui::devtools::DevToolsBanner::new))
             .maybe_child((!dom_fs).then(crate::ui::devtools::PerformanceMonitorBar::new))
+            .maybe_child((!dom_fs).then(crate::ui::page::DrmNotificationBar::new))
             .child(page_card.width(Size::fill()).height(Size::flex(1.0)))
             .maybe_child(floating_top_bar);
 
@@ -1054,8 +1055,7 @@ impl Component for WindowShell {
             let base_top = card_top + FLOATING_TOP_BAR_TOP_INSET;
             let overlaps_sidebar = compact_toolbar || (compact_single_top_bar && sidebar_side == SidebarSide::Right);
             if overlaps_sidebar {
-                base_top
-                    + (FLOATING_TOP_BAR_HEIGHT + FLOATING_SIDEBAR_ISLAND_GAP) * toolbar_spring_val.clamp(0.0, 1.0)
+                base_top + (FLOATING_TOP_BAR_HEIGHT + FLOATING_SIDEBAR_ISLAND_GAP) * toolbar_spring_val.clamp(0.0, 1.0)
             } else {
                 base_top
             }

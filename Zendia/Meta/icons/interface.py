@@ -774,6 +774,12 @@ def autoplay_blocked(g):
     return [*autoplay(g), slash(g)]
 
 
+@icon("drm", "Protected media content (DRM)", aliases=("widevine",))
+def drm(g):
+    shackle, body = _padlock(g)
+    return [shackle, body, H(play_shape(g, 12.3, 15.8, 6.0))]
+
+
 # =====================================================================================================================
 # Security, privacy and site permissions
 

@@ -278,6 +278,18 @@ void RemotePlaybackManager::zendia_remove_decryption_key(ReadonlyBytes key_id)
         m_client->async_zendia_remove_decryption_key(m_session_id, key_id);
 }
 
+void RemotePlaybackManager::zendia_set_cdm_instance(u64 cdm_instance_id)
+{
+    if (can_send())
+        m_client->async_zendia_set_cdm_instance(m_session_id, cdm_instance_id);
+}
+
+void RemotePlaybackManager::zendia_cdm_keys_changed()
+{
+    if (can_send())
+        m_client->async_zendia_cdm_keys_changed(m_session_id);
+}
+
 void RemotePlaybackManager::set_volume(double volume)
 {
     if (can_send())

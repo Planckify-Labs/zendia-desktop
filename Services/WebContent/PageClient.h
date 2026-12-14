@@ -405,6 +405,14 @@ private:
     virtual void page_did_stop_geolocation_position_watch(u64 request_id) override;
     virtual void page_did_request_permission(u64 request_id, Web::HTML::CrossProcessId requesting_document_id, Utf16String const& name, bool names_device) override;
     virtual void zendia_page_did_ask_embedder(u64 request_id, Web::HTML::CrossProcessId document_id, String const& kind, String const& details_json, Vector<ByteBuffer> const& blobs) override;
+    virtual void zendia_cdm_create(u64 request_id, Web::HTML::CrossProcessId document_id, String const& key_system, bool allow_distinctive_identifier, bool allow_persistent_state) override;
+    virtual void zendia_cdm_destroy(u64 instance_id) override;
+    virtual void zendia_cdm_set_server_certificate(u64 instance_id, u32 promise_id, ReadonlyBytes certificate) override;
+    virtual void zendia_cdm_create_session(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ReadonlyBytes init_data) override;
+    virtual void zendia_cdm_load_session(u64 instance_id, u32 promise_id, u8 session_type, String const& session_id) override;
+    virtual void zendia_cdm_update_session(u64 instance_id, u32 promise_id, String const& session_id, ReadonlyBytes response) override;
+    virtual void zendia_cdm_close_session(u64 instance_id, u32 promise_id, String const& session_id) override;
+    virtual void zendia_cdm_remove_session(u64 instance_id, u32 promise_id, String const& session_id) override;
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_request_permission_snapshot(URL::Origin const& top_level_origin) override;
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_set_permission_for_testing(Web::HTML::CrossProcessId document_id, String const& name, String const& state) override;
     virtual void page_did_set_next_permission_prompt_outcome_for_testing(String const& name, String const& outcome, bool held) override;

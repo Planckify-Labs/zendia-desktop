@@ -8,10 +8,10 @@
 
 pub mod crash_overlay;
 pub mod download_arc;
+pub mod drm_bar;
 pub mod find_bar;
 pub mod fullscreen_notice;
 pub mod gestures;
-pub mod x11_pinch;
 pub mod glance;
 pub mod glance_motion;
 pub mod keymap_context;
@@ -21,14 +21,16 @@ pub mod media_button;
 pub mod overlay;
 pub mod page_area;
 pub mod page_dialog;
-pub mod print_dialog;
 pub mod page_tips;
 pub mod pip_toggle;
+pub mod print_dialog;
 pub mod reader_view;
 pub mod screenshot;
 pub mod surface;
 pub mod surface_store;
+pub mod x11_pinch;
 
+pub use drm_bar::DrmNotificationBar;
 pub use fullscreen_notice::FullscreenNoticeLayer;
 pub use gestures::{PageGestureState, SwipeNavigationOverlay};
 #[allow(unused_imports)]

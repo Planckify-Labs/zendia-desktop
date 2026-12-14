@@ -133,7 +133,7 @@ impl Component for GeneralGroup {
             move || core.model().read().settings.home_page.clone()
         });
 
-        let (settings, db_state, import_state, sc_state, updater_state, update_status, profile_state) = {
+        let (settings, db_state, import_state, sc_state, updater_state, update_status, profile_state, drm_compiled_in) = {
             let model = core.model().read();
             (
                 model.settings.clone(),
@@ -143,6 +143,7 @@ impl Component for GeneralGroup {
                 model.updater.clone(),
                 model.about_update_status.clone(),
                 model.profile_manager.clone(),
+                model.drm.widevine.compiled_in,
             )
         };
 
@@ -805,17 +806,12 @@ impl Component for GeneralGroup {
                 first.make_ascii_uppercase();
             }
             app_children.push(
-                SettingsDropdownRow::new(
-                    format!("{title} links"),
-                    selected,
-                    options,
-                    move |action: String| {
-                        choose_core.invoke_or_log(Command::ProtocolHandlerSetAction {
-                            scheme: choose_scheme.clone(),
-                            action,
-                        });
-                    },
-                )
+                SettingsDropdownRow::new(format!("{title} links"), selected, options, move |action: String| {
+                    choose_core.invoke_or_log(Command::ProtocolHandlerSetAction {
+                        scheme: choose_scheme.clone(),
+                        action,
+                    });
+                })
                 .description(format!("{scheme}: links"))
                 .into_element(),
             );
@@ -870,6 +866,59 @@ impl Component for GeneralGroup {
             settings_card(app_children),
         ]);
 
+        let core_drm_toggle = core.clone();
+        let core_drm_learn = core.clone();
+        let mut drm_children: Vec<Element> = vec![
+            SettingsCheckboxRow::new(
+                "Play DRM-controlled content",
+                settings.drm_enabled,
+                move |next: bool| {
+                    core_drm_toggle.invoke_or_log(Command::DrmSetEnabled { enabled: next });
+                },
+            )
+            .key("drm-play-content")
+            .into_element(),
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .spacing(12.0)
+                .padding(Gaps::new(0.0, 4.0, 0.0, 4.0))
+                .child(
+                    label()
+                        .text(if drm_compiled_in {
+                            "Allows sites to play protected audio and video using the sandboxed Widevine Content Decryption Module."
+                        } else {
+                            "Widevine Content Decryption Module support is not enabled in this build."
+                        })
+                        .width(Size::flex(1.0))
+                        .font_size(12.0)
+                        .color(muted_fg),
+                )
+                .child(
+                    SettingsButton::new("Learn more", move |_| {
+                        core_drm_learn.invoke_or_log(Command::DrmOpenLearnMore);
+                    })
+                    .icon("drm")
+                    .key("drm-learn-more"),
+                )
+                .into_element(),
+        ];
+        if !drm_compiled_in {
+            drm_children.push(
+                label()
+                    .text("Rebuild with Widevine enabled to download and run the Widevine CDM.")
+                    .font_size(11.5)
+                    .color(muted_fg)
+                    .into_element(),
+            );
+        }
+        let drm_section = settings_group_section(vec![
+            subsection_heading("Digital Rights Management (DRM) Content", None),
+            settings_card(drm_children),
+        ]);
+
         rect()
             .width(Size::fill())
             .spacing(22.0)
@@ -881,6 +930,7 @@ impl Component for GeneralGroup {
             .child(crate::ui::settings::languages::LanguagesTranslationsSection)
             .child(spell_section)
             .child(applications_section)
+            .child(drm_section)
     }
 }
 

@@ -69,12 +69,29 @@ the clearing paths. The "Playing DRM content" doorhanger is not shown, as in the
 **Packaging switch.** `ZENDIA_WIDEVINE` (build-time, default on for local builds, off for release builds) decides
 whether the CDM path exists at all. Turning it on in releases is the user's licence decision.
 
+## Status (2026-12-14)
+
+Implemented and verified end-to-end on Linux (`ladybird-cdm` with Landlock + Seccomp, Google Omaha v3 JSON download &
+SHA-256/CRX3 verification, EME `com.widevine.alpha` + direct `MediaServer` → `CdmServer` decrypt IPC, per-origin CDM
+storage & clearing, `about:support`, Settings → General DRM toggle, Settings → Plugins Widevine card, and Liquid Glass
+Installing / Enable DRM / Crash notification bars).
+
+- Confirmed early that Linux `libwidevinecdm.so` (v4.10.3112.0) supports decrypt-only `Decrypt()` for both audio and
+  video keys, so Zendia keeps its own decoders and PiP works automatically.
+- Note: `https://dl.google.com/widevine-cdm/current.txt` returns 404; Zendia queries Google's official Omaha v3 JSON
+  component updater (`https://update.googleapis.com/service/update2/json`, appid `oimompecagnajdejgnnjijobebaeigek`),
+  strips the CRX3 header after SHA-256 verification, and unpacks the read-only CDM binary into the shared per-user
+  cache `$XDG_DATA_HOME/zendia/widevine/<version>/` (so new profiles reuse it without re-downloading, while per-origin
+  CDM license/storage data remains strictly isolated per profile). First launch pre-fetches silently after 1 s when no
+  CDM is cached yet.
+
 ## Checks
 
-- Unit: the CDM host against a fake CDM library with the same exports (built in the tests), covering sessions,
-  messages, key statuses, decrypt calls and storage.
-- Live: `qa_widevine.py` with the real CDM: download, the Installing bar, `requestMediaKeySystemAccess` for
-  `com.widevine.alpha`, a session that gets a license request; Shaka Player's Widevine demo streams (public test
-  licences) playing in Zendia.
-- Spotify (a real account): the user tests the port there once it is built.
-- Old Zendia side by side (`old-zendia-live-compare`): the bars, the setting and the plugin row.
+- Unit: `TestLibMedia "*cdm_host*"` (2/2 passing against `FakeCdm`), `TestLibMedia "*cenc*"` (3/3 passing), and
+  `cargo test -p zendia-browser-core drm::tests` (5/5 passing).
+- Gallery: `media-pip` states `drm-bars` and `widevine-plugin` screenshotted and verified in both dark and light themes.
+- Live: `.rport/qa-harness/qa_widevine.py` verified real Google Omaha CDM download, the live Liquid Glass Installing
+  bar, `requestMediaKeySystemAccess("com.widevine.alpha")`, Shaka Angel One Widevine encrypted stream playback past the
+  10 s clear lead (real video frames decoded), per-origin CDM storage, `SIGKILL` crash bar + `session.closed`, and the
+  Enable DRM bar when `media.eme.enabled` is off.
+- Spotify (a real account): ready for the user to test live.

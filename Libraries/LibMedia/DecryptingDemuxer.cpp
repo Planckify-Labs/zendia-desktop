@@ -74,28 +74,48 @@ DecoderErrorOr<CodedFrame> DecryptingDemuxer::get_next_sample_for_track(Track co
     auto const& encryption = *frame.encryption();
 
     // https://w3c.github.io/encrypted-media/#wait-for-key
-    auto key = m_keys->key_for(encryption.key_id.span());
-    if (!key.has_value()) {
-        m_keys->report_waiting_for_key();
-        while (!key.has_value()) {
-            {
-                MutexLocker locker(m_mutex);
-                if (m_aborted_tracks.contains(track.identifier()))
-                    return DecoderError::with_description(DecoderErrorCategory::Aborted, "Waiting for a decryption key was aborted"sv);
-            }
-            key = m_keys->wait_for_key(encryption.key_id.span(), AK::Duration::from_milliseconds(250));
+    bool reported_waiting = false;
+    while (true) {
+        {
+            MutexLocker locker(m_mutex);
+            if (m_aborted_tracks.contains(track.identifier()))
+                return DecoderError::with_description(DecoderErrorCategory::Aborted, "Waiting for a decryption key was aborted"sv);
         }
-    }
 
-    auto data = DECODER_TRY_ALLOC(FixedArray<u8>::create(frame.data()));
-    if (auto result = decrypt_sample(data.span(), key->bytes(), encryption); result.is_error())
-        return DecoderError::with_description(DecoderErrorCategory::Corrupted, "A sample could not be decrypted"sv);
-    Optional<FixedArray<u8>> configuration;
-    if (auto existing = frame.new_codec_configuration(); existing.has_value())
-        configuration = DECODER_TRY_ALLOC(FixedArray<u8>::create(*existing));
-    auto decrypted = frame.with_data(move(data), move(configuration));
-    decrypted.set_encryption({});
-    return decrypted;
+        auto seen_generation = m_keys->key_generation();
+
+        if (auto decryptor = m_keys->external_decryptor()) {
+            auto result = decryptor->decrypt(encryption, frame.data(), frame.presentation_timestamp().to_microseconds());
+            if (result.status == ContentDecryptor::Status::Success) {
+                auto data = DECODER_TRY_ALLOC(FixedArray<u8>::create(ReadonlyBytes { result.data.bytes() }));
+                Optional<FixedArray<u8>> configuration;
+                if (auto existing = frame.new_codec_configuration(); existing.has_value())
+                    configuration = DECODER_TRY_ALLOC(FixedArray<u8>::create(*existing));
+                auto decrypted = frame.with_data(move(data), move(configuration));
+                decrypted.set_encryption({});
+                return decrypted;
+            }
+            if (result.status == ContentDecryptor::Status::Error)
+                return DecoderError::with_description(DecoderErrorCategory::Corrupted, "The CDM could not decrypt the sample"sv);
+            // Status::NoKey -> fall through and wait for keys to change.
+        } else if (auto key = m_keys->key_for(encryption.key_id.span()); key.has_value()) {
+            auto data = DECODER_TRY_ALLOC(FixedArray<u8>::create(frame.data()));
+            if (auto result = decrypt_sample(data.span(), key->bytes(), encryption); result.is_error())
+                return DecoderError::with_description(DecoderErrorCategory::Corrupted, "A sample could not be decrypted"sv);
+            Optional<FixedArray<u8>> configuration;
+            if (auto existing = frame.new_codec_configuration(); existing.has_value())
+                configuration = DECODER_TRY_ALLOC(FixedArray<u8>::create(*existing));
+            auto decrypted = frame.with_data(move(data), move(configuration));
+            decrypted.set_encryption({});
+            return decrypted;
+        }
+
+        if (!reported_waiting) {
+            reported_waiting = true;
+            m_keys->report_waiting_for_key();
+        }
+        (void)m_keys->wait_for_change(seen_generation, AK::Duration::from_milliseconds(250));
+    }
 }
 
 }

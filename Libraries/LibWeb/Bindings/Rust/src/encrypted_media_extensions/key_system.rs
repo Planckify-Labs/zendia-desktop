@@ -8,12 +8,18 @@
 use ak::Utf16String;
 
 use super::encrypted_media_extensions::MediaKeyRestrictions;
-use super::media_key_system_access::MediaKeySystemConfiguration;
+use super::media_key_system_access::{MediaKeySessionType, MediaKeySystemConfiguration};
 
 pub(crate) trait KeySystem {
     fn supports_init_data_type(&self, init_data_type: &Utf16String) -> bool;
     fn supports_encryption_scheme(&self, encryption_scheme: &Utf16String) -> bool;
     fn supports_robustness(&self, robustness: &Utf16String) -> bool;
+    fn supports_persistent_state(&self) -> bool {
+        false
+    }
+    fn supports_session_type(&self, session_type: MediaKeySessionType) -> bool {
+        matches!(session_type, MediaKeySessionType::Temporary)
+    }
     fn definitely_supports_playback(
         &self,
         container: &str,

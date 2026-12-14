@@ -37,6 +37,8 @@ static StringView plain_process_name(StringView process)
         return "Video decoder"sv;
     if (process == "ladybird-webrtc"sv || process == "WebRTCClient"sv)
         return "WebRTC process"sv;
+    if (process == "ladybird-cdm"sv || process == "CdmServer"sv)
+        return "Widevine CDM process"sv;
     return "Ladybird"sv;
 }
 

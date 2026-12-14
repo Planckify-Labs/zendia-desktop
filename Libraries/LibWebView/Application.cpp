@@ -733,6 +733,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     CrashReport::set_sandbox_is_disabled(m_browser_options.disable_sandbox);
     auto& crash_report_store = CrashReportStore::the();
     crash_report_store.set_directory(LexicalPath::join(profile().paths().data, "CrashReports"sv).string());
+    m_widevine_cdm_manager.set_profile_directory(profile().paths().data);
     if (captures_browser_crashes()) {
         if (auto result = crash_report_store.initialize_browser_crash_handler(); result.is_error())
             warnln("Could not prepare Browser crash reporting: {}", result.error());
@@ -2467,6 +2468,9 @@ JsonObject Application::platform_features_report() const
     report.set("facts"sv, m_system_facts.to_json());
     if (m_system_facts.probe_failure.has_value())
         report.set("probe_failure"sv, *m_system_facts.probe_failure);
+    auto cdm_info = m_widevine_cdm_manager.support_info_json();
+    if (auto modules = cdm_info.get("content_decryption_modules"sv); modules.has_value())
+        report.set("content_decryption_modules"sv, *modules);
     return report;
 }
 
@@ -3016,6 +3020,9 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
     case ProcessType::WebRTCClient:
         // The WebContent process it served asks for a new one the next time it needs one.
         break;
+    case ProcessType::CdmServer:
+        // WidevineCdmManager handles CDM process death on its controller connection and reports crashes to affected views.
+        break;
     case ProcessType::RequestServer:
         if (auto client = process.client<Requests::RequestControlClient>()) {
             dbgln_if(WEBVIEW_PROCESS_DEBUG, "Restart request server");
@@ -3305,6 +3312,11 @@ Application::SiteDataUsage Application::clear_site_data(StringView base_domain, 
     // Zendia: and in every container.
     for (auto& container_session : zendia_container_sessions())
         clear_session(*container_session);
+    auto cdm_cleared = m_widevine_cdm_manager.clear_site_data(base_domain, dry_run);
+    if (cdm_cleared.had_data) {
+        usage.has_storage = true;
+        usage.storage_bytes += cdm_cleared.bytes;
+    }
     return usage;
 }
 
@@ -3358,6 +3370,7 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         // Zendia: and every container's.
         for (auto& container_session : zendia_container_sessions())
             clear_session(*container_session);
+        m_widevine_cdm_manager.clear_all_data();
     }
 
     if (did_change_history)

@@ -8,6 +8,7 @@
 
 use super::media_key_system_access::MediaKeySystemConfiguration;
 
+#[derive(Clone)]
 pub(crate) struct MediaKeyRestrictions {
     pub(crate) distinctive_identifiers: bool,
     pub(crate) persist_state: bool,

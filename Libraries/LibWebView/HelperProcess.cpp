@@ -14,7 +14,10 @@
 #include <AK/StringBuilder.h>
 #include <AudioServer/SandboxPolicy.h>
 #include <CameraServer/SandboxPolicy.h>
+#include <CdmServer/SandboxPolicy.h>
 #include <Compositor/SandboxPolicy.h>
+#include <LibMediaClient/CdmClient.h>
+#include <LibWebView/WidevineCdmManager.h>
 #include <ImageDecoder/SandboxPolicy.h>
 #include <LibCore/ElapsedTimer.h>
 #include <LibCore/File.h>
@@ -513,6 +516,20 @@ ErrorOr<NonnullRefPtr<MediaClient::Client>> launch_media_server_process(u64 owne
     return launch_server_process_for<MediaClient::Client>(owner_child_id, is_private, "ladybird-media"sv, arguments, MediaServer::sandbox_policy());
 }
 
+ErrorOr<NonnullRefPtr<MediaClient::CdmClient>> launch_cdm_server_process(u64 owner_child_id, IsPrivate is_private, ByteString const& cdm_path, ByteString const& storage_dir)
+{
+    Vector<ByteString> arguments;
+    arguments.append("--cdm-path"sv);
+    arguments.append(cdm_path);
+    if (!storage_dir.is_empty()) {
+        arguments.append("--storage-dir"sv);
+        arguments.append(storage_dir);
+    }
+    if (is_private == IsPrivate::Yes)
+        arguments.append("--private"sv);
+    return launch_server_process_for<MediaClient::CdmClient>(owner_child_id, is_private, "ladybird-cdm"sv, arguments, CdmServer::sandbox_policy());
+}
+
 static NeverDestroyed<Vector<WeakPtr<VideoDecoderServerControlClient>>> s_video_decoder_servers;
 
 // A GPU driver failure tends to take every running VideoDecoderServer with it, some by crashing and others by stalling
@@ -857,6 +874,9 @@ ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<Medi
                     answer(connect_new_video_decoder_server_client(video_decoder_server->controller, owner_child_id, is_private, gpu_device));
                 });
             });
+        };
+        controller->on_request_cdm_server_connection = [](u64 cdm_instance_id) -> ErrorOr<IPC::TransportHandle> {
+            return Application::the().widevine_cdm_manager().connect_decrypt_client(cdm_instance_id);
         };
         return {};
     };

@@ -395,4 +395,7 @@ endpoint HubServer
     // Zendia: create_view(), in a container's browsing session (its own cookies, storage and permissions, kept with
     // the profile). The pages the view opens stay in it.
     zendia_create_view_in_container(Hub::NewViewRequest request, String container) => (u64 view_id, Hub::ViewState state)
+
+    // Zendia: configure the installed Widevine CDM shared library path, version and capabilities JSON (or none when disabled/uninstalled).
+    zendia_set_widevine_cdm(Optional<ByteString> cdm_path, String version, String capabilities_json) =|
 }

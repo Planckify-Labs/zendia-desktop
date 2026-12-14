@@ -212,7 +212,7 @@ add_custom_command(
 )
 add_custom_target(generate_build_information DEPENDS ${build_information_stamp})
 
-list(APPEND SOURCES EmbedderExtensionBridge.cpp)
+list(APPEND SOURCES EmbedderExtensionBridge.cpp WidevineCdmManager.cpp)
 
 ladybird_lib(LibWebView webview EXPLICIT_SYMBOL_EXPORT)
 add_dependencies(LibWebView generate_build_information)

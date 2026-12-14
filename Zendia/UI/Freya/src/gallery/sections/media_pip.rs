@@ -158,6 +158,23 @@ fn configure_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar_state: 
                 page_dark: None,
             });
         }
+        "widevine-plugin" => {
+            model.settings.drm_enabled = true;
+            model.drm.widevine = zendia_browser_core::drm::WidevineState {
+                compiled_in: true,
+                installed_version: Some("4.10.3112.0".to_string()),
+                cdm_path: Some("/profile/widevine/4.10.3112.0/libwidevinecdm.so".to_string()),
+                capabilities: Some(zendia_browser_core::drm::WidevineCapabilities {
+                    version: "4.10.3112.0".to_string(),
+                    ..Default::default()
+                }),
+                last_updated_epoch_secs: Some(1_797_200_000),
+                last_checked_epoch_secs: Some(1_797_200_000),
+                activation: zendia_browser_core::drm::WidevineActivation::AlwaysActivate,
+                auto_update: true,
+                status: zendia_browser_core::drm::WidevineInstallStatus::Installed,
+            };
+        }
         _ => {}
     }
 
@@ -441,6 +458,58 @@ impl Component for MediaPipSection {
                                     .interactive_window_controls(false),
                             ),
                     ),
+            ),
+            "drm-bars" => demo_card(
+                "DRM & Widevine Notification Bars",
+                "Tab-level Liquid Glass notification bars for CDM installation, DRM disabled, and CDM crash recovery (never showing a 'Playing DRM content' doorhanger).",
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new_all(14.0))
+                    .corner_radius(CornerRadius::new_all(theme.radii.dock))
+                    .background(theme.color(ThemeRole::Surface))
+                    .spacing(12.0)
+                    .child(
+                        label()
+                            .text("INSTALLING COMPONENTS")
+                            .font_size(11.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(theme.color(ThemeRole::TextMuted)),
+                    )
+                    .child(crate::ui::page::DrmNotificationBar::with_preview(
+                        zendia_browser_core::drm::DrmBarKind::Installing,
+                    ))
+                    .child(
+                        label()
+                            .text("DRM DISABLED")
+                            .font_size(11.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(theme.color(ThemeRole::TextMuted)),
+                    )
+                    .child(crate::ui::page::DrmNotificationBar::with_preview(
+                        zendia_browser_core::drm::DrmBarKind::EnableDrm,
+                    ))
+                    .child(
+                        label()
+                            .text("WIDEVINE CDM CRASHED")
+                            .font_size(11.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(theme.color(ThemeRole::TextMuted)),
+                    )
+                    .child(crate::ui::page::DrmNotificationBar::with_preview(
+                        zendia_browser_core::drm::DrmBarKind::Crashed {
+                            version: "4.10.3112.0".to_string(),
+                        },
+                    )),
+            ),
+            "widevine-plugin" => demo_card(
+                "Widevine CDM Plugin Settings",
+                "Settings → Plugins card for Widevine Content Decryption Module provided by Google Inc. (version, last updated, activation, automatic updates, Check for updates).",
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new_all(16.0))
+                    .corner_radius(CornerRadius::new_all(theme.radii.dock))
+                    .background(theme.color(ThemeRole::Surface))
+                    .child(crate::ui::settings::plugins_and_extensions::WidevinePluginSection),
             ),
             _ => rect().into_element(),
         }

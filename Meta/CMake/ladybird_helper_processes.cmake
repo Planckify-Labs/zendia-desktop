@@ -17,6 +17,10 @@ if (APPLE)
     list(APPEND ladybird_helper_processes ProcessReaper)
 endif()
 
+if (ZENDIA_WIDEVINE)
+    list(APPEND ladybird_helper_processes CdmServer)
+endif()
+
 function(ladybird_write_entitlements path)
     set(plist "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n")
     foreach (entitlement IN LISTS ARGN)

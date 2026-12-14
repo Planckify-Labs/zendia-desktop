@@ -120,6 +120,21 @@ void Client::video_decoder_server_unresponsive()
     on_video_decoder_server_unresponsive();
 }
 
+void Client::zendia_request_cdm_server_connection(u64 request_id, u64 cdm_instance_id)
+{
+    if (!on_request_cdm_server_connection) {
+        async_zendia_cdm_server_connection_ready(request_id, OptionalNone {});
+        return;
+    }
+    auto handle = on_request_cdm_server_connection(cdm_instance_id);
+    if (handle.is_error()) {
+        warnln("Unable to connect a MediaServer to CdmServer for instance {}: {}", cdm_instance_id, handle.error());
+        async_zendia_cdm_server_connection_ready(request_id, OptionalNone {});
+        return;
+    }
+    async_zendia_cdm_server_connection_ready(request_id, handle.release_value());
+}
+
 u64 Client::allocate_id()
 {
     return m_next_id++;

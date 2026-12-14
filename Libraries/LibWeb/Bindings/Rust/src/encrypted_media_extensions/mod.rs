@@ -18,3 +18,4 @@ pub(crate) mod media_key_message_event;
 pub(crate) mod media_key_session;
 pub(crate) mod media_key_status_map;
 pub(crate) mod media_keys;
+pub(crate) mod widevine;

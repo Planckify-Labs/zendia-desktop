@@ -2209,6 +2209,16 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 label: "Hover PiP Toggle",
                 description: "Right-edge Liquid Glass PiP toggle over a video >= 45 s plus address bar PiP trigger.",
             },
+            GalleryStateSpec {
+                id: "drm-bars",
+                label: "DRM Notification Bars",
+                description: "Tab-level Liquid Glass bars for Widevine CDM installing, Enable DRM prompt, and CDM crash recovery.",
+            },
+            GalleryStateSpec {
+                id: "widevine-plugin",
+                label: "Widevine CDM Plugin",
+                description: "Settings → Plugins card for Widevine Content Decryption Module provided by Google Inc.",
+            },
         ],
     },
     GallerySectionSpec {

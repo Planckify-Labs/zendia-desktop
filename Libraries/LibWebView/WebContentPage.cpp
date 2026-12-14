@@ -346,6 +346,7 @@ WebContentPage::WebContentPage(WebContentClient& client, Web::PageId id, Canonic
 
 WebContentPage::~WebContentPage()
 {
+    Application::the().widevine_cdm_manager().destroy_instances_for_page(*this);
     auto documents = m_extension_contexts.keys();
     for (auto document_id : documents)
         extension_contexts_destroyed(document_id);
@@ -1946,6 +1947,7 @@ void WebContentPage::zendia_page_asks_embedder(u64 request_id, Web::HTML::CrossP
     details.set("documentUrl"sv, document->creation_url().serialize());
     details.set("topLevel"sv, document->is_top_level());
     details.set("secure"sv, is_trustworthy(document->origin()) && is_trustworthy(*top_level_origin));
+    details.set("isPrivate"sv, view->is_private() == IsPrivate::Yes);
 
     // https://w3c.github.io/web-share/#share-method
     if (kind == "share"sv || kind == "displayMedia"sv) {
@@ -1965,6 +1967,64 @@ void WebContentPage::zendia_page_asks_embedder(u64 request_id, Web::HTML::CrossP
         if (page->is_open())
             page->async_zendia_embedder_answered(request_id, answer_json);
     });
+}
+
+void WebContentPage::zendia_cdm_create(u64 request_id, Web::HTML::CrossProcessId document_id, String key_system, bool allow_distinctive_identifier, bool allow_persistent_state)
+{
+    auto document = hosted_document_with_id(document_id);
+    auto* view = view_if_exists();
+    if (!document || !view) {
+        async_zendia_cdm_created(request_id, 0, false);
+        return;
+    }
+    auto origin_key = document->origin().serialize();
+    auto host = document->origin().is_opaque()
+        ? String {}
+        : document->origin().host().serialize();
+    Application::the().widevine_cdm_manager().create_instance(
+        *this,
+        request_id,
+        origin_key,
+        host,
+        view->is_private() == IsPrivate::Yes,
+        key_system,
+        allow_distinctive_identifier,
+        allow_persistent_state);
+}
+
+void WebContentPage::zendia_cdm_destroy(u64 instance_id)
+{
+    Application::the().widevine_cdm_manager().destroy_instance(instance_id);
+}
+
+void WebContentPage::zendia_cdm_set_server_certificate(u64 instance_id, u32 promise_id, ByteBuffer certificate)
+{
+    Application::the().widevine_cdm_manager().set_server_certificate(instance_id, promise_id, move(certificate));
+}
+
+void WebContentPage::zendia_cdm_create_session(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data)
+{
+    Application::the().widevine_cdm_manager().create_session(instance_id, promise_id, session_type, init_data_type, move(init_data));
+}
+
+void WebContentPage::zendia_cdm_load_session(u64 instance_id, u32 promise_id, u8 session_type, String session_id)
+{
+    Application::the().widevine_cdm_manager().load_session(instance_id, promise_id, session_type, move(session_id));
+}
+
+void WebContentPage::zendia_cdm_update_session(u64 instance_id, u32 promise_id, String session_id, ByteBuffer response)
+{
+    Application::the().widevine_cdm_manager().update_session(instance_id, promise_id, move(session_id), move(response));
+}
+
+void WebContentPage::zendia_cdm_close_session(u64 instance_id, u32 promise_id, String session_id)
+{
+    Application::the().widevine_cdm_manager().close_session(instance_id, promise_id, move(session_id));
+}
+
+void WebContentPage::zendia_cdm_remove_session(u64 instance_id, u32 promise_id, String session_id)
+{
+    Application::the().widevine_cdm_manager().remove_session(instance_id, promise_id, move(session_id));
 }
 
 void WebContentPage::did_request_maximize_window(u64 completion_id)

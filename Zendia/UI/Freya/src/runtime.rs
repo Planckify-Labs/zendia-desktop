@@ -526,6 +526,7 @@ impl BrowserRuntime {
         adapter.start_import_discovery();
         stub.refresh_profile_manager_state();
         crate::updater::start_updater(Arc::clone(&stub));
+        crate::widevine::start_widevine(Arc::clone(&stub));
         {
             let interaction_adapter = Arc::clone(&adapter);
             crate::ui::page::set_page_interaction_hook(move |view_id| {
@@ -1491,6 +1492,7 @@ impl BrowserRuntime {
             CoreEvent::BrowserSettingsChanged { settings } => {
                 self.hub_adapter.push_glance_config();
                 self.hub_adapter.push_pip_config();
+                crate::widevine::sync_cdm_to_hub(&self.core);
                 self.save_vim_cfg();
                 if let Some(path) = zendia_browser_core::settings::browser_settings_profile_path()
                     && let Err(error) = zendia_browser_core::settings::save_browser_settings(&path, settings)
@@ -1719,6 +1721,15 @@ impl BrowserRuntime {
                 self.save_session_now();
                 self.save_downloads_now();
                 crate::updater::trigger_restart(Arc::clone(&self.core));
+            }
+            CoreEvent::DrmStateChanged { .. } => {
+                crate::widevine::sync_cdm_to_hub(&self.core);
+            }
+            CoreEvent::DrmCheckUpdatesRequested => {
+                crate::widevine::trigger_manual_check(Arc::clone(&self.core));
+            }
+            CoreEvent::DrmEnableFromBarRequested { tab_id } => {
+                crate::widevine::on_enable_from_bar(Arc::clone(&self.core), *tab_id);
             }
             CoreEvent::RegionCaptured { capture } => {
                 self.handle_region_captured(capture.clone());
@@ -2699,6 +2710,9 @@ impl BrowserRuntime {
             }
             HubMessage::ViewWebContentCrashed(client::ViewWebContentCrashed { view_id, .. }) => {
                 adapter.on_web_content_crashed(view_id);
+            }
+            HubMessage::ZendiaWidevineCrashed(client::ZendiaWidevineCrashed { view_id, version }) => {
+                adapter.on_widevine_crashed(view_id, version.as_str().unwrap_or_default().to_string());
             }
             HubMessage::ViewEmbedderReply(client::ViewEmbedderReply {
                 view_id,

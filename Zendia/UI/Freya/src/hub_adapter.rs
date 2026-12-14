@@ -16,7 +16,7 @@ mod passkeys;
 mod platform_extras;
 pub mod push;
 mod translation;
-mod web_apis;
+pub(crate) mod web_apis;
 
 pub use page_requests::{date_kind, rgba_of};
 pub use passkeys::{
@@ -3714,7 +3714,10 @@ mod tests {
             count: 1,
         };
 
-        assert_eq!(should_use_compositor_wheel_scroll(&down, false), Some((ScrollMotion::Down, 3)));
+        assert_eq!(
+            should_use_compositor_wheel_scroll(&down, false),
+            Some((ScrollMotion::Down, 3))
+        );
         assert_eq!(
             should_use_compositor_wheel_scroll(&half_down, false),
             Some((ScrollMotion::HalfPageDown, 1))
@@ -3725,6 +3728,9 @@ mod tests {
         assert_eq!(should_use_compositor_wheel_scroll(&down, true), None);
         assert_eq!(should_use_compositor_wheel_scroll(&half_down, true), None);
         assert_eq!(should_use_compositor_wheel_scroll(&top, true), None);
-        assert_eq!(should_use_compositor_wheel_scroll(&AutomationRequest::ScrollReset, false), None);
+        assert_eq!(
+            should_use_compositor_wheel_scroll(&AutomationRequest::ScrollReset, false),
+            None
+        );
     }
 }

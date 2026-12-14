@@ -661,3 +661,87 @@ style rules stays fast.
 - `Libraries/LibWeb/Rust/src/css/rule.rs`
 - `Libraries/LibWeb/Rust/src/css/rule/compilation.rs`
 - `Libraries/LibWeb/Rust/src/css/rule/read.rs`
+
+### Widevine Content Decryption Module (seam)
+
+Plays Widevine-protected media (`com.widevine.alpha`, software L3, decrypt-only with Zendia's own audio/video decoders)
+using Google's published Widevine CDM running inside a dedicated sandboxed helper process (`ladybird-cdm`, Landlock +
+Seccomp with no network access and storage confined to `<profile>/cdm/widevine/<origin-hash>/`, or memory-only in
+private windows). Controlled by the `ZENDIA_WIDEVINE` CMake option (default `ON` for local builds; set `OFF` for
+release builds without a licence) and the `widevine` Cargo feature.
+
+- `Base/res/ladybird/about-pages/support.html` (Media — Content Decryption Modules section)
+- `CMakeLists.txt` (`option(ZENDIA_WIDEVINE ...)`)
+- `Libraries/LibMedia/CENC.cpp`
+- `Libraries/LibMedia/CENC.h` (`ContentDecryptor` external decryptor interface)
+- `Libraries/LibMedia/DecryptingDemuxer.cpp` (routes encrypted samples to external `ContentDecryptor` when attached)
+- `Libraries/LibMediaClient/CMakeLists.txt`
+- `Libraries/LibMediaClient/CdmClient.cpp` (new)
+- `Libraries/LibMediaClient/CdmClient.h` (new)
+- `Libraries/LibMediaClient/Client.cpp`
+- `Libraries/LibMediaClient/Client.h`
+- `Libraries/LibMediaClient/Forward.h`
+- `Libraries/LibMediaClient/RemotePlaybackManager.cpp`
+- `Libraries/LibMediaClient/RemotePlaybackManager.h`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/algorithms.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/encrypted_media_extensions.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/key_system.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_session.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_status_map.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_system_access.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_keys.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/mod.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/widevine.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/html/navigator.rs`
+- `Libraries/LibWeb/HTML/HTMLMediaElement.cpp`
+- `Libraries/LibWeb/HTML/HTMLMediaElement.h`
+- `Libraries/LibWeb/Page/Page.h`
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/CMakeLists.txt`
+- `Libraries/LibWebView/CrashReportStore.cpp`
+- `Libraries/LibWebView/HelperProcess.cpp`
+- `Libraries/LibWebView/HelperProcess.h`
+- `Libraries/LibWebView/ProcessManager.cpp`
+- `Libraries/LibWebView/ProcessType.h`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Libraries/LibWebView/WebContentPage.h`
+- `Libraries/LibWebView/WebUI/CrashReportsUI.cpp`
+- `Libraries/LibWebView/WidevineCdmManager.cpp` (new)
+- `Libraries/LibWebView/WidevineCdmManager.h` (new)
+- `Meta/CMake/ladybird_helper_processes.cmake`
+- `Meta/Generators/generate-build-information.py`
+- `Services/CMakeLists.txt`
+- `Services/CdmServer/CMakeLists.txt` (new)
+- `Services/CdmServer/CdmApi.h` (new)
+- `Services/CdmServer/CdmClient.ipc` (new)
+- `Services/CdmServer/CdmHost.cpp` (new)
+- `Services/CdmServer/CdmHost.h` (new)
+- `Services/CdmServer/CdmServer.ipc` (new)
+- `Services/CdmServer/ConnectionFromClient.cpp` (new)
+- `Services/CdmServer/ConnectionFromClient.h` (new)
+- `Services/CdmServer/Sandbox.h` (new)
+- `Services/CdmServer/SandboxLinux.cpp` (new)
+- `Services/CdmServer/SandboxPolicy.h` (new)
+- `Services/CdmServer/SandboxStub.cpp` (new)
+- `Services/CdmServer/main.cpp` (new)
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubClient.ipc` (appended: `zendia_widevine_crashed`)
+- `Services/Hub/HubServer.ipc` (appended: `zendia_set_widevine_cdm`)
+- `Services/Hub/View.cpp`
+- `Services/MediaServer/ConnectionFromClient.cpp`
+- `Services/MediaServer/ConnectionFromClient.h`
+- `Services/MediaServer/MediaClient.ipc` (appended)
+- `Services/MediaServer/MediaServer.ipc` (appended)
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/ConnectionFromClient.h`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/PageClient.h`
+- `Services/WebContent/WebContentClient.ipc` (appended)
+- `Services/WebContent/WebContentServer.ipc` (appended)
+- `Tests/LibMedia/CMakeLists.txt`
+- `Tests/LibMedia/FakeCdm.cpp` (new)
+- `Tests/LibMedia/TestCdmHost.cpp` (new)
+- `UI/Qt/HubConnection.h`

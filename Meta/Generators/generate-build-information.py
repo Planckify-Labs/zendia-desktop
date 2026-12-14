@@ -15,6 +15,7 @@ from pathlib import Path
 HELPERS = (
     "AudioServer",
     "CameraServer",
+    "CdmServer",
     "Compositor",
     "ImageDecoder",
     "MediaServer",

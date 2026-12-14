@@ -51,6 +51,7 @@ mod debrid;
 mod default_browser;
 mod devtools;
 mod dnd;
+mod drm;
 mod import;
 mod outside;
 pub use outside::{HANDOVER_SCHEME, handover_address, parse_handover};
@@ -1442,11 +1443,7 @@ impl StubBackend {
                 tab_changed = true;
             }
             let snapshot = tab_changed.then(|| tab.clone());
-            needs_initial_nav_sync = state
-                .vim
-                .pages
-                .get(&tab_id)
-                .is_none_or(|p| p.last_url.is_empty());
+            needs_initial_nav_sync = state.vim.pages.get(&tab_id).is_none_or(|p| p.last_url.is_empty());
             snapshot
         };
 
@@ -6906,6 +6903,14 @@ impl BrowserCore for StubBackend {
             | Command::SpellCheckLearn { .. }
             | Command::SpellCheckUnlearn { .. }
             | Command::SpellCheckRefreshDictionaries) => self.handle_spellcheck_command(command),
+            command @ (Command::DrmSetEnabled { .. }
+            | Command::DrmSetActivation { .. }
+            | Command::DrmSetAutoUpdate { .. }
+            | Command::DrmCheckUpdates
+            | Command::DrmEnableFromBar { .. }
+            | Command::DrmDismissBar { .. }
+            | Command::DrmReloadAfterCrash { .. }
+            | Command::DrmOpenLearnMore) => self.handle_drm_command(command),
             Command::Translation(action) => self.handle_translation_action(INVOKING_WINDOW.get(), action),
             Command::SitePermissionSet {
                 origin,
@@ -9050,6 +9055,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         tab_zoom: BTreeMap::new(),
         about_update_status: crate::menus::AboutUpdateStatus::UpToDate,
         updater: crate::updater::UpdaterState::default(),
+        drm: crate::drm::DrmState::default(),
         profile_manager: crate::profiles::ProfileManagerState::default(),
         pinned_urls,
         unloaded_tabs: std::collections::BTreeSet::new(),

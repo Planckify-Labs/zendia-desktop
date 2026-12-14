@@ -86,4 +86,9 @@ endpoint MediaServer
     // Zendia: the content keys of the session's media element's MediaKeys (Encrypted Media Extensions).
     zendia_set_decryption_key(u64 session_id, ByteBuffer key_id, ByteBuffer key) =|
     zendia_remove_decryption_key(u64 session_id, ByteBuffer key_id) =|
+    // Zendia: attach or detach a Widevine CDM instance (0 detaches) and wake waiters when CDM keys become usable.
+    zendia_set_cdm_instance(u64 session_id, u64 cdm_instance_id) =|
+    zendia_cdm_keys_changed(u64 session_id) =|
+    // Controller only: answer to zendia_request_cdm_server_connection.
+    zendia_cdm_server_connection_ready(u64 request_id, Optional<IPC::TransportHandle> handle) =|
 }

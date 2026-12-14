@@ -3568,6 +3568,51 @@ void ConnectionFromClient::zendia_embedder_answered(Web::PageId page_id, u64 req
         page->zendia_embedder_answered(request_id, answer_json);
 }
 
+void ConnectionFromClient::zendia_cdm_created(Web::PageId, u64 request_id, u64 instance_id, bool ok)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_created(request_id, instance_id, ok);
+}
+
+void ConnectionFromClient::zendia_cdm_promise_resolved(Web::PageId, u64 instance_id, u32 promise_id)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_promise_resolved(instance_id, promise_id);
+}
+
+void ConnectionFromClient::zendia_cdm_promise_resolved_new_session(Web::PageId, u64 instance_id, u32 promise_id, String session_id)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_promise_resolved_new_session(instance_id, promise_id, session_id);
+}
+
+void ConnectionFromClient::zendia_cdm_promise_rejected(Web::PageId, u64 instance_id, u32 promise_id, u8 exception, u32 system_code, String error_message)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_promise_rejected(instance_id, promise_id, exception, system_code, error_message);
+}
+
+void ConnectionFromClient::zendia_cdm_session_message(Web::PageId, u64 instance_id, String session_id, u8 message_type, ByteBuffer message)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_session_message(instance_id, session_id, message_type, message.bytes());
+}
+
+void ConnectionFromClient::zendia_cdm_session_keys_change(Web::PageId, u64 instance_id, String session_id, bool has_additional_usable_key, Vector<ByteBuffer> key_ids, Vector<u8> statuses, Vector<u32> system_codes)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_session_keys_change(instance_id, session_id, has_additional_usable_key, key_ids, statuses, system_codes);
+}
+
+void ConnectionFromClient::zendia_cdm_expiration_change(Web::PageId, u64 instance_id, String session_id, double new_expiry_time)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_expiration_change(instance_id, session_id, new_expiry_time);
+}
+
+void ConnectionFromClient::zendia_cdm_session_closed(Web::PageId, u64 instance_id, String session_id)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_session_closed(instance_id, session_id);
+}
+
+void ConnectionFromClient::zendia_cdm_crashed(Web::PageId, u64 instance_id)
+{
+    Web::HTML::HTMLMediaElement::zendia_cdm_crashed(instance_id);
+}
+
 void ConnectionFromClient::notification_shown(Web::PageId page_id, u64 notification_id)
 {
     if (auto page = this->page(page_id); page.has_value())

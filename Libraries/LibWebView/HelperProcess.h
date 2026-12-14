@@ -51,6 +51,7 @@ OwnPtr<typename RequestType::ResponseType> send_sync_to_helper(ClientType& clien
 WEBVIEW_API ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(BrowsingSession&, Web::PageId initial_page_id, Web::HTML::CrossProcessId root_navigable_id);
 
 WEBVIEW_API ErrorOr<NonnullRefPtr<MediaClient::Client>> launch_media_server_process(u64 owner_child_id, IsPrivate);
+WEBVIEW_API ErrorOr<NonnullRefPtr<MediaClient::CdmClient>> launch_cdm_server_process(u64 owner_child_id, IsPrivate, ByteString const& cdm_path, ByteString const& storage_dir);
 WEBVIEW_API ErrorOr<NonnullRefPtr<AudioServerControlClient>> launch_audio_server_process(u64 owner_child_id, IsPrivate);
 WEBVIEW_API ErrorOr<NonnullRefPtr<VideoDecoderServerControlClient>> launch_video_decoder_server_process(u64 owner_child_id, IsPrivate, Optional<Gfx::GpuDeviceIdentity> const&, Optional<Gfx::DrmRenderNode>);
 WEBVIEW_API void shut_down_video_decoder_servers();

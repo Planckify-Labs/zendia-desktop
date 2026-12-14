@@ -37,7 +37,7 @@ pub(crate) enum MediaKeyStatus {
 pub(crate) struct MediaKeyStatusMap {
     realm: Gc<Realm>,
     #[gc(untraced)]
-    statuses: RefCell<Vec<(KeyId, MediaKeyStatus)>>,
+    statuses: RefCell<Vec<(Vec<u8>, MediaKeyStatus)>>,
 }
 
 impl Wrappable for MediaKeyStatusMap {
@@ -55,6 +55,10 @@ impl MediaKeyStatusMap {
     }
 
     pub(crate) fn set_status(&self, key_id: KeyId, status: MediaKeyStatus) {
+        self.set_status_bytes(key_id.to_vec(), status);
+    }
+
+    pub(crate) fn set_status_bytes(&self, key_id: Vec<u8>, status: MediaKeyStatus) {
         let mut statuses = self.statuses.borrow_mut();
         if let Some(entry) = statuses.iter_mut().find(|(existing, _)| *existing == key_id) {
             entry.1 = status;
@@ -88,7 +92,11 @@ impl MediaKeyStatusMap {
     }
 
     // https://w3c.github.io/encrypted-media/#dom-mediakeystatusmap-get
-    pub(crate) fn get<'w>(&self, cx: &mut BrandedCallContext<'w>, key_id: BufferSource) -> WebIdlResult<world::Value<'w>> {
+    pub(crate) fn get<'w>(
+        &self,
+        cx: &mut BrandedCallContext<'w>,
+        key_id: BufferSource,
+    ) -> WebIdlResult<world::Value<'w>> {
         let value = match self.status_of(&key_id) {
             Some(status) => status.to_js(cx)?,
             None => Value::UNDEFINED,
@@ -139,7 +147,8 @@ impl PairIterable for MediaKeyStatusMap {
             .borrow()
             .iter()
             .map(|(key_id, status)| {
-                let buffer = ArrayBuffer::create_from_bytes(Vm::of_this_thread(), target.realm, key_id, ArrayBufferShared::No);
+                let buffer =
+                    ArrayBuffer::create_from_bytes(Vm::of_this_thread(), target.realm, key_id, ArrayBufferShared::No);
                 (BufferSource::ArrayBuffer(buffer), *status)
             })
             .collect::<Vec<_>>()

@@ -182,6 +182,7 @@ impl StubBackend {
             .unwrap_or_else(|error| error.into_inner())
             .page_dialog_rules
             .document_changed(tab_id);
+        self.clear_drm_bar_on_navigation(tab_id);
     }
 
     /// The tab's page process went away: whatever it asked is dropped without an answer.

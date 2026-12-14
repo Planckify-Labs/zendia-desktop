@@ -54,6 +54,7 @@
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/WidevineCdmManager.h>
 #include <LibWebView/MediaSessionCoordinator.h>
 #include <LibWebView/Options.h>
 #include <LibWebView/PlatformFeatureDecisions.h>
@@ -455,6 +456,8 @@ public:
         u64 storage_bytes { 0 };
     };
     SiteDataUsage clear_site_data(StringView base_domain, bool dry_run = false);
+    WidevineCdmManager& widevine_cdm_manager() { return m_widevine_cdm_manager; }
+    WidevineCdmManager const& widevine_cdm_manager() const { return m_widevine_cdm_manager; }
     // Zendia: cookies imported from another browser's profile (Firefox's migrator copies them), as a JSON array of
     // {name, value, host, path, expiry, creation, secure, httpOnly, sameSite}; `host` starting with "." is a domain
     // cookie. Expired ones are skipped. Returns how many were stored.
@@ -858,6 +861,8 @@ private:
 
     OwnPtr<DevTools::DevToolsServer> m_devtools;
     OwnPtr<DevTools::FirefoxClient> m_devtools_client;
+
+    WidevineCdmManager m_widevine_cdm_manager;
 
     mutable HashMap<u64, u64> m_navigation_listener_ids;
 };

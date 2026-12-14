@@ -2326,6 +2326,34 @@ pub enum Command {
     },
     /// Rescan system and profile directories for Hunspell dictionaries.
     SpellCheckRefreshDictionaries,
+    /// Enable or disable playback of DRM-controlled content (`media.eme.enabled`).
+    DrmSetEnabled {
+        enabled: bool,
+    },
+    /// Set Widevine CDM plugin activation mode (`Always Activate` / `Never Activate`).
+    DrmSetActivation {
+        activation: crate::drm::WidevineActivation,
+    },
+    /// Enable or disable automatic Widevine CDM updates.
+    DrmSetAutoUpdate {
+        enabled: bool,
+    },
+    /// Manually check Google's component updater for a newer Widevine CDM package.
+    DrmCheckUpdates,
+    /// User clicked "Enable DRM" on a tab's DRM notification bar.
+    DrmEnableFromBar {
+        tab_id: TabId,
+    },
+    /// Dismiss a tab's DRM notification bar.
+    DrmDismissBar {
+        tab_id: TabId,
+    },
+    /// Reload a tab after the Widevine CDM crashed.
+    DrmReloadAfterCrash {
+        tab_id: TabId,
+    },
+    /// Open the "Learn more" documentation page for DRM content.
+    DrmOpenLearnMore,
     /// Full-page translation action (panel open/close, translate, show original, automatic lists, offline packs).
     Translation(crate::translation::TranslationAction),
     /// Sign in with a Firefox (Mozilla) account via Phase 1 OAuth WebChannel.
@@ -3113,6 +3141,14 @@ impl Command {
             Self::SpellCheckLearn { .. } => "spellcheck.learn",
             Self::SpellCheckUnlearn { .. } => "spellcheck.unlearn",
             Self::SpellCheckRefreshDictionaries => "spellcheck.refresh_dictionaries",
+            Self::DrmSetEnabled { .. } => "drm.set_enabled",
+            Self::DrmSetActivation { .. } => "drm.set_activation",
+            Self::DrmSetAutoUpdate { .. } => "drm.set_auto_update",
+            Self::DrmCheckUpdates => "drm.check_updates",
+            Self::DrmEnableFromBar { .. } => "drm.enable_from_bar",
+            Self::DrmDismissBar { .. } => "drm.dismiss_bar",
+            Self::DrmReloadAfterCrash { .. } => "drm.reload_after_crash",
+            Self::DrmOpenLearnMore => "drm.open_learn_more",
             Self::Translation(action) => action.name(),
             Self::AccountSignIn { .. } => "account.sign_in",
             Self::AccountSignOut { .. } => "account.sign_out",
@@ -5632,6 +5668,32 @@ impl Command {
                 word: parse_required_string_arg(name, args, "word")?,
             }),
             "spellcheck.refresh_dictionaries" => Ok(Self::SpellCheckRefreshDictionaries),
+            "drm.set_enabled" => Ok(Self::DrmSetEnabled {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "drm.set_activation" => {
+                let raw = parse_required_string_arg(name, args, "activation")?;
+                let activation =
+                    crate::drm::WidevineActivation::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown Widevine activation `{raw}`"),
+                    })?;
+                Ok(Self::DrmSetActivation { activation })
+            }
+            "drm.set_auto_update" => Ok(Self::DrmSetAutoUpdate {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
+            "drm.check_updates" => Ok(Self::DrmCheckUpdates),
+            "drm.enable_from_bar" => Ok(Self::DrmEnableFromBar {
+                tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+            }),
+            "drm.dismiss_bar" => Ok(Self::DrmDismissBar {
+                tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+            }),
+            "drm.reload_after_crash" => Ok(Self::DrmReloadAfterCrash {
+                tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+            }),
+            "drm.open_learn_more" => Ok(Self::DrmOpenLearnMore),
             "translation.panel.open" => Ok(Self::Translation(crate::translation::TranslationAction::PanelOpen {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             })),
@@ -6196,7 +6258,8 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
         CommandDescriptor {
             name: "protocol_handler.set_action".to_string(),
             title: "Choose Application for Links".to_string(),
-            description: "Choose what links of a scheme open with: ask, the system's application, or a site".to_string(),
+            description: "Choose what links of a scheme open with: ask, the system's application, or a site"
+                .to_string(),
             arguments: vec![
                 ArgumentSchema::new("scheme", ArgumentType::String, true, "Link scheme, such as mailto"),
                 ArgumentSchema::new(
@@ -7193,7 +7256,12 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentSchema::new("name", ArgumentType::String, false, "Folder name"),
                 ArgumentSchema::new("tab_ids", ArgumentType::String, true, "Comma-separated tab IDs"),
                 ArgumentSchema::new("force_new", ArgumentType::Bool, false, "Always create a new folder"),
-                ArgumentSchema::new("parent_folder_id", ArgumentType::FolderId, false, "Parent folder for nesting"),
+                ArgumentSchema::new(
+                    "parent_folder_id",
+                    ArgumentType::FolderId,
+                    false,
+                    "Parent folder for nesting",
+                ),
             ],
         },
         CommandDescriptor {

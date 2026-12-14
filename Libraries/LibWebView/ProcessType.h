@@ -24,6 +24,7 @@ enum class ProcessType : u8 {
     CameraServer,
     VideoDecoderServer,
     WebRTCClient,
+    CdmServer,
 };
 
 }

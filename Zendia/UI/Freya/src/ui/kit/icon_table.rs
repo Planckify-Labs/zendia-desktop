@@ -1163,6 +1163,18 @@ pub const ICON_TABLE: &[IconEntry] = &[
         ],
     },
     IconEntry {
+        name: "drm",
+        meaning: "Protected media content (DRM)",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/drm.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/drm.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/drm.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/drm.svg"),
+        ],
+    },
+    IconEntry {
         name: "lock",
         meaning: "Locked; the connection is secure",
         duotone: true,
@@ -3498,6 +3510,7 @@ pub const ICON_ALIASES: &[(&str, &str)] = &[
     ("media-mute", "sound-off"),
     ("mute", "sound-off"),
     ("audio-blocked", "autoplay-blocked"),
+    ("widevine", "drm"),
     ("security", "lock"),
     ("security-fill", "lock"),
     ("locked", "lock"),

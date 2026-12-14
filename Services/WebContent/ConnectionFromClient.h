@@ -279,6 +279,15 @@ private:
     virtual void geolocation_position_response(Web::PageId page_id, u64 request_id, WebView::GeolocationPositionData, Optional<u16> error_code) override;
     virtual void permission_request_completed(Web::PageId page_id, u64 request_id, Web::Permissions::EffectiveState state) override;
     virtual void zendia_embedder_answered(Web::PageId page_id, u64 request_id, String answer_json) override;
+    virtual void zendia_cdm_created(Web::PageId page_id, u64 request_id, u64 instance_id, bool ok) override;
+    virtual void zendia_cdm_promise_resolved(Web::PageId page_id, u64 instance_id, u32 promise_id) override;
+    virtual void zendia_cdm_promise_resolved_new_session(Web::PageId page_id, u64 instance_id, u32 promise_id, String session_id) override;
+    virtual void zendia_cdm_promise_rejected(Web::PageId page_id, u64 instance_id, u32 promise_id, u8 exception, u32 system_code, String error_message) override;
+    virtual void zendia_cdm_session_message(Web::PageId page_id, u64 instance_id, String session_id, u8 message_type, ByteBuffer message) override;
+    virtual void zendia_cdm_session_keys_change(Web::PageId page_id, u64 instance_id, String session_id, bool has_additional_usable_key, Vector<ByteBuffer> key_ids, Vector<u8> statuses, Vector<u32> system_codes) override;
+    virtual void zendia_cdm_expiration_change(Web::PageId page_id, u64 instance_id, String session_id, double new_expiry_time) override;
+    virtual void zendia_cdm_session_closed(Web::PageId page_id, u64 instance_id, String session_id) override;
+    virtual void zendia_cdm_crashed(Web::PageId page_id, u64 instance_id) override;
     virtual void notification_shown(Web::PageId page_id, u64 notification_id) override;
     virtual void notification_show_failed(Web::PageId page_id, u64 notification_id) override;
     virtual void notification_clicked(Web::PageId page_id, u64 notification_id) override;

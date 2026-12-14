@@ -1968,4 +1968,9 @@ Messages::HubServer::ZendiaCookiesForUrlResponse ConnectionFromUI::zendia_cookie
     return { move(cookie_header), MUST(netscape.to_string()) };
 }
 
+void ConnectionFromUI::zendia_set_widevine_cdm(Optional<ByteString> cdm_path, String version, String capabilities_json)
+{
+    Application::the().widevine_cdm_manager().set_cdm_config(move(cdm_path), move(version), move(capabilities_json));
+}
+
 }

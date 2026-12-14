@@ -351,6 +351,13 @@ void View::forward_callbacks_to_ui(bool is_tab)
             ui->async_zendia_page_request(view_id(), answer_id, kind, details_json, move(blobs));
         };
 
+        on_zendia_widevine_crashed = [this](String const& version) {
+            if (auto* ui = ConnectionFromUI::the()) {
+                push_state_to_ui();
+                ui->async_zendia_widevine_crashed(view_id(), version);
+            }
+        };
+
         on_request_date_picker = [this](auto const&... arguments) {
             if (auto* ui = ConnectionFromUI::the()) {
                 push_state_to_ui();

@@ -758,6 +758,7 @@ public:
     // Zendia: a document of the view's page asks the browser for what only it gives (Web Share's sheet, protocol
     // handlers, storage access, ...), by kind, with JSON details the UI process completed and checked, and data.
     Function<void(String const& kind, String const& details_json, Vector<ByteBuffer> blobs, Function<void(String)> on_answer)> on_zendia_page_request;
+    Function<void(String const& version)> on_zendia_widevine_crashed;
     // Zendia: the screen or window the user shares with the tab (getDisplayMedia()), for the CameraServers of the
     // processes hosting its pages; a negative descriptor clears it. Takes the descriptor.
     void zendia_set_display_source(int pipewire_fd, u32 node_id);

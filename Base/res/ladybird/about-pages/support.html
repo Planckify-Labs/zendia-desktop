@@ -496,6 +496,16 @@
                 }
 
                 appendVideoDecodingSection();
+
+                if (Array.isArray(report.content_decryption_modules) && report.content_decryption_modules.length > 0) {
+                    const entries = [];
+                    for (const cdm of report.content_decryption_modules) {
+                        entries.push([cdm.key_system, `${cdm.name} — ${cdm.status} (version: ${cdm.version})`]);
+                        if (cdm.capabilities && cdm.capabilities !== "None")
+                            entries.push([`${cdm.key_system} capabilities`, cdm.capabilities]);
+                    }
+                    appendSection("Media — Content Decryption Modules", entries);
+                }
             }
 
             function render() {

@@ -513,6 +513,21 @@ pub enum Event {
     UpdateDownloadRequested,
     /// The user asked to apply the staged update and restart the browser.
     UpdateRestartRequested,
+    /// Widevine CDM state (version, installation status, activation, auto-update) changed.
+    DrmStateChanged {
+        widevine: crate::drm::WidevineState,
+    },
+    /// Tab-level DRM notification bar changed (`None` when dismissed or cleared).
+    DrmBarChanged {
+        tab_id: TabId,
+        bar: Option<crate::drm::DrmBarKind>,
+    },
+    /// The user asked to check for Widevine CDM updates.
+    DrmCheckUpdatesRequested,
+    /// The user clicked "Enable DRM" on a tab's Enable DRM bar.
+    DrmEnableFromBarRequested {
+        tab_id: TabId,
+    },
     /// The profile manager registry or open state changed.
     ProfileManagerChanged {
         state: crate::profiles::ProfileManagerState,

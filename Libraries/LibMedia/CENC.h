@@ -8,20 +8,39 @@
 
 #include <AK/AtomicRefCounted.h>
 #include <AK/ByteBuffer.h>
+#include <AK/ConditionVariable.h>
 #include <AK/Error.h>
+#include <AK/Function.h>
 #include <AK/HashMap.h>
+#include <AK/Mutex.h>
+#include <AK/RefPtr.h>
+#include <AK/String.h>
 #include <AK/Time.h>
 #include <LibMedia/Export.h>
 #include <LibMediaCodecs/SampleEncryption.h>
-#include <AK/ConditionVariable.h>
-#include <AK/Function.h>
-#include <AK/Mutex.h>
-#include <AK/String.h>
 
 namespace Media {
 
 // Zendia: Decrypts a sample protected with Common Encryption, in place, with the 16-byte key of its key id.
 MEDIA_API ErrorOr<void> decrypt_sample(Bytes sample, ReadonlyBytes key, SampleEncryption const&);
+
+// Zendia: External content decryptor (such as the sandboxed Widevine CDM process) plugged into ContentDecryptionKeys.
+class MEDIA_API ContentDecryptor : public AtomicRefCounted<ContentDecryptor> {
+public:
+    enum class Status : u8 {
+        Success = 0,
+        NoKey = 1,
+        Error = 2,
+    };
+
+    struct Result {
+        Status status { Status::Error };
+        ByteBuffer data;
+    };
+
+    virtual ~ContentDecryptor() = default;
+    virtual Result decrypt(SampleEncryption const&, ReadonlyBytes encrypted_data, i64 timestamp_us) = 0;
+};
 
 // Zendia: The content keys a media element's MediaKeys hold (Encrypted Media Extensions), by key id, for the threads
 // that decode its media. A key that isn't there yet can be waited for.
@@ -32,6 +51,13 @@ public:
     void set_key(ReadonlyBytes key_id, ReadonlyBytes key);
     void remove_key(ReadonlyBytes key_id);
     Optional<ByteBuffer> key_for(ReadonlyBytes key_id) const;
+
+    // External CDM decryptor (Widevine).
+    void set_external_decryptor(RefPtr<ContentDecryptor>);
+    RefPtr<ContentDecryptor> external_decryptor() const;
+    void notify_keys_changed();
+    u64 key_generation() const;
+    bool wait_for_change(u64 seen_generation, AK::Duration timeout);
 
     // Waits until the key is there, the keys are detached from the element, or the timeout passes.
     Optional<ByteBuffer> wait_for_key(ReadonlyBytes key_id, AK::Duration timeout);
@@ -66,6 +92,8 @@ private:
     mutable Mutex m_mutex;
     ConditionVariable m_condition;
     HashMap<ByteBuffer, ByteBuffer> m_keys;
+    RefPtr<ContentDecryptor> m_external_decryptor;
+    u64 m_key_generation { 0 };
     bool m_detached { false };
 };
 

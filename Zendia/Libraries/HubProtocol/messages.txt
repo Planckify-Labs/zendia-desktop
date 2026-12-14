@@ -196,6 +196,7 @@ view_set_marked_text_from_input_method
 view_commit_text_from_input_method
 view_request_accessibility_tree
 view_perform_accessibility_action
+zendia_set_widevine_cdm
 
 [HubClient]
 zendia_screenshot_taken
@@ -356,6 +357,7 @@ view_input_method_state_change
 view_accessibility_tree_received
 view_accessibility_tree_changed
 view_accessibility_focus_changed
+zendia_widevine_crashed
 
 # Declared types that only the types in src/ipc_types.rs carry.
 [Types]

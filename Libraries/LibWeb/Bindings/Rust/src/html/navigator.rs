@@ -127,6 +127,7 @@ pub(crate) fn request_media_key_system_access(
     supported_configurations: Vec<MediaKeySystemConfiguration>,
 ) -> WebIdlResult<()> {
     let vm = cx.vm();
+    let raw_promise = promise;
     let promise = StoredPromise::from(promise);
 
     // 1. If this's relevant global object's associated Document is not allowed to use the encrypted-media feature, then throw a "SecurityError" DOMException and abort these steps.
@@ -166,6 +167,19 @@ pub(crate) fn request_media_key_system_access(
 
     // 5. Let origin be the origin of document.
     let origin = document.origin();
+
+    // Zendia: Widevine (`com.widevine.alpha`) checks user preference / install state with the browser UI first.
+    if key_system == crate::encrypted_media_extensions::widevine::WIDEVINE_KEY_SYSTEM {
+        crate::encrypted_media_extensions::widevine::request_widevine_access(
+            cx.realm(),
+            raw_promise,
+            document.as_ptr(),
+            key_system,
+            supported_configurations,
+            origin,
+        );
+        return Ok(());
+    }
 
     // 7. Run the following steps in parallel:
     let captures = RequestMediaKeySystemAccessCaptures {

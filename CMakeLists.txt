@@ -43,6 +43,7 @@ list(APPEND CMAKE_MODULE_PATH "${LADYBIRD_SOURCE_DIR}/Meta/CMake")
 include(cmake_options)
 include(compile_options)
 include(check_for_dependencies)
+option(ZENDIA_WIDEVINE "Enable Zendia Widevine Content Decryption Module host" ON)
 include(ladybird_helper_processes)
 include(revision)
 

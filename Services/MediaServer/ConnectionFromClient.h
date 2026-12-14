@@ -35,6 +35,7 @@ public:
     ConnectionFromClient(NonnullOwnPtr<IPC::Transport>, Role);
     ~ConnectionFromClient() override;
 
+    Role role() const { return m_role; }
     virtual void die() override;
 
     // Controller only: asks the Browser for this server's connection to the AudioServer.
@@ -45,9 +46,14 @@ public:
     void request_video_decoder_server_transport(VideoDecoderServerTransportCallback);
     void report_unresponsive_video_decoder_server();
 
+    // Controller only: asks the Browser for a direct connection to the CdmServer hosting cdm_instance_id.
+    using CdmServerTransportCallback = Function<void(ErrorOr<NonnullOwnPtr<IPC::Transport>>)>;
+    void request_cdm_server_transport(u64 cdm_instance_id, CdmServerTransportCallback);
+
 private:
     virtual Messages::MediaServer::ConnectNewClientResponse connect_new_client() override;
     virtual void video_decoder_server_connection_ready(u64 request_id, Optional<IPC::TransportHandle> handle) override;
+    virtual void zendia_cdm_server_connection_ready(u64 request_id, Optional<IPC::TransportHandle> handle) override;
 
     virtual void connect_video_presentation_channel(int client_id, IPC::TransportHandle handle) override;
 
@@ -117,12 +123,16 @@ private:
     // Zendia
     virtual void zendia_set_decryption_key(u64 session_id, ByteBuffer key_id, ByteBuffer key) override;
     virtual void zendia_remove_decryption_key(u64 session_id, ByteBuffer key_id) override;
+    virtual void zendia_set_cdm_instance(u64 session_id, u64 cdm_instance_id) override;
+    virtual void zendia_cdm_keys_changed(u64 session_id) override;
     Media::IncrementallyPopulatedStream* find_media_stream(u64 stream_id);
 
     Role m_role { Role::Renderer };
 
     HashMap<u64, VideoDecoderServerTransportCallback> m_video_decoder_server_transport_requests;
     u64 m_next_video_decoder_server_transport_request_id { 1 };
+    HashMap<u64, CdmServerTransportCallback> m_cdm_server_transport_requests;
+    u64 m_next_cdm_server_transport_request_id { 1 };
 
     HashMap<u64, NonnullOwnPtr<PlaybackSession>> m_playback_sessions;
     HashMap<u64, NonnullRefPtr<Media::IncrementallyPopulatedStream>> m_media_streams;

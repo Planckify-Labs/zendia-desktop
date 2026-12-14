@@ -284,6 +284,7 @@ private:
     virtual void zendia_dispatch_push(String scope_url, bool is_private, Optional<ByteBuffer> data) override;
     virtual void zendia_set_storage_access_grants(String grants_json) override;
     virtual void zendia_view_media_session_action(u64 view_id, Web::Bindings::MediaSessionAction, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) override;
+    virtual void zendia_set_widevine_cdm(Optional<ByteString> cdm_path, String version, String capabilities_json) override;
     void zendia_send_passkeys(u64 request_id, Optional<bool> removed);
 };
 

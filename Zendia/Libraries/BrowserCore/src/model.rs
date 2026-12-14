@@ -1440,6 +1440,8 @@ pub struct BrowserModel {
     pub about_update_status: crate::menus::AboutUpdateStatus,
     /// Application updater state (version, feed status, OS-managed flag, prompt banner).
     pub updater: crate::updater::UpdaterState,
+    /// Digital Rights Management (DRM / Widevine CDM) state and per-tab notification bars.
+    pub drm: crate::drm::DrmState,
     /// User profile registry and in-browser Profile Manager (`about:profiles`) state.
     pub profile_manager: crate::profiles::ProfileManagerState,
     /// Original URL recorded when a tab was pinned (for Zen's pinned URL-drift reset button).
@@ -2528,6 +2530,7 @@ impl BrowserModel {
                 self.password_prompts.remove(tab_id);
                 self.passkey_prompts.remove(tab_id);
                 self.http_auth_prompts.remove(tab_id);
+                self.drm.tab_bars.remove(tab_id);
                 self.web_share_prompts.remove(tab_id);
                 self.autofill_prompts.remove(tab_id);
                 if self.login_dropdown.as_ref().is_some_and(|d| d.tab_id == *tab_id) {
@@ -3262,6 +3265,22 @@ impl BrowserModel {
                 self.updater = state.clone();
                 true
             }
+            Event::DrmStateChanged { widevine } => {
+                self.drm.widevine = widevine.clone();
+                true
+            }
+            Event::DrmBarChanged { tab_id, bar } => {
+                match bar {
+                    Some(kind) => {
+                        self.drm.tab_bars.insert(*tab_id, kind.clone());
+                    }
+                    None => {
+                        self.drm.tab_bars.remove(tab_id);
+                    }
+                }
+                true
+            }
+            Event::DrmCheckUpdatesRequested | Event::DrmEnableFromBarRequested { .. } => false,
             Event::ProfileManagerChanged { state } => {
                 self.profile_manager = state.clone();
                 true

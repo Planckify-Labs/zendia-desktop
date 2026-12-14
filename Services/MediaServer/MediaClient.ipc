@@ -63,4 +63,6 @@ endpoint MediaClient
     // for a key the session doesn't have (waitingforkey).
     zendia_playback_session_encrypted(u64 session_id, String init_data_type, ByteBuffer init_data) =|
     zendia_playback_session_waiting_for_key(u64 session_id) =|
+    // Controller only: connect MediaServer directly to the CdmServer hosting cdm_instance_id.
+    zendia_request_cdm_server_connection(u64 request_id, u64 cdm_instance_id) =|
 }

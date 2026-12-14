@@ -126,6 +126,8 @@ public:
     // initialization data and samples waiting for a key.
     void zendia_set_decryption_key(ReadonlyBytes key_id, ReadonlyBytes key);
     void zendia_remove_decryption_key(ReadonlyBytes key_id);
+    void zendia_set_cdm_instance(u64 cdm_instance_id);
+    void zendia_cdm_keys_changed();
     Function<void(String init_data_type, ByteBuffer init_data)> on_encrypted;
     Function<void()> on_waiting_for_key;
 

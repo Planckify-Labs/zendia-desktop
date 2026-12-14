@@ -9,6 +9,10 @@ edition.workspace = true
 license.workspace = true
 description = "The browser core: the command registry, the browser model, the event bus and profile data"
 
+[features]
+default = ["widevine"]
+widevine = []
+
 [dependencies]
 aes = "0.8"
 async-channel = "2.3"

@@ -7,11 +7,11 @@
 //! Plugins (replacing Zen Mods), WebExtensions, and Background Service health settings groups.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, IconSize, KitSwitch, Pill, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KitSwitch, Pill, Spinner, use_interactive_feedback};
 use crate::ui::onboarding::logos::brand_logo_element;
 use crate::ui::settings::controls::{
-    ServiceStatusBanner, SettingsButton, SettingsCheckboxRow, SettingsPalette, SettingsToggleRow, section_heading,
-    settings_card,
+    ServiceStatusBanner, SettingsButton, SettingsCheckboxRow, SettingsDropdownRow, SettingsPalette, SettingsToggleRow,
+    section_heading, settings_card, subsection_heading,
 };
 use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -169,6 +169,192 @@ impl Component for PluginsGroup {
             } else {
                 rect().width(Size::fill()).spacing(12.0).children(plugin_cards).into_element()
             })
+            .child(WidevinePluginSection)
+    }
+}
+
+/// Content Decryption Module plugin section in Settings → Plugins (matches Firefox/old Zendia's about:addons Plugins).
+#[derive(Clone, PartialEq)]
+pub struct WidevinePluginSection;
+
+impl Component for WidevinePluginSection {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let (drm_enabled, widevine) = {
+            let model = core.model().read();
+            (model.settings.drm_enabled, model.drm.widevine.clone())
+        };
+
+        let text_fg = theme.color(ThemeRole::Text);
+        let muted_fg = theme.color(ThemeRole::TextMuted);
+        let accent_fg = theme.color(ThemeRole::Accent);
+
+        let is_busy = matches!(
+            widevine.status,
+            zendia_browser_core::drm::WidevineInstallStatus::Checking
+                | zendia_browser_core::drm::WidevineInstallStatus::Downloading
+        );
+
+        let (pill_label, pill_tone) = if !widevine.compiled_in {
+            ("Unavailable".to_string(), UiTone::Neutral)
+        } else if !drm_enabled || widevine.activation == zendia_browser_core::drm::WidevineActivation::NeverActivate {
+            ("Disabled".to_string(), UiTone::Neutral)
+        } else {
+            match &widevine.status {
+                zendia_browser_core::drm::WidevineInstallStatus::Installed => ("Active".to_string(), UiTone::Success),
+                zendia_browser_core::drm::WidevineInstallStatus::Checking => ("Checking…".to_string(), UiTone::Warning),
+                zendia_browser_core::drm::WidevineInstallStatus::Downloading => {
+                    ("Installing…".to_string(), UiTone::Warning)
+                }
+                zendia_browser_core::drm::WidevineInstallStatus::NotInstalled => {
+                    ("Ready on demand".to_string(), UiTone::Neutral)
+                }
+                zendia_browser_core::drm::WidevineInstallStatus::Error(_) => ("Error".to_string(), UiTone::Danger),
+            }
+        };
+
+        let version_text = widevine
+            .installed_version
+            .clone()
+            .unwrap_or_else(|| "Not installed".to_string());
+        let updated_text = zendia_browser_core::drm::format_last_updated(widevine.last_updated_epoch_secs);
+
+        let error_text = match &widevine.status {
+            zendia_browser_core::drm::WidevineInstallStatus::Error(msg) => Some(msg.clone()),
+            _ => None,
+        };
+
+        let core_activation = core.clone();
+        let core_auto_update = core.clone();
+        let core_check = core.clone();
+
+        let activation_options = vec![
+            (
+                zendia_browser_core::drm::WidevineActivation::AlwaysActivate
+                    .as_str()
+                    .to_string(),
+                zendia_browser_core::drm::WidevineActivation::AlwaysActivate
+                    .label()
+                    .to_string(),
+            ),
+            (
+                zendia_browser_core::drm::WidevineActivation::NeverActivate
+                    .as_str()
+                    .to_string(),
+                zendia_browser_core::drm::WidevineActivation::NeverActivate
+                    .label()
+                    .to_string(),
+            ),
+        ];
+
+        let mut card_children: Vec<Element> = vec![
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .spacing(10.0)
+                .child(Icon::new("drm").size(IconSize::Large).role(ThemeRole::Accent))
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .spacing(2.0)
+                        .child(
+                            label()
+                                .text(zendia_browser_core::drm::WIDEVINE_PLUGIN_NAME)
+                                .font_size(14.0)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(text_fg),
+                        )
+                        .child(
+                            label()
+                                .text(zendia_browser_core::drm::WIDEVINE_PLUGIN_DESCRIPTION)
+                                .font_size(12.0)
+                                .color(muted_fg),
+                        ),
+                )
+                .child(Pill::new(pill_label).tone(pill_tone))
+                .into_element(),
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::wrap())
+                .spacing(16.0)
+                .padding(Gaps::new(2.0, 4.0, 2.0, 4.0))
+                .child(
+                    label()
+                        .text(format!("Version: {version_text}"))
+                        .font_size(12.0)
+                        .color(muted_fg),
+                )
+                .child(
+                    label()
+                        .text(format!("Last Updated: {updated_text}"))
+                        .font_size(12.0)
+                        .color(muted_fg),
+                )
+                .into_element(),
+            SettingsDropdownRow::new(
+                "Activation",
+                widevine.activation.as_str().to_string(),
+                activation_options,
+                move |raw: String| {
+                    if let Some(activation) = zendia_browser_core::drm::WidevineActivation::parse(&raw) {
+                        core_activation.invoke_or_log(Command::DrmSetActivation { activation });
+                    }
+                },
+            )
+            .description("Control whether sites are allowed to activate Widevine DRM.")
+            .key("widevine-activation")
+            .into_element(),
+            SettingsCheckboxRow::new("Allow automatic updates", widevine.auto_update, move |next: bool| {
+                core_auto_update.invoke_or_log(Command::DrmSetAutoUpdate { enabled: next });
+            })
+            .key("widevine-auto-update")
+            .into_element(),
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(10.0)
+                .child(
+                    SettingsButton::new(
+                        if is_busy {
+                            "Checking for updates…"
+                        } else {
+                            "Check for updates"
+                        },
+                        move |_| {
+                            core_check.invoke_or_log(Command::DrmCheckUpdates);
+                        },
+                    )
+                    .icon("update")
+                    .disabled(is_busy || !widevine.compiled_in)
+                    .key("widevine-check-updates"),
+                )
+                .maybe_child(is_busy.then(|| Spinner::new(14.0, accent_fg)))
+                .into_element(),
+        ];
+
+        if let Some(err) = error_text {
+            card_children.push(
+                label()
+                    .text(format!("Last update error: {err}"))
+                    .font_size(12.0)
+                    .color(theme.color(ThemeRole::Danger))
+                    .into_element(),
+            );
+        }
+
+        rect()
+            .width(Size::fill())
+            .spacing(12.0)
+            .child(subsection_heading(
+                "Content Decryption Modules",
+                Some("Sandboxed media decryption plugins used for DRM-protected audio and video."),
+            ))
+            .child(settings_card(card_children))
     }
 }
 

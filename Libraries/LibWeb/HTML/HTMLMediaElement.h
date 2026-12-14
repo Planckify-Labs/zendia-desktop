@@ -290,6 +290,19 @@ public:
     void zendia_set_decryption_key(ReadonlyBytes key_id, ReadonlyBytes key);
     void zendia_remove_decryption_key(ReadonlyBytes key_id);
     void zendia_clear_decryption_keys();
+    void zendia_set_cdm_instance(u64 cdm_instance_id);
+    void zendia_cdm_keys_changed();
+
+    // Zendia: Widevine CDM callbacks routed from WebContent into the Rust EME bindings.
+    static WEB_API void zendia_cdm_created(u64 request_id, u64 instance_id, bool ok);
+    static WEB_API void zendia_cdm_promise_resolved(u64 instance_id, u32 promise_id);
+    static WEB_API void zendia_cdm_promise_resolved_new_session(u64 instance_id, u32 promise_id, String const& session_id);
+    static WEB_API void zendia_cdm_promise_rejected(u64 instance_id, u32 promise_id, u8 exception, u32 system_code, String const& error_message);
+    static WEB_API void zendia_cdm_session_message(u64 instance_id, String const& session_id, u8 message_type, ReadonlyBytes message);
+    static WEB_API void zendia_cdm_session_keys_change(u64 instance_id, String const& session_id, bool has_additional_usable_key, Vector<ByteBuffer> const& key_ids, Vector<u8> const& statuses, Vector<u32> const& system_codes);
+    static WEB_API void zendia_cdm_expiration_change(u64 instance_id, String const& session_id, double new_expiry_time);
+    static WEB_API void zendia_cdm_session_closed(u64 instance_id, String const& session_id);
+    static WEB_API void zendia_cdm_crashed(u64 instance_id);
 
 private:
     // NB: The media elements are not to grow, so what EME needs of one is kept apart (HTMLMediaElement.cpp).

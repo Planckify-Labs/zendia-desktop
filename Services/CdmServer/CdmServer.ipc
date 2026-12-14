@@ -1,0 +1,26 @@
+#include <AK/ByteBuffer.h>
+#include <AK/String.h>
+#include <AK/Vector.h>
+#include <LibIPC/TransportHandle.h>
+
+endpoint CdmServer
+{
+    // Controller only: mint a direct decrypt connection for MediaServer.
+    connect_new_client() => (Optional<IPC::TransportHandle> handle)
+
+    // Controller only: create or destroy a CDM instance for one MediaKeys object.
+    create_instance(u64 instance_id, String key_system, bool allow_distinctive_identifier, bool allow_persistent_state) => (bool ok, String cdm_version)
+    destroy_instance(u64 instance_id) =|
+
+    // EME session control (Controller only).
+    set_server_certificate(u64 instance_id, u32 promise_id, ByteBuffer certificate) =|
+    create_session_and_generate_request(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data) =|
+    load_session(u64 instance_id, u32 promise_id, u8 session_type, String session_id) =|
+    update_session(u64 instance_id, u32 promise_id, String session_id, ByteBuffer response) =|
+    close_session(u64 instance_id, u32 promise_id, String session_id) =|
+    remove_session(u64 instance_id, u32 promise_id, String session_id) =|
+
+    // Decrypt one encrypted sample asynchronously (called directly from MediaServer).
+    // Replies via CdmClient::decrypted with cdm::Status (0 = kSuccess, 2 = kNoKey, 4 = kDecryptError).
+    decrypt(u64 request_id, u64 instance_id, u8 scheme, ByteBuffer key_id, ByteBuffer iv, Vector<u32> clear_bytes, Vector<u32> protected_bytes, u8 crypt_byte_block, u8 skip_byte_block, i64 timestamp_us, ByteBuffer encrypted_data) =|
+}

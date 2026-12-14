@@ -57,6 +57,8 @@ public:
     using VideoDecoderServerConnectionAnswer = Function<void(ErrorOr<IPC::TransportHandle>)>;
     Function<void(VideoDecoderServerConnectionAnswer)> on_request_video_decoder_server_connection;
     Function<void()> on_video_decoder_server_unresponsive;
+    // Zendia: Browser connects MediaServer directly to the CdmServer hosting cdm_instance_id.
+    Function<ErrorOr<IPC::TransportHandle>(u64 cdm_instance_id)> on_request_cdm_server_connection;
 
     // The synchronous queries serve APIs that must answer on the spot; everything else asks through a promise.
     Media::MediaSupportInfo query_file_media_support(StringView type, StringView subtype, Optional<String> codecs_parameter);
@@ -113,6 +115,7 @@ private:
     virtual void playback_session_error(u64 session_id, Media::DecoderError error) override;
     virtual void zendia_playback_session_encrypted(u64 session_id, String init_data_type, ByteBuffer init_data) override;
     virtual void zendia_playback_session_waiting_for_key(u64 session_id) override;
+    virtual void zendia_request_cdm_server_connection(u64 request_id, u64 cdm_instance_id) override;
     virtual void playback_session_video_resized(u64 session_id, Media::VideoSinkHandle handle, u32 width, u32 height) override;
 
     virtual void playback_session_live_source_added(u64 session_id, u64 source_id, Media::Track track) override;

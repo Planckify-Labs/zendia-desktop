@@ -396,4 +396,14 @@ endpoint WebContentClient routed by Web::PageId page_id
 
     // Zendia: a window's request of the service worker APIs Zendia adds (Push, a registration's notifications).
     [NotRouted] zendia_did_request_service_worker_extra(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, u64 request_id, u64 registration_id, String kind, String details_json, ByteBuffer bytes) =|
+
+    // Zendia: Encrypted Media Extensions Widevine CDM control routed to Hub's WidevineCdmManager.
+    zendia_cdm_create(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id, String key_system, bool allow_distinctive_identifier, bool allow_persistent_state) =|
+    zendia_cdm_destroy(Web::PageId page_id, u64 instance_id) =|
+    zendia_cdm_set_server_certificate(Web::PageId page_id, u64 instance_id, u32 promise_id, ByteBuffer certificate) =|
+    zendia_cdm_create_session(Web::PageId page_id, u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data) =|
+    zendia_cdm_load_session(Web::PageId page_id, u64 instance_id, u32 promise_id, u8 session_type, String session_id) =|
+    zendia_cdm_update_session(Web::PageId page_id, u64 instance_id, u32 promise_id, String session_id, ByteBuffer response) =|
+    zendia_cdm_close_session(Web::PageId page_id, u64 instance_id, u32 promise_id, String session_id) =|
+    zendia_cdm_remove_session(Web::PageId page_id, u64 instance_id, u32 promise_id, String session_id) =|
 }
