@@ -2572,18 +2572,76 @@ pub fn build_tab_context_menu_for_tabs(
                 }
             }
             "zendia.tab.move_to_folder" => {
-                let mut children = vec![
-                    ResolvedMenuItem::action("zendia.tab.move_to_folder.new", "New Folder…", "folder.create")
-                        .with_arg("tab_id", tab_id.0.to_string()),
-                ];
+                let effective_tabs: Vec<TabId> = if tab_ids.is_empty() {
+                    vec![tab_id]
+                } else {
+                    let mut out = Vec::with_capacity(tab_ids.len());
+                    for &id in tab_ids {
+                        if !out.contains(&id) {
+                            out.push(id);
+                        }
+                    }
+                    out
+                };
+                let multi = effective_tabs.len() > 1;
+                let tab_ids_csv: String = effective_tabs
+                    .iter()
+                    .map(|id| id.0.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let target_tabs: Vec<&crate::model::Tab> =
+                    effective_tabs.iter().filter_map(|id| model.tab(*id)).collect();
+                let shared_parent = target_tabs
+                    .first()
+                    .and_then(|t| t.folder_id)
+                    .filter(|pid| target_tabs.iter().all(|t| t.folder_id == Some(*pid)));
+                let anchor_parent = shared_parent.or_else(|| tab.and_then(|t| t.folder_id));
+                let can_nest_new = anchor_parent
+                    .is_none_or(|pid| model.folder_depth(pid) + 1 < crate::model::MAX_FOLDER_DEPTH);
+                let new_label = if anchor_parent.is_some() {
+                    "New Subfolder…"
+                } else {
+                    "New Folder…"
+                };
+                if multi {
+                    item.label = format!("Move {} Tabs to Folder", effective_tabs.len());
+                }
+                let mut new_folder_item = if multi {
+                    let mut action = ResolvedMenuItem::action(
+                        "zendia.tab.move_to_folder.new",
+                        new_label,
+                        "folder.group_tabs",
+                    )
+                    .with_arg("tab_ids", &tab_ids_csv)
+                    .with_arg("force_new", "true");
+                    if let Some(pid) = anchor_parent {
+                        action = action.with_arg("parent_folder_id", pid.0.to_string());
+                    }
+                    action
+                } else {
+                    ResolvedMenuItem::action("zendia.tab.move_to_folder.new", new_label, "folder.create")
+                        .with_arg("tab_id", tab_id.0.to_string())
+                };
+                new_folder_item = new_folder_item.with_enabled(can_nest_new);
+
+                let mut children = vec![new_folder_item];
                 if let Some(space_id) = tab_space {
                     let folders = model.folders_in_drawn_order(space_id);
                     if !folders.is_empty() {
                         children.push(ResolvedMenuItem::separator("zendia.tab.move_to_folder.sep"));
                         for folder in folders {
-                            let already_in = tab.and_then(|t| t.folder_id) == Some(folder.id);
+                            let all_already_in = !target_tabs.is_empty()
+                                && target_tabs.iter().all(|t| t.folder_id == Some(folder.id));
                             // Subfolders read as a path, so two "Design" folders stay apart.
-                            children.push(
+                            let move_action = if multi {
+                                ResolvedMenuItem::action(
+                                    format!("zendia.tab.move_to_folder.{}", folder.id.0),
+                                    model.folder_path(folder.id),
+                                    "tabs.move_to_folder",
+                                )
+                                .with_arg("tab_ids", &tab_ids_csv)
+                                .with_arg("folder_id", folder.id.0.to_string())
+                            } else {
                                 ResolvedMenuItem::action(
                                     format!("zendia.tab.move_to_folder.{}", folder.id.0),
                                     model.folder_path(folder.id),
@@ -2591,21 +2649,29 @@ pub fn build_tab_context_menu_for_tabs(
                                 )
                                 .with_arg("tab_id", tab_id.0.to_string())
                                 .with_arg("folder_id", folder.id.0.to_string())
-                                .with_enabled(!already_in),
-                            );
+                            };
+                            children.push(move_action.with_enabled(!all_already_in));
                         }
                     }
                 }
-                if tab.is_some_and(|t| t.folder_id.is_some()) {
+                if target_tabs.iter().any(|t| t.folder_id.is_some()) {
                     children.push(ResolvedMenuItem::separator("zendia.tab.move_to_folder.remove_sep"));
-                    children.push(
+                    let remove_action = if multi {
+                        ResolvedMenuItem::action(
+                            "zendia.tab.move_to_folder.remove",
+                            "Remove from Folder",
+                            "tabs.move_to_folder",
+                        )
+                        .with_arg("tab_ids", &tab_ids_csv)
+                    } else {
                         ResolvedMenuItem::action(
                             "zendia.tab.move_to_folder.remove",
                             "Remove from Folder",
                             "tab.move_to_folder",
                         )
-                        .with_arg("tab_id", tab_id.0.to_string()),
-                    );
+                        .with_arg("tab_id", tab_id.0.to_string())
+                    };
+                    children.push(remove_action);
                 }
                 item.children = children;
             }

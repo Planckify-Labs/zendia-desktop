@@ -575,9 +575,10 @@ impl Component for PageArea {
         let size = (width, height);
         let in_split = group.is_some();
 
-        // While a sidebar tab is dragged over the page, work out which pane side it would land on.
+        // While a sidebar tab is dragged directly over the visible page area (never through an overlaid floating
+        // sidebar or panel), work out which pane side it would land on.
         let drag_panes = panes.clone();
-        let on_global_pointer_move = move |e: Event<PointerEventData>| {
+        let update_page_drop = move |gx: f32, gy: f32| {
             let Some(state) = sidebar_state else {
                 return;
             };
@@ -588,9 +589,13 @@ impl Component for PageArea {
             if current.is_preview {
                 return;
             }
+            if state.is_over_sidebar(gx, gy) {
+                state.clear_page_drop();
+                return;
+            }
             let (ox, oy, w, h) = *area.peek();
-            let px = e.global_location().x as f32 - ox;
-            let py = e.global_location().y as f32 - oy;
+            let px = gx - ox;
+            let py = gy - oy;
             // A margin along the page's edges offers no split, so a tab dragged a little past the sidebar (on its way
             // to a folder, or back) isn't split by accident: a split asks for the pointer well onto the page.
             let m = PAGE_SPLIT_MARGIN;
@@ -607,10 +612,25 @@ impl Component for PageArea {
                     })
                 })
                 .flatten();
+            if next.is_some() {
+                state.clear_group_merge();
+            }
             if current.page_drop != next
                 && let Some(current) = drag.write().as_mut()
             {
                 current.page_drop = next;
+            }
+        };
+        let update_page_drop_over = update_page_drop.clone();
+        let on_pointer_over = move |e: Event<PointerEventData>| {
+            update_page_drop_over(e.global_location().x as f32, e.global_location().y as f32);
+        };
+        let on_pointer_move = move |e: Event<PointerEventData>| {
+            update_page_drop(e.global_location().x as f32, e.global_location().y as f32);
+        };
+        let on_pointer_out = move |_: Event<PointerEventData>| {
+            if let Some(state) = sidebar_state {
+                state.clear_page_drop();
             }
         };
 
@@ -914,7 +934,9 @@ impl Component for PageArea {
                     area.set(next);
                 }
             })
-            .on_global_pointer_move(on_global_pointer_move)
+            .on_pointer_over(on_pointer_over)
+            .on_pointer_move(on_pointer_move)
+            .on_pointer_out(on_pointer_out)
             .on_global_pointer_up(on_global_pointer_up)
             .child(content)
             .maybe_child((!in_dom_fullscreen).then_some(drop_overlay).flatten())
@@ -985,6 +1007,7 @@ impl Component for SplitDropZoneOverlay {
             .position(Position::new_absolute().left(x + 4.0).top(y + 4.0))
             .width(Size::px((w - 8.0).max(0.0)))
             .height(Size::px((h - 8.0).max(0.0)))
+            .interactive(Interactive::No)
             .corner_radius(CornerRadius::new_all(PANE_RADIUS))
             .background(accent.with_alpha(0.18).to_color())
             .border(

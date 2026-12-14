@@ -190,7 +190,7 @@ fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
         "site.bookmark.edit" => "bookmark",
         "tab.close" => "close",
         "split.add" => "split",
-        "folder.create" => "new-folder",
+        "folder.create" | "folder.group_tabs" => "new-folder",
         "page.open_link_in_new_tab" | "page.open_image_in_new_tab" | "tab.new" => "new-tab",
         "page.open_link_in_new_window" => "window",
         "page.open_link_in_private_window" => "private-window",
@@ -514,6 +514,7 @@ impl ContextMenuCard {
 impl Component for ContextMenuCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
+        let sidebar_state = crate::ui::chrome::sidebar::try_use_sidebar_state();
 
         let initial_sub = self
             .initial_open_submenu
@@ -653,6 +654,11 @@ impl Component for ContextMenuCard {
                                 effective_args.push(("send".to_string(), "false".to_string()));
                             }
                             invoke_menu_command(&core_for_keys, &item.command, &effective_args);
+                            if matches!(item.command.as_str(), "folder.group_tabs" | "tabs.move_to_folder")
+                                && let Some(sb) = sidebar_state
+                            {
+                                sb.clear_tab_selection();
+                            }
                             if !item.keeps_menu_open
                                 && let Some(close) = &on_close_keys
                             {
@@ -852,6 +858,7 @@ impl Component for ContextMenuLevelCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let core = use_core();
+        let sidebar_state = crate::ui::chrome::sidebar::try_use_sidebar_state();
         let mut scroll = use_scroll_controller(ScrollConfig::default);
         let mut last_scrolled = use_state(|| self.active);
 
@@ -969,6 +976,11 @@ impl Component for ContextMenuLevelCard {
                                 effective_args.push(("send".to_string(), "false".to_string()));
                             }
                             invoke_menu_command(&core_press, &item_cmd, &effective_args);
+                            if matches!(item_cmd.as_str(), "folder.group_tabs" | "tabs.move_to_folder")
+                                && let Some(sb) = sidebar_state
+                            {
+                                sb.clear_tab_selection();
+                            }
                             if !keeps_open && let Some(close) = &on_close_press {
                                 close.call(());
                             }

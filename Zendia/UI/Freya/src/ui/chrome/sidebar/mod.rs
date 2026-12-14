@@ -196,6 +196,14 @@ impl Component for SidebarFrame {
         let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
+        use_drop(move || {
+            if let Some(state) = sidebar_state {
+                let mut hov = state.sidebar_hovered;
+                hov.set_if_modified(false);
+                let mut bounds = state.sidebar_bounds;
+                bounds.set_if_modified(None);
+            }
+        });
         let space_editing = try_use_space_editing_state();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let create_form_open = space_editing.is_some_and(|s| *s.create_form_open.read());
@@ -206,7 +214,6 @@ impl Component for SidebarFrame {
         let mut tab_rows_h = use_state(|| 0.0f32);
         let mut last_scrolled_tab = use_state(|| None::<TabId>);
         let mut last_scrolled_focus = use_state(|| None::<FocusTarget>);
-        let mut sidebar_x_bounds = use_state(|| (0.0_f32, SIDEBAR_DEFAULT_WIDTH));
         let mut last_space_idx = use_state(|| 0usize);
         let mut space_slide_dir = use_state(|| 0.0_f32);
         let mut bottom_overflow_open = use_state(|| false);
@@ -808,8 +815,20 @@ impl Component for SidebarFrame {
 
         let wheel_core = core.clone();
         let on_sidebar_wheel = move |e: Event<WheelEventData>| {
+            if sidebar_state.is_some_and(|s| s.handle_alt_space_scroll(&e, &wheel_core)) {
+                e.stop_propagation();
+                e.prevent_default();
+                return;
+            }
             if !is_private_window && let Some(editing) = space_editing {
                 handle_sidebar_wheel(&e, &wheel_core, editing, displayed_width);
+            }
+        };
+        let scroll_alt_core = core.clone();
+        let on_scroll_alt_wheel = move |e: Event<WheelEventData>| {
+            if sidebar_state.is_some_and(|s| s.handle_alt_space_scroll(&e, &scroll_alt_core)) {
+                e.stop_propagation();
+                e.prevent_default();
             }
         };
 
@@ -1004,13 +1023,22 @@ impl Component for SidebarFrame {
             if *top_overflow_open.peek() {
                 top_overflow_open.set(false);
             }
-            if e.button == Some(MouseButton::Right)
-                && let Some(ms) = &menu_state
-            {
-                e.stop_propagation();
-                let model = ctx_core.model().peek().clone();
-                let position = (e.global_location.x as f32, e.global_location.y as f32);
-                open_sidebar_context_menu(ms, &model, position);
+            if e.button == Some(MouseButton::Right) {
+                if sidebar_state
+                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
+                {
+                    e.stop_propagation();
+                    if let Some(ms) = &menu_state {
+                        ms.suppress_context_menu_briefly();
+                    }
+                    return;
+                }
+                if let Some(ms) = &menu_state {
+                    e.stop_propagation();
+                    let model = ctx_core.model().peek().clone();
+                    let position = (e.global_location.x as f32, e.global_location.y as f32);
+                    open_sidebar_context_menu(ms, &model, position);
+                }
             }
         };
 
@@ -1114,12 +1142,14 @@ impl Component for SidebarFrame {
             .flatten();
 
         let is_tab_dragging = active_drag.as_ref().is_some_and(|d| !d.is_preview);
+        let suppress_insert_bars = sidebar_state.is_some_and(|s| s.group_merge_target.read().is_some())
+            || active_drag.as_ref().is_some_and(|d| d.page_drop.is_some());
         let pinned_tail_drop = is_tab_dragging.then(|| {
             let tail_target = TabMoveTarget::Pinned {
                 space_id: active_space_id,
                 index: pinned_count,
             };
-            let is_targeted = active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
+            let is_targeted = !suppress_insert_bars && active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
             rect()
                 .width(Size::fill())
                 .height(Size::px(8.0))
@@ -1137,7 +1167,7 @@ impl Component for SidebarFrame {
                 space_id: active_space_id,
                 index: normal_count,
             };
-            let is_targeted = active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
+            let is_targeted = !suppress_insert_bars && active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
             rect()
                 .width(Size::fill())
                 .height(Size::px(12.0))
@@ -1158,9 +1188,10 @@ impl Component for SidebarFrame {
             space_id: active_space_id,
             index: 0,
         };
-        let head_targeted = active_drag
-            .as_ref()
-            .is_some_and(|d| d.target == Some(normal_head_target));
+        let head_targeted = !suppress_insert_bars
+            && active_drag
+                .as_ref()
+                .is_some_and(|d| d.target == Some(normal_head_target));
         let separator = rect()
             .width(Size::fill())
             .on_pointer_over(move |_| {
@@ -1301,6 +1332,9 @@ impl Component for SidebarFrame {
                                         .child(
                                             rect()
                                                 .width(Size::fill())
+                                                // Intercept Alt+Scroll before the ScrollView so the tab list does not
+                                                // scroll vertically while snapping between spaces.
+                                                .on_wheel(on_scroll_alt_wheel)
                                                 // The empty space below the tabs (`empty_below`) fills the rest of
                                                 // the sidebar, so it is all one drop target and window-draggable.
                                                 // No `min_height` here: on this auto-height box Freya added it to
@@ -1363,7 +1397,6 @@ impl Component for SidebarFrame {
                 .into_element()
         };
 
-        let edge_core = core.clone();
         rect()
             .width(Size::px(displayed_width))
             .height(Size::fill())
@@ -1371,41 +1404,26 @@ impl Component for SidebarFrame {
             .content(Content::Flex)
             .overflow(Overflow::Clip)
             .on_sized(move |e: Event<SizedEventData>| {
-                sidebar_x_bounds.set_if_modified((e.area.min_x(), e.area.max_x()));
-            })
-            .on_pointer_move(move |e: Event<PointerEventData>| {
-                // DND-02: Dragging a tab within 20px of sidebar left/right edge switches spaces after 1000ms.
-                let Some(state) = sidebar_state else {
-                    return;
-                };
-                if !state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview) {
-                    return;
-                }
-                let px = e.global_location().x as f32;
-                let (min_x, max_x) = *sidebar_x_bounds.peek();
-                let near_left = px >= min_x && px <= min_x + 20.0;
-                let near_right = px <= max_x && px >= max_x - 20.0;
-                if near_left || near_right {
-                    let mut seq_state = state.edge_switch_seq;
-                    let seq = seq_state.peek().wrapping_add(1);
-                    seq_state.set(seq);
-                    let edge_core = edge_core.clone();
-                    spawn(async move {
-                        timer(Duration::from_millis(1000)).await;
-                        if *seq_state.peek() == seq && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview) {
-                            edge_core.invoke_or_log(if near_left {
-                                Command::SpacePrevious
-                            } else {
-                                Command::SpaceNext
-                            });
-                        }
-                    });
+                if let Some(state) = sidebar_state {
+                    let mut bounds = state.sidebar_bounds;
+                    bounds.set_if_modified(Some((
+                        e.area.min_x(),
+                        e.area.min_y(),
+                        e.area.width(),
+                        e.area.height(),
+                    )));
                 }
             })
             .on_pointer_over(move |_| {
                 if let Some(state) = sidebar_state {
                     let mut hov = state.sidebar_hovered;
                     hov.set_if_modified(true);
+                    state.clear_page_drop();
+                }
+            })
+            .on_pointer_move(move |_| {
+                if let Some(state) = sidebar_state {
+                    state.clear_page_drop();
                 }
             })
             .on_pointer_out(move |_| {
@@ -1425,10 +1443,7 @@ impl Component for SidebarFrame {
                         e.modifiers.contains(Modifiers::SHIFT) || matches!(e.key, Key::Named(NamedKey::Shift)),
                     );
                     if matches!(e.key, Key::Named(NamedKey::Escape)) {
-                        let mut drag = state.drag_state;
-                        if drag.peek().as_ref().is_some_and(|d| !d.is_preview) {
-                            drag.set(None);
-                        }
+                        state.abort_active_drag();
                     }
                 }
             })

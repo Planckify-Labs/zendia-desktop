@@ -416,12 +416,17 @@ pub fn hit_test_drop_target(
         }
         let target = DropTarget::Tab { tab_id };
         if accepts_drop(&target, payload) {
+            let hint = if matches!(payload, DragPayload::Tabs { .. }) {
+                "Group into folder"
+            } else {
+                "Load in tab"
+            };
             return Some(ResolvedDropHit {
                 target,
                 highlight_rect: r,
                 insertion_line_y: None,
                 page_view_id: None,
-                hint: "Load in tab".to_string(),
+                hint: hint.to_string(),
             });
         }
     }
@@ -1014,7 +1019,7 @@ impl DragContextState {
             self.backend.update_pointer(window_id, px as f64, py as f64);
         }
         let hit = self.compute_hit(px, py, &payload, source_view_id, core);
-        self.sync_space_dwell(&hit, core);
+        self.sync_space_dwell(&hit, &payload, core);
         self.sync_webchat_hint(&hit, &payload);
         self.sync_page_hover(&hit, &payload, false, px, py, page_ctx);
 
@@ -1061,7 +1066,7 @@ impl DragContextState {
         } else {
             self.compute_hit(px, py, &cur.payload, cur.source_view_id, core)
         };
-        self.sync_space_dwell(&hit, core);
+        self.sync_space_dwell(&hit, &cur.payload, core);
         self.sync_webchat_hint(&hit, &cur.payload);
         self.sync_page_hover(&hit, &cur.payload, false, px, py, page_ctx);
         cur.hovered = hit;
@@ -1134,7 +1139,7 @@ impl DragContextState {
                     return;
                 };
                 let hit = self.compute_hit(px, py, &payload, None, core);
-                self.sync_space_dwell(&hit, core);
+                self.sync_space_dwell(&hit, &payload, core);
                 self.sync_webchat_hint(&hit, &payload);
                 self.sync_page_hover(&hit, &payload, is_pending, px, py, Some(page_ctx));
                 let mut session = self.session;
@@ -1518,7 +1523,11 @@ impl DragContextState {
         hint_state.set_if_modified(None);
     }
 
-    fn sync_space_dwell(&self, hit: &Option<ResolvedDropHit>, core: &CoreView) {
+    fn sync_space_dwell(&self, hit: &Option<ResolvedDropHit>, payload: &DragPayload, core: &CoreView) {
+        if matches!(payload, DragPayload::Tabs { .. }) {
+            self.cancel_space_dwell();
+            return;
+        }
         let hovered_space = hit.as_ref().and_then(|h| match h.target {
             DropTarget::SpaceIcon { space_id } => Some(space_id),
             _ => None,

@@ -614,6 +614,11 @@ pub enum Command {
         tab_id: Option<TabId>,
         folder_id: Option<FolderId>,
     },
+    /// Moves multiple tabs into `folder_id` (or removes them from their folders when `folder_id` is `None`).
+    TabsMoveToFolder {
+        tab_ids: Vec<TabId>,
+        folder_id: Option<FolderId>,
+    },
     TabMoveToSpace {
         tab_id: Option<TabId>,
         space_id: SpaceId,
@@ -623,6 +628,14 @@ pub enum Command {
         space_id: Option<SpaceId>,
         tab_id: Option<TabId>,
         /// Create the folder inside this one.
+        parent_folder_id: Option<FolderId>,
+    },
+    /// Groups multiple tabs into a folder. When `force_new` is true, always creates a new folder (nesting inside
+    /// `parent_folder_id` or the anchor tab's existing folder); when false, joins the first tab's existing folder.
+    FolderGroupTabs {
+        name: Option<String>,
+        tab_ids: Vec<TabId>,
+        force_new: bool,
         parent_folder_id: Option<FolderId>,
     },
     FolderRename {
@@ -2611,8 +2624,10 @@ impl Command {
             Self::TabStartRename { .. } => "tab.start_rename",
             Self::TabMove { .. } => "tab.move",
             Self::TabMoveToFolder { .. } => "tab.move_to_folder",
+            Self::TabsMoveToFolder { .. } => "tabs.move_to_folder",
             Self::TabMoveToSpace { .. } => "tab.move_to_space",
             Self::FolderCreate { .. } => "folder.create",
+            Self::FolderGroupTabs { .. } => "folder.group_tabs",
             Self::FolderRename { .. } => "folder.rename",
             Self::FolderStartRename { .. } => "folder.start_rename",
             Self::FolderDelete { .. } => "folder.delete",
@@ -3695,8 +3710,27 @@ impl Command {
                 };
                 Ok(Self::TabMove { tab_id, target })
             }
-            "tab.move_to_folder" => Ok(Self::TabMoveToFolder {
-                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            "tab.move_to_folder" => {
+                if find_arg(args, "tab_ids").is_some() {
+                    Ok(Self::TabsMoveToFolder {
+                        tab_ids: parse_u64_list_arg(name, args, "tab_ids")?
+                            .into_iter()
+                            .map(TabId)
+                            .collect(),
+                        folder_id: parse_optional_u64_arg(name, args, "folder_id")?.map(FolderId),
+                    })
+                } else {
+                    Ok(Self::TabMoveToFolder {
+                        tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                        folder_id: parse_optional_u64_arg(name, args, "folder_id")?.map(FolderId),
+                    })
+                }
+            }
+            "tabs.move_to_folder" => Ok(Self::TabsMoveToFolder {
+                tab_ids: parse_u64_list_arg(name, args, "tab_ids")?
+                    .into_iter()
+                    .map(TabId)
+                    .collect(),
                 folder_id: parse_optional_u64_arg(name, args, "folder_id")?.map(FolderId),
             }),
             "tab.move_to_space" => Ok(Self::TabMoveToSpace {
@@ -3707,6 +3741,15 @@ impl Command {
                 name: find_arg(args, "name").map(str::to_string),
                 space_id: parse_optional_u64_arg(name, args, "space_id")?.map(SpaceId),
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                parent_folder_id: parse_optional_u64_arg(name, args, "parent_folder_id")?.map(FolderId),
+            }),
+            "folder.group_tabs" => Ok(Self::FolderGroupTabs {
+                name: find_arg(args, "name").map(str::to_string),
+                tab_ids: parse_u64_list_arg(name, args, "tab_ids")?
+                    .into_iter()
+                    .map(TabId)
+                    .collect(),
+                force_new: parse_bool_arg(name, args, "force_new", false)?,
                 parent_folder_id: parse_optional_u64_arg(name, args, "parent_folder_id")?.map(FolderId),
             }),
             "folder.rename" => Ok(Self::FolderRename {
@@ -7131,6 +7174,26 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentSchema::new("name", ArgumentType::String, false, "Folder name"),
                 ArgumentSchema::new("space_id", ArgumentType::SpaceId, false, "Target space"),
                 ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Optional initial tab"),
+            ],
+        },
+        CommandDescriptor {
+            name: "tabs.move_to_folder".to_string(),
+            title: "Move Tabs to Folder".to_string(),
+            description: "Move multiple tabs into a folder or remove them from folders".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_ids", ArgumentType::String, true, "Comma-separated tab IDs"),
+                ArgumentSchema::new("folder_id", ArgumentType::FolderId, false, "Destination folder"),
+            ],
+        },
+        CommandDescriptor {
+            name: "folder.group_tabs".to_string(),
+            title: "Group Tabs into Folder".to_string(),
+            description: "Group tabs into a new or existing tab folder".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("name", ArgumentType::String, false, "Folder name"),
+                ArgumentSchema::new("tab_ids", ArgumentType::String, true, "Comma-separated tab IDs"),
+                ArgumentSchema::new("force_new", ArgumentType::Bool, false, "Always create a new folder"),
+                ArgumentSchema::new("parent_folder_id", ArgumentType::FolderId, false, "Parent folder for nesting"),
             ],
         },
         CommandDescriptor {

@@ -589,7 +589,14 @@ impl Component for ReaderView {
 
         let key_core = core.clone();
         let scroll_core_record = core.clone();
+        let alt_wheel_core = core.clone();
+        let sidebar_state = crate::ui::chrome::sidebar::try_use_sidebar_state();
         let on_wheel = move |e: Event<WheelEventData>| {
+            if sidebar_state.is_some_and(|s| s.handle_alt_space_scroll(&e, &alt_wheel_core)) {
+                e.stop_propagation();
+                e.prevent_default();
+                return;
+            }
             if *ctrl_held.peek() {
                 e.stop_propagation();
                 let mut guard = last_wheel_for_cb.borrow_mut();

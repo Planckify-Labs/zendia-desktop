@@ -95,7 +95,7 @@ pub enum DragPayload {
 pub enum DropTarget {
     /// Insert into the sidebar tab list (pinned, normal, folder, or essentials) at `target`.
     TabList { target: TabMoveTarget },
-    /// Load directly inside an existing tab (or split-merge when dragging another tab).
+    /// Load directly inside an existing tab (or group into a folder when dragging another tab).
     Tab { tab_id: TabId },
     /// Open in (or move tabs into) the target space.
     SpaceIcon { space_id: SpaceId },
@@ -796,17 +796,25 @@ pub fn commands_for_drop(
             }
         },
         DropTarget::Tab { tab_id } => match payload {
-            DragPayload::Tabs { tab_ids } => tab_ids
-                .iter()
-                .find(|&&id| id != *tab_id)
-                .map(|&dragged| {
-                    vec![Command::SplitDrop {
-                        tab_id: dragged,
-                        target_tab_id: *tab_id,
-                        zone: DropZone::Right,
+            DragPayload::Tabs { tab_ids } => {
+                let mut grouped = Vec::with_capacity(tab_ids.len() + 1);
+                grouped.push(*tab_id);
+                for &id in tab_ids {
+                    if id != *tab_id && !grouped.contains(&id) {
+                        grouped.push(id);
+                    }
+                }
+                if grouped.len() >= 2 {
+                    vec![Command::FolderGroupTabs {
+                        name: None,
+                        tab_ids: grouped,
+                        force_new: false,
+                        parent_folder_id: None,
                     }]
-                })
-                .unwrap_or_default(),
+                } else {
+                    Vec::new()
+                }
+            }
             _ => {
                 let urls = payload.extract_urls(search_engine, true);
                 let mut cmds = Vec::with_capacity(urls.len() + 1);
@@ -830,17 +838,13 @@ pub fn commands_for_drop(
             }
         },
         DropTarget::SpaceIcon { space_id } => match payload {
-            DragPayload::Tabs { tab_ids } => {
-                let mut cmds: Vec<Command> = tab_ids
-                    .iter()
-                    .map(|&tab_id| Command::TabMoveToSpace {
-                        tab_id: Some(tab_id),
-                        space_id: *space_id,
-                    })
-                    .collect();
-                cmds.push(Command::SpaceSwitch { space_id: *space_id });
-                cmds
-            }
+            DragPayload::Tabs { tab_ids } => tab_ids
+                .iter()
+                .map(|&tab_id| Command::TabMoveToSpace {
+                    tab_id: Some(tab_id),
+                    space_id: *space_id,
+                })
+                .collect(),
             _ => {
                 let urls = payload.extract_urls(search_engine, true);
                 urls.into_iter()

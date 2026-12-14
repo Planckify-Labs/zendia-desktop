@@ -535,8 +535,7 @@ impl Component for SpaceSwitcherButton {
         let mut press_origin = use_state(|| None::<(f32, f32)>);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
-        // Counts hovers, so a dragged tab that moves on before the switch delay switches nothing.
-        let mut drag_dwell_seq = use_state(|| 0u64);
+        // Space-icon hover no longer switches spaces when dragging tabs.
 
         let space_id = self.space.id;
         use_drop({
@@ -603,6 +602,14 @@ impl Component for SpaceSwitcherButton {
         let on_mouse_down = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
+                if sidebar_state
+                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
+                {
+                    if let Some(menu_state) = &menu_state {
+                        menu_state.suppress_context_menu_briefly();
+                    }
+                    return;
+                }
                 if let Some(menu_state) = &menu_state {
                     let model = menu_core.model().peek().clone();
                     let position = (e.global_location.x as f32, e.global_location.y as f32);
@@ -614,6 +621,9 @@ impl Component for SpaceSwitcherButton {
         // SPC-01: Drag-to-reorder space icons (5px threshold).
         let on_pointer_down = move |e: Event<PointerEventData>| {
             if e.button() == Some(MouseButton::Left) {
+                if let Some(state) = sidebar_state {
+                    state.clear_drag_abort_latch();
+                }
                 press_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
             }
         };
@@ -626,6 +636,7 @@ impl Component for SpaceSwitcherButton {
             let dist = ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
             if dist >= SPACE_DRAG_THRESHOLD_PX
                 && let Some(state) = sidebar_state
+                && !state.is_drag_aborted_until_release()
             {
                 let mut ds = state.dragging_space;
                 if ds.peek().is_none() {
@@ -634,12 +645,13 @@ impl Component for SpaceSwitcherButton {
             }
         };
         let reorder_core = core.clone();
-        let on_global_pointer_up = move |_: Event<PointerEventData>| {
-            if press_origin.peek().is_none() {
+        let on_global_pointer_up = move |e: Event<PointerEventData>| {
+            if press_origin.peek().is_none() || e.button() == Some(MouseButton::Right) {
                 return;
             }
             press_origin.set(None);
             if let Some(state) = sidebar_state {
+                state.clear_drag_abort_latch();
                 let mut ds = state.dragging_space;
                 let current_drag = *ds.peek();
                 if let Some((drag_id, target_idx)) = current_drag
@@ -656,9 +668,6 @@ impl Component for SpaceSwitcherButton {
             }
         };
 
-        // DND-02: A dragged tab held over a space's icon switches to that space after Zen's delay
-        // (`zen.tabs.dnd-switch-space-delay`), so passing over the icons on the way somewhere switches nothing.
-        let drag_switch_core = core.clone();
         let on_pointer_over = move |_| {
             hovered.set_if_modified(true);
             if let Some(state) = sidebar_state {
@@ -668,20 +677,6 @@ impl Component for SpaceSwitcherButton {
                     && drag_id != space_id
                 {
                     ds.set(Some((drag_id, index)));
-                }
-                let tab_dragging = state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview);
-                if tab_dragging {
-                    let seq = drag_dwell_seq.peek().wrapping_add(1);
-                    drag_dwell_seq.set(seq);
-                    let core = drag_switch_core.clone();
-                    spawn(async move {
-                        timer(zendia_browser_core::dnd::DND_SWITCH_SPACE_DELAY).await;
-                        if *drag_dwell_seq.peek() == seq
-                            && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
-                        {
-                            core.invoke_or_log(Command::SpaceSwitch { space_id });
-                        }
-                    });
                 }
             }
         };
@@ -789,8 +784,6 @@ impl Component for SpaceSwitcherButton {
                 .on_pointer_over(on_pointer_over)
                 .on_pointer_out(move |_| {
                     hovered.set_if_modified(false);
-                    let next = drag_dwell_seq.peek().wrapping_add(1);
-                    drag_dwell_seq.set(next);
                 })
                 .on_pointer_down(on_pointer_down)
                 .on_global_pointer_move(on_global_pointer_move)

@@ -13,6 +13,7 @@ use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, motion};
 use freya::prelude::*;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use zendia_browser_core::model::{FolderId, SpaceId, TabId, TabMoveTarget};
 use zendia_browser_core::split::DropZone;
 
@@ -81,6 +82,9 @@ pub struct SidebarViewState {
     pub preview_hovered_separator: State<bool>,
     /// Pointer is currently inside the sidebar frame (`#navigator-toolbox[zen-has-implicit-hover="true"]`).
     pub sidebar_hovered: State<bool>,
+    /// Measured logical bounds `(x, y, width, height)` of the currently mounted sidebar frame, used to keep
+    /// `PageArea` behind a floating compact sidebar from claiming tab drags.
+    pub sidebar_bounds: State<Option<(f32, f32, f32, f32)>>,
     /// Multi-selected vertical tab IDs (`Ctrl+Click` / `Shift+Click`).
     pub selected_tabs: State<Vec<TabId>>,
     /// Anchor tab for `Shift+Click` range selection.
@@ -88,23 +92,27 @@ pub struct SidebarViewState {
     /// Tab currently playing its rename commit confirmation pulse (`250ms`).
     pub recently_renamed_tab: State<Option<TabId>>,
     pub rename_pulse_seq: State<u64>,
-    /// Live keyboard modifier tracking for pointer clicks (`Ctrl+Click`, `Shift+Click`).
+    /// Live keyboard modifier tracking for pointer clicks (`Ctrl+Click`, `Shift+Click`) and `Alt+Scroll`.
     pub ctrl_held: State<bool>,
     pub shift_held: State<bool>,
+    pub alt_held: State<bool>,
+    /// Accumulated smooth-scroll delta and last timestamp for `Alt+Scroll` space snapping.
+    pub alt_wheel_acc: State<(f64, Option<Instant>)>,
     /// The folder being dragged, if any (`FLD-05`/`DND-01`).
     pub dragging_folder: State<Option<FolderDrag>>,
-    /// Target tab highlighted for 300ms center-50% split-view merge during tab drag (`DND-03`).
-    pub split_merge_target: State<Option<TabId>>,
-    /// Sequence counter cancelling stale 300ms split-merge dwell timers (`DND-03`).
-    pub split_dwell_seq: State<u64>,
+    /// Target tab highlighted for immediate tab-onto-tab grouping into a new folder during tab drag.
+    pub group_merge_target: State<Option<TabId>>,
+    /// True after a right-click or Escape aborts an active drag while the left button may still be held down,
+    /// preventing pointer movement from restarting the drag before release.
+    pub drag_aborted_until_release: State<bool>,
+    /// Timestamp of the last drag abort so any right-click context menu handler in the same click is suppressed.
+    pub last_drag_abort: State<Option<Instant>>,
     /// True when the active tab drag pointer has moved outside window bounds (`DND-04` tear-off preview).
     pub detached_out_of_bounds: State<bool>,
     /// Active space switcher drag-to-reorder state `(space_id, target_index)` (`SPC-01`).
     pub dragging_space: State<Option<(SpaceId, usize)>>,
     /// Spaces whose pinned tabs section is currently collapsed via the SpaceHeader chevron (`SPC-04`).
     pub collapsed_pinned_spaces: State<Vec<SpaceId>>,
-    /// Sequence counter cancelling stale 1000ms edge-hover space switch timers during drag (`DND-02`).
-    pub edge_switch_seq: State<u64>,
     /// Gallery preview: draw the media controls as if hovered (title, artist and progress shown).
     pub preview_media_expanded: State<bool>,
     /// Compact mode: the hidden sidebar is slid out over the page.
@@ -279,18 +287,12 @@ impl SidebarViewState {
         self.collapsed_pinned_spaces.read().contains(&space_id)
     }
 
-    /// Clears transient drag flags (`split_merge_target`, `detached_out_of_bounds`, dwell timers).
+    /// Clears transient drag flags (`group_merge_target`, `detached_out_of_bounds`).
     pub fn clear_drag_extras(&self) {
-        let mut merge = self.split_merge_target;
+        let mut merge = self.group_merge_target;
         merge.set_if_modified(None);
-        let mut dwell = self.split_dwell_seq;
-        let next_dwell = dwell.peek().wrapping_add(1);
-        dwell.set(next_dwell);
         let mut detached = self.detached_out_of_bounds;
         detached.set_if_modified(false);
-        let mut edge = self.edge_switch_seq;
-        let next_edge = edge.peek().wrapping_add(1);
-        edge.set(next_edge);
     }
 
     /// Clears all transient sidebar view state (rename, drag, selection, and gallery preview flags).
@@ -314,12 +316,22 @@ impl SidebarViewState {
         sep.set_if_modified(false);
         let mut sb_hov = self.sidebar_hovered;
         sb_hov.set_if_modified(false);
+        let mut sb_bounds = self.sidebar_bounds;
+        sb_bounds.set_if_modified(None);
         let mut renamed = self.recently_renamed_tab;
         renamed.set_if_modified(None);
         let mut ctrl = self.ctrl_held;
         ctrl.set_if_modified(false);
         let mut shift = self.shift_held;
         shift.set_if_modified(false);
+        let mut alt = self.alt_held;
+        alt.set_if_modified(false);
+        let mut alt_acc = self.alt_wheel_acc;
+        alt_acc.set((0.0, None));
+        let mut aborted_latch = self.drag_aborted_until_release;
+        aborted_latch.set_if_modified(false);
+        let mut last_abort = self.last_drag_abort;
+        last_abort.set_if_modified(None);
         let mut media = self.preview_media_expanded;
         media.set_if_modified(false);
         let mut revealed = self.compact_revealed;
@@ -332,11 +344,78 @@ impl SidebarViewState {
         ignore.set_if_modified(false);
     }
 
-    /// Ends a tab drag whose own row is gone: a drag that switched space unmounts the row it started in, and with it
-    /// the handler that drops it. Dropped as a row drops it (`cancel` drops nothing). A drag a row still holds is
-    /// left to the row, which runs first.
-    pub fn finish_orphaned_tab_drag(&self, core: &crate::ui::core_view::CoreView, cancel: bool) {
+    /// Commits (or cancels) a finished sidebar tab drag: detach out of bounds, split over the page area,
+    /// group onto another tab into a folder, or reorder/move into a folder/section.
+    pub fn commit_tab_drag(&self, drag: SidebarDragState, core: &crate::ui::core_view::CoreView, cancel: bool) {
         use zendia_browser_core::commands::Command;
+        let group_target = *self.group_merge_target.peek();
+        let detached = *self.detached_out_of_bounds.peek();
+        let selected = self.selected_tabs.peek().clone();
+        let dragged_tabs: Vec<TabId> = if selected.len() > 1 && selected.contains(&drag.tab_id) {
+            selected
+        } else {
+            vec![drag.tab_id]
+        };
+        self.clear_drag_extras();
+        if cancel {
+            return;
+        }
+        if dragged_tabs.len() > 1 {
+            self.clear_tab_selection();
+        }
+        let tab_id = drag.tab_id;
+        if detached {
+            core.invoke_or_log(Command::TabDetachToNewWindow { tab_id });
+        } else if let Some(page_drop) = drag.page_drop {
+            core.invoke_or_log(Command::SplitDrop {
+                tab_id,
+                target_tab_id: page_drop.target_tab,
+                zone: page_drop.zone,
+            });
+        } else if let Some(target_tab_id) = group_target.filter(|target| !dragged_tabs.contains(target)) {
+            let mut tab_ids = Vec::with_capacity(dragged_tabs.len() + 1);
+            tab_ids.push(target_tab_id);
+            tab_ids.extend(dragged_tabs);
+            core.invoke_or_log(Command::FolderGroupTabs {
+                name: None,
+                tab_ids,
+                force_new: false,
+                parent_folder_id: None,
+            });
+        } else if let Some(target) = drag.target {
+            if dragged_tabs.len() == 1 {
+                core.invoke_or_log(Command::TabMove { tab_id, target });
+            } else {
+                for (offset, id) in dragged_tabs.into_iter().enumerate() {
+                    let step_target = match target {
+                        TabMoveTarget::Essential { index } => TabMoveTarget::Essential {
+                            index: index.saturating_add(offset),
+                        },
+                        TabMoveTarget::Pinned { space_id, index } => TabMoveTarget::Pinned {
+                            space_id,
+                            index: index.saturating_add(offset),
+                        },
+                        TabMoveTarget::Folder { folder_id, index } => TabMoveTarget::Folder {
+                            folder_id,
+                            index: index.saturating_add(offset),
+                        },
+                        TabMoveTarget::Normal { space_id, index } => TabMoveTarget::Normal {
+                            space_id,
+                            index: index.saturating_add(offset),
+                        },
+                    };
+                    core.invoke_or_log(Command::TabMove {
+                        tab_id: id,
+                        target: step_target,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Ends a tab drag whose own row is gone (e.g., lost release or unmounted row). Dropped as a row drops it
+    /// (`cancel` drops nothing). A drag a row still holds is left to the row, which runs first.
+    pub fn finish_orphaned_tab_drag(&self, core: &crate::ui::core_view::CoreView, cancel: bool) {
         let finished = {
             let mut drag = self.drag_state;
             if drag.peek().as_ref().is_some_and(|d| !d.is_preview) {
@@ -348,55 +427,206 @@ impl SidebarViewState {
         let Some(drag) = finished else {
             return;
         };
-        let split_target = *self.split_merge_target.peek();
-        let detached = *self.detached_out_of_bounds.peek();
-        self.clear_drag_extras();
-        if cancel {
-            return;
-        }
-        let tab_id = drag.tab_id;
-        if detached {
-            core.invoke_or_log(Command::TabDetachToNewWindow { tab_id });
-        } else if let Some(target_tab_id) = split_target {
-            core.invoke_or_log(Command::SplitDrop {
-                tab_id,
-                target_tab_id,
-                zone: DropZone::Right,
-            });
-        } else if let Some(page_drop) = drag.page_drop {
-            core.invoke_or_log(Command::SplitDrop {
-                tab_id,
-                target_tab_id: page_drop.target_tab,
-                zone: page_drop.zone,
-            });
-        } else if let Some(target) = drag.target {
-            core.invoke_or_log(Command::TabMove { tab_id, target });
-        }
+        self.commit_tab_drag(drag, core, cancel);
     }
 
-    /// Updates the drag drop target while a live drag is in progress.
+    /// Updates the drag drop target while a live drag is in progress, clearing any active tab-to-tab group target
+    /// and any stale page-area split target.
     pub fn set_drag_target(&self, target: TabMoveTarget) {
         let mut drag = self.drag_state;
-        let should_update = drag
+        if !drag.peek().as_ref().is_some_and(|d| !d.is_preview) {
+            return;
+        }
+        self.clear_group_merge();
+        let needs_update = drag
             .peek()
             .as_ref()
-            .is_some_and(|d| !d.is_preview && d.target != Some(target));
-        if should_update {
-            if let Some(current) = drag.write().as_mut() {
-                current.target = Some(target);
-            }
-            // A new place to drop disarms a split armed over a tab: releasing goes where the pointer is now.
-            self.cancel_split_merge();
+            .is_some_and(|d| d.target != Some(target) || d.page_drop.is_some());
+        if needs_update && let Some(current) = drag.write().as_mut() {
+            current.target = Some(target);
+            current.page_drop = None;
         }
     }
 
-    /// Disarms the split a dragged tab offers over another tab, and any dwell still counting towards one.
-    pub fn cancel_split_merge(&self) {
-        let mut merge = self.split_merge_target;
+    /// Marks `target` as the tab that the dragged tab(s) will group with into a new folder on drop, clearing any
+    /// page-area split target when arming a group.
+    pub fn set_group_merge_target(&self, target: Option<TabId>) {
+        if target.is_some() {
+            self.clear_page_drop();
+        }
+        let mut merge = self.group_merge_target;
+        merge.set_if_modified(target);
+    }
+
+    /// Clears any active page-area split drop target on the live tab drag.
+    pub fn clear_page_drop(&self) {
+        let mut drag = self.drag_state;
+        if drag
+            .peek()
+            .as_ref()
+            .is_some_and(|d| !d.is_preview && d.page_drop.is_some())
+            && let Some(current) = drag.write().as_mut()
+        {
+            current.page_drop = None;
+        }
+    }
+
+    /// Whether global window coordinates `(gx, gy)` lie inside the visible sidebar frame.
+    pub fn is_over_sidebar(&self, gx: f32, gy: f32) -> bool {
+        if *self.sidebar_hovered.peek() {
+            return true;
+        }
+        self.sidebar_bounds
+            .peek()
+            .is_some_and(|(x, y, w, h)| w > 0.0 && h > 0.0 && gx >= x && gx <= x + w && gy >= y && gy <= y + h)
+    }
+
+    /// Clears any active tab-to-tab group merge target.
+    pub fn clear_group_merge(&self) {
+        let mut merge = self.group_merge_target;
         merge.set_if_modified(None);
-        let mut dwell = self.split_dwell_seq;
-        let next = dwell.peek().wrapping_add(1);
-        dwell.set(next);
+    }
+
+    /// Whether a live tab, folder, or space drag is currently in progress.
+    pub fn is_any_drag_active(&self) -> bool {
+        self.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
+            || self.dragging_folder.peek().is_some()
+            || self.dragging_space.peek().is_some()
+    }
+
+    /// Aborts any active sidebar drag (tab, folder, or space) without committing it, latches abort until the
+    /// primary button is released, and records the timestamp so the aborting right-click never opens a menu.
+    pub fn abort_active_drag(&self) -> bool {
+        let had_tab = {
+            let mut drag = self.drag_state;
+            if drag.peek().as_ref().is_some_and(|d| !d.is_preview) {
+                drag.set(None);
+                true
+            } else {
+                false
+            }
+        };
+        let had_folder = {
+            let mut df = self.dragging_folder;
+            if df.peek().is_some() {
+                df.set(None);
+                true
+            } else {
+                false
+            }
+        };
+        let had_space = {
+            let mut ds = self.dragging_space;
+            if ds.peek().is_some() {
+                ds.set(None);
+                true
+            } else {
+                false
+            }
+        };
+        if had_tab || had_folder || had_space {
+            self.clear_drag_extras();
+            let mut latch = self.drag_aborted_until_release;
+            latch.set_if_modified(true);
+            let mut aborted = self.last_drag_abort;
+            aborted.set(Some(Instant::now()));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears the post-abort latch when a fresh press starts or a drag press ends.
+    pub fn clear_drag_abort_latch(&self) {
+        let mut latch = self.drag_aborted_until_release;
+        latch.set_if_modified(false);
+    }
+
+    /// True if the current press already had its drag aborted (e.g. via right-click or Escape).
+    pub fn is_drag_aborted_until_release(&self) -> bool {
+        *self.drag_aborted_until_release.peek()
+    }
+
+    /// True while a drag is active or was just aborted by a right-click within the last 250ms.
+    pub fn suppress_context_menu_after_drag_abort(&self) -> bool {
+        self.is_any_drag_active()
+            || self
+                .last_drag_abort
+                .peek()
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+    }
+
+    /// Handles `Alt + mouse scroll up/down` anywhere in the window to snap directly to the previous/next space.
+    ///
+    /// Returns `true` when Alt is held and the event was consumed (preventing page or sidebar scrolling).
+    pub fn handle_alt_space_scroll(
+        &self,
+        e: &Event<WheelEventData>,
+        core: &crate::ui::core_view::CoreView,
+    ) -> bool {
+        if !*self.alt_held.peek() {
+            return false;
+        }
+        let can_switch = {
+            let model = core.model().peek();
+            !model.is_private_window() && model.spaces.len() > 1
+        };
+        if !can_switch {
+            return false;
+        }
+        let mut acc_state = self.alt_wheel_acc;
+        if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            acc_state.set((0.0, None));
+            return true;
+        }
+        let delta = if e.delta_y.abs() >= e.delta_x.abs() {
+            e.delta_y
+        } else {
+            e.delta_x
+        };
+        let now = Instant::now();
+        let (mut acc, last_at) = *acc_state.peek();
+        if last_at.is_some_and(|prev| now.duration_since(prev) > Duration::from_millis(220)) {
+            acc = 0.0;
+        }
+        let step = alt_scroll_space_step(delta, e.source, &mut acc);
+        acc_state.set((acc, Some(now)));
+        if let Some(dir) = step {
+            use zendia_browser_core::commands::Command;
+            core.invoke_or_log(if dir < 0 {
+                Command::SpacePrevious
+            } else {
+                Command::SpaceNext
+            });
+        }
+        true
+    }
+}
+
+/// Resolves one `Alt + wheel` event into a space step (`-1` = previous space, `+1` = next space).
+///
+/// Every discrete mouse-wheel notch (`WheelSource::Line` with `|delta| >= 15.0`) snaps immediately to the previous
+/// or next space; smooth pixel/fractional scrolls accumulate to one notch (`40.0` px) per snap.
+pub fn alt_scroll_space_step(delta: f64, source: WheelSource, acc: &mut f64) -> Option<i8> {
+    if delta.abs() < 0.01 {
+        return None;
+    }
+    const DISCRETE_LINE_MIN: f64 = 15.0;
+    const SMOOTH_STEP_THRESHOLD: f64 = 40.0;
+    if matches!(source, WheelSource::Line) && delta.abs() >= DISCRETE_LINE_MIN {
+        *acc = 0.0;
+        return Some(if delta > 0.0 { -1 } else { 1 });
+    }
+    if (*acc > 0.0 && delta < 0.0) || (*acc < 0.0 && delta > 0.0) {
+        *acc = 0.0;
+    }
+    *acc += delta;
+    if acc.abs() >= SMOOTH_STEP_THRESHOLD {
+        let dir = if *acc > 0.0 { -1 } else { 1 };
+        *acc = 0.0;
+        Some(dir)
+    } else {
+        None
     }
 }
 
@@ -422,19 +652,22 @@ pub fn use_provide_sidebar_state() -> SidebarViewState {
     let preview_hovered_tab = use_state(|| None::<TabId>);
     let preview_hovered_separator = use_state(|| false);
     let sidebar_hovered = use_state(|| false);
+    let sidebar_bounds = use_state(|| None::<(f32, f32, f32, f32)>);
     let selected_tabs = use_state(Vec::<TabId>::new);
     let selection_anchor = use_state(|| None::<TabId>);
     let recently_renamed_tab = use_state(|| None::<TabId>);
     let rename_pulse_seq = use_state(|| 0u64);
     let ctrl_held = use_state(|| false);
     let shift_held = use_state(|| false);
+    let alt_held = use_state(|| false);
+    let alt_wheel_acc = use_state(|| (0.0_f64, None::<Instant>));
     let dragging_folder = use_state(|| None::<FolderDrag>);
-    let split_merge_target = use_state(|| None::<TabId>);
-    let split_dwell_seq = use_state(|| 0u64);
+    let group_merge_target = use_state(|| None::<TabId>);
+    let drag_aborted_until_release = use_state(|| false);
+    let last_drag_abort = use_state(|| None::<Instant>);
     let detached_out_of_bounds = use_state(|| false);
     let dragging_space = use_state(|| None::<(SpaceId, usize)>);
     let collapsed_pinned_spaces = use_state(Vec::<SpaceId>::new);
-    let edge_switch_seq = use_state(|| 0u64);
     let preview_media_expanded = use_state(|| false);
     let compact_revealed = use_state(|| false);
     let compact_pinned = use_state(|| false);
@@ -454,19 +687,22 @@ pub fn use_provide_sidebar_state() -> SidebarViewState {
         preview_hovered_tab,
         preview_hovered_separator,
         sidebar_hovered,
+        sidebar_bounds,
         selected_tabs,
         selection_anchor,
         recently_renamed_tab,
         rename_pulse_seq,
         ctrl_held,
         shift_held,
+        alt_held,
+        alt_wheel_acc,
         dragging_folder,
-        split_merge_target,
-        split_dwell_seq,
+        group_merge_target,
+        drag_aborted_until_release,
+        last_drag_abort,
         detached_out_of_bounds,
         dragging_space,
         collapsed_pinned_spaces,
-        edge_switch_seq,
         preview_media_expanded,
         compact_revealed,
         compact_pinned,
@@ -529,5 +765,27 @@ mod tests {
             compute_tab_selection_range(&ordered, TabId(99), TabId(3)),
             vec![TabId(3)]
         );
+    }
+
+    #[test]
+    fn alt_scroll_snaps_every_discrete_notch_and_accumulates_smooth_pixels() {
+        let mut acc = 0.0;
+        // Discrete mouse wheel up (+53) snaps to previous space (-1) every notch.
+        assert_eq!(alt_scroll_space_step(53.0, WheelSource::Line, &mut acc), Some(-1));
+        assert_eq!(alt_scroll_space_step(53.0, WheelSource::Line, &mut acc), Some(-1));
+        // Discrete mouse wheel down (-53) snaps to next space (+1) every notch.
+        assert_eq!(alt_scroll_space_step(-53.0, WheelSource::Line, &mut acc), Some(1));
+        assert_eq!(alt_scroll_space_step(-53.0, WheelSource::Line, &mut acc), Some(1));
+
+        // Smooth pixel scroll accumulates until threshold (40px) before snapping once.
+        assert_eq!(alt_scroll_space_step(-15.0, WheelSource::Pixel, &mut acc), None);
+        assert_eq!(alt_scroll_space_step(-15.0, WheelSource::Pixel, &mut acc), None);
+        assert_eq!(alt_scroll_space_step(-15.0, WheelSource::Pixel, &mut acc), Some(1));
+        assert_eq!(acc, 0.0);
+
+        // Reversing direction resets accumulated partial travel.
+        assert_eq!(alt_scroll_space_step(-25.0, WheelSource::Pixel, &mut acc), None);
+        assert_eq!(alt_scroll_space_step(20.0, WheelSource::Pixel, &mut acc), None);
+        assert_eq!(alt_scroll_space_step(25.0, WheelSource::Pixel, &mut acc), Some(-1));
     }
 }

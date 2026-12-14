@@ -151,6 +151,9 @@ impl Component for SplitGroupChip {
             let loc = (e.global_location().x as f32, e.global_location().y as f32);
             fb_down(e);
             if is_left {
+                if let Some(state) = sidebar_state {
+                    state.clear_drag_abort_latch();
+                }
                 press_origin.set(Some(loc));
             }
         };
@@ -172,7 +175,7 @@ impl Component for SplitGroupChip {
                         current.pointer_x = px;
                         current.pointer_y = py;
                     }
-                } else if dist >= DRAG_THRESHOLD_PX {
+                } else if !state.is_drag_aborted_until_release() && dist >= DRAG_THRESHOLD_PX {
                     drag.set(Some(SidebarDragState {
                         tab_id,
                         tab_title: drag_title.clone(),
@@ -190,12 +193,14 @@ impl Component for SplitGroupChip {
         let drop_core = core.clone();
         let mut fb_up = feedback.on_pointer_up();
         let on_global_pointer_up = move |e: Event<PointerEventData>| {
+            let is_right = e.button() == Some(MouseButton::Right);
             fb_up(e);
-            if press_origin.peek().is_none() {
+            if press_origin.peek().is_none() || is_right {
                 return;
             }
             press_origin.set(None);
             if let Some(state) = sidebar_state {
+                state.clear_drag_abort_latch();
                 let finished = {
                     let mut drag = state.drag_state;
                     if drag
@@ -209,16 +214,7 @@ impl Component for SplitGroupChip {
                     }
                 };
                 if let Some(drag) = finished {
-                    state.clear_drag_extras();
-                    if let Some(page_drop) = drag.page_drop {
-                        drop_core.invoke_or_log(Command::SplitDrop {
-                            tab_id,
-                            target_tab_id: page_drop.target_tab,
-                            zone: page_drop.zone,
-                        });
-                    } else if let Some(target) = drag.target {
-                        drop_core.invoke_or_log(Command::TabMove { tab_id, target });
-                    }
+                    state.commit_tab_drag(drag, &drop_core, false);
                 }
             }
         };
@@ -321,6 +317,14 @@ impl Component for SplitGroupChip {
             .on_mouse_down(move |e: Event<MouseEventData>| {
                 if e.button == Some(MouseButton::Right) {
                     e.stop_propagation();
+                    if sidebar_state
+                        .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
+                    {
+                        if let Some(menu_state) = &menu_state {
+                            menu_state.suppress_context_menu_briefly();
+                        }
+                        return;
+                    }
                     if let Some(menu_state) = &menu_state {
                         let model = menu_core.model().peek().clone();
                         let position = (e.global_location.x as f32, e.global_location.y as f32);

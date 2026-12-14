@@ -4791,7 +4791,7 @@ impl StubBackend {
     }
 
     fn handle_tab_move(&self, tab_id: TabId, target: TabMoveTarget) -> CommandResult {
-        let (tabs, essentials, pinned_tabs, folders) = {
+        let (tabs, essentials, pinned_tabs, folders, split_events) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(tab_pos) = state.model.tabs.iter().position(|t| t.id == tab_id) else {
                 return Err(CommandError::TargetNotFound {
@@ -4801,10 +4801,11 @@ impl StubBackend {
             };
 
             let active_space = state.model.active_space.unwrap_or(SpaceId(1));
+            let old_space = state.model.tabs[tab_pos].space_id;
 
             // Validate destination space/folder before mutating state.
-            match target {
-                TabMoveTarget::Normal { space_id, .. } | TabMoveTarget::Pinned { space_id, .. } => {
+            let leaves_normal_space = match target {
+                TabMoveTarget::Normal { space_id, .. } => {
                     let resolved = space_id.unwrap_or(active_space);
                     if state.model.space(resolved).is_none() {
                         return Err(CommandError::TargetNotFound {
@@ -4812,6 +4813,17 @@ impl StubBackend {
                             target: format!("space {}", resolved.0),
                         });
                     }
+                    old_space != Some(resolved)
+                }
+                TabMoveTarget::Pinned { space_id, .. } => {
+                    let resolved = space_id.unwrap_or(active_space);
+                    if state.model.space(resolved).is_none() {
+                        return Err(CommandError::TargetNotFound {
+                            command: "tab.move".to_string(),
+                            target: format!("space {}", resolved.0),
+                        });
+                    }
+                    true
                 }
                 TabMoveTarget::Folder { folder_id, .. } => {
                     if state.model.folder(folder_id).is_none() {
@@ -4820,6 +4832,7 @@ impl StubBackend {
                             target: format!("folder {}", folder_id.0),
                         });
                     }
+                    true
                 }
                 TabMoveTarget::Essential { .. } => {
                     let already_essential = state.model.essentials.iter().any(|e| e.tab_id == tab_id);
@@ -4828,8 +4841,15 @@ impl StubBackend {
                             "essentials limit ({MAX_ESSENTIALS}) reached"
                         )));
                     }
+                    true
                 }
-            }
+            };
+
+            let split_events = if leaves_normal_space {
+                page_layouts::detach_from_groups(&mut state, &[tab_id], None)
+            } else {
+                Vec::new()
+            };
 
             // Strip old section memberships.
             state.model.essentials.retain(|item| item.tab_id != tab_id);
@@ -4930,9 +4950,13 @@ impl StubBackend {
                 state.model.essentials.clone(),
                 state.model.pinned_tabs.clone(),
                 state.model.folders.clone(),
+                split_events,
             )
         };
 
+        for event in split_events {
+            self.bus.publish(event);
+        }
         self.bus.publish(Event::TabsReordered {
             tabs,
             essentials,
@@ -4974,6 +4998,44 @@ impl StubBackend {
             }
         };
         self.handle_tab_move(tab_id, target)
+    }
+
+    fn handle_tabs_move_to_folder(&self, tab_ids: Vec<TabId>, folder_id: Option<FolderId>) -> CommandResult {
+        let mut unique = Vec::with_capacity(tab_ids.len());
+        for id in tab_ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.is_empty() {
+            return Err(CommandError::InvalidArgument {
+                command: "tabs.move_to_folder".to_string(),
+                message: "at least one tab_id is required".to_string(),
+            });
+        }
+        {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(fid) = folder_id
+                && state.model.folder(fid).is_none()
+            {
+                return Err(CommandError::TargetNotFound {
+                    command: "tabs.move_to_folder".to_string(),
+                    target: format!("folder {}", fid.0),
+                });
+            }
+            for &id in &unique {
+                if state.model.tab(id).is_none() {
+                    return Err(CommandError::TargetNotFound {
+                        command: "tabs.move_to_folder".to_string(),
+                        target: format!("tab {}", id.0),
+                    });
+                }
+            }
+        }
+        for id in unique {
+            self.handle_tab_move_to_folder(id, folder_id)?;
+        }
+        Ok(())
     }
 
     fn handle_tab_move_to_space(&self, tab_id: TabId, space_id: SpaceId) -> CommandResult {
@@ -5037,6 +5099,86 @@ impl StubBackend {
         Ok(())
     }
 
+    fn handle_folder_group_tabs(
+        &self,
+        name: Option<String>,
+        tab_ids: Vec<TabId>,
+        force_new: bool,
+        parent_folder_id: Option<FolderId>,
+    ) -> CommandResult {
+        let mut unique: Vec<TabId> = Vec::with_capacity(tab_ids.len());
+        for id in tab_ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.is_empty() {
+            return Err(CommandError::InvalidArgument {
+                command: "folder.group_tabs".to_string(),
+                message: "at least one tab_id is required".to_string(),
+            });
+        }
+        let (anchor_tab, existing_folder, target_space) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut valid = Vec::with_capacity(unique.len());
+            for id in unique {
+                if state.model.tab(id).is_some() {
+                    valid.push(id);
+                } else {
+                    return Err(CommandError::TargetNotFound {
+                        command: "folder.group_tabs".to_string(),
+                        target: format!("tab {}", id.0),
+                    });
+                }
+            }
+            let first = valid[0];
+            let anchor = state.model.tab(first).expect("validated");
+            let space = parent_folder_id
+                .and_then(|pid| state.model.folder(pid))
+                .map(|f| f.space_id)
+                .or(anchor.space_id)
+                .or(state.model.active_space);
+            (valid, anchor.folder_id, space)
+        };
+
+        if !force_new
+            && parent_folder_id.is_none()
+            && let Some(folder_id) = existing_folder
+        {
+            let mut insert_idx = {
+                let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                state.model.folder(folder_id).map_or(0, |f| f.tab_ids.len())
+            };
+            for &tab_id in &anchor_tab[1..] {
+                self.handle_tab_move(
+                    tab_id,
+                    TabMoveTarget::Folder {
+                        folder_id,
+                        index: insert_idx,
+                    },
+                )?;
+                insert_idx += 1;
+            }
+            return Ok(());
+        }
+
+        let unnamed = name.as_deref().is_none_or(|n| n.trim().is_empty());
+        let folder_id = self.create_folder(name, target_space, Some(anchor_tab[0]), parent_folder_id)?;
+        for (offset, &tab_id) in anchor_tab[1..].iter().enumerate() {
+            self.handle_tab_move(
+                tab_id,
+                TabMoveTarget::Folder {
+                    folder_id,
+                    index: offset + 1,
+                },
+            )?;
+        }
+        if unnamed {
+            self.request_view(ViewRequest::FolderRename { folder_id });
+        }
+        Ok(())
+    }
+
     /// Creates a folder (inside `parent_folder_id` if given) and returns its id.
     pub(crate) fn create_folder(
         &self,
@@ -5045,7 +5187,7 @@ impl StubBackend {
         tab_id: Option<TabId>,
         parent_folder_id: Option<FolderId>,
     ) -> Result<FolderId, CommandError> {
-        let (folder, moved_tab_id, parent) = {
+        let (folder, moved_tab_id, parent, uncollapsed_pinned) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(parent_id) = parent_folder_id
                 && state.model.folder(parent_id).is_none()
@@ -5134,13 +5276,23 @@ impl StubBackend {
                     parent_folder.collapsed = false;
                 }
             }
-            (folder, tab_id, parent)
+            let uncollapsed_pinned = state
+                .model
+                .collapsed_pinned_spaces
+                .remove(&target_space)
+                .then(|| state.model.collapsed_pinned_spaces.clone());
+            (folder, tab_id, parent, uncollapsed_pinned)
         };
 
         let folder_id = folder.id;
         self.bus.publish(Event::FolderCreated { folder });
         if parent.is_some() {
             self.publish_folder_hierarchy();
+        }
+        if let Some(collapsed_pinned_spaces) = uncollapsed_pinned {
+            self.bus.publish(Event::PinnedCollapsedChanged {
+                collapsed_pinned_spaces,
+            });
         }
         if let Some(tab_id) = moved_tab_id {
             self.handle_tab_move(tab_id, TabMoveTarget::Folder { folder_id, index: 0 })?;
@@ -7079,6 +7231,7 @@ impl BrowserCore for StubBackend {
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 self.handle_tab_move_to_folder(target, folder_id)
             }
+            Command::TabsMoveToFolder { tab_ids, folder_id } => self.handle_tabs_move_to_folder(tab_ids, folder_id),
             Command::TabMoveToSpace { tab_id, space_id } => {
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 self.handle_tab_move_to_space(target, space_id)
@@ -7089,6 +7242,12 @@ impl BrowserCore for StubBackend {
                 tab_id,
                 parent_folder_id,
             } => self.handle_folder_create(name, space_id, tab_id, parent_folder_id),
+            Command::FolderGroupTabs {
+                name,
+                tab_ids,
+                force_new,
+                parent_folder_id,
+            } => self.handle_folder_group_tabs(name, tab_ids, force_new, parent_folder_id),
             Command::FolderRename { folder_id, name } => self.handle_folder_rename(folder_id, name),
             Command::FolderStartRename { folder_id } => self.handle_folder_start_rename(folder_id),
             Command::FolderDelete { folder_id } => self.handle_folder_delete(folder_id),

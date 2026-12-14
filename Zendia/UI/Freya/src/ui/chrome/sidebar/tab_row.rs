@@ -9,7 +9,7 @@
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::fade_text::FadeText;
 use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
-use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
+use crate::ui::chrome::menus::{open_tab_context_menu, open_tab_context_menu_for_tabs, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
@@ -87,14 +87,11 @@ impl Component for VerticalTabRow {
         let address_bar_state = try_use_address_bar_state();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut hovered = use_state(|| false);
-        // Where a dragged tab's pointer came to rest over this row, and whether a split dwell is counting.
-        let mut dwell_anchor = use_state(|| (f32::NAN, f32::NAN));
-        let mut dwell_started = use_state(|| false);
         let mut close_hovered = use_state(|| false);
         let mut audio_hovered = use_state(|| false);
         let mut last_click = use_state(|| None::<Instant>);
         let mut press_origin = use_state(|| None::<(f32, f32)>);
-        let mut row_bounds = use_state(|| (0.0_f32, TAB_ROW_HEIGHT));
+        let mut row_height = use_state(|| TAB_ROW_HEIGHT);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
@@ -148,16 +145,20 @@ impl Component for VerticalTabRow {
             }
         });
 
+        let group_merge_target = sidebar_state.and_then(|s| *s.group_merge_target.read());
         let (is_being_dragged, is_drop_before, drag_active) =
             match sidebar_state.and_then(|s| s.drag_state.read().clone()) {
                 Some(drag) => (
                     drag.tab_id == tab_id,
-                    drag.tab_id != tab_id && drag.target == Some(drop_target),
+                    drag.tab_id != tab_id
+                        && group_merge_target.is_none()
+                        && drag.page_drop.is_none()
+                        && drag.target == Some(drop_target),
                     !drag.is_preview,
                 ),
                 None => (false, false, false),
             };
-        let is_split_merge_target = sidebar_state.is_some_and(|s| *s.split_merge_target.read() == Some(tab_id));
+        let is_group_merge_target = group_merge_target == Some(tab_id);
 
         let new_tab_urlbar_open = address_bar_state.is_some_and(|s| s.is_new_tab_open());
         let visually_active = self.active && !new_tab_urlbar_open;
@@ -235,9 +236,9 @@ impl Component for VerticalTabRow {
             tab_sharing,
         ) = {
             let model = core.model().read();
-            let base_border = if is_split_merge_target {
+            let base_border = if is_group_merge_target {
                 Border::new()
-                    .width(2.0)
+                    .width(1.5)
                     .alignment(BorderAlignment::Inner)
                     .fill(theme.color(ThemeRole::Accent))
             } else if focus() == Focus::Keyboard {
@@ -297,7 +298,7 @@ impl Component for VerticalTabRow {
         let title_for_click = self.tab.display_title();
         let activate_core = core.clone();
         let on_press = move |_: Event<PressEventData>| {
-            if is_renaming {
+            if is_renaming || sidebar_state.is_some_and(|s| s.suppress_context_menu_after_drag_abort()) {
                 return;
             }
             if let Some(state) = sidebar_state {
@@ -340,10 +341,55 @@ impl Component for VerticalTabRow {
         let on_mouse_down = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
+                if sidebar_state
+                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
+                {
+                    if let Some(menu_state) = &menu_state {
+                        menu_state.suppress_context_menu_briefly();
+                    }
+                    return;
+                }
                 if let Some(menu_state) = &menu_state {
                     let model = menu_core.model().peek().clone();
                     let position = (e.global_location.x as f32, e.global_location.y as f32);
-                    open_tab_context_menu(menu_state, &model, tab_id, position);
+                    let selected = sidebar_state
+                        .map(|s| s.selected_tabs.peek().clone())
+                        .unwrap_or_default();
+                    if selected.len() > 1 && selected.contains(&tab_id) {
+                        // Preserve sidebar order while ensuring the clicked tab anchors folder context when mixed.
+                        let ordered_all = model
+                            .active_space
+                            .map(|sp| model.ordered_vertical_tab_ids_in_space(sp))
+                            .unwrap_or_default();
+                        let mut tabs: Vec<TabId> = ordered_all
+                            .into_iter()
+                            .filter(|id| selected.contains(id))
+                            .collect();
+                        for id in selected {
+                            if !tabs.contains(&id) {
+                                tabs.push(id);
+                            }
+                        }
+                        let clicked_in_folder = model.tab(tab_id).and_then(|t| t.folder_id);
+                        let all_same_folder = tabs
+                            .first()
+                            .and_then(|id| model.tab(*id))
+                            .and_then(|t| t.folder_id)
+                            .is_some_and(|fid| {
+                                tabs.iter()
+                                    .all(|id| model.tab(*id).and_then(|t| t.folder_id) == Some(fid))
+                            });
+                        if !all_same_folder
+                            && clicked_in_folder.is_some()
+                            && let Some(pos) = tabs.iter().position(|id| *id == tab_id)
+                        {
+                            tabs.remove(pos);
+                            tabs.insert(0, tab_id);
+                        }
+                        open_tab_context_menu_for_tabs(menu_state, &model, &tabs, position);
+                    } else {
+                        open_tab_context_menu(menu_state, &model, tab_id, position);
+                    }
                 }
             } else if e.button == Some(MouseButton::Middle) {
                 // TAB-01: Middle-click closes normal tabs or runs pinned-tab close/reset/unload behavior.
@@ -368,6 +414,9 @@ impl Component for VerticalTabRow {
             let loc = (e.global_location().x as f32, e.global_location().y as f32);
             fb_down(e);
             if !is_renaming && is_left {
+                if let Some(state) = sidebar_state {
+                    state.clear_drag_abort_latch();
+                }
                 press_origin.set(Some(loc));
             }
         };
@@ -395,7 +444,7 @@ impl Component for VerticalTabRow {
                     let out = px < 2.0 || py < 2.0 || px > win_sz.width - 2.0 || py > win_sz.height - 2.0;
                     let mut det = state.detached_out_of_bounds;
                     det.set_if_modified(out);
-                } else if dist >= DRAG_THRESHOLD_PX {
+                } else if !state.is_drag_aborted_until_release() && dist >= DRAG_THRESHOLD_PX {
                     state.clear_drag_extras();
                     drag.set(Some(SidebarDragState {
                         tab_id,
@@ -415,12 +464,17 @@ impl Component for VerticalTabRow {
         let drop_core = core.clone();
         let mut fb_up = feedback.on_pointer_up();
         let on_global_pointer_up = move |e: Event<PointerEventData>| {
+            let is_right = e.button() == Some(MouseButton::Right);
             fb_up(e);
             if press_origin.peek().is_none() {
                 return;
             }
+            if is_right {
+                return;
+            }
             press_origin.set(None);
             if let Some(state) = sidebar_state {
+                state.clear_drag_abort_latch();
                 let finished = {
                     let mut drag = state.drag_state;
                     if drag
@@ -434,26 +488,7 @@ impl Component for VerticalTabRow {
                     }
                 };
                 if let Some(drag) = finished {
-                    let split_target = *state.split_merge_target.peek();
-                    let detached = *state.detached_out_of_bounds.peek();
-                    state.clear_drag_extras();
-                    if detached {
-                        drop_core.invoke_or_log(Command::TabDetachToNewWindow { tab_id });
-                    } else if let Some(target_tab_id) = split_target {
-                        drop_core.invoke_or_log(Command::SplitDrop {
-                            tab_id,
-                            target_tab_id,
-                            zone: zendia_browser_core::split::DropZone::Right,
-                        });
-                    } else if let Some(page_drop) = drag.page_drop {
-                        drop_core.invoke_or_log(Command::SplitDrop {
-                            tab_id,
-                            target_tab_id: page_drop.target_tab,
-                            zone: page_drop.zone,
-                        });
-                    } else if let Some(target) = drag.target {
-                        drop_core.invoke_or_log(Command::TabMove { tab_id, target });
-                    }
+                    state.commit_tab_drag(drag, &drop_core, false);
                 }
             }
         };
@@ -546,8 +581,8 @@ impl Component for VerticalTabRow {
         } else {
             explorer_border_override
         };
-        let bg = if is_dnd_load_target {
-            theme.rgba(ThemeRole::Accent).with_alpha(0.16).to_color()
+        let bg = if is_dnd_load_target || is_group_merge_target {
+            theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color()
         } else {
             bg
         };
@@ -567,6 +602,37 @@ impl Component for VerticalTabRow {
         };
         // No tooltips while a tab is being dragged: they'd cover the rows it's dropped on.
         let tooltip_enabled = !is_renaming && !is_being_dragged && !drag_active;
+
+        let in_folder = self.tab.folder_id.is_some();
+        let update_row_drag_hover = move |local_y: f32| {
+            let Some(state) = sidebar_state else {
+                return;
+            };
+            let drag = state.drag_state.peek().clone();
+            let Some(drag) = drag.filter(|d| !d.is_preview && d.tab_id != tab_id) else {
+                return;
+            };
+            let is_part_of_dragged_selection = {
+                let selected = state.selected_tabs.peek();
+                selected.len() > 1 && selected.contains(&drag.tab_id) && selected.contains(&tab_id)
+            };
+            let height = (*row_height.peek()).max(1.0);
+            let rel = (local_y / height).clamp(0.0, 1.0);
+            match resolve_tab_row_drop_hit(
+                rel,
+                tab_id,
+                tab_kind,
+                in_folder || is_part_of_dragged_selection,
+                drop_target,
+            ) {
+                TabRowDropHit::GroupWith(target_tab) => {
+                    state.set_group_merge_target(Some(target_tab));
+                }
+                TabRowDropHit::Move(target) => {
+                    state.set_drag_target(target);
+                }
+            }
+        };
 
         let mut fb_enter = feedback.on_pointer_over();
         let mut fb_leave = feedback.on_pointer_out();
@@ -616,6 +682,7 @@ impl Component for VerticalTabRow {
                 .on_sized({
                     let drag_ctx = drag_ctx.clone();
                     move |e: Event<SizedEventData>| {
+                        row_height.set_if_modified(e.area.height().max(1.0));
                         if let Some(state) = sidebar_state {
                             state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
                         }
@@ -631,16 +698,23 @@ impl Component for VerticalTabRow {
                         }
                     }
                 })
-                .on_pointer_over(move |e| {
+                .on_pointer_over(move |e: Event<PointerEventData>| {
                     hovered.set_if_modified(true);
+                    let local_y = e.element_location().y as f32;
                     fb_enter(e);
-                    if let Some(state) = sidebar_state {
-                        state.set_drag_target(drop_target);
-                    }
+                    update_row_drag_hover(local_y);
+                })
+                .on_pointer_move(move |e: Event<PointerEventData>| {
+                    update_row_drag_hover(e.element_location().y as f32);
                 })
                 .on_pointer_out(move |e| {
                     hovered.set_if_modified(false);
                     fb_leave(e);
+                    if let Some(state) = sidebar_state
+                        && *state.group_merge_target.peek() == Some(tab_id)
+                    {
+                        state.clear_group_merge();
+                    }
                 })
                 .on_pointer_down(on_pointer_down)
                 .on_global_pointer_move(on_global_pointer_move)
@@ -935,7 +1009,7 @@ impl Component for VerticalTabRow {
             .on_sized({
                 let drag_ctx = drag_ctx.clone();
                 move |e: Event<SizedEventData>| {
-                    row_bounds.set_if_modified((e.area.min_y(), e.area.height().max(1.0)));
+                    row_height.set_if_modified(e.area.height().max(1.0));
                     if let Some(state) = sidebar_state {
                         state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
                     }
@@ -951,79 +1025,16 @@ impl Component for VerticalTabRow {
                     }
                 }
             })
-            .on_pointer_over(move |e| {
+            .on_pointer_over(move |e: Event<PointerEventData>| {
                 hovered.set_if_modified(true);
+                let local_y = e.element_location().y as f32;
                 fb_enter(e);
-                if let Some(state) = sidebar_state {
-                    state.set_drag_target(drop_target);
-                }
+                update_row_drag_hover(local_y);
             })
             .on_pointer_move(move |e: Event<PointerEventData>| {
-                // DND-05: Split row into top/bottom halves for precise before/after insertion, and
-                // DND-03: Dwell in center 50% vertical band for 300ms to offer sidebar split-view merge.
-                let Some(state) = sidebar_state else {
-                    return;
-                };
-                let dragging_other = state
-                    .drag_state
-                    .peek()
-                    .as_ref()
-                    .is_some_and(|d| !d.is_preview && d.tab_id != tab_id);
-                if !dragging_other {
-                    return;
-                }
-                let (top_y, height) = *row_bounds.peek();
-                let rel = ((e.global_location().y as f32 - top_y) / height).clamp(0.0, 1.0);
-                let adjusted_target = if rel >= 0.5 {
-                    match drop_target {
-                        TabMoveTarget::Normal { space_id, index } => TabMoveTarget::Normal {
-                            space_id,
-                            index: index + 1,
-                        },
-                        TabMoveTarget::Pinned { space_id, index } => TabMoveTarget::Pinned {
-                            space_id,
-                            index: index + 1,
-                        },
-                        TabMoveTarget::Folder { folder_id, index } => TabMoveTarget::Folder {
-                            folder_id,
-                            index: index + 1,
-                        },
-                        TabMoveTarget::Essential { index } => TabMoveTarget::Essential { index: index + 1 },
-                    }
-                } else {
-                    drop_target
-                };
-                state.set_drag_target(adjusted_target);
-
-                // DND-03: a split is offered only to a hand held still over the middle of a tab (SPLIT_DWELL), so
-                // passing over tabs on the way to a folder or a place in the list never arms one. Moving more than a
-                // few px disarms it, and the drop label says which is coming.
-                let in_center_band = (0.3..=0.7).contains(&rel) && tab_kind == TabKind::Normal;
-                let here = (e.global_location().x as f32, e.global_location().y as f32);
-                let (ax, ay) = *dwell_anchor.peek();
-                let (dx, dy) = (here.0 - ax, here.1 - ay);
-                let moved = dx * dx + dy * dy > SPLIT_DWELL_SLOP * SPLIT_DWELL_SLOP;
-                if !in_center_band {
-                    if state.split_merge_target.peek().is_some() || moved {
-                        state.cancel_split_merge();
-                    }
-                    dwell_anchor.set(here);
-                } else if moved || (state.split_merge_target.peek().is_none() && !*dwell_started.peek()) {
-                    state.cancel_split_merge();
-                    dwell_anchor.set(here);
-                    dwell_started.set(true);
-                    let dwell_seq = state.split_dwell_seq;
-                    let seq = *dwell_seq.peek();
-                    let mut merge = state.split_merge_target;
-                    let mut started = dwell_started;
-                    spawn(async move {
-                        timer(SPLIT_DWELL).await;
-                        started.set(false);
-                        if *dwell_seq.peek() == seq && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview) {
-                            merge.set_if_modified(Some(tab_id));
-                        }
-                    });
-                }
+                // Top/bottom 25% reorders before/after; middle 50% on an ungrouped tab immediately offers grouping
+                // into a new folder. Split view is triggered only by dragging onto the page area.
+                update_row_drag_hover(e.element_location().y as f32);
             })
             .on_pointer_out(move |e| {
                 hovered.set_if_modified(false);
@@ -1031,12 +1042,10 @@ impl Component for VerticalTabRow {
                 close_hovered.set_if_modified(false);
                 audio_hovered.set_if_modified(false);
                 fb_leave(e);
-                // Leaving the tab disarms its split, and stops a dwell still counting towards one.
-                dwell_started.set(false);
                 if let Some(state) = sidebar_state
-                    && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
+                    && *state.group_merge_target.peek() == Some(tab_id)
                 {
-                    state.cancel_split_merge();
+                    state.clear_group_merge();
                 }
             })
             .on_pointer_down(on_pointer_down)
@@ -1427,7 +1436,7 @@ impl Component for DragGhostOverlay {
         let core = use_core();
         let palette = ChromePalette::for_theme(&theme);
         let sidebar_state = try_use_sidebar_state();
-        let split_with = sidebar_state.and_then(|s| *s.split_merge_target.read());
+        let group_with = sidebar_state.and_then(|s| *s.group_merge_target.read());
         let chip_width = use_state(|| 160.0f32);
         let selected_count = sidebar_state
             .map(|s| {
@@ -1534,8 +1543,9 @@ impl Component for DragGhostOverlay {
         );
 
         // What releasing here will do, beside the dragged tab (to its right, or to its left where the window ends),
-        // so a drop into a folder or a split never comes as a surprise. A solid chip in the accent reads over any row.
-        let intent = drop_intent(&self.drag, &core.model().read(), split_with);
+        // so a drop into a folder, a new group, or a split on the page never comes as a surprise. A solid chip in the
+        // accent reads over any row.
+        let intent = drop_intent(&self.drag, &core.model().read(), group_with);
         let window = *Platform::get().current_window().root_size.read();
         let window_w = if window.width > 1.0 { window.width } else { f32::MAX };
         let chip_w = *chip_width.read();
@@ -1595,10 +1605,56 @@ impl Component for DragGhostOverlay {
     }
 }
 
-/// How long a dragged tab must be held still over the middle of another before a split with it is offered.
-const SPLIT_DWELL: Duration = Duration::from_millis(650);
-/// How far (px) the pointer may drift while held still before the dwell starts over.
-const SPLIT_DWELL_SLOP: f32 = 6.0;
+/// Outcome of hovering a dragged tab over a sidebar tab row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabRowDropHit {
+    Move(TabMoveTarget),
+    GroupWith(TabId),
+}
+
+fn next_move_target(target: TabMoveTarget) -> TabMoveTarget {
+    match target {
+        TabMoveTarget::Normal { space_id, index } => TabMoveTarget::Normal {
+            space_id,
+            index: index + 1,
+        },
+        TabMoveTarget::Pinned { space_id, index } => TabMoveTarget::Pinned {
+            space_id,
+            index: index + 1,
+        },
+        TabMoveTarget::Folder { folder_id, index } => TabMoveTarget::Folder {
+            folder_id,
+            index: index + 1,
+        },
+        TabMoveTarget::Essential { index } => TabMoveTarget::Essential { index: index + 1 },
+    }
+}
+
+/// Resolves vertical pointer fraction `rel` (`0.0..=1.0`) over a tab row:
+/// - For ungrouped non-essential tabs: top 25% inserts before, middle 50% immediately groups both tabs into a new
+///   folder, bottom 25% inserts after.
+/// - For tabs already in a folder (or essentials): top/bottom 50% reorders before/after in that container.
+fn resolve_tab_row_drop_hit(
+    rel: f32,
+    tab_id: TabId,
+    tab_kind: TabKind,
+    in_folder: bool,
+    drop_target: TabMoveTarget,
+) -> TabRowDropHit {
+    if !in_folder && tab_kind != TabKind::Essential && (0.25..=0.75).contains(&rel) {
+        return TabRowDropHit::GroupWith(tab_id);
+    }
+    let after = if !in_folder && tab_kind != TabKind::Essential {
+        rel > 0.75
+    } else {
+        rel >= 0.5
+    };
+    if after {
+        TabRowDropHit::Move(next_move_target(drop_target))
+    } else {
+        TabRowDropHit::Move(drop_target)
+    }
+}
 
 /// Px between the dragged tab and the label of what dropping it does.
 const DROP_CHIP_GAP: f32 = 8.0;
@@ -1665,11 +1721,11 @@ impl Component for DropIntentChip {
 }
 
 /// What releasing a dragged tab does now, as an icon and a few words, in the order the drop handler decides it: a
-/// split with the tab it's held over, a split on the page, then the move its target makes.
+/// split on the page, grouping with the tab it's over into a new folder, then the move its target makes.
 fn drop_intent(
     drag: &SidebarDragState,
     model: &zendia_browser_core::model::BrowserModel,
-    split_with: Option<TabId>,
+    group_with: Option<TabId>,
 ) -> Option<(&'static str, String)> {
     let short = |title: String| {
         let mut chars = title.chars();
@@ -1680,10 +1736,6 @@ fn drop_intent(
             head
         }
     };
-    if let Some(other) = split_with.filter(|other| *other != drag.tab_id) {
-        let title = model.tab(other).map(|t| t.display_title()).unwrap_or_default();
-        return Some(("split", format!("Split with {}", short(title))));
-    }
     if let Some(page_drop) = drag.page_drop {
         use zendia_browser_core::split::DropZone;
         let side = match page_drop.zone {
@@ -1693,6 +1745,10 @@ fn drop_intent(
             DropZone::Bottom => "bottom",
         };
         return Some(("split", format!("Split view, on the {side}")));
+    }
+    if let Some(other) = group_with.filter(|other| *other != drag.tab_id) {
+        let title = model.tab(other).map(|t| t.display_title()).unwrap_or_default();
+        return Some(("folder", format!("Group with {}", short(title))));
     }
     let dragged = model.tab(drag.tab_id)?;
     let intent = match drag.target? {
@@ -1854,5 +1910,51 @@ impl Component for NewTabRow {
                         .max_lines(1),
                 )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zendia_browser_core::model::{FolderId, SpaceId};
+
+    #[test]
+    fn tab_row_drop_hit_groups_in_middle_and_reorders_at_edges() {
+        let base = TabMoveTarget::Normal {
+            space_id: Some(SpaceId(1)),
+            index: 2,
+        };
+        assert_eq!(
+            resolve_tab_row_drop_hit(0.10, TabId(5), TabKind::Normal, false, base),
+            TabRowDropHit::Move(base)
+        );
+        assert_eq!(
+            resolve_tab_row_drop_hit(0.50, TabId(5), TabKind::Normal, false, base),
+            TabRowDropHit::GroupWith(TabId(5))
+        );
+        assert_eq!(
+            resolve_tab_row_drop_hit(0.90, TabId(5), TabKind::Normal, false, base),
+            TabRowDropHit::Move(TabMoveTarget::Normal {
+                space_id: Some(SpaceId(1)),
+                index: 3,
+            })
+        );
+
+        // Tabs already inside a folder only reorder within that folder (top/bottom 50%).
+        let folder_base = TabMoveTarget::Folder {
+            folder_id: FolderId(1),
+            index: 1,
+        };
+        assert_eq!(
+            resolve_tab_row_drop_hit(0.45, TabId(6), TabKind::Normal, true, folder_base),
+            TabRowDropHit::Move(folder_base)
+        );
+        assert_eq!(
+            resolve_tab_row_drop_hit(0.55, TabId(6), TabKind::Normal, true, folder_base),
+            TabRowDropHit::Move(TabMoveTarget::Folder {
+                folder_id: FolderId(1),
+                index: 2,
+            })
+        );
     }
 }

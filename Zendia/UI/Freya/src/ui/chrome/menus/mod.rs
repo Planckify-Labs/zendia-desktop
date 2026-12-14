@@ -32,7 +32,7 @@ use zendia_browser_core::BrowserCore;
 use zendia_browser_core::menus::{
     MediaMenuContext, PageContextMenuKind, PageContextMenuRequest, SelectDropdownItem, SelectOption,
     build_folder_context_menu, build_page_context_menu, build_space_context_menu, build_tab_context_menu,
-    builtin_create_new_menu_items,
+    build_tab_context_menu_for_tabs, builtin_create_new_menu_items,
 };
 use zendia_browser_core::model::{BrowserModel, FolderId, SpaceId, TabId};
 
@@ -354,6 +354,25 @@ pub fn open_tab_context_menu(menu_state: &MenuViewState, model: &BrowserModel, t
             position,
             items,
             tab_id: Some(tab_id),
+            open_submenu: None,
+        });
+    }
+}
+
+/// Opens the tab context menu for one or more selected tabs (`tab_ids`) at `position`.
+pub fn open_tab_context_menu_for_tabs(
+    menu_state: &MenuViewState,
+    model: &BrowserModel,
+    tab_ids: &[TabId],
+    position: (f32, f32),
+) {
+    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
+    let items = build_tab_context_menu_for_tabs(model, tab_ids, Some(&key_table));
+    if !items.is_empty() {
+        menu_state.open_context_menu(OpenContextMenu {
+            position,
+            items,
+            tab_id: tab_ids.first().copied(),
             open_submenu: None,
         });
     }

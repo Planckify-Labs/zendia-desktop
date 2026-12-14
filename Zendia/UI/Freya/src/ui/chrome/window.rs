@@ -576,6 +576,14 @@ impl Component for WindowShell {
         );
         let window_focused =
             !self.interactive_window_controls || *Platform::get().current_window().is_app_focused.read();
+        if !window_focused && let Some(state) = sidebar_state {
+            let mut alt = state.alt_held;
+            alt.set_if_modified(false);
+            let mut ctrl = state.ctrl_held;
+            ctrl.set_if_modified(false);
+            let mut shift = state.shift_held;
+            shift.set_if_modified(false);
+        }
         // A glass window keeps its colour (the space's, or the vim mode's) when another window takes focus: the user
         // wants the window to look the same whether it's focused or not.
         let inactive_dim = !window_focused && settings.grey_out_inactive_windows && !window_glass;
@@ -1439,13 +1447,16 @@ impl Component for WindowShell {
         let drag_core_up = core.clone();
         let drag_page_up = page_ctx.clone();
         let sidebar_up = crate::ui::chrome::sidebar::try_use_sidebar_state();
-        let on_global_pointer_up = move |_: Event<PointerEventData>| {
+        let on_global_pointer_up = move |e: Event<PointerEventData>| {
+            if e.button() == Some(MouseButton::Right) {
+                return;
+            }
             if let Some(ref dnd) = drag_ctx_up {
                 let wid = drag_core_up.window_id();
                 dnd.finish_internal_drag(wid, false, &drag_core_up, drag_page_up.as_ref());
             }
-            // A sidebar tab drag is its row's to drop; one still open a moment after the release lost its row (the
-            // drag switched space), and drops here instead of staying stuck on screen.
+            // A sidebar tab drag is its row's to drop; one still open a moment after the release lost its row and
+            // drops here instead of staying stuck on screen.
             if let Some(state) = sidebar_up
                 && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
             {
@@ -1457,32 +1468,70 @@ impl Component for WindowShell {
             }
         };
 
-        // A drag still open at a new press lost its release (let go outside the window, or reported after it): end it,
-        // or the page that started it stays mid-drag and takes no input. No drag has started yet at a press.
+        // Right-clicking while dragging aborts the active drag without opening a context menu; any other press when
+        // a drag was left open (lost release) also cancels it cleanly.
         let drag_ctx_down = drag_ctx.clone();
         let drag_core_down = core.clone();
         let drag_page_down = page_ctx.clone();
         let sidebar_down = crate::ui::chrome::sidebar::try_use_sidebar_state();
-        let on_global_pointer_down_drag = move |_: Event<PointerEventData>| {
-            if let Some(ref dnd) = drag_ctx_down {
+        let on_global_pointer_down_drag = move |e: Event<PointerEventData>| {
+            let is_right = e.button() == Some(MouseButton::Right);
+            let mut aborted_any = false;
+            if let Some(ref dnd) = drag_ctx_down
+                && dnd.is_active()
+            {
                 let wid = drag_core_down.window_id();
                 dnd.finish_internal_drag(wid, true, &drag_core_down, drag_page_down.as_ref());
+                aborted_any = true;
             }
-            // Likewise a sidebar tab drag still open at a press lost its release: it ends without dropping.
-            if let Some(state) = sidebar_down {
-                state.finish_orphaned_tab_drag(&drag_core_down, true);
+            if let Some(state) = sidebar_down
+                && state.abort_active_drag()
+            {
+                aborted_any = true;
+            }
+            if is_right && aborted_any {
+                e.stop_propagation();
+                if let Some(ms) = menu_state {
+                    ms.suppress_context_menu_briefly();
+                }
             }
         };
 
         let drag_ctx_key = drag_ctx.clone();
         let drag_core_key = core.clone();
         let drag_page_key = page_ctx.clone();
+        let sidebar_key_down = sidebar_state;
         let on_global_key_down = move |e: Event<KeyboardEventData>| {
+            if let Some(state) = sidebar_key_down {
+                let mods = crate::input::modifiers_after_key(true, &e.key, e.modifiers);
+                let mut alt = state.alt_held;
+                alt.set_if_modified(mods.contains(Modifiers::ALT));
+                if matches!(e.key, Key::Named(NamedKey::Escape)) {
+                    state.abort_active_drag();
+                }
+            }
             if matches!(e.key, Key::Named(NamedKey::Escape))
                 && let Some(ref dnd) = drag_ctx_key
             {
                 let wid = drag_core_key.window_id();
                 dnd.finish_internal_drag(wid, true, &drag_core_key, drag_page_key.as_ref());
+            }
+        };
+
+        let sidebar_key_up = sidebar_state;
+        let on_global_key_up = move |e: Event<KeyboardEventData>| {
+            if let Some(state) = sidebar_key_up {
+                let mods = crate::input::modifiers_after_key(false, &e.key, e.modifiers);
+                let mut alt = state.alt_held;
+                alt.set_if_modified(mods.contains(Modifiers::ALT));
+            }
+        };
+
+        let alt_wheel_core = core.clone();
+        let on_window_wheel = move |e: Event<WheelEventData>| {
+            if sidebar_state.is_some_and(|s| s.handle_alt_space_scroll(&e, &alt_wheel_core)) {
+                e.stop_propagation();
+                e.prevent_default();
             }
         };
 
@@ -1514,6 +1563,8 @@ impl Component for WindowShell {
             .on_global_pointer_up(on_global_pointer_up)
             .on_global_pointer_down(on_global_pointer_down_drag)
             .on_global_key_down(on_global_key_down)
+            .on_global_key_up(on_global_key_up)
+            .on_wheel(on_window_wheel)
             .on_pointer_out(on_pointer_out)
             .maybe_child(third_stop_overlay)
             .maybe_child(texture_overlay)

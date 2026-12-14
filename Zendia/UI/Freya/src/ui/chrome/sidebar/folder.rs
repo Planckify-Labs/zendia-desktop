@@ -17,7 +17,7 @@ use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_GAP, TAB_ROW_HEIGHT, TAB_
 use crate::ui::chrome::menus::{AnchorRect, open_folder_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::state::{FolderDrag, FolderDrop, try_use_sidebar_state};
-use crate::ui::chrome::sidebar::tab_row::{InlineRenameField, VerticalTabRow};
+use crate::ui::chrome::sidebar::tab_row::{DropIndicatorBar, InlineRenameField, VerticalTabRow};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::icon_set::{
     IconLayer, IconStyle, LayerFx, LayerRole, drawing as icon_drawing, icon_entry, paint_icon,
@@ -51,6 +51,7 @@ const FOLDER_STACK_MAX: usize = 3;
 const FOLDER_POPUP_WIDTH: f32 = 250.0;
 const FOLDER_POPUP_HOVER_DELAY: Duration = Duration::from_millis(240);
 const FOLDER_POPUP_LEAVE_GRACE: Duration = Duration::from_millis(140);
+const FOLDER_DRAG_AUTO_EXPAND_DELAY: Duration = Duration::from_millis(400);
 const DRAG_THRESHOLD_PX: f32 = 6.0;
 
 fn is_custom_folder_icon(icon: &str) -> bool {
@@ -86,6 +87,14 @@ impl FolderNode {
             return Some((self.folder.id, idx));
         }
         self.children.iter().find_map(|child| child.owner_of(tab_id))
+    }
+
+    /// Collects this folder's ID and all descendant folder IDs.
+    pub fn subtree_folder_ids(&self, out: &mut Vec<FolderId>) {
+        out.push(self.folder.id);
+        for child in &self.children {
+            child.subtree_folder_ids(out);
+        }
     }
 }
 
@@ -270,22 +279,36 @@ impl Component for FolderGroup {
         let active_inside = deep_tabs.iter().any(|tab| active_tab == Some(tab.id));
 
         // Drop feedback: a tab arriving from outside, or a folder dropped into, before or after this one.
-        let (tab_arriving, folder_drop) = match sidebar_state {
+        let (is_tab_dragging, suppress_insert_bars, tab_arriving, active_drag_target, folder_drop) = match sidebar_state
+        {
             Some(state) => {
-                let tab_arriving = state.drag_state.read().as_ref().is_some_and(|drag| {
-                    !drag.is_preview
-                        && matches!(drag.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if id == folder_id)
-                        && !self.node.tabs.iter().any(|tab| tab.id == drag.tab_id)
-                });
+                let group_merge_active = state.group_merge_target.read().is_some();
+                let drag = state.drag_state.read().clone();
+                let is_tab_dragging = drag.as_ref().is_some_and(|d| !d.is_preview);
+                let page_drop_active = drag.as_ref().is_some_and(|d| d.page_drop.is_some());
+                let suppress_insert_bars = group_merge_active || page_drop_active;
+                let active_drag_target = drag.as_ref().and_then(|d| d.target);
+                let tab_arriving = !suppress_insert_bars
+                    && drag.as_ref().is_some_and(|drag| {
+                        !drag.is_preview
+                            && matches!(drag.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if id == folder_id)
+                            && !self.node.tabs.iter().any(|tab| tab.id == drag.tab_id)
+                    });
                 let folder_drop = state
                     .dragging_folder
                     .read()
                     .as_ref()
                     .and_then(|drag| drag.drop)
                     .filter(|drop| drop.folder() == folder_id);
-                (tab_arriving, folder_drop)
+                (
+                    is_tab_dragging,
+                    suppress_insert_bars,
+                    tab_arriving,
+                    active_drag_target,
+                    folder_drop,
+                )
             }
-            None => (false, None),
+            None => (false, false, false, None, None),
         };
         let accent = theme.rgba(ThemeRole::Accent);
         let highlighted = tab_arriving || matches!(folder_drop, Some(FolderDrop::Into(_)));
@@ -299,6 +322,7 @@ impl Component for FolderGroup {
             key: DiffKey::from(&("folder-header", folder_id.0)),
         };
 
+        let own_tab_count = self.node.tabs.len();
         let mut items: Vec<Element> = self
             .node
             .tabs
@@ -315,6 +339,26 @@ impl Component for FolderGroup {
                 .into_element()
             })
             .collect();
+        if is_tab_dragging && !compact && own_tab_count > 0 {
+            let tail_target = TabMoveTarget::Folder {
+                folder_id,
+                index: own_tab_count,
+            };
+            let tail_targeted = !suppress_insert_bars && active_drag_target == Some(tail_target);
+            items.push(
+                rect()
+                    .key(("folder-tail", folder_id.0))
+                    .width(Size::fill())
+                    .height(Size::px(8.0))
+                    .on_pointer_over(move |_| {
+                        if let Some(state) = sidebar_state {
+                            state.set_drag_target(tail_target);
+                        }
+                    })
+                    .maybe_child(tail_targeted.then_some(DropIndicatorBar { indent: 0.0 }))
+                    .into_element(),
+            );
+        }
         items.extend(self.node.children.iter().map(|child| {
             FolderGroup::new(child.clone(), active_tab, compact)
                 .nested(self.depth + 1)
@@ -385,7 +429,7 @@ impl Component for FolderGroup {
 
         let (fill, edge) = card_fill(theme.scheme);
         let card_bg = if highlighted {
-            accent.with_alpha(0.12).to_color()
+            accent.with_alpha(0.16).to_color()
         } else if draws_card {
             fill
         } else {
@@ -393,13 +437,43 @@ impl Component for FolderGroup {
         };
         let card_border = if highlighted {
             Border::new()
-                .width(1.25)
+                .width(1.5)
                 .alignment(BorderAlignment::Inner)
-                .fill(accent.with_alpha(0.85).to_color())
+                .fill(accent.with_alpha(0.90).to_color())
         } else if draws_card {
             Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(edge)
         } else {
             Border::new().width(0.0).fill(Color::TRANSPARENT)
+        };
+
+        let mut subtree_ids = Vec::new();
+        self.node.subtree_folder_ids(&mut subtree_ids);
+        let card_drop_target = TabMoveTarget::Folder {
+            folder_id,
+            index: own_tab_count,
+        };
+        let subtree_for_over = subtree_ids.clone();
+        let on_card_pointer_over = move |_: Event<PointerEventData>| {
+            if let Some(state) = sidebar_state {
+                let already_in_subtree = state.drag_state.peek().as_ref().is_some_and(|d| {
+                    !d.is_preview
+                        && matches!(d.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if subtree_for_over.contains(&id))
+                });
+                if !already_in_subtree {
+                    state.set_drag_target(card_drop_target);
+                }
+            }
+        };
+        let on_card_pointer_move = move |_: Event<PointerEventData>| {
+            if let Some(state) = sidebar_state {
+                let already_in_subtree = state.drag_state.peek().as_ref().is_some_and(|d| {
+                    !d.is_preview
+                        && matches!(d.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if subtree_ids.contains(&id))
+                });
+                if !already_in_subtree {
+                    state.set_drag_target(card_drop_target);
+                }
+            }
         };
 
         rect()
@@ -420,6 +494,8 @@ impl Component for FolderGroup {
             }))
             .background(card_bg)
             .border(card_border)
+            .on_pointer_over(on_card_pointer_over)
+            .on_pointer_move(on_card_pointer_move)
             .child(header)
             .maybe_child(body)
             // The lines are absolute, so they go last: inserting one ahead of the header would shift the header and
@@ -647,6 +723,7 @@ impl Component for FolderHeaderRow {
         let mut popup_open = use_state(|| false);
         let popup_hovered = use_state(|| false);
         let mut popup_seq = use_state(|| 0u64);
+        let mut expand_dwell_seq = use_state(|| 0u64);
         let mut search_query = use_state(String::new);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
@@ -663,12 +740,6 @@ impl Component for FolderHeaderRow {
         let dragging = sidebar_state.and_then(|s| s.dragging_folder.read().clone());
         let is_being_dragged = dragging.as_ref().is_some_and(|drag| drag.folder_id == folder_id);
         let other_folder_dragging = dragging.as_ref().is_some_and(|drag| drag.folder_id != folder_id);
-        let is_tab_drag_target = sidebar_state.is_some_and(|s| {
-            matches!(
-                s.drag_state.read().as_ref().and_then(|d| d.target),
-                Some(TabMoveTarget::Folder { folder_id: target_id, index: 0 }) if target_id == folder_id
-            )
-        });
 
         let toggle_core = core.clone();
         let on_press = move |_: Event<PressEventData>| {
@@ -684,6 +755,14 @@ impl Component for FolderHeaderRow {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
                 popup_open.set_if_modified(false);
+                if sidebar_state
+                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
+                {
+                    if let Some(menu_state) = &menu_state {
+                        menu_state.suppress_context_menu_briefly();
+                    }
+                    return;
+                }
                 if let Some(menu_state) = &menu_state {
                     let model = menu_core.model().peek().clone();
                     let position = (e.global_location.x as f32, e.global_location.y as f32);
@@ -696,6 +775,9 @@ impl Component for FolderHeaderRow {
         let drag_name = self.folder.name.clone();
         let on_pointer_down = move |e: Event<PointerEventData>| {
             if !is_renaming && e.button() == Some(MouseButton::Left) {
+                if let Some(state) = sidebar_state {
+                    state.clear_drag_abort_latch();
+                }
                 press_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
             }
         };
@@ -718,6 +800,7 @@ impl Component for FolderHeaderRow {
                     drag.pointer_y = py;
                 }
             } else if let Some((ox, oy)) = press
+                && !state.is_drag_aborted_until_release()
                 && ((px - ox).powi(2) + (py - oy).powi(2)).sqrt() >= DRAG_THRESHOLD_PX
             {
                 popup_open.set_if_modified(false);
@@ -731,10 +814,13 @@ impl Component for FolderHeaderRow {
             }
         };
         let drop_core = core.clone();
-        let on_global_pointer_up = move |_: Event<PointerEventData>| {
+        let on_global_pointer_up = move |e: Event<PointerEventData>| {
             let Some(state) = sidebar_state else {
                 return;
             };
+            if e.button() == Some(MouseButton::Right) {
+                return;
+            }
             let dragging_this = state
                 .dragging_folder
                 .peek()
@@ -744,6 +830,7 @@ impl Component for FolderHeaderRow {
                 return;
             }
             press_origin.set_if_modified(None);
+            state.clear_drag_abort_latch();
             let finished = {
                 let mut df = state.dragging_folder;
                 if df.peek().as_ref().is_some_and(|drag| drag.folder_id == folder_id) {
@@ -760,13 +847,19 @@ impl Component for FolderHeaderRow {
             }
         };
 
-        // While another folder is dragged over this header: top quarter drops before it, the bottom quarter of a
-        // collapsed folder drops after it, the rest drops inside.
+        // While a tab or another folder is dragged over this header:
+        // - For a tab drag, keep targeting this folder so releasing drops into it cleanly.
+        // - For a folder drag, top quarter drops before it, bottom quarter of a collapsed folder drops after it,
+        //   the rest drops inside.
         let hover_core = core.clone();
         let on_pointer_move = move |e: Event<PointerEventData>| {
             let Some(state) = sidebar_state else {
                 return;
             };
+            if state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview) {
+                state.set_drag_target(TabMoveTarget::Folder { folder_id, index: 0 });
+                return;
+            }
             let mut df = state.dragging_folder;
             let Some(dragged) = df.peek().as_ref().map(|drag| drag.folder_id) else {
                 return;
@@ -813,7 +906,7 @@ impl Component for FolderHeaderRow {
             } else {
                 Color::TRANSPARENT
             };
-            let base_border = if is_tab_drag_target || is_dnd_folder_target {
+            let base_border = if is_dnd_folder_target {
                 Border::new()
                     .width(1.25)
                     .alignment(BorderAlignment::Inner)
@@ -851,10 +944,26 @@ impl Component for FolderHeaderRow {
             format!("Folder {} (expanded, {} tabs)", self.folder.name, tab_count)
         };
 
+        let expand_core = core.clone();
         let on_enter_row = move |_| {
             hovered.set_if_modified(true);
             if let Some(state) = sidebar_state {
                 state.set_drag_target(TabMoveTarget::Folder { folder_id, index: 0 });
+                let tab_dragging = state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview);
+                if tab_dragging && folder_collapsed {
+                    let seq = expand_dwell_seq.peek().wrapping_add(1);
+                    expand_dwell_seq.set(seq);
+                    let core = expand_core.clone();
+                    spawn(async move {
+                        timer(FOLDER_DRAG_AUTO_EXPAND_DELAY).await;
+                        if *expand_dwell_seq.peek() == seq
+                            && *hovered.peek()
+                            && state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
+                        {
+                            core.invoke_or_log(Command::FolderToggleCollapsed { folder_id });
+                        }
+                    });
+                }
             }
             let dragging_anything = sidebar_state.is_some_and(|s| {
                 s.dragging_folder.peek().is_some() || s.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview)
@@ -875,6 +984,8 @@ impl Component for FolderHeaderRow {
         let on_leave_row = move |_| {
             hovered.set_if_modified(false);
             unload_hovered.set_if_modified(false);
+            let next_expand = expand_dwell_seq.peek().wrapping_add(1);
+            expand_dwell_seq.set(next_expand);
             if let Some(state) = sidebar_state {
                 let mut df = state.dragging_folder;
                 if df

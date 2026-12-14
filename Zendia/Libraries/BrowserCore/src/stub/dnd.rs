@@ -394,4 +394,189 @@ mod tests {
         });
         assert!(err.is_err());
     }
+
+    #[test]
+    fn tab_drop_on_tab_groups_into_folder_instead_of_splitting() {
+        let core = StubBackend::new();
+        let active_space = core.model().active_space.unwrap();
+        let normals: Vec<TabId> = core
+            .model()
+            .normal_tabs_in_space(active_space)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(normals.len() >= 2);
+        let target = normals[0];
+        let dragged = normals[1];
+        let folders_before = core.model().folders.len();
+        let splits_before = core.model().split_groups.len();
+
+        core.invoke(Command::DndDrop {
+            target: DropTarget::Tab { tab_id: target },
+            payload: DragPayload::Tabs { tab_ids: vec![dragged] },
+            in_background: false,
+        })
+        .unwrap();
+
+        let model = core.model();
+        assert_eq!(model.split_groups.len(), splits_before);
+        assert_eq!(model.folders.len(), folders_before + 1);
+        let folder = model.folders.last().unwrap();
+        assert_eq!(folder.tab_ids, vec![target, dragged]);
+        assert_eq!(model.tab(target).unwrap().folder_id, Some(folder.id));
+        assert_eq!(model.tab(dragged).unwrap().folder_id, Some(folder.id));
+    }
+
+    #[test]
+    fn tab_drop_on_split_edge_still_splits_and_space_icon_does_not_switch_space() {
+        let core = StubBackend::new();
+        let active_space = core.model().active_space.unwrap();
+        let other_space = SpaceId(2);
+        let normals: Vec<TabId> = core
+            .model()
+            .normal_tabs_in_space(active_space)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(normals.len() >= 2);
+
+        // Dropping a tab on the view area split edge creates a split group.
+        core.invoke(Command::DndDrop {
+            target: DropTarget::SplitEdge {
+                target_tab_id: normals[0],
+                zone: DropZone::Right,
+            },
+            payload: DragPayload::Tabs {
+                tab_ids: vec![normals[1]],
+            },
+            in_background: false,
+        })
+        .unwrap();
+        let group = core.model().split_group_for_tab(normals[0]).cloned();
+        assert!(group.is_some());
+
+        // Dropping a tab on another space icon does not switch active_space.
+        let tab_to_move = normals[0];
+        core.invoke(Command::DndDrop {
+            target: DropTarget::SpaceIcon { space_id: other_space },
+            payload: DragPayload::Tabs {
+                tab_ids: vec![tab_to_move],
+            },
+            in_background: false,
+        })
+        .unwrap();
+        assert_eq!(core.model().active_space, Some(active_space));
+        assert_eq!(core.model().tab(tab_to_move).unwrap().space_id, Some(other_space));
+    }
+
+    #[test]
+    fn unloaded_tabs_can_be_grouped_into_a_folder() {
+        let core = StubBackend::new();
+        let active_space = core.model().active_space.unwrap();
+        let normals: Vec<TabId> = core
+            .model()
+            .normal_tabs_in_space(active_space)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(normals.len() >= 2);
+        let unloaded_target = normals[0];
+        let dragged_tab = normals[1];
+        core.invoke(Command::TabUnload {
+            tab_id: Some(unloaded_target),
+        })
+        .unwrap();
+        assert!(core.model().is_tab_unloaded(unloaded_target));
+
+        core.invoke(Command::FolderGroupTabs {
+            name: None,
+            tab_ids: vec![unloaded_target, dragged_tab],
+            force_new: false,
+            parent_folder_id: None,
+        })
+        .unwrap();
+
+        let model = core.model();
+        let folder = model.folders.last().unwrap();
+        assert_eq!(folder.tab_ids, vec![unloaded_target, dragged_tab]);
+        assert_eq!(model.tab(unloaded_target).unwrap().folder_id, Some(folder.id));
+        assert_eq!(model.tab(dragged_tab).unwrap().folder_id, Some(folder.id));
+    }
+
+    #[test]
+    fn multi_selected_tab_menu_groups_into_new_or_nested_folder_and_moves_to_existing() {
+        use crate::menus::build_tab_context_menu_for_tabs;
+
+        let core = StubBackend::new();
+        let active_space = core.model().active_space.unwrap();
+        let normals: Vec<TabId> = core
+            .model()
+            .normal_tabs_in_space(active_space)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(normals.len() >= 2);
+        let selected = [normals[0], normals[1]];
+
+        // 1. Right-click multi-selected ungrouped tabs -> "Move 2 Tabs to Folder" -> "New Folder…"
+        let menu = build_tab_context_menu_for_tabs(&core.model(), &selected, None);
+        let move_menu = menu
+            .iter()
+            .find(|i| i.id.as_str() == "zendia.tab.move_to_folder")
+            .unwrap();
+        assert_eq!(move_menu.label, "Move 2 Tabs to Folder");
+        let new_item = move_menu
+            .children
+            .iter()
+            .find(|i| i.id.as_str() == "zendia.tab.move_to_folder.new")
+            .unwrap();
+        assert_eq!(new_item.label, "New Folder…");
+        assert_eq!(new_item.command, "folder.group_tabs");
+
+        let cmd = Command::from_name_and_args(&new_item.command, &new_item.command_args).unwrap();
+        core.invoke(cmd).unwrap();
+        let outer_folder = core.model().folders.last().unwrap().id;
+        assert_eq!(core.model().folder(outer_folder).unwrap().tab_ids, selected);
+
+        // 2. Right-click those same selected tabs now inside `outer_folder` -> "New Subfolder…" creates a nested folder!
+        let nested_menu = build_tab_context_menu_for_tabs(&core.model(), &selected, None);
+        let nested_move = nested_menu
+            .iter()
+            .find(|i| i.id.as_str() == "zendia.tab.move_to_folder")
+            .unwrap();
+        let new_sub = nested_move
+            .children
+            .iter()
+            .find(|i| i.id.as_str() == "zendia.tab.move_to_folder.new")
+            .unwrap();
+        assert_eq!(new_sub.label, "New Subfolder…");
+        assert!(new_sub.enabled);
+
+        let nested_cmd = Command::from_name_and_args(&new_sub.command, &new_sub.command_args).unwrap();
+        core.invoke(nested_cmd).unwrap();
+        let model = core.model();
+        let inner_folder = model.folders.last().unwrap().id;
+        assert_ne!(inner_folder, outer_folder);
+        assert_eq!(model.folder_parent(inner_folder), Some(outer_folder));
+        assert_eq!(model.folder(inner_folder).unwrap().tab_ids, selected);
+        assert_eq!(model.tab(selected[0]).unwrap().folder_id, Some(inner_folder));
+        assert_eq!(model.tab(selected[1]).unwrap().folder_id, Some(inner_folder));
+
+        // 3. Move both selected tabs back to `outer_folder` via existing folder menu item.
+        let move_back_menu = build_tab_context_menu_for_tabs(&model, &selected, None);
+        let move_back = move_back_menu
+            .iter()
+            .find(|i| i.id.as_str() == "zendia.tab.move_to_folder")
+            .unwrap();
+        let outer_item = move_back
+            .children
+            .iter()
+            .find(|i| i.id.as_str() == format!("zendia.tab.move_to_folder.{}", outer_folder.0))
+            .unwrap();
+        assert!(outer_item.enabled);
+        let back_cmd = Command::from_name_and_args(&outer_item.command, &outer_item.command_args).unwrap();
+        core.invoke(back_cmd).unwrap();
+        assert_eq!(core.model().tab(selected[0]).unwrap().folder_id, Some(outer_folder));
+        assert_eq!(core.model().tab(selected[1]).unwrap().folder_id, Some(outer_folder));
+    }
 }

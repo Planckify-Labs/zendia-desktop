@@ -10,6 +10,7 @@ use crate::frames;
 use crate::input;
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::menus::try_use_menu_state;
+use crate::ui::chrome::sidebar::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::try_use_extension_popup_state;
 use crate::ui::kit::surface_glass;
@@ -199,6 +200,7 @@ impl Component for PageSurface {
         let vim_state = try_use_vim_statusline_state();
         let page_gestures = try_use_page_gestures();
         let menu_state = try_use_menu_state();
+        let sidebar_state = try_use_sidebar_state();
         let address_bar_state = try_use_address_bar_state();
         let find_bar_state = try_consume_context::<FindBarState>();
         let extension_popup_state = try_use_extension_popup_state();
@@ -384,9 +386,27 @@ impl Component for PageSurface {
             let page_ctx = page_ctx.clone();
             let core = core.clone();
             let dismiss_validation = dismiss_validation.clone();
+            let drag_ctx_down = drag_ctx.clone();
             move |e: Event<MouseEventData>| {
                 if dock_state.is_some_and(|ds| ds.is_any_panel_resizing()) {
                     return;
+                }
+                if e.button == Some(MouseButton::Right) {
+                    let mut aborted = sidebar_state
+                        .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort());
+                    if let Some(ref dnd) = drag_ctx_down
+                        && dnd.is_active()
+                    {
+                        dnd.finish_internal_drag(core.window_id(), true, &core, Some(&page_ctx));
+                        aborted = true;
+                    }
+                    if aborted {
+                        e.stop_propagation();
+                        if let Some(ms) = menu_state {
+                            ms.suppress_context_menu_briefly();
+                        }
+                        return;
+                    }
                 }
                 if *Platform::get().current_window().focused_accessibility_id.peek() != a11y_id {
                     a11y_id.request_focus();
@@ -521,6 +541,11 @@ impl Component for PageSurface {
             let dismiss_validation = dismiss_validation.clone();
             let page_gestures = page_gestures.clone();
             move |e: Event<WheelEventData>| {
+                if sidebar_state.is_some_and(|s| s.handle_alt_space_scroll(&e, &core)) {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    return;
+                }
                 let Some(view_id) = view_id else { return };
                 let (blocked, notify_vim_statusline, swipe_ctx) = {
                     let model = core.model().peek();

@@ -9,6 +9,7 @@
 use crate::ui::core_view::CoreView;
 use crate::ui::kit::{PopupHorizontalAlign, anchor_popup_origin};
 use freya::prelude::*;
+use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::menus::{ResolvedMenuItem, SelectDropdownItem};
 use zendia_browser_core::model::TabId;
@@ -82,6 +83,8 @@ pub struct MenuViewState {
     pub select_dropdown: State<Option<OpenSelectDropdown>>,
     pub select_seq: State<u64>,
     pub toolbar_item_anchors: State<std::collections::HashMap<String, AnchorRect>>,
+    /// Suppresses context menu opening until this instant (e.g. right-click used to abort an active drag).
+    pub suppress_context_menu_until: State<Option<Instant>>,
 }
 
 impl MenuViewState {
@@ -195,8 +198,22 @@ impl MenuViewState {
         open.set_if_modified(false);
     }
 
+    /// Temporarily suppresses opening any context menu (used when right-clicking to abort an active drag).
+    pub fn suppress_context_menu_briefly(&self) {
+        self.close_context_menu();
+        let mut until = self.suppress_context_menu_until;
+        until.set(Some(Instant::now() + Duration::from_millis(250)));
+    }
+
     /// Opens a context menu at its requested window coordinates, closing any other open menu.
     pub fn open_context_menu(&self, menu: OpenContextMenu) {
+        if self
+            .suppress_context_menu_until
+            .peek()
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return;
+        }
         self.close_app_menu();
         self.close_extensions_menu();
         self.close_create_new();
@@ -300,6 +317,7 @@ pub fn use_provide_menu_state() -> MenuViewState {
     let select_dropdown = use_state(|| None::<OpenSelectDropdown>);
     let select_seq = use_state(|| 0u64);
     let toolbar_item_anchors = use_state(std::collections::HashMap::<String, AnchorRect>::new);
+    let suppress_context_menu_until = use_state(|| None::<Instant>);
 
     use_provide_context(|| MenuViewState {
         app_menu_open,
@@ -313,6 +331,7 @@ pub fn use_provide_menu_state() -> MenuViewState {
         select_dropdown,
         select_seq,
         toolbar_item_anchors,
+        suppress_context_menu_until,
     })
 }
 

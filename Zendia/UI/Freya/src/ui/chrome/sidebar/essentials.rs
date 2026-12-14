@@ -204,8 +204,12 @@ impl Component for EssentialTile {
         let index = self.index;
         let drop_target = TabMoveTarget::Essential { index };
 
+        let group_merge_active = sidebar_state.is_some_and(|s| s.group_merge_target.read().is_some());
         let (is_being_dragged, is_drop_target) = match sidebar_state.and_then(|s| s.drag_state.read().clone()) {
-            Some(d) => (d.tab_id == tab_id, d.target == Some(drop_target) && d.tab_id != tab_id),
+            Some(d) => (
+                d.tab_id == tab_id,
+                !group_merge_active && d.page_drop.is_none() && d.target == Some(drop_target) && d.tab_id != tab_id,
+            ),
             None => (false, false),
         };
 
@@ -265,6 +269,14 @@ impl Component for EssentialTile {
         let on_mouse_down = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
+                if sidebar_state
+                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
+                {
+                    if let Some(menu_state) = &menu_state {
+                        menu_state.suppress_context_menu_briefly();
+                    }
+                    return;
+                }
                 if let Some(menu_state) = &menu_state {
                     let model = menu_core.model().peek().clone();
                     let position = (e.global_location.x as f32, e.global_location.y as f32);
@@ -283,6 +295,9 @@ impl Component for EssentialTile {
         let drag_favicon_image = self.tab.favicon_image.clone();
         let on_pointer_down = move |e: Event<PointerEventData>| {
             if e.button() == Some(MouseButton::Left) {
+                if let Some(state) = sidebar_state {
+                    state.clear_drag_abort_latch();
+                }
                 press_origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
             }
         };
@@ -304,7 +319,7 @@ impl Component for EssentialTile {
                         current.pointer_x = px;
                         current.pointer_y = py;
                     }
-                } else if dist >= DRAG_THRESHOLD_PX {
+                } else if !state.is_drag_aborted_until_release() && dist >= DRAG_THRESHOLD_PX {
                     drag.set(Some(SidebarDragState {
                         tab_id,
                         tab_title: drag_title.clone(),
@@ -320,12 +335,13 @@ impl Component for EssentialTile {
             }
         };
         let drop_core = core.clone();
-        let on_global_pointer_up = move |_: Event<PointerEventData>| {
-            if press_origin.peek().is_none() {
+        let on_global_pointer_up = move |e: Event<PointerEventData>| {
+            if press_origin.peek().is_none() || e.button() == Some(MouseButton::Right) {
                 return;
             }
             press_origin.set(None);
             if let Some(state) = sidebar_state {
+                state.clear_drag_abort_latch();
                 let finished = {
                     let mut drag = state.drag_state;
                     if drag
@@ -339,16 +355,7 @@ impl Component for EssentialTile {
                     }
                 };
                 if let Some(drag) = finished {
-                    state.clear_drag_extras();
-                    if let Some(page_drop) = drag.page_drop {
-                        drop_core.invoke_or_log(Command::SplitDrop {
-                            tab_id,
-                            target_tab_id: page_drop.target_tab,
-                            zone: page_drop.zone,
-                        });
-                    } else if let Some(target) = drag.target {
-                        drop_core.invoke_or_log(Command::TabMove { tab_id, target });
-                    }
+                    state.commit_tab_drag(drag, &drop_core, false);
                 }
             }
         };

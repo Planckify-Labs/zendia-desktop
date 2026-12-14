@@ -2791,8 +2791,10 @@ fn format_command_detail(command: &Command) -> String {
         Command::TabRename { tab_id, title } => format!("tab={tab_id:?} title=\"{title}\""),
         Command::TabMove { tab_id, target } => format!("tab={} -> {target:?}", tab_id.0),
         Command::TabMoveToFolder { tab_id, folder_id } => format!("tab={tab_id:?} folder={folder_id:?}"),
+        Command::TabsMoveToFolder { tab_ids, folder_id } => format!("tabs={tab_ids:?} folder={folder_id:?}"),
         Command::TabMoveToSpace { tab_id, space_id } => format!("tab={tab_id:?} space={}", space_id.0),
         Command::FolderCreate { name, space_id, .. } => format!("name={name:?} space={space_id:?}"),
+        Command::FolderGroupTabs { name, tab_ids, .. } => format!("name={name:?} tabs={tab_ids:?}"),
         Command::FolderRename { folder_id, name } => format!("folder={} name=\"{name}\"", folder_id.0),
         Command::FolderStartRename { folder_id }
         | Command::FolderDelete { folder_id }
