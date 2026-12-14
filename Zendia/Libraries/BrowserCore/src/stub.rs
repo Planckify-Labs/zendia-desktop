@@ -5971,12 +5971,17 @@ impl StubBackend {
     fn handle_layout_set_toolbar_layout(&self, layout: ToolbarLayout) -> CommandResult {
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let prev_expanded = state.model.layout.sidebar_expanded;
             state.model.layout.toolbar_layout = layout;
             state.model.layout.sidebar_expanded = !matches!(layout, ToolbarLayout::Collapsed);
+            if state.model.layout.sidebar_expanded != prev_expanded {
+                state.model.focus.essentials_popover_open = false;
+            }
             state.model.layout.normalize_compact_state();
             state.model.layout.clone()
         };
         self.bus.publish(Event::LayoutSettingsChanged { layout: updated });
+        self.sync_explorer_cursor_after_mutation();
         Ok(())
     }
 
@@ -5997,6 +6002,7 @@ impl StubBackend {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let next_expanded = !state.model.layout.sidebar_expanded;
             state.model.layout.sidebar_expanded = next_expanded;
+            state.model.focus.essentials_popover_open = false;
             if next_expanded && state.model.layout.toolbar_layout == ToolbarLayout::Collapsed {
                 state.model.layout.toolbar_layout = ToolbarLayout::Multiple;
             }
@@ -6004,12 +6010,16 @@ impl StubBackend {
             state.model.layout.clone()
         };
         self.bus.publish(Event::LayoutSettingsChanged { layout: updated });
+        self.sync_explorer_cursor_after_mutation();
         Ok(())
     }
 
     fn handle_sidebar_set_expanded(&self, expanded: bool) -> CommandResult {
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.layout.sidebar_expanded != expanded {
+                state.model.focus.essentials_popover_open = false;
+            }
             state.model.layout.sidebar_expanded = expanded;
             if !expanded {
                 state.model.layout.toolbar_layout = ToolbarLayout::Collapsed;
@@ -6020,6 +6030,7 @@ impl StubBackend {
             state.model.layout.clone()
         };
         self.bus.publish(Event::LayoutSettingsChanged { layout: updated });
+        self.sync_explorer_cursor_after_mutation();
         Ok(())
     }
 

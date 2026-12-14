@@ -194,6 +194,7 @@ impl StubBackend {
                     (end_visible > first_visible).then_some((first_visible, end_visible));
                 Ok(())
             }
+            VimCommand::SetExplorerEssentialsPopover { open } => self.handle_set_explorer_essentials_popover(open),
             VimCommand::PanelFocusChanged { panel_id } => {
                 self.record_panel_focus(panel_id);
                 Ok(())

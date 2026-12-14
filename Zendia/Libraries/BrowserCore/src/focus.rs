@@ -11,7 +11,7 @@
 //! and split-pane landing rules.
 
 use crate::contributions::{ContributionId, ToolbarArea, ToolbarItem};
-use crate::model::{BrowserModel, FolderId, SidebarSide, SplitDirection, SplitGroup, SplitGroupId, TabId};
+use crate::model::{BrowserModel, FolderId, SidebarSide, SplitDirection, SplitGroup, SplitGroupId, TabId, TabKind};
 use crate::split::{self, DropZone, PaneRect};
 
 /// Zendia's hint-label alphabet (matches `ZendiaPicker.sys.mjs`: `j` and `k` are omitted because they move cursors).
@@ -28,6 +28,7 @@ pub enum FocusSurface {
 /// A core-owned target addressed by explorer focus, toolbar focus, hint labels, or window mode.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FocusTarget {
+    EssentialsButton,
     Essential(TabId),
     PinnedTab(TabId),
     Folder(FolderId),
@@ -289,6 +290,8 @@ pub struct FocusState {
     pub explorer_visible_rows: Option<usize>,
     /// Visible `[start, end)` slice within `explorer_targets` reported by `SidebarFrame` for `s` / `<leader>bj` (`EXP-06`).
     pub explorer_visible_range: Option<(usize, usize)>,
+    /// True while the collapsed sidebar's Essentials grid popover is open in Explorer mode.
+    pub essentials_popover_open: bool,
 }
 
 impl FocusState {
@@ -380,12 +383,26 @@ pub fn hint_labels_min_len(count: usize, min_len: usize) -> Vec<String> {
 }
 
 /// Ordered row targets the sidebar explorer walks (`ZendiaExplorer.explorerRows`), matching the exact drawn order in
-/// `SidebarFrame`: essentials, visible pinned tabs and folders (with visible child tabs), then normal tabs with each
-/// split group collapsed into a single row where its first tab sits. Sidebar footer buttons are separate (`EXP-04`).
+/// `SidebarFrame`: essentials (collapsed into [`FocusTarget::EssentialsButton`] when the sidebar is collapsed, with
+/// individual essential tiles appended while the Essentials grid popover is open), visible pinned tabs and folders
+/// (with visible child tabs), then normal tabs with each split group collapsed into a single row where its first tab
+/// sits. Sidebar footer buttons are separate (`EXP-04`).
 pub fn explorer_targets(model: &BrowserModel) -> Vec<FocusTarget> {
     let mut out = Vec::new();
-    for tab in model.essential_tabs() {
-        out.push(FocusTarget::Essential(tab.id));
+    let essentials = model.essential_tabs();
+    if !essentials.is_empty() {
+        if model.layout.sidebar_expanded {
+            for tab in essentials {
+                out.push(FocusTarget::Essential(tab.id));
+            }
+        } else {
+            out.push(FocusTarget::EssentialsButton);
+            if model.focus.essentials_popover_open {
+                for tab in essentials {
+                    out.push(FocusTarget::Essential(tab.id));
+                }
+            }
+        }
     }
 
     if let Some(space_id) = model.active_space {
@@ -418,11 +435,11 @@ pub fn explorer_targets(model: &BrowserModel) -> Vec<FocusTarget> {
         }
     } else {
         for tab in &model.tabs {
-            if model.is_glance_tab(tab.id) {
+            if model.is_glance_tab(tab.id) || tab.kind == TabKind::Essential {
                 continue;
             }
             let target = FocusTarget::Tab(tab.id);
-            if !out.contains(&FocusTarget::Essential(tab.id)) && !out.contains(&target) {
+            if !out.contains(&target) {
                 out.push(target);
             }
         }
@@ -469,6 +486,12 @@ pub fn explorer_row_for_tab(model: &BrowserModel, tab_id: TabId) -> Option<Focus
         if targets.contains(&candidate) {
             return Some(candidate);
         }
+    }
+    if let Some(tab) = model.tab(tab_id)
+        && tab.kind == TabKind::Essential
+        && targets.contains(&FocusTarget::EssentialsButton)
+    {
+        return Some(FocusTarget::EssentialsButton);
     }
     if let Some(folder_id) = model.tab(tab_id).and_then(|tab| tab.folder_id) {
         let folder_target = FocusTarget::Folder(folder_id);
@@ -1029,6 +1052,40 @@ mod tests {
         );
         assert!(!targets.contains(&FocusTarget::Tab(TabId(10))));
         assert!(!targets.contains(&FocusTarget::Tab(TabId(11))));
+    }
+
+    #[test]
+    fn explorer_targets_collapse_essentials_into_button_when_sidebar_collapsed() {
+        let mut model = sample_model(true);
+        let ess_ids: Vec<TabId> = model.essential_tabs().into_iter().map(|t| t.id).collect();
+        assert!(!ess_ids.is_empty());
+
+        // Expanded sidebar lists individual essential tiles directly, without the collapsed trigger button.
+        model.layout.sidebar_expanded = true;
+        let expanded = explorer_targets(&model);
+        assert!(!expanded.contains(&FocusTarget::EssentialsButton));
+        for id in &ess_ids {
+            assert!(expanded.contains(&FocusTarget::Essential(*id)));
+        }
+
+        // Collapsed sidebar with popover closed lists only the Essentials trigger button.
+        model.layout.sidebar_expanded = false;
+        model.focus.essentials_popover_open = false;
+        let collapsed_closed = explorer_targets(&model);
+        assert_eq!(collapsed_closed.first(), Some(&FocusTarget::EssentialsButton));
+        for id in &ess_ids {
+            assert!(!collapsed_closed.contains(&FocusTarget::Essential(*id)));
+            assert_eq!(explorer_row_for_tab(&model, *id), Some(FocusTarget::EssentialsButton));
+        }
+
+        // Collapsed sidebar with popover open exposes the button followed by every essential tile.
+        model.focus.essentials_popover_open = true;
+        let collapsed_open = explorer_targets(&model);
+        assert_eq!(collapsed_open.first(), Some(&FocusTarget::EssentialsButton));
+        for (idx, id) in ess_ids.iter().enumerate() {
+            assert_eq!(collapsed_open.get(idx + 1), Some(&FocusTarget::Essential(*id)));
+            assert_eq!(explorer_row_for_tab(&model, *id), Some(FocusTarget::Essential(*id)));
+        }
     }
 
     #[test]

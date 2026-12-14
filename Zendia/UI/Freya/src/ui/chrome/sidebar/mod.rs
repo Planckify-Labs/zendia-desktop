@@ -1217,7 +1217,7 @@ impl Component for SidebarFrame {
             let mut last_vis = None;
             for (idx, target) in explorer_targets_list.iter().enumerate() {
                 let is_vis = match target {
-                    FocusTarget::Essential(_) => true,
+                    FocusTarget::EssentialsButton | FocusTarget::Essential(_) => true,
                     _ => scroll_target_ys
                         .iter()
                         .find(|(t, _)| t == target)

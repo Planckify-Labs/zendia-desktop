@@ -192,6 +192,10 @@ pub enum VimCommand {
         first_visible: usize,
         end_visible: usize,
     },
+    /// Synchronizes whether the collapsed sidebar's Essentials grid popover is open in Explorer mode.
+    SetExplorerEssentialsPopover {
+        open: bool,
+    },
     /// Reports which side panel currently holds keyboard focus (`None` when the page does), keeping the panel row in sync (`WIN-06`).
     PanelFocusChanged {
         panel_id: Option<crate::contributions::SidePanelId>,
@@ -224,6 +228,7 @@ impl VimCommand {
             Self::KeyedPageChanged { .. } => "page.keyed_changed",
             Self::RegisterAuxiliaryPage { .. } => "page.register_auxiliary",
             Self::ReportExplorerViewport { .. } => "explorer.report_viewport",
+            Self::SetExplorerEssentialsPopover { .. } => "explorer.set_essentials_popover",
             Self::PanelFocusChanged { .. } => "panel.focus_changed",
             Self::AddressBarCancelled => "address_bar.cancelled",
             Self::SyncPageMode => "input.sync_page_mode",
@@ -321,6 +326,9 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
             visible_rows: parse_u64(name, args, "visible_rows")?.unwrap_or(16) as usize,
             first_visible: parse_u64(name, args, "first_visible")?.unwrap_or(0) as usize,
             end_visible: parse_u64(name, args, "end_visible")?.unwrap_or(0) as usize,
+        },
+        "explorer.set_essentials_popover" => VimCommand::SetExplorerEssentialsPopover {
+            open: find_arg(args, "open").is_some_and(|raw| matches!(raw, "true" | "1")),
         },
         "panel.focus_changed" => VimCommand::PanelFocusChanged {
             panel_id: find_arg(args, "panel_id")
@@ -421,6 +429,17 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
                     "One-past-last visible row index",
                 ),
             ],
+        },
+        CommandDescriptor {
+            name: "explorer.set_essentials_popover".to_string(),
+            title: "Set Explorer Essentials Popover".to_string(),
+            description: "Open or close the collapsed sidebar's Essentials grid popover in Explorer mode".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "open",
+                ArgumentType::Bool,
+                true,
+                "Whether the Essentials grid popover is open",
+            )],
         },
     ];
     for motion in ScrollMotion::ALL {

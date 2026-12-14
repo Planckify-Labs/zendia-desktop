@@ -18,7 +18,7 @@ use crate::ui::kit::{
 };
 use crate::ui::liquid_glass::{Corners, use_inside_glass};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
-use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
+use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border, is_explorer_active};
 use crate::ui::vim::hints::hint_badge_for_corner;
 use freya::animation::*;
 use freya::engine::prelude as sk;
@@ -27,6 +27,7 @@ use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::focus::FocusTarget;
 use zendia_browser_core::model::{Tab, TabId, TabMoveTarget};
+use zendia_browser_core::vim_keys::VimCommand;
 
 /// Height of an essential icon tile in expanded sidebar mode (`ESS-03`, matching `vertical-tabs.css`).
 pub const ESSENTIAL_TILE_HEIGHT: f32 = 46.0;
@@ -173,17 +174,37 @@ struct CollapsedEssentialsButton {
 
 impl Component for CollapsedEssentialsButton {
     fn render(&self) -> impl IntoElement {
+        let core = use_core();
         let theme = use_theme();
         let palette = ChromePalette::for_theme(&theme);
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let sidebar_state = try_use_sidebar_state();
         let mut popup_open = use_state(|| false);
+        let mut prev_explorer_open = use_state(|| false);
         let mut trigger_anchor = use_state(AnchorRect::default);
         let mut popup_area = use_state(|| (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32));
         let feedback = use_interactive_feedback(true);
         let liquid = use_liquid_press(true);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
 
-        let is_open = *popup_open.read();
+        let focus_target = FocusTarget::EssentialsButton;
+        let (explorer_popover_open, is_explorer_cursor) = {
+            let model = core.model().read();
+            let active = is_explorer_active(&model);
+            (
+                active && model.focus.essentials_popover_open,
+                active && model.focus.is_cursor(&focus_target),
+            )
+        };
+        if *prev_explorer_open.peek() != explorer_popover_open {
+            prev_explorer_open.set(explorer_popover_open);
+            if !explorer_popover_open {
+                popup_open.set_if_modified(false);
+            }
+        }
+
+        let is_open = *popup_open.read() || explorer_popover_open;
         if let Some(state) = sidebar_state {
             let mut open_flag = state.essentials_popup_open;
             open_flag.set_if_modified(is_open);
@@ -258,10 +279,29 @@ impl Component for CollapsedEssentialsButton {
             }
         };
         let active_press = theme.rgba(ThemeRole::Text).with_alpha(0.22).to_color();
-        let tile_bg = feedback.background(rest_bg, hover_bg, active_press);
+        let base_tile_bg = feedback.background(rest_bg, hover_bg, active_press);
+        let (tile_bg, trigger_border, hint_badge) = {
+            let model = core.model().read();
+            let base_border = if focus() == Focus::Keyboard {
+                Border::new()
+                    .width(1.5)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(theme.color(ThemeRole::FocusRing))
+            } else {
+                Border::new()
+                    .width(1.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(border_color)
+            };
+            (
+                apply_explorer_background(base_tile_bg, &model, &focus_target, &theme),
+                apply_explorer_border(base_border, &model, &focus_target, &theme),
+                hint_badge_for_corner(&model, &focus_target, &theme),
+            )
+        };
 
         // Stacked fan of up to 3 essential favicons, placing the active essential on top when present.
-        let fanned = feedback.is_hovered() || is_open;
+        let fanned = feedback.is_hovered() || is_open || is_explorer_cursor;
         let fan_anim = use_animation_with_dependencies(&fanned, move |conf, open| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
@@ -413,10 +453,12 @@ impl Component for CollapsedEssentialsButton {
             (38.0, CornerRadius::new_all(10.0), Corners::Fixed(10.0))
         };
 
+        let press_core = core.clone();
         let trigger = KitTooltip::new(tooltip.clone()).beside(true).enabled(!is_open).child(
             liquid.attach(
                 rect()
                     .child(liquid.lift(lift_corners))
+                    .a11y_id(a11y_id)
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt(tooltip)
@@ -424,12 +466,7 @@ impl Component for CollapsedEssentialsButton {
                     .height(Size::px(tile_size))
                     .corner_radius(tile_radius)
                     .background(tile_bg)
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(border_color),
-                    )
+                    .border(trigger_border)
                     .center()
                     .cursor(CursorIcon::Pointer)
                     .on_sized(move |e: Event<SizedEventData>| {
@@ -444,10 +481,21 @@ impl Component for CollapsedEssentialsButton {
                     .on_pointer_out(feedback.on_pointer_out())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        let next = !*popup_open.peek();
+                        let (in_explorer, exp_open) = {
+                            let m = press_core.model().peek();
+                            let active = is_explorer_active(&m);
+                            (active, active && m.focus.essentials_popover_open)
+                        };
+                        let next = !(*popup_open.peek() || exp_open);
                         popup_open.set(next);
+                        if in_explorer {
+                            press_core.invoke_or_log(Command::Vim(VimCommand::SetExplorerEssentialsPopover {
+                                open: next,
+                            }));
+                        }
                     })
-                    .child(mosaic),
+                    .child(mosaic)
+                    .maybe_child(hint_badge),
                 Some(feedback),
             ),
         );
@@ -532,23 +580,44 @@ impl Component for CollapsedEssentialsButton {
                                 ));
                             })
                             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                            .on_global_pointer_down(move |e: Event<PointerEventData>| {
-                                if !*popup_open.peek() {
-                                    return;
-                                }
-                                let at = (e.global_location().x as f32, e.global_location().y as f32);
-                                let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
-                                    (x..=x + w).contains(&at.0) && (y..=y + h).contains(&at.1)
-                                };
-                                let a = *trigger_anchor.peek();
-                                let trig_box = (a.x, a.y, a.width, a.height);
-                                if !inside(*popup_area.peek()) && !inside(trig_box) {
-                                    popup_open.set_if_modified(false);
+                            .on_global_pointer_down({
+                                let dismiss_core = core.clone();
+                                move |e: Event<PointerEventData>| {
+                                    let exp_open = {
+                                        let m = dismiss_core.model().peek();
+                                        is_explorer_active(&m) && m.focus.essentials_popover_open
+                                    };
+                                    if !*popup_open.peek() && !exp_open {
+                                        return;
+                                    }
+                                    let at = (e.global_location().x as f32, e.global_location().y as f32);
+                                    let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
+                                        (x..=x + w).contains(&at.0) && (y..=y + h).contains(&at.1)
+                                    };
+                                    let a = *trigger_anchor.peek();
+                                    let trig_box = (a.x, a.y, a.width, a.height);
+                                    if !inside(*popup_area.peek()) && !inside(trig_box) {
+                                        popup_open.set_if_modified(false);
+                                        if exp_open {
+                                            dismiss_core.invoke_or_log(Command::Vim(
+                                                VimCommand::SetExplorerEssentialsPopover { open: false },
+                                            ));
+                                        }
+                                    }
                                 }
                             })
-                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                                if *popup_open.peek() && matches!(e.key, Key::Named(NamedKey::Escape)) {
-                                    popup_open.set_if_modified(false);
+                            .on_global_key_down({
+                                let esc_core = core.clone();
+                                move |e: Event<KeyboardEventData>| {
+                                    if *popup_open.peek() && matches!(e.key, Key::Named(NamedKey::Escape)) {
+                                        let (in_explorer, has_selection) = {
+                                            let m = esc_core.model().peek();
+                                            (is_explorer_active(&m), !m.focus.selection.is_empty())
+                                        };
+                                        if !in_explorer || !has_selection {
+                                            popup_open.set_if_modified(false);
+                                        }
+                                    }
                                 }
                             })
                             .child(
@@ -700,6 +769,13 @@ impl Component for EssentialTile {
         let on_press = move |_: Event<PressEventData>| {
             if let Some(mut open) = close_popup {
                 open.set_if_modified(false);
+                let exp_open = {
+                    let m = activate_core.model().peek();
+                    is_explorer_active(&m) && m.focus.essentials_popover_open
+                };
+                if exp_open {
+                    activate_core.invoke_or_log(Command::Vim(VimCommand::SetExplorerEssentialsPopover { open: false }));
+                }
             }
             activate_core.invoke_or_log(Command::TabActivate { tab_id });
         };

@@ -203,6 +203,13 @@ impl StubBackend {
             state.model.focus.cursor = Some(rows[next].clone());
             state.model.focus.cursor_index = next;
             state.model.focus.hints = None;
+            super::focus::sync_essentials_popover_for_cursor(&mut state);
+            let rows = focus::explorer_targets(&state.model);
+            if let Some(ref cur) = state.model.focus.cursor
+                && let Some(pos) = rows.iter().position(|r| r == cur)
+            {
+                state.model.focus.cursor_index = pos;
+            }
             state.model.focus.sync_selection(&rows);
             state.model.focus.clone()
         };
@@ -231,33 +238,64 @@ impl StubBackend {
             if state.model.focus.surface != Some(FocusSurface::Explorer) {
                 return Ok(());
             }
-            let folder_id = match &state.model.focus.cursor {
-                Some(FocusTarget::Folder(id)) => Some(*id),
-                Some(FocusTarget::Tab(tab_id)) | Some(FocusTarget::PinnedTab(tab_id)) => {
-                    state.model.tab(*tab_id).and_then(|t| t.folder_id)
+            if !state.model.layout.sidebar_expanded
+                && !state.model.essential_tabs().is_empty()
+                && matches!(
+                    state.model.focus.cursor,
+                    Some(FocusTarget::EssentialsButton | FocusTarget::Essential(_))
+                )
+            {
+                let next_open = match collapsed {
+                    Some(c) => !c,
+                    None => !state.model.focus.essentials_popover_open,
+                };
+                state.model.focus.essentials_popover_open = next_open;
+                if next_open {
+                    if !matches!(state.model.focus.cursor, Some(FocusTarget::Essential(_)))
+                        && let Some(target) = super::focus::first_or_active_essential(&state.model)
+                    {
+                        state.model.focus.cursor = Some(target);
+                    }
+                } else {
+                    state.model.focus.cursor = Some(FocusTarget::EssentialsButton);
                 }
-                _ => None,
-            };
-            let Some(folder_id) = folder_id else {
-                return Ok(());
-            };
-            let Some(folder) = state.model.folders.iter_mut().find(|f| f.id == folder_id) else {
-                return Ok(());
-            };
-            let next = collapsed.unwrap_or(!folder.collapsed);
-            let folder_changed = if folder.collapsed != next {
-                folder.collapsed = next;
-                Some(folder.clone())
+                let rows = focus::explorer_targets(&state.model);
+                if let Some(ref cur) = state.model.focus.cursor
+                    && let Some(pos) = rows.iter().position(|r| r == cur)
+                {
+                    state.model.focus.cursor_index = pos;
+                }
+                state.model.focus.sync_selection(&rows);
+                (None, state.model.focus.clone())
             } else {
-                None
-            };
-            state.model.focus.cursor = Some(FocusTarget::Folder(folder_id));
-            let rows = focus::explorer_targets(&state.model);
-            if let Some(pos) = rows.iter().position(|r| *r == FocusTarget::Folder(folder_id)) {
-                state.model.focus.cursor_index = pos;
+                let folder_id = match &state.model.focus.cursor {
+                    Some(FocusTarget::Folder(id)) => Some(*id),
+                    Some(FocusTarget::Tab(tab_id)) | Some(FocusTarget::PinnedTab(tab_id)) => {
+                        state.model.tab(*tab_id).and_then(|t| t.folder_id)
+                    }
+                    _ => None,
+                };
+                let Some(folder_id) = folder_id else {
+                    return Ok(());
+                };
+                let Some(folder) = state.model.folders.iter_mut().find(|f| f.id == folder_id) else {
+                    return Ok(());
+                };
+                let next = collapsed.unwrap_or(!folder.collapsed);
+                let folder_changed = if folder.collapsed != next {
+                    folder.collapsed = next;
+                    Some(folder.clone())
+                } else {
+                    None
+                };
+                state.model.focus.cursor = Some(FocusTarget::Folder(folder_id));
+                let rows = focus::explorer_targets(&state.model);
+                if let Some(pos) = rows.iter().position(|r| *r == FocusTarget::Folder(folder_id)) {
+                    state.model.focus.cursor_index = pos;
+                }
+                state.model.focus.sync_selection(&rows);
+                (folder_changed, state.model.focus.clone())
             }
-            state.model.focus.sync_selection(&rows);
-            (folder_changed, state.model.focus.clone())
         };
         if let Some(folder) = updated_folder {
             self.bus.publish(Event::FolderUpdated { folder });

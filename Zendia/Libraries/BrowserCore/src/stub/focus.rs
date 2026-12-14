@@ -68,6 +68,18 @@ impl StubBackend {
             if state.model.focus.surface != Some(FocusSurface::Explorer) {
                 return;
             }
+            if state.model.layout.sidebar_expanded || state.model.essential_tabs().is_empty() {
+                state.model.focus.essentials_popover_open = false;
+            } else if state.model.focus.essentials_popover_open
+                && tab_id.is_some_and(|id| {
+                    state
+                        .model
+                        .tab(id)
+                        .is_some_and(|tab| tab.kind != crate::model::TabKind::Essential)
+                })
+            {
+                state.model.focus.essentials_popover_open = false;
+            }
             let rows = focus::explorer_targets(&state.model);
             if let Some(id) = tab_id
                 && let Some(row) = focus::explorer_row_for_tab(&state.model, id)
@@ -77,6 +89,13 @@ impl StubBackend {
                 state.model.focus.cursor_index = idx;
             } else if !state.model.focus.on_footer() {
                 clamp_explorer_cursor(&mut state, &rows);
+            }
+            sync_essentials_popover_for_cursor(&mut state);
+            let rows = focus::explorer_targets(&state.model);
+            if let Some(ref cur) = state.model.focus.cursor
+                && let Some(pos) = rows.iter().position(|r| r == cur)
+            {
+                state.model.focus.cursor_index = pos;
             }
             state.model.focus.sync_selection(&rows);
             state.model.focus.clone()
@@ -91,14 +110,57 @@ impl StubBackend {
             if state.model.focus.surface != Some(FocusSurface::Explorer) {
                 return;
             }
+            if state.model.layout.sidebar_expanded || state.model.essential_tabs().is_empty() {
+                state.model.focus.essentials_popover_open = false;
+            }
             let rows = focus::explorer_targets(&state.model);
             if !state.model.focus.on_footer() {
                 clamp_explorer_cursor(&mut state, &rows);
+            }
+            sync_essentials_popover_for_cursor(&mut state);
+            let rows = focus::explorer_targets(&state.model);
+            if let Some(ref cur) = state.model.focus.cursor
+                && let Some(pos) = rows.iter().position(|r| r == cur)
+            {
+                state.model.focus.cursor_index = pos;
             }
             state.model.focus.sync_selection(&rows);
             state.model.focus.clone()
         };
         self.publish_focus(updated);
+    }
+
+    /// Synchronizes the collapsed sidebar's Essentials grid popover state with Explorer focus.
+    pub(super) fn handle_set_explorer_essentials_popover(&self, open: bool) -> CommandResult {
+        let updated = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.focus.surface != Some(FocusSurface::Explorer) {
+                return Ok(());
+            }
+            let can_open = !state.model.layout.sidebar_expanded && !state.model.essential_tabs().is_empty();
+            let next_open = open && can_open;
+            let changed = state.model.focus.essentials_popover_open != next_open;
+            state.model.focus.essentials_popover_open = next_open;
+            if next_open {
+                if !matches!(state.model.focus.cursor, Some(FocusTarget::Essential(_)))
+                    && let Some(target) = first_or_active_essential(&state.model)
+                {
+                    state.model.focus.cursor = Some(target);
+                }
+            } else if matches!(state.model.focus.cursor, Some(FocusTarget::Essential(_))) && can_open {
+                state.model.focus.cursor = Some(FocusTarget::EssentialsButton);
+            }
+            let rows = focus::explorer_targets(&state.model);
+            if !state.model.focus.on_footer() {
+                clamp_explorer_cursor(&mut state, &rows);
+            }
+            state.model.focus.sync_selection(&rows);
+            (changed || next_open).then(|| state.model.focus.clone())
+        };
+        if let Some(focus) = updated {
+            self.publish_focus(focus);
+        }
+        Ok(())
     }
 
     /// Clears any active focus surface (called when vim mode is turned off).
@@ -181,17 +243,36 @@ impl StubBackend {
         self.handle_focus_close(FocusSurface::Explorer)
     }
 
-    /// `<Esc>` in Explorer clears any `<Tab>` or `V` selection first, and closes Explorer when none is active (`EXP-12`).
+    /// `<Esc>` in Explorer clears any `<Tab>` or `V` selection first, then closes the collapsed Essentials popover if
+    /// open, and closes Explorer when neither is active (`EXP-12`).
     pub(super) fn handle_explorer_escape(&self) -> CommandResult {
-        let cleared_selection = {
+        let handled = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.model.focus.surface == Some(FocusSurface::Explorer) && state.model.focus.clear_selection() {
+                Some(state.model.focus.clone())
+            } else if state.model.focus.surface == Some(FocusSurface::Explorer)
+                && state.model.focus.essentials_popover_open
+            {
+                state.model.focus.essentials_popover_open = false;
+                if matches!(state.model.focus.cursor, Some(FocusTarget::Essential(_)))
+                    && !state.model.layout.sidebar_expanded
+                    && !state.model.essential_tabs().is_empty()
+                {
+                    state.model.focus.cursor = Some(FocusTarget::EssentialsButton);
+                }
+                let rows = focus::explorer_targets(&state.model);
+                if let Some(ref cur) = state.model.focus.cursor
+                    && let Some(pos) = rows.iter().position(|r| r == cur)
+                {
+                    state.model.focus.cursor_index = pos;
+                }
+                state.model.focus.sync_selection(&rows);
                 Some(state.model.focus.clone())
             } else {
                 None
             }
         };
-        if let Some(focus) = cleared_selection {
+        if let Some(focus) = handled {
             self.publish_focus(focus);
             return Ok(());
         }
@@ -224,15 +305,35 @@ impl StubBackend {
             return Ok(());
         }
 
-        // `l` (`FocusDirection::Into`) on a non-footer row behaves identically to `<CR>` (`EXP-02`).
-        let activate_on_into = {
+        // `l` (`FocusDirection::Into`) on a non-footer row behaves identically to `<CR>` (`EXP-02`), except on the
+        // collapsed Essentials trigger where `l` always opens and enters the Essentials grid popover.
+        enum IntoAction {
+            None,
+            Activate,
+            EnterEssentials,
+        }
+        let into_action = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.model.focus.surface == Some(FocusSurface::Explorer)
+            if state.model.focus.surface == Some(FocusSurface::Explorer)
                 && direction == FocusDirection::Into
                 && !state.model.focus.on_footer()
+            {
+                if matches!(state.model.focus.cursor, Some(FocusTarget::EssentialsButton))
+                    && !state.model.layout.sidebar_expanded
+                    && !state.model.essential_tabs().is_empty()
+                {
+                    IntoAction::EnterEssentials
+                } else {
+                    IntoAction::Activate
+                }
+            } else {
+                IntoAction::None
+            }
         };
-        if activate_on_into {
-            return self.handle_explorer_activate(self.current_tab_source());
+        match into_action {
+            IntoAction::Activate => return self.handle_explorer_activate(self.current_tab_source()),
+            IntoAction::EnterEssentials => return self.handle_set_explorer_essentials_popover(true),
+            IntoAction::None => {}
         }
 
         let step_n = count.unwrap_or(1).clamp(1, 10_000) as usize;
@@ -340,28 +441,42 @@ impl StubBackend {
                         state.model.focus.cursor_index = next_idx;
                     }
                     FocusDirection::Out => {
-                        // `h` collapses an expanded folder or collapses a child tab's parent folder and moves to it (`EXP-03`, `EXP-16`).
-                        let target_folder = match &state.model.focus.cursor {
-                            Some(FocusTarget::Folder(fid)) => {
-                                if state.model.folder(*fid).is_some_and(|f| !f.collapsed) {
-                                    Some(*fid)
-                                } else {
-                                    state.model.folder_parents.get(fid).copied()
+                        // `h` closes the collapsed Essentials popover and returns to the trigger button, or collapses an
+                        // expanded folder / child tab's parent folder and moves to it (`EXP-03`, `EXP-16`).
+                        if !state.model.layout.sidebar_expanded
+                            && state.model.focus.essentials_popover_open
+                            && matches!(
+                                state.model.focus.cursor,
+                                Some(FocusTarget::EssentialsButton | FocusTarget::Essential(_))
+                            )
+                        {
+                            state.model.focus.essentials_popover_open = false;
+                            if !state.model.essential_tabs().is_empty() {
+                                state.model.focus.cursor = Some(FocusTarget::EssentialsButton);
+                            }
+                        } else {
+                            let target_folder = match &state.model.focus.cursor {
+                                Some(FocusTarget::Folder(fid)) => {
+                                    if state.model.folder(*fid).is_some_and(|f| !f.collapsed) {
+                                        Some(*fid)
+                                    } else {
+                                        state.model.folder_parents.get(fid).copied()
+                                    }
                                 }
+                                Some(FocusTarget::Tab(tid)) | Some(FocusTarget::PinnedTab(tid)) => {
+                                    state.model.tab(*tid).and_then(|t| t.folder_id)
+                                }
+                                _ => None,
+                            };
+                            if let Some(folder_id) = target_folder {
+                                if let Some(folder) = state.model.folders.iter_mut().find(|f| f.id == folder_id)
+                                    && !folder.collapsed
+                                {
+                                    folder.collapsed = true;
+                                    updated_folder = Some(folder.clone());
+                                }
+                                state.model.focus.cursor = Some(FocusTarget::Folder(folder_id));
                             }
-                            Some(FocusTarget::Tab(tid)) | Some(FocusTarget::PinnedTab(tid)) => {
-                                state.model.tab(*tid).and_then(|t| t.folder_id)
-                            }
-                            _ => None,
-                        };
-                        if let Some(folder_id) = target_folder {
-                            if let Some(folder) = state.model.folders.iter_mut().find(|f| f.id == folder_id)
-                                && !folder.collapsed
-                            {
-                                folder.collapsed = true;
-                                updated_folder = Some(folder.clone());
-                            }
-                            state.model.focus.cursor = Some(FocusTarget::Folder(folder_id));
                         }
                     }
                     FocusDirection::Into => {}
@@ -369,6 +484,7 @@ impl StubBackend {
             }
 
             state.model.focus.hints = None;
+            sync_essentials_popover_for_cursor(&mut state);
             let next_rows = focus::explorer_targets(&state.model);
             if let Some(ref cur) = state.model.focus.cursor
                 && let Some(pos) = next_rows.iter().position(|r| r == cur)
@@ -451,6 +567,33 @@ impl StubBackend {
         tab_source: Option<Arc<dyn TabSource>>,
     ) -> CommandResult {
         match target {
+            FocusTarget::EssentialsButton => {
+                let focus = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.focus.hints = None;
+                    if !state.model.layout.sidebar_expanded && !state.model.essential_tabs().is_empty() {
+                        let next_open = !state.model.focus.essentials_popover_open;
+                        state.model.focus.essentials_popover_open = next_open;
+                        if next_open {
+                            if let Some(essential) = first_or_active_essential(&state.model) {
+                                state.model.focus.cursor = Some(essential);
+                            }
+                        } else {
+                            state.model.focus.cursor = Some(FocusTarget::EssentialsButton);
+                        }
+                    }
+                    let rows = focus::explorer_targets(&state.model);
+                    if let Some(ref cur) = state.model.focus.cursor
+                        && let Some(pos) = rows.iter().position(|r| r == cur)
+                    {
+                        state.model.focus.cursor_index = pos;
+                    }
+                    state.model.focus.sync_selection(&rows);
+                    state.model.focus.clone()
+                };
+                self.publish_focus(focus);
+                Ok(())
+            }
             FocusTarget::Essential(tab_id) | FocusTarget::PinnedTab(tab_id) | FocusTarget::Tab(tab_id) => {
                 if close_on_tab {
                     self.handle_focus_close(FocusSurface::Explorer)?;
@@ -680,6 +823,7 @@ impl StubBackend {
                         state.model.focus.cursor = Some(target.clone());
                     }
                     if state.model.focus.surface == Some(FocusSurface::Explorer) {
+                        sync_essentials_popover_for_cursor(&mut state);
                         let rows = focus::explorer_targets(&state.model);
                         if let Some(idx) = rows.iter().position(|r| r == target) {
                             state.model.focus.cursor_index = idx;
@@ -708,6 +852,11 @@ impl StubBackend {
                 HintMatchAction::MoveCursor => Ok(()),
                 HintMatchAction::ActivateTabAndClose => {
                     let is_folder = matches!(target, FocusTarget::Folder(_));
+                    let is_essentials_btn = matches!(target, FocusTarget::EssentialsButton);
+                    if is_essentials_btn && was_transient {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.focus.transient_for_hints = false;
+                    }
                     self.activate_explorer_target(target, true, tab_source)?;
                     if is_folder && was_transient {
                         self.handle_focus_close(FocusSurface::Explorer)?;
@@ -1011,6 +1160,28 @@ impl StubBackend {
     }
 }
 
+pub(super) fn first_or_active_essential(model: &crate::model::BrowserModel) -> Option<FocusTarget> {
+    let essentials = model.essential_tabs();
+    if let Some(active_id) = model.active_tab
+        && essentials.iter().any(|tab| tab.id == active_id)
+    {
+        return Some(FocusTarget::Essential(active_id));
+    }
+    essentials.first().map(|tab| FocusTarget::Essential(tab.id))
+}
+
+pub(super) fn sync_essentials_popover_for_cursor(state: &mut StubState) {
+    if state.model.layout.sidebar_expanded
+        || state.model.essential_tabs().is_empty()
+        || !matches!(
+            state.model.focus.cursor,
+            Some(FocusTarget::EssentialsButton | FocusTarget::Essential(_))
+        )
+    {
+        state.model.focus.essentials_popover_open = false;
+    }
+}
+
 fn clamp_explorer_cursor(state: &mut StubState, rows: &[FocusTarget]) {
     if let Some(ref cur) = state.model.focus.cursor
         && let Some(pos) = rows.iter().position(|r| r == cur)
@@ -1245,5 +1416,144 @@ mod tests {
         core.invoke(Command::WindowModeClose).unwrap();
         assert_eq!(core.model().input_mode, InputMode::Normal);
         assert_eq!(core.model().focus.surface, None);
+    }
+
+    #[test]
+    fn collapsed_sidebar_explorer_navigates_to_essentials_button_and_opens_grid_popover() {
+        let core = stub_with_vim();
+        let ess_ids: Vec<TabId> = core.model().essential_tabs().into_iter().map(|t| t.id).collect();
+        assert!(ess_ids.len() >= 2, "sample model should have multiple essential tabs");
+
+        core.invoke(Command::SidebarSetExpanded { expanded: false }).unwrap();
+        assert!(!core.model().layout.sidebar_expanded);
+
+        // Activate a normal tab first, then enter Explorer.
+        let model = core.model();
+        let normal_tab = model
+            .active_space
+            .and_then(|sid| model.normal_tabs_in_space(sid).into_iter().next())
+            .map(|t| t.id)
+            .expect("normal tab");
+        core.invoke(Command::TabActivate { tab_id: normal_tab }).unwrap();
+        core.invoke(Command::ExplorerOpen).unwrap();
+        assert!(!core.model().focus.essentials_popover_open);
+
+        // Jumping to the top lands on the Essentials trigger button, NOT an invisible essential tile.
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::First,
+            count: None,
+        })
+        .unwrap();
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::EssentialsButton));
+        assert!(!core.model().focus.essentials_popover_open);
+
+        // Stepping down while popover is closed skips hidden essentials directly to the next bar row.
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::Next,
+            count: None,
+        })
+        .unwrap();
+        assert!(!matches!(
+            core.model().focus.cursor,
+            Some(FocusTarget::Essential(_) | FocusTarget::EssentialsButton)
+        ));
+
+        // Stepping back up returns to the Essentials button.
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::Previous,
+            count: None,
+        })
+        .unwrap();
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::EssentialsButton));
+
+        // Pressing `<CR>` (ExplorerActivate) on the Essentials button opens the grid popover and focuses the first essential.
+        core.invoke(Command::ExplorerActivate).unwrap();
+        assert_eq!(core.model().input_mode, InputMode::Explorer);
+        assert!(core.model().focus.essentials_popover_open);
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::Essential(ess_ids[0])));
+
+        // `j` steps through essentials inside the open popover.
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::Next,
+            count: None,
+        })
+        .unwrap();
+        assert!(core.model().focus.essentials_popover_open);
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::Essential(ess_ids[1])));
+
+        // `o` (ExplorerPreview) activates the essential while keeping Explorer and the popover open.
+        core.invoke(Command::Chrome(ChromeAction::ExplorerPreview)).unwrap();
+        assert_eq!(core.model().active_tab, Some(ess_ids[1]));
+        assert_eq!(core.model().input_mode, InputMode::Explorer);
+        assert!(core.model().focus.essentials_popover_open);
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::Essential(ess_ids[1])));
+
+        // `h` (FocusDirection::Out) closes the popover and returns cursor to the Essentials button.
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::Out,
+            count: None,
+        })
+        .unwrap();
+        assert!(!core.model().focus.essentials_popover_open);
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::EssentialsButton));
+
+        // `l` (FocusDirection::Into) re-opens the popover and lands on the active essential (`ess_ids[1]`).
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::Into,
+            count: None,
+        })
+        .unwrap();
+        assert!(core.model().focus.essentials_popover_open);
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::Essential(ess_ids[1])));
+
+        // First `<Esc>` closes the popover and returns to the button without leaving Explorer; second `<Esc>` closes Explorer.
+        core.invoke(Command::Chrome(ChromeAction::ExplorerEscape)).unwrap();
+        assert_eq!(core.model().input_mode, InputMode::Explorer);
+        assert!(!core.model().focus.essentials_popover_open);
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::EssentialsButton));
+
+        core.invoke(Command::Chrome(ChromeAction::ExplorerEscape)).unwrap();
+        assert_eq!(core.model().input_mode, InputMode::Normal);
+        assert_eq!(core.model().focus.surface, None);
+
+        // Re-opening Explorer while an essential is active starts visibly on `EssentialsButton`.
+        core.invoke(Command::ExplorerOpen).unwrap();
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::EssentialsButton));
+        assert!(!core.model().focus.essentials_popover_open);
+
+        // Open with `zo`, then step past the last essential -> popover closes automatically when leaving essentials.
+        core.invoke(Command::Chrome(ChromeAction::ExplorerFoldOpen)).unwrap();
+        assert!(core.model().focus.essentials_popover_open);
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::Next,
+            count: Some(ess_ids.len() as u32),
+        })
+        .unwrap();
+        assert!(!core.model().focus.essentials_popover_open);
+        assert!(!matches!(
+            core.model().focus.cursor,
+            Some(FocusTarget::Essential(_) | FocusTarget::EssentialsButton)
+        ));
+
+        // Re-open popover and activate an essential with `<CR>` -> activates tab and closes Explorer + popover.
+        core.invoke(Command::ExplorerMove {
+            direction: FocusDirection::First,
+            count: None,
+        })
+        .unwrap();
+        core.invoke(Command::ExplorerActivate).unwrap();
+        assert!(core.model().focus.essentials_popover_open);
+        core.invoke(Command::ExplorerActivate).unwrap();
+        assert_eq!(core.model().input_mode, InputMode::Normal);
+        assert_eq!(core.model().focus.surface, None);
+        assert!(!core.model().focus.essentials_popover_open);
+        assert_eq!(core.model().active_tab, Some(ess_ids[1]));
+
+        // Expanding sidebar while focused on EssentialsButton cleanly transitions cursor to inline Essentials.
+        core.invoke(Command::ExplorerOpen).unwrap();
+        assert_eq!(core.model().focus.cursor, Some(FocusTarget::EssentialsButton));
+        core.invoke(Command::SidebarSetExpanded { expanded: true }).unwrap();
+        assert!(matches!(core.model().focus.cursor, Some(FocusTarget::Essential(_))));
+        assert!(!core.model().focus.essentials_popover_open);
     }
 }
