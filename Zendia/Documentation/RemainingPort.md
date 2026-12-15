@@ -146,10 +146,18 @@ before it loads (`qa_tab_restore_look.py`).
 | Sync phase 2: pairing by QR code (protocol notes in `SyncPairing.md`; requires Mozilla OAuth client registration and a real phone/FxA account). Push is done (2026-12-12: `qa_sync_push.py`) | [Firefox account and sync](#firefox-account-and-sync) |
 | UI translations (deferred by user: English only for now) | [Excluded](#excluded) |
 
-**Other platforms:** macOS and Windows backends for drag and drop,
-gestures (three-finger swipe, double tap), Look Up, packaging, the updater and the blurred window backdrop (after
-Linux, by the user's decision of 2026-12-06). On Linux the `.flatpak` bundle is not built here (`flatpak-builder`); the
-AppImage is built and updates itself from the release feed (GitHub Releases, 2026-12-12).
+- **Other platforms (2026-12-15):** macOS and Windows backends and cross-platform porting are implemented across the workspace:
+  - **Cross-platform IPC & Hub transport** (`Libraries/Service`, `Libraries/HubProtocol`, all `Services/*`): `zendia_service::IpcStream` (Unix sockets on Unix; token-authenticated localhost TCP with `TCP_NODELAY` on Windows), `HubProtocol` over `libipc_rust::transport::Transport` (`TransportWindows` + `INHERITED_HANDLES=ipc:overlapped:<handle>` on Windows, `OwnedDescriptor` + `copy_payload_from_section`), and Windows `MapViewOfFile` frame/theme mapping in `UI/Freya`.
+  - **DownloadEngine & DownloadHelpers on Windows:** `GetDiskFreeSpaceExW` disk preflight, `:Zone.Identifier` NTFS Mark-of-the-Web ADS, `ERROR_DISK_FULL` mapping, and `taskkill /F /T` process-tree cancellation.
+  - **BrowserCore Windows OS backends:** Windows Credential Manager (`secrets.rs`), `SetThreadExecutionState` screen wake lock (`wake_lock.rs`), Windows Default Apps registry check + `ms-settings:defaultapps` (`default_browser.rs`), Win32 scheme association & launch (`external_apps.rs`), WinRT toast notifications + macOS `osascript` notifications (`notifications.rs`), and Windows/macOS power actions & completion sound (`desktop.rs`).
+  - **C++ Widevine CdmServer (`Services/CdmServer/CdmHost.cpp`):** `#if defined(AK_OS_WINDOWS)` `LoadLibraryA`/`GetProcAddress`/`FreeLibrary` support alongside `SandboxStub.cpp`.
+  - **Blurred window backdrop** (`Vendor/freya-winit/src/backdrop.rs`): macOS `NSVisualEffectView` (`UnderWindowBackground`) and Windows 11 DWM Mica with Acrylic fallback, enabled automatically for transparent glass windows.
+  - **macOS Look Up** (`page.look_up`, `BrowserCore/src/desktop.rs`): typed command, context menu wiring, and macOS `dict://` lookup (`every_in_scope_menu_item_parses_to_a_typed_command` now has zero out-of-scope entries).
+  - **Touchpad gestures** (`BrowserCore/src/gestures.rs`, `Vendor/freya-winit/src/macos_gestures.rs`, `UI/Freya/src/ui/page/gestures.rs`): two-finger double tap (`WindowEvent::DoubleTapGesture` → zoom reset) and three-finger vertical swipe up/down (scroll to top/bottom) with macOS `NSEvent` swipe classification and system-swipe override helper.
+  - **Drag and drop** (`Vendor/freya-winit/src/macos_dnd.rs`, `windows_dnd.rs`): macOS `NSPasteboard`/`NSDraggingSession` and Windows OLE (`DoDragDrop` with COM `IDropSource`/`IDataObject` vtables, `CF_HDROP`/`CF_HTML`/`CF_UNICODETEXT`) outgoing drag backends wired into `freya-winit`.
+  - **Packaging & updater** (`Meta/packaging/macos.py`, `Meta/packaging/windows.py`, `Meta/zendia.py`, `BrowserCore/src/updater.rs`): `package macos` (`.app` bundle, `Info.plist`, hardened-runtime entitlements, optional `codesign`/notarization/`.dmg`, `.tar.gz`), `package windows` (WiX Toolset v4 `.wxs` manifest + `.msi` installer with `MajorUpgrade` and Windows Default Apps registration, optional `signtool` signing), multi-platform `release-feed`, and in-place updater support for `MacOsApp` (atomic bundle swap) and `WindowsInstall` (silent `msiexec /i` upgrade).
+  - **Linux Flatpak:** skipped by user decision (2026-12-15: not using Flatpak for now); AppImage + `.tar.gz` + GitHub Releases self-update are working.
+  - **Next step on real Windows/macOS hardware:** compile and smoke-test on a native Windows host (MSVC + vcpkg + WiX v4) and macOS host; Windows SMTC media keys and Windows Graphics Capture screen-share hooks remain optional follow-ups behind their existing cross-platform traits.
 
 **Live suites (2026-12-12):** the 30 suites lost with the `ladybird-rp-*` worktrees are rewritten in
 `.rport/qa-ublock` (import, windows, web chat, web chat drops, profiles, accessibility over AT-SPI, tab drag and drop,

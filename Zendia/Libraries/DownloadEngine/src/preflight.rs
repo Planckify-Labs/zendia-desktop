@@ -176,7 +176,48 @@ fn query_linux_fs_magic(_c_path: &std::ffi::CString) -> Option<u64> {
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn query_os_disk_space(dir: &Path) -> Result<DiskSpaceInfo, EngineError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let probe_path = if dir.exists() {
+        dir
+    } else {
+        dir.ancestors().find(|p| p.exists()).unwrap_or(dir)
+    };
+    let wide: Vec<u16> = probe_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_available: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut total_free: u64 = 0;
+    // SAFETY: `wide` is NUL-terminated UTF-16 and all output pointers are valid local u64s.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_available,
+            &mut total_bytes,
+            &mut total_free,
+        )
+    };
+    if ok == 0 {
+        return Err(EngineError::io(
+            "checking free disk space",
+            &std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(DiskSpaceInfo {
+        available_bytes: free_available,
+        total_volume_bytes: total_bytes,
+        fs_magic: None,
+        max_file_bytes: None,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn query_os_disk_space(_dir: &Path) -> Result<DiskSpaceInfo, EngineError> {
     Ok(DiskSpaceInfo {
         available_bytes: u64::MAX,

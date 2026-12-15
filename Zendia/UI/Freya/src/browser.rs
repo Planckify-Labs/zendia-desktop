@@ -479,6 +479,18 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                 page_gestures.on_pinch(pinch, &core_view, &page_ctx);
                             }
                         }
+                        WindowInboxMsg::DoubleTap(tap) => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                page_gestures.on_double_tap(tap, &core_view);
+                            }
+                        }
+                        WindowInboxMsg::VerticalSwipe(swipe) => {
+                            let core_view = core_slot.borrow().clone();
+                            if let Some(core_view) = core_view {
+                                page_gestures.on_vertical_swipe(swipe, &core_view, &page_ctx);
+                            }
+                        }
                         WindowInboxMsg::ExternalDnd(ev) => {
                             let core_view = core_slot.borrow().clone();
                             if let Some(core_view) = core_view {

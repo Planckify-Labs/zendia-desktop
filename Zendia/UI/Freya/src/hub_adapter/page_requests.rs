@@ -12,7 +12,7 @@ use super::HubTabAdapter;
 use crate::hub;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
-use libipc_rust::wire::{File as WireFile, Utf8String, Utf16String};
+use libipc_rust::wire::{Utf8String, Utf16String};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -147,7 +147,7 @@ impl HubTabAdapter {
                         let last_modified = hub_protocol::file_last_modified_millis(&file);
                         Some(Web_HTML_SelectedFile {
                             name: Utf16String::from(name.as_str()),
-                            contents: Web_HTML_SelectedFileContents::File(WireFile(file.into())),
+                            contents: Web_HTML_SelectedFileContents::File(hub_protocol::wire_file_from_std(file)),
                             last_modified,
                         })
                     })

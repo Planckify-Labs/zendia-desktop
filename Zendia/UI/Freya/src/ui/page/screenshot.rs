@@ -200,22 +200,37 @@ fn copy_image(width: u32, height: u32, rgba: &[u8]) -> bool {
 
 /// Firefox Screenshots' file name: `Screenshot 2026-12-02 at 19-45-07 <page title>.png`, local time.
 fn screenshot_file_name(title: &str) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as libc::time_t)
-        .unwrap_or(0);
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: `localtime_r` fills `tm` from `now`; both live for the call.
-    unsafe { libc::localtime_r(&now, &mut tm) };
-    let stamp = format!(
-        "{:04}-{:02}-{:02} at {:02}-{:02}-{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    );
+    #[cfg(unix)]
+    let stamp = {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as libc::time_t)
+            .unwrap_or(0);
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: `localtime_r` fills `tm` from `now`; both live for the call.
+        unsafe { libc::localtime_r(&now, &mut tm) };
+        format!(
+            "{:04}-{:02}-{:02} at {:02}-{:02}-{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    };
+    #[cfg(windows)]
+    let stamp = {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        // SAFETY: `GetLocalTime` writes the current local time into `st`.
+        unsafe { GetLocalTime(&mut st) };
+        format!(
+            "{:04}-{:02}-{:02} at {:02}-{:02}-{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        )
+    };
     let cleaned: String = title
         .chars()
         .map(|c| match c {

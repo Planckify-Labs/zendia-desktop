@@ -19,16 +19,17 @@ use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::{Gfx_IntSize, Gfx_ShareableBitmap, Gfx_SharedImage, SharedBitmap, alpha_type, bitmap_format};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
 
 /// Shared memory, mapped for reading.
 struct Mapping {
-    address: *mut libc::c_void,
+    address: *mut core::ffi::c_void,
     length: usize,
 }
 
-// SAFETY: `address` points to a process-wide `mmap` region owned exclusively by this `Mapping` until `Drop`.
+// SAFETY: `address` points to a process-wide shared-memory region owned exclusively by this `Mapping` until `Drop`.
 unsafe impl Send for Mapping {}
 
 impl Mapping {
@@ -37,26 +38,44 @@ impl Mapping {
         if length == 0 {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        // SAFETY: This maps a descriptor of shared memory that we own, read-only, and keeps it until the mapping drops.
-        let address = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                length,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                bitmap.fd.as_raw_fd(),
-                0,
-            )
-        };
-        if address == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error());
+        #[cfg(unix)]
+        {
+            // SAFETY: This maps a descriptor of shared memory that we own, read-only, and keeps it until the mapping drops.
+            let address = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    length,
+                    libc::PROT_READ,
+                    libc::MAP_SHARED,
+                    bitmap.fd.as_raw_fd(),
+                    0,
+                )
+            };
+            if address == libc::MAP_FAILED {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { address, length })
         }
-        Ok(Self { address, length })
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::System::Memory::{FILE_MAP_READ, MapViewOfFile};
+
+            // SAFETY: Maps the shared memory section handle read-only for `length` bytes; unmapped in `Drop`.
+            let view = unsafe { MapViewOfFile(bitmap.fd.as_raw() as HANDLE, FILE_MAP_READ, 0, 0, length) };
+            if view.Value.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self {
+                address: view.Value,
+                length,
+            })
+        }
     }
 
     #[allow(
         clippy::disallowed_methods,
-        reason = "a successful mmap() of a non-empty length is never null"
+        reason = "a successful mapping of a non-empty length is never null"
     )]
     fn bytes(&self) -> &[u8] {
         // SAFETY: The mapping is `length` bytes long and lives as long as `self`.
@@ -66,9 +85,16 @@ impl Mapping {
 
 impl Drop for Mapping {
     fn drop(&mut self) {
+        #[cfg(unix)]
         // SAFETY: This unmaps what `new()` mapped, once.
         unsafe {
             libc::munmap(self.address, self.length);
+        }
+        #[cfg(windows)]
+        // SAFETY: Unmaps the `MapViewOfFile` view created in `new()`.
+        unsafe {
+            use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.address });
         }
     }
 }

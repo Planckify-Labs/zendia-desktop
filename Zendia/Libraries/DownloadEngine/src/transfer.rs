@@ -1301,7 +1301,34 @@ fn mark_origin(path: &Path, spec: &DownloadSpec) {
             set("user.xdg.referrer.url", clean(referrer));
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        // Write Windows Mark-of-the-Web (`:Zone.Identifier` NTFS ADS) for SmartScreen integration.
+        let clean = |raw: &str| {
+            Url::parse(raw)
+                .map(|mut u| {
+                    let _ = u.set_username("");
+                    let _ = u.set_password(None);
+                    u.to_string()
+                })
+                .unwrap_or_default()
+        };
+        let mut ads = path.as_os_str().to_os_string();
+        ads.push(":Zone.Identifier");
+        let host_url = clean(spec.origin_url.as_deref().unwrap_or(&spec.url));
+        let mut body = String::from("[ZoneTransfer]\r\nZoneId=3\r\n");
+        if let Some(referrer) = spec.referrer.as_deref() {
+            let clean_ref = clean(referrer);
+            if !clean_ref.is_empty() {
+                body.push_str(&format!("ReferrerUrl={clean_ref}\r\n"));
+            }
+        }
+        if !host_url.is_empty() {
+            body.push_str(&format!("HostUrl={host_url}\r\n"));
+        }
+        let _ = std::fs::write(PathBuf::from(ads), body);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let _ = (path, spec);
 }
 

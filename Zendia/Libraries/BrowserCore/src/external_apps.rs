@@ -57,7 +57,34 @@ pub fn default_app_for_scheme(scheme: &str) -> Option<ExternalApp> {
             is_zendia,
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW,
+        };
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+            return None;
+        }
+        let subkey: Vec<u16> = format!("{scheme}\\shell\\open\\command")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut hkey = std::ptr::null_mut();
+        // SAFETY: `subkey` is NUL-terminated UTF-16; `hkey` is closed immediately on success.
+        let rc = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if rc != 0 {
+            return None;
+        }
+        unsafe { RegCloseKey(hkey) };
+        Some(ExternalApp {
+            id: format!("windows-scheme:{scheme}"),
+            name: format!("Windows handler for {scheme}:"),
+            path: None,
+            is_zendia: false,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = scheme;
         None
@@ -90,8 +117,8 @@ pub fn launch(app: &ExternalApp, url: &str) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, url);
-        false
+        let _ = app;
+        open::that(url).is_ok()
     }
 }
 

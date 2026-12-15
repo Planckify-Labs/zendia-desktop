@@ -34,7 +34,13 @@ Messages::CameraServerControl::ConnectNewClientResponse ControlConnection::conne
 
 void ControlConnection::zendia_set_display_source(u64 tab_id, IPC::File pipewire_remote, u32 node_id)
 {
+#if !defined(AK_OS_WINDOWS)
     Tabs::the().zendia_set_display_source(tab_id, pipewire_remote.take_fd(), node_id);
+#else
+    (void)tab_id;
+    (void)pipewire_remote;
+    (void)node_id;
+#endif
 }
 
 void ControlConnection::zendia_clear_display_source(u64 tab_id)

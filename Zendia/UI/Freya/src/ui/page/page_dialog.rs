@@ -1581,6 +1581,7 @@ fn today() -> CivilDate {
 }
 
 fn local_utc_offset_seconds() -> i64 {
+    #[cfg(unix)]
     // SAFETY: `localtime_r` writes only into `tm`.
     unsafe {
         let now = libc::time(std::ptr::null_mut());
@@ -1589,6 +1590,23 @@ fn local_utc_offset_seconds() -> i64 {
             return 0;
         }
         tm.tm_gmtoff
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+        let mut tzi: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let state = GetTimeZoneInformation(&mut tzi);
+        let bias_minutes = if state == TIME_ZONE_ID_DAYLIGHT {
+            i64::from(tzi.Bias) + i64::from(tzi.DaylightBias)
+        } else {
+            i64::from(tzi.Bias) + i64::from(tzi.StandardBias)
+        };
+        -bias_minutes * 60
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        0
     }
 }
 

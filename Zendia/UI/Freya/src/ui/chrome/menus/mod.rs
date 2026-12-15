@@ -158,11 +158,27 @@ pub fn open_hub_context_menu(
             .selected_text
             .as_ref()
             .map(|s| s.as_str().unwrap_or_default().to_string()),
-        has_dictionary_lookup: request.dictionary_lookup.is_some(),
+        has_dictionary_lookup: request.dictionary_lookup.is_some()
+            || (cfg!(target_os = "macos")
+                && request
+                    .selected_text
+                    .as_ref()
+                    .and_then(|s| s.as_str().ok())
+                    .is_some_and(|s| !s.trim().is_empty())),
         dictionary_lookup_text: request
             .dictionary_lookup
             .as_ref()
-            .map(|lookup| lookup.text.as_str().unwrap_or_default().to_string()),
+            .map(|lookup| lookup.text.as_str().unwrap_or_default().to_string())
+            .or_else(|| {
+                cfg!(target_os = "macos").then(|| {
+                    request
+                        .selected_text
+                        .as_ref()
+                        .and_then(|s| s.as_str().ok())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })?
+            }),
         misspelled_word: request.misspelled_word.as_ref().map(|w| w.to_string_lossy()),
         spelling_guesses: request
             .spelling_guesses

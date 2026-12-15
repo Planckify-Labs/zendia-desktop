@@ -247,6 +247,21 @@ pub enum PluginEvent<'a> {
         modifiers: Modifiers,
     },
 
+    /// A two-finger double-tap / smart-magnify gesture (macOS `WindowEvent::DoubleTapGesture`).
+    DoubleTapGesture {
+        window: &'a Window,
+        cursor: torin::prelude::CursorPoint,
+        modifiers: Modifiers,
+    },
+
+    /// A three-finger vertical swipe gesture (`direction_up == true` -> top, `false` -> bottom).
+    VerticalSwipeGesture {
+        window: &'a Window,
+        direction_up: bool,
+        cursor: torin::prelude::CursorPoint,
+        modifiers: Modifiers,
+    },
+
     /// An incoming external drag-and-drop event (files, links, or text).
     ExternalDnd {
         window: &'a Window,

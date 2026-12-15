@@ -35,10 +35,15 @@
 #include <LibWebView/WebContentPage.h>
 
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Windows.h>
+#    include <winsock2.h>
+#else
+#    include <fcntl.h>
+#    include <poll.h>
+#    include <sys/socket.h>
+#    include <unistd.h>
+#endif
 
 namespace WebView {
 
@@ -50,20 +55,26 @@ static constexpr auto DOWNLOAD_TIMEOUT = AK::Duration::from_seconds(120);
 
 static void install_ui_process_extension_fetch_host();
 
-NonnullOwnPtr<EmbedderExtensionBridge> EmbedderExtensionBridge::create(int socket_fd)
+NonnullOwnPtr<EmbedderExtensionBridge> EmbedderExtensionBridge::create(NativeSocket socket_fd)
 {
     install_ui_process_extension_fetch_host();
     return adopt_own(*new EmbedderExtensionBridge(socket_fd));
 }
 
-EmbedderExtensionBridge::EmbedderExtensionBridge(int socket_fd)
+EmbedderExtensionBridge::EmbedderExtensionBridge(NativeSocket socket_fd)
     : m_fd(socket_fd)
 {
-    if (m_fd >= 0) {
+    if (is_connected()) {
+#if defined(AK_OS_WINDOWS)
+        u_long nonblocking = 1;
+        ioctlsocket(static_cast<SOCKET>(m_fd), FIONBIO, &nonblocking);
+        m_notifier = Core::Notifier::construct(Core::Notifier::Kind::Socket, static_cast<Core::Notifier::NativeHandle>(m_fd), Core::Notifier::Type::Read);
+#else
         int flags = fcntl(m_fd, F_GETFL, 0);
         if (flags >= 0)
             fcntl(m_fd, F_SETFL, flags | O_NONBLOCK);
         m_notifier = Core::Notifier::construct(m_fd, Core::Notifier::Type::Read);
+#endif
         m_notifier->on_activation = [this] { on_socket_readable(); };
     }
 }
@@ -79,9 +90,13 @@ void EmbedderExtensionBridge::disconnect()
         m_notifier->set_enabled(false);
         m_notifier = nullptr;
     }
-    if (m_fd >= 0) {
+    if (is_connected()) {
+#if defined(AK_OS_WINDOWS)
+        closesocket(static_cast<SOCKET>(m_fd));
+#else
         close(m_fd);
-        m_fd = -1;
+#endif
+        m_fd = invalid_socket;
     }
     m_read_buffer.clear();
     m_deferred_frames.clear();
@@ -111,10 +126,25 @@ void EmbedderExtensionBridge::disconnect()
     }
 }
 
-static bool write_all_with_poll(int fd, ReadonlyBytes bytes, int timeout_ms)
+static bool write_all_with_poll(EmbedderExtensionBridge::NativeSocket fd, ReadonlyBytes bytes, int timeout_ms)
 {
     size_t written = 0;
     while (written < bytes.size()) {
+#if defined(AK_OS_WINDOWS)
+        int n = ::send(static_cast<SOCKET>(fd), reinterpret_cast<char const*>(bytes.data() + written), static_cast<int>(bytes.size() - written), 0);
+        if (n > 0) {
+            written += static_cast<size_t>(n);
+            continue;
+        }
+        if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+            WSAPOLLFD pfd { .fd = static_cast<SOCKET>(fd), .events = POLLWRNORM, .revents = 0 };
+            int ready = WSAPoll(&pfd, 1, timeout_ms);
+            if (ready <= 0)
+                return false;
+            continue;
+        }
+        return false;
+#else
         ssize_t n = send(fd, bytes.data() + written, bytes.size() - written, MSG_NOSIGNAL);
         if (n > 0) {
             written += static_cast<size_t>(n);
@@ -130,13 +160,14 @@ static bool write_all_with_poll(int fd, ReadonlyBytes bytes, int timeout_ms)
             continue;
         }
         return false;
+#endif
     }
     return true;
 }
 
 bool EmbedderExtensionBridge::write_frame(FrameKind kind, u64 id, JsonObject const& json, ReadonlyBytes binary)
 {
-    if (m_fd < 0)
+    if (!is_connected())
         return false;
 
     auto json_bytes = json.serialized().to_byte_string();
@@ -170,12 +201,16 @@ bool EmbedderExtensionBridge::send_event(JsonObject const& json, ReadonlyBytes b
 
 bool EmbedderExtensionBridge::drain_socket_nonblocking()
 {
-    if (m_fd < 0)
+    if (!is_connected())
         return false;
 
     u8 chunk[16384];
     for (;;) {
+#if defined(AK_OS_WINDOWS)
+        int n = ::recv(static_cast<SOCKET>(m_fd), reinterpret_cast<char*>(chunk), static_cast<int>(sizeof(chunk)), 0);
+#else
         ssize_t n = recv(m_fd, chunk, sizeof(chunk), MSG_DONTWAIT);
+#endif
         if (n > 0) {
             if (m_read_buffer.size() + static_cast<size_t>(n) > MAX_BRIDGE_FRAME_BYTES + 4) {
                 disconnect();
@@ -191,10 +226,15 @@ bool EmbedderExtensionBridge::drain_socket_nonblocking()
             disconnect();
             return false;
         }
+#if defined(AK_OS_WINDOWS)
+        if (WSAGetLastError() == WSAEWOULDBLOCK)
+            return true;
+#else
         if (errno == EINTR)
             continue;
         if (errno == EAGAIN)
             return true;
+#endif
         disconnect();
         return false;
     }
@@ -266,7 +306,7 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::try_parse_fram
 
 Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::send_sync(JsonObject const& json, ReadonlyBytes binary)
 {
-    if (m_fd < 0)
+    if (!is_connected())
         return {};
 
     u64 req_id = m_next_request_id++;
@@ -288,7 +328,7 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::send_sync(Json
             }
             m_deferred_frames.append(frame.release_value());
         }
-        if (m_fd < 0)
+        if (!is_connected())
             return {};
 
         auto remaining = deadline - MonotonicTime::now();
@@ -297,6 +337,14 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::send_sync(Json
             disconnect();
             return {};
         }
+#if defined(AK_OS_WINDOWS)
+        WSAPOLLFD pfd { .fd = static_cast<SOCKET>(m_fd), .events = POLLRDNORM, .revents = 0 };
+        int ready = WSAPoll(&pfd, 1, static_cast<int>(remaining.to_milliseconds()));
+        if (ready < 0) {
+            disconnect();
+            return {};
+        }
+#else
         pollfd pfd { .fd = m_fd, .events = POLLIN, .revents = 0 };
         int ready = poll(&pfd, 1, static_cast<int>(remaining.to_milliseconds()));
         if (ready < 0) {
@@ -305,6 +353,7 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::send_sync(Json
             disconnect();
             return {};
         }
+#endif
         if (ready == 0) {
             warnln("EmbedderExtensionBridge: poll timed out waiting for ExtensionServer response");
             disconnect();
@@ -327,10 +376,10 @@ void EmbedderExtensionBridge::on_socket_readable()
 void EmbedderExtensionBridge::flush_deferred_frames()
 {
     m_flush_scheduled = false;
-    while (!m_deferred_frames.is_empty() && m_fd >= 0) {
+    while (!m_deferred_frames.is_empty() && is_connected()) {
         auto frames = move(m_deferred_frames);
         for (auto const& frame : frames) {
-            if (m_fd < 0)
+            if (!is_connected())
                 return;
             dispatch_incoming_frame(frame);
         }
@@ -339,7 +388,7 @@ void EmbedderExtensionBridge::flush_deferred_frames()
 
 ByteBuffer EmbedderExtensionBridge::serve_resource(URL::URL const& url, StringView initiator_origin)
 {
-    if (m_fd < 0)
+    if (!is_connected())
         return {};
     JsonObject req;
     req.set("op"sv, "serve"sv);
@@ -371,7 +420,7 @@ ByteBuffer EmbedderExtensionBridge::serve_resource(URL::URL const& url, StringVi
 
 String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_top_frame, bool incognito)
 {
-    if (m_fd < 0)
+    if (!is_connected())
         return "[]"_string;
     JsonObject req;
     req.set("op"sv, "content_script_programs"sv);
@@ -399,7 +448,7 @@ EmbedderExtensionBridge::ContextInitResult EmbedderExtensionBridge::context_init
     bool is_popup,
     bool has_injection_grant)
 {
-    if (m_fd < 0)
+    if (!is_connected())
         return {};
     JsonObject req;
     req.set("op"sv, "context_init"sv);
@@ -439,7 +488,7 @@ void EmbedderExtensionBridge::context_destroyed(u64 context_id)
 
 Optional<String> EmbedderExtensionBridge::api_call_sync(u64 context_id, StringView name, StringView args_json)
 {
-    if (m_fd < 0)
+    if (!is_connected())
         return {};
     JsonObject req;
     req.set("op"sv, "api_call_sync"sv);
@@ -470,7 +519,7 @@ void EmbedderExtensionBridge::api_call(u64 context_id, u64 request_id, u64 view_
 
 void EmbedderExtensionBridge::report_network_stage(WeakPtr<WebContentClient> client, u64 token, StringView stage, bool is_tab, JsonObject const& details)
 {
-    if (m_fd < 0) {
+    if (!is_connected()) {
         if (token != 0) {
             if (auto strong = client.strong_ref())
                 strong->async_extension_network_answer(token, "{}"_string);

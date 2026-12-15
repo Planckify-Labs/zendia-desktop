@@ -29,7 +29,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::net::UnixStream;
+use zendia_service::IpcStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -1808,7 +1808,7 @@ fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> 
 }
 
 /// Runs the `zendia-sync-server` IPC loop and scheduler until the UI disconnects or sends `Shutdown`.
-pub fn run(ui_stream: UnixStream, enforce_sandbox: bool) -> Result<(), String> {
+pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -2366,7 +2366,7 @@ mod tests {
         }));
 
         let (base_url, _http_thread) = spawn_fake_sync_http(Arc::clone(&fake_state));
-        let (ui_sock, svc_sock) = UnixStream::pair().unwrap();
+        let (ui_sock, svc_sock) = zendia_service::ipc_pair().unwrap();
         let svc_thread = std::thread::spawn(move || {
             let _ = run(svc_sock, false);
         });

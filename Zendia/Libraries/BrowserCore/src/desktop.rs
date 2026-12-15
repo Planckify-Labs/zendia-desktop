@@ -78,27 +78,43 @@ pub fn notify(title: &str, body: &str) -> Result<(), String> {
 
 /// Plays the theme's "complete" sound, through whichever player the system has.
 pub fn play_finished_sound() -> Result<(), String> {
-    let sound = "/usr/share/sounds/freedesktop/stereo/complete.oga";
-    let attempts: [(&str, Vec<&str>); 3] = [
-        (
-            "canberra-gtk-play",
-            vec!["--id", "complete", "--description", "Download finished"],
-        ),
-        ("pw-play", vec![sound]),
-        ("paplay", vec![sound]),
-    ];
-    for (program, args) in attempts {
-        if std::process::Command::new(program)
-            .args(&args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .is_ok()
-        {
-            return Ok(());
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+        // MB_OK = 0x00000000
+        unsafe {
+            MessageBeep(0);
         }
+        return Ok(());
     }
-    Err("No sound player was found".to_string())
+    #[cfg(target_os = "macos")]
+    {
+        return run_program("/usr/bin/afplay", &["/System/Library/Sounds/Glass.aiff".to_string()]);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let sound = "/usr/share/sounds/freedesktop/stereo/complete.oga";
+        let attempts: [(&str, Vec<&str>); 3] = [
+            (
+                "canberra-gtk-play",
+                vec!["--id", "complete", "--description", "Download finished"],
+            ),
+            ("pw-play", vec![sound]),
+            ("paplay", vec![sound]),
+        ];
+        for (program, args) in attempts {
+            if std::process::Command::new(program)
+                .args(&args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        Err("No sound player was found".to_string())
+    }
 }
 
 /// Runs a program with arguments, without a shell, detached from Zendia.
@@ -143,6 +159,28 @@ pub fn taskbar_progress(progress: Option<f32>, running: u32) {
 
 /// The system command for a power action, or `None` for actions Zendia does itself.
 pub fn power_command(action: WhenDone) -> Option<(&'static str, &'static [&'static str])> {
+    #[cfg(target_os = "windows")]
+    {
+        return match action {
+            WhenDone::Sleep => Some(("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"])),
+            WhenDone::Hibernate => Some(("shutdown.exe", &["/h"])),
+            WhenDone::ShutDown => Some(("shutdown.exe", &["/s", "/t", "0"])),
+            _ => None,
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return match action {
+            WhenDone::Sleep => Some(("/usr/bin/pmset", &["sleepnow"])),
+            WhenDone::Hibernate => Some(("/usr/bin/pmset", &["sleepnow"])),
+            WhenDone::ShutDown => Some((
+                "/usr/bin/osascript",
+                &["-e", "tell app \"System Events\" to shut down"],
+            )),
+            _ => None,
+        };
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     match action {
         WhenDone::Sleep => Some(("systemctl", &["suspend"])),
         WhenDone::Hibernate => Some(("systemctl", &["hibernate"])),
@@ -209,9 +247,59 @@ pub fn schedule_wake(queue_id: &str, at_unix: Option<u64>) -> Result<String, Str
     }
 }
 
+/// Formats a macOS `dict://` URL for looking up `term` in Dictionary.app.
+pub fn format_dictionary_lookup_url(term: &str) -> Option<String> {
+    let trimmed = term.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut encoded = String::with_capacity(trimmed.len() + 7);
+    encoded.push_str("dict://");
+    for byte in trimmed.as_bytes() {
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            encoded.push(HEX[(*byte >> 4) as usize] as char);
+            encoded.push(HEX[(*byte & 0x0f) as usize] as char);
+        }
+    }
+    Some(encoded)
+}
+
+/// Opens the macOS system Dictionary for `term` (`page.look_up`).
+pub fn look_up_in_dictionary(term: &str) -> Result<(), String> {
+    let url = format_dictionary_lookup_url(term).ok_or_else(|| "No text selected to look up".to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        run_program("/usr/bin/open", &[url])
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        Err("Dictionary Look Up is only available on macOS".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictionary_lookup_url_percent_encodes_terms() {
+        assert_eq!(
+            format_dictionary_lookup_url("Ladybird").as_deref(),
+            Some("dict://Ladybird")
+        );
+        assert_eq!(
+            format_dictionary_lookup_url("  hello world? ").as_deref(),
+            Some("dict://hello%20world%3F")
+        );
+        assert_eq!(format_dictionary_lookup_url("   "), None);
+    }
 
     #[test]
     fn power_commands_and_wake_units() {

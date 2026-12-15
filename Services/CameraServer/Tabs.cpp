@@ -7,7 +7,9 @@
 #include <AK/NeverDestroyed.h>
 #include <CameraServer/ControlConnection.h>
 #include <CameraServer/Tabs.h>
-#include <unistd.h>
+#if !defined(AK_OS_WINDOWS)
+#    include <unistd.h>
+#endif
 #include <LibIPC/Transport.h>
 
 namespace CameraServer {
@@ -105,7 +107,9 @@ void Tabs::zendia_clear_display_source(u64 tab_id)
         for (auto& [client_id, connection] : *connections)
             connection->zendia_close_display_streams();
     }
+#if !defined(AK_OS_WINDOWS)
     ::close(source->pipewire_fd);
+#endif
 }
 
 void Tabs::set_capture_permission(u64 tab_id, bool granted)

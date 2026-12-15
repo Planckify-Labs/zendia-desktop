@@ -257,6 +257,10 @@ if (APPLE)
     target_link_libraries(LibWebView PRIVATE "-framework AppKit" "-framework CoreBluetooth" "-framework CoreServices" "-framework Foundation" "-framework IOKit" "-framework LocalAuthentication" "-framework MediaPlayer" "-framework Security" "-framework UserNotifications")
 endif()
 
+if (WIN32)
+    target_link_libraries(LibWebView PRIVATE ws2_32)
+endif()
+
 if (LINUX OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     target_link_libraries(LibWebView PRIVATE PkgConfig::DBUS)
 endif()

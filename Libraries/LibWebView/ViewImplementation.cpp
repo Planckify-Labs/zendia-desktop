@@ -1780,6 +1780,7 @@ void ViewImplementation::send_input_event(size_t index)
 
 void ViewImplementation::zendia_set_display_source(int pipewire_fd, u32 node_id)
 {
+#if !defined(AK_OS_WINDOWS)
     // Every process hosting a page of the tab gets its own copy; the given descriptor is closed after.
     HashTable<WebContentClient*> clients;
     traversable().for_each_hosting_page([&](WebContentPage& page) {
@@ -1789,6 +1790,10 @@ void ViewImplementation::zendia_set_display_source(int pipewire_fd, u32 node_id)
         client->zendia_set_display_source(pipewire_fd < 0 ? -1 : ::dup(pipewire_fd), node_id);
     if (pipewire_fd >= 0)
         ::close(pipewire_fd);
+#else
+    (void)pipewire_fd;
+    (void)node_id;
+#endif
 }
 
 void ViewImplementation::handle_external_url(Badge<WebContentPage>, URL::URL url, URL::Origin initiator_origin, bool has_transient_activation)

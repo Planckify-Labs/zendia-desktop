@@ -219,8 +219,14 @@ void ConnectionFromUI::zendia_dispatch_push_subscription_change(String scope_url
 
 void ConnectionFromUI::zendia_set_display_source(u64 view_id, IPC::File pipewire_remote, u32 node_id)
 {
+#if !defined(AK_OS_WINDOWS)
     if (auto* view = find_view(view_id))
         view->zendia_set_display_source(pipewire_remote.take_fd(), node_id);
+#else
+    (void)view_id;
+    (void)pipewire_remote;
+    (void)node_id;
+#endif
 }
 
 void ConnectionFromUI::zendia_clear_display_source(u64 view_id)
@@ -1455,8 +1461,15 @@ void ConnectionFromUI::view_set_zoom(u64 view_id, double zoom_level)
 
 void ConnectionFromUI::connect_embedder_channel(String name, IPC::File socket)
 {
-    if (name == "extensions"sv)
+    if (name == "extensions"sv) {
+#if defined(AK_OS_WINDOWS)
+        auto attachment = socket.take_attachment();
+        if (attachment.is_socket())
+            Application::the().connect_extension_bridge(attachment.release_socket().release());
+#else
         Application::the().connect_extension_bridge(socket.take_fd());
+#endif
+    }
 }
 
 void ConnectionFromUI::view_set_display_metadata(u64 view_id, Optional<u64> display_id, double maximum_frames_per_second, Optional<float> high_dynamic_range_headroom)

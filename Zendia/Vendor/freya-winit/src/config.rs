@@ -100,6 +100,8 @@ pub struct WindowConfig {
     pub(crate) title: &'static str,
     /// Make the Window transparent or not.
     pub(crate) transparent: bool,
+    /// Native OS blurred backdrop behind a transparent window (macOS vibrancy, Windows Mica/Acrylic).
+    pub(crate) backdrop: crate::backdrop::WindowBackdrop,
     /// Background color of the Window.
     pub(crate) background: Color,
     /// Enable Window resizable behaviour.
@@ -129,6 +131,7 @@ impl Debug for WindowConfig {
             .field("decorations", &self.decorations)
             .field("title", &self.title)
             .field("transparent", &self.transparent)
+            .field("backdrop", &self.backdrop)
             .field("background", &self.background)
             .field("resizable", &self.resizable)
             .field("custom_scale_factor", &self.custom_scale_factor)
@@ -160,6 +163,7 @@ impl WindowConfig {
             decorations: true,
             title: "Freya",
             transparent: false,
+            backdrop: crate::backdrop::WindowBackdrop::None,
             background: Color::WHITE,
             resizable: true,
             custom_scale_factor: 1.0,
@@ -211,8 +215,23 @@ impl WindowConfig {
     }
 
     /// Make the Window transparent or not.
+    ///
+    /// When enabling transparency, the window backdrop defaults to [`WindowBackdrop::Auto`]
+    /// (unless explicitly set via [`Self::with_backdrop`]) so macOS and Windows automatically
+    /// request a blurred backdrop behind transparent glass windows.
     pub fn with_transparency(mut self, transparency: bool) -> Self {
         self.transparent = transparency;
+        if transparency && matches!(self.backdrop, crate::backdrop::WindowBackdrop::None) {
+            self.backdrop = crate::backdrop::WindowBackdrop::Auto;
+        } else if !transparency {
+            self.backdrop = crate::backdrop::WindowBackdrop::None;
+        }
+        self
+    }
+
+    /// Explicitly configure the native blurred window backdrop.
+    pub fn with_backdrop(mut self, backdrop: crate::backdrop::WindowBackdrop) -> Self {
+        self.backdrop = backdrop;
         self
     }
 
@@ -479,6 +498,73 @@ impl LaunchConfig {
         }
 
         self.with_plugin(PinchCallbackPlugin(handler))
+    }
+
+    /// Register a callback for two-finger double-tap gestures (macOS `WindowEvent::DoubleTapGesture`).
+    pub fn with_double_tap_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(torin::prelude::CursorPoint, keyboard_types::Modifiers) + 'static,
+    {
+        struct DoubleTapCallbackPlugin<F>(F);
+
+        impl<F> FreyaPlugin for DoubleTapCallbackPlugin<F>
+        where
+            F: FnMut(torin::prelude::CursorPoint, keyboard_types::Modifiers) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.double_tap_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::DoubleTapGesture {
+                    cursor, modifiers, ..
+                } = *event
+                {
+                    (self.0)(cursor, modifiers);
+                }
+            }
+        }
+
+        self.with_plugin(DoubleTapCallbackPlugin(handler))
+    }
+
+    /// Register a callback for three-finger vertical swipe gestures (`direction_up`: true = top, false = bottom).
+    pub fn with_vertical_swipe_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(bool, torin::prelude::CursorPoint, keyboard_types::Modifiers) + 'static,
+    {
+        struct VerticalSwipeCallbackPlugin<F>(F);
+
+        impl<F> FreyaPlugin for VerticalSwipeCallbackPlugin<F>
+        where
+            F: FnMut(bool, torin::prelude::CursorPoint, keyboard_types::Modifiers) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.vertical_swipe_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::VerticalSwipeGesture {
+                    direction_up,
+                    cursor,
+                    modifiers,
+                    ..
+                } = *event
+                {
+                    (self.0)(direction_up, cursor, modifiers);
+                }
+            }
+        }
+
+        self.with_plugin(VerticalSwipeCallbackPlugin(handler))
     }
 
     /// Register a callback for incoming external drag-and-drop events (files, links, text) on X11,

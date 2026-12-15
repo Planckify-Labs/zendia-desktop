@@ -13,8 +13,13 @@
 use libipc_rust::wire::{
     ByteString, Decode, DecodeError, Decoder, Encode, EncodeError, Encoder, File, Utf8String, Utf16String,
 };
-use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
+
+/// Cross-platform shared-memory / file descriptor handle (`OwnedFd` on Unix, `OwnedDescriptor` on Windows).
+#[cfg(unix)]
+pub type OwnedDescriptor = std::os::fd::OwnedFd;
+#[cfg(windows)]
+pub type OwnedDescriptor = libipc_rust::transport_windows::OwnedDescriptor;
 
 // NB: These are AK::DistinctNumeric types, which go as the number they hold.
 pub type Web_DevicePixels = i32;
@@ -248,7 +253,7 @@ pub struct Gfx_GpuDeviceIdentity {
 /// `Core::AnonymousBuffer`: shared memory, which goes as whether there is any, then its size and a descriptor of it.
 #[derive(Clone, Debug, Default)]
 pub struct Core_AnonymousBuffer {
-    pub shared_memory: Option<(u64, Arc<OwnedFd>)>,
+    pub shared_memory: Option<(u64, Arc<OwnedDescriptor>)>,
 }
 
 impl PartialEq for Core_AnonymousBuffer {
@@ -266,7 +271,7 @@ impl Encode for Core_AnonymousBuffer {
         encoder.encode(&self.shared_memory.is_some())?;
         if let Some((size, fd)) = &self.shared_memory {
             encoder.encode(size)?;
-            let fd = fd.as_fd().try_clone_to_owned().map_err(EncodeError::Attachment)?;
+            let fd = fd.try_clone().map_err(EncodeError::Attachment)?;
             encoder.encode_owned(File(fd))?;
         }
         Ok(())
@@ -388,7 +393,7 @@ pub mod alpha_type {
 /// A bitmap in shared memory. Its rows are `width * 4` bytes apart, as `Gfx::Bitmap::minimum_pitch()` has them.
 #[derive(Debug)]
 pub struct SharedBitmap {
-    pub fd: OwnedFd,
+    pub fd: OwnedDescriptor,
     pub size: Gfx_IntSize,
     pub format: u32,
     pub alpha_type: u32,
@@ -425,14 +430,17 @@ impl Clone for Gfx_ShareableBitmap {
 
 impl PartialEq for Gfx_ShareableBitmap {
     fn eq(&self, other: &Self) -> bool {
-        use std::os::fd::AsRawFd;
         match (&self.0, &other.0) {
             (None, None) => true,
             (Some(a), Some(b)) => {
-                a.fd.as_raw_fd() == b.fd.as_raw_fd()
-                    && a.size == b.size
-                    && a.format == b.format
-                    && a.alpha_type == b.alpha_type
+                #[cfg(unix)]
+                let same_handle = {
+                    use std::os::fd::AsRawFd;
+                    a.fd.as_raw_fd() == b.fd.as_raw_fd()
+                };
+                #[cfg(windows)]
+                let same_handle = a.fd.as_raw() == b.fd.as_raw();
+                same_handle && a.size == b.size && a.format == b.format && a.alpha_type == b.alpha_type
             }
             _ => false,
         }
@@ -1229,29 +1237,38 @@ impl Core_AnonymousBuffer {
         if size == 0 {
             return Err(DecodeError::UnexpectedEnd);
         }
-        use std::os::fd::AsRawFd;
-        // SAFETY: Maps the descriptor read-only for the length the sender gave, and unmaps it before returning.
-        let mapping = unsafe {
-            libc::mmap(
-                core::ptr::null_mut(),
-                size,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                fd.as_raw_fd(),
-                0,
-            )
+        #[cfg(unix)]
+        let bytes = {
+            use std::os::fd::AsRawFd;
+            // SAFETY: Maps the descriptor read-only for the length the sender gave, and unmaps it before returning.
+            let mapping = unsafe {
+                libc::mmap(
+                    core::ptr::null_mut(),
+                    size,
+                    libc::PROT_READ,
+                    libc::MAP_SHARED,
+                    fd.as_raw_fd(),
+                    0,
+                )
+            };
+            if mapping == libc::MAP_FAILED {
+                return Err(DecodeError::UnexpectedEnd);
+            }
+            // SAFETY: The mapping holds `size` readable bytes until it is unmapped below.
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "a successful mapping of a non-empty size is never null"
+            )]
+            let bytes = unsafe { core::slice::from_raw_parts(mapping.cast::<u8>(), size) }.to_vec();
+            // SAFETY: The mapping is the one made above.
+            unsafe { libc::munmap(mapping, size) };
+            bytes
         };
-        if mapping == libc::MAP_FAILED {
-            return Err(DecodeError::UnexpectedEnd);
-        }
-        // SAFETY: The mapping holds `size` readable bytes until it is unmapped below.
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "a successful mapping of a non-empty size is never null"
-        )]
-        let bytes = unsafe { core::slice::from_raw_parts(mapping.cast::<u8>(), size) }.to_vec();
-        // SAFETY: The mapping is the one made above.
-        unsafe { libc::munmap(mapping, size) };
+        #[cfg(windows)]
+        let bytes = {
+            let cloned = fd.try_clone().map_err(|_| DecodeError::UnexpectedEnd)?;
+            libipc_rust::copy_payload_from_section(cloned, size).map_err(|_| DecodeError::UnexpectedEnd)?
+        };
         Decoder::new(&bytes, std::iter::empty()).decode()
     }
 }

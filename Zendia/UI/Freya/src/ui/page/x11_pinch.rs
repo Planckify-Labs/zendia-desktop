@@ -8,6 +8,8 @@
 //! `_NET_WM_PID`), selects their pinch gestures, and feeds them to the page gestures as the other platforms' pinches
 //! are (`emit_pinch_gesture`). On Wayland, winit's own pinch handler does this.
 
+#[cfg(target_os = "linux")]
+mod linux {
 use crate::ui::page::gestures::{RawPinchGesture, emit_pinch_gesture};
 use freya::prelude::{CursorPoint, Modifiers, TouchPhase};
 use std::collections::HashSet;
@@ -169,3 +171,10 @@ pub fn start() {
         })
         .ok();
 }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::start;
+
+#[cfg(not(target_os = "linux"))]
+pub fn start() {}

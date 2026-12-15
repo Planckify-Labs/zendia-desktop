@@ -2,7 +2,7 @@
 //! gives them (`clipboard_item_from_mime_data` in `UI/Qt/Application.cpp`). Freya's own clipboard reads text only.
 
 use hub_protocol::*;
-use libipc_rust::wire::{ByteString, File as WireFile, Utf16String};
+use libipc_rust::wire::{ByteString, Utf16String};
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -37,7 +37,7 @@ fn file_representation(path: &Path) -> Option<Web_Clipboard_SystemClipboardRepre
         name: IpcUtf8String::from(infer_mime_type(path, &head[..read]).as_str()),
         data: Web_Clipboard_SystemClipboardData::File(Web_HTML_SelectedFile {
             name: Utf16String::from(name.as_str()),
-            contents: Web_HTML_SelectedFileContents::File(WireFile(file.into())),
+            contents: Web_HTML_SelectedFileContents::File(wire_file_from_std(file)),
             last_modified,
         }),
     })

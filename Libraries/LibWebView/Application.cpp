@@ -242,10 +242,10 @@ OwnPtr<MediaSessionPlatformBackend> Application::create_media_session_platform_b
     return {};
 }
 
-void Application::connect_extension_bridge(int socket_fd)
+void Application::connect_extension_bridge(Core::SocketHandle::NativeType socket_fd)
 {
     m_extension_bridge = nullptr;
-    if (socket_fd >= 0)
+    if (socket_fd != EmbedderExtensionBridge::invalid_socket)
         m_extension_bridge = EmbedderExtensionBridge::create(socket_fd);
 }
 

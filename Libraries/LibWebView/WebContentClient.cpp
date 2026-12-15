@@ -1814,6 +1814,7 @@ ErrorOr<void> WebContentClient::grant_camera_capture_to_file(URL::URL const& url
 
 void WebContentClient::zendia_set_display_source(int pipewire_fd, u32 node_id)
 {
+#if !defined(AK_OS_WINDOWS)
     if (pipewire_fd < 0) {
         if (m_camera_server_client && m_camera_server_client->is_open())
             m_camera_server_client->async_zendia_clear_display_source(m_audio_tab_id);
@@ -1825,6 +1826,10 @@ void WebContentClient::zendia_set_display_source(int pipewire_fd, u32 node_id)
         return;
     }
     m_camera_server_client->async_zendia_set_display_source(m_audio_tab_id, IPC::File::adopt_fd(pipewire_fd), node_id);
+#else
+    (void)pipewire_fd;
+    (void)node_id;
+#endif
 }
 
 void WebContentClient::update_camera_capture_permission()

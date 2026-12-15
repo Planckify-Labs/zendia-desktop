@@ -8,7 +8,7 @@ use crate::session::Torrents;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::net::UnixStream;
+use zendia_service::IpcStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use zendia_download_protocol::TORRENT_SERVICE_NAME;
@@ -24,11 +24,11 @@ struct InitPayload {
     download_dirs: Vec<String>,
 }
 
-pub fn run(ui_stream: UnixStream) -> Result<(), String> {
+pub fn run(ui_stream: IpcStream) -> Result<(), String> {
     run_with_sandbox(ui_stream, true)
 }
 
-pub fn run_with_sandbox(ui_stream: UnixStream, enforce_sandbox: bool) -> Result<(), String> {
+pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)

@@ -1025,6 +1025,10 @@ pub enum Command {
     PageCopyLinkToHighlight {
         tab_id: Option<TabId>,
     },
+    PageLookUp {
+        tab_id: Option<TabId>,
+        text: Option<String>,
+    },
     PageSearchSelectedText {
         tab_id: Option<TabId>,
         query: String,
@@ -2805,6 +2809,7 @@ impl Command {
             Self::PageUndo { .. } => "page.undo",
             Self::PageRedo { .. } => "page.redo",
             Self::PageCopyLinkToHighlight { .. } => "page.copy_link_to_highlight",
+            Self::PageLookUp { .. } => "page.look_up",
             Self::PageSearchSelectedText { .. } => "page.search_selected_text",
             Self::PageReportIssue { .. } => "page.report_issue",
             Self::PageReportIssueSubmit { .. } => "page.report_issue.send",
@@ -4544,6 +4549,12 @@ impl Command {
             }),
             "page.copy_link_to_highlight" => Ok(Self::PageCopyLinkToHighlight {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "page.look_up" => Ok(Self::PageLookUp {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                text: find_arg(args, "text")
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty()),
             }),
             "page.search_selected_text" => Ok(Self::PageSearchSelectedText {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
@@ -10292,6 +10303,15 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             title: "Copy Link to Highlight".to_string(),
             description: "Copy the text-fragment link for the current page selection".to_string(),
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "page.look_up".to_string(),
+            title: "Look Up".to_string(),
+            description: "Look up the selected word or phrase in the macOS system dictionary".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab"),
+                ArgumentSchema::new("text", ArgumentType::String, false, "Word or phrase to look up"),
+            ],
         },
         CommandDescriptor {
             name: "page.report_issue".to_string(),

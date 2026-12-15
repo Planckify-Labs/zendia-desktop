@@ -102,7 +102,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(plugin_dir: &Path, data_dir: &Path, ui_stream: std::os::unix::net::UnixStream) -> Result<(), String> {
+fn run(plugin_dir: &Path, data_dir: &Path, ui_stream: zendia_service::IpcStream) -> Result<(), String> {
     let (manifest, script) = load_manifest(plugin_dir)?;
     let plugin = Rc::new(Plugin {
         id: manifest

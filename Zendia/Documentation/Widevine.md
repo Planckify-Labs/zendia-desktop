@@ -94,4 +94,4 @@ Installing / Enable DRM / Crash notification bars).
   bar, `requestMediaKeySystemAccess("com.widevine.alpha")`, Shaka Angel One Widevine encrypted stream playback past the
   10 s clear lead (real video frames decoded), per-origin CDM storage, `SIGKILL` crash bar + `session.closed`, and the
   Enable DRM bar when `media.eme.enabled` is off.
-- Spotify (a real account): ready for the user to test live.
+- Spotify (a real account): confirmed working live (user, 2026-12-15).

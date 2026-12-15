@@ -30,6 +30,8 @@ from packaging.linux import (  # noqa: E402
     resolve_engine_build_dir,
     resolve_zendia_bin_dir,
 )
+from packaging.macos import MacOsPackager  # noqa: E402
+from packaging.windows import WindowsPackager  # noqa: E402
 
 
 def run(command: list[str], cwd: Path) -> None:
@@ -160,6 +162,64 @@ def command_package_flatpak(args: argparse.Namespace) -> None:
     print(f"  policies: {result['policies']}")
 
 
+def command_package_macos(args: argparse.Namespace) -> None:
+    mascot_data = ZENDIA_ROOT / "UI" / "Freya" / "src" / "ui" / "vim" / "mascot_data.rs"
+    version = args.version or read_zendia_version(ZENDIA_ROOT)
+    arch = args.arch or normalize_arch()
+    paths = PackagePaths(
+        source_root=SOURCE_ROOT,
+        zendia_root=ZENDIA_ROOT,
+        engine_build_dir=Path(args.engine_build_dir) if args.engine_build_dir else SOURCE_ROOT / "Build" / "release",
+        zendia_bin_dir=Path(args.zendia_bin_dir) if args.zendia_bin_dir else ZENDIA_ROOT / "target" / "release",
+        mascot_data_path=mascot_data,
+        version=version,
+        arch=arch,
+    )
+    packager = MacOsPackager(paths=paths)
+    result = packager.package_app(
+        output_dir=Path(args.output),
+        sign_identity=args.sign_identity,
+        notarize_profile=args.notarize_profile,
+        create_dmg=args.dmg,
+        create_tarball=not args.no_tarball,
+    )
+    print(f"Built macOS bundle: {result['app']}")
+    print(f"  Info.plist:   {result['info_plist']}")
+    print(f"  entitlements: {result['entitlements']}")
+    if result["tarball"] is not None:
+        print(f"  tarball:      {result['tarball']}")
+    if result["dmg"] is not None:
+        print(f"  dmg:          {result['dmg']}")
+
+
+def command_package_windows(args: argparse.Namespace) -> None:
+    mascot_data = ZENDIA_ROOT / "UI" / "Freya" / "src" / "ui" / "vim" / "mascot_data.rs"
+    version = args.version or read_zendia_version(ZENDIA_ROOT)
+    arch = args.arch or normalize_arch()
+    paths = PackagePaths(
+        source_root=SOURCE_ROOT,
+        zendia_root=ZENDIA_ROOT,
+        engine_build_dir=Path(args.engine_build_dir) if args.engine_build_dir else SOURCE_ROOT / "Build" / "release",
+        zendia_bin_dir=Path(args.zendia_bin_dir) if args.zendia_bin_dir else ZENDIA_ROOT / "target" / "release",
+        mascot_data_path=mascot_data,
+        version=version,
+        arch=arch,
+    )
+    packager = WindowsPackager(paths=paths)
+    result = packager.package_windows(
+        output_dir=Path(args.output),
+        build_msi=args.build_msi,
+        sign_cert=args.sign_cert,
+    )
+    print(f"Built Windows stage: {result['stage_dir']}")
+    print(f"  WiX manifest: {result['wxs']}")
+    if result["msi"] is not None:
+        print(f"  MSI:          {result['msi']}")
+        print(f"  SHA-256:      {result['sha256']}")
+    elif not args.build_msi:
+        print("Note: pass --build-msi with WiX Toolset v4 (`wix`) to compile the .msi installer.")
+
+
 # Zendia's release server: GitHub Releases of the desktop repository. Each release carries its packages and the
 # update-feed.json that describes them; "latest/download" always serves the newest release's feed.
 RELEASES_REPOSITORY = "https://github.com/Planckify-Labs/zendia-desktop"
@@ -187,6 +247,10 @@ def command_release_feed(args: argparse.Namespace) -> None:
     candidates = {
         f"linux-{arch}-appimage": packages_dir / f"Zendia-{version}-{arch}.AppImage",
         f"linux-{arch}-local": packages_dir / f"zendia-{version}-linux-{arch}.tar.gz",
+        "macos-aarch64": packages_dir / f"zendia-{version}-macos-aarch64.tar.gz",
+        "macos-x86_64": packages_dir / f"zendia-{version}-macos-x86_64.tar.gz",
+        "windows-x86_64": packages_dir / f"Zendia-{version}-windows-x86_64.msi",
+        "windows-aarch64": packages_dir / f"Zendia-{version}-windows-aarch64.msi",
     }
     packages = {}
     for key, path in candidates.items():
@@ -278,6 +342,24 @@ def main() -> int:
     pkg_flatpak.add_argument("--tarball-sha256", help="SHA-256 of the release tarball embedded in the Flatpak manifest")
     pkg_flatpak.add_argument("--build", action="store_true", help="Also run flatpak-builder (requires flatpak-builder on PATH)")
     pkg_flatpak.set_defaults(handler=command_package_flatpak)
+
+    pkg_macos = pkg_sub.add_parser("macos", help="Build a macOS Zendia.app bundle, Info.plist, entitlements, and .tar.gz / .dmg")
+    _add_common_package_args(pkg_macos)
+    pkg_macos.add_argument("--output", required=True, help="Output directory for Zendia.app and archives")
+    pkg_macos.add_argument("--arch", help="Target architecture (e.g. aarch64, x86_64)")
+    pkg_macos.add_argument("--sign-identity", help="macOS codesign Developer ID Application identity")
+    pkg_macos.add_argument("--notarize-profile", help="xcrun notarytool keychain profile name")
+    pkg_macos.add_argument("--dmg", action="store_true", help="Also build a .dmg disk image via hdiutil (macOS only)")
+    pkg_macos.add_argument("--no-tarball", action="store_true", help="Skip building the .tar.gz update archive")
+    pkg_macos.set_defaults(handler=command_package_macos)
+
+    pkg_windows = pkg_sub.add_parser("windows", help="Generate WiX v4 manifest and build a Windows .msi installer (with optional Authenticode signing)")
+    _add_common_package_args(pkg_windows)
+    pkg_windows.add_argument("--output", required=True, help="Output directory for Windows .wxs / .msi artifacts")
+    pkg_windows.add_argument("--arch", help="Target architecture (e.g. x86_64, aarch64)")
+    pkg_windows.add_argument("--build-msi", action="store_true", help="Invoke WiX Toolset v4 (`wix build`) to compile the .msi")
+    pkg_windows.add_argument("--sign-cert", help="Authenticode certificate (.pfx) for signtool signing")
+    pkg_windows.set_defaults(handler=command_package_windows)
 
     feed = commands.add_parser("release-feed", help="Write update-feed.json for a release's packages (the updater's feed)")
     feed.add_argument("--dir", required=True, help="Directory holding the release's .AppImage and .tar.gz")

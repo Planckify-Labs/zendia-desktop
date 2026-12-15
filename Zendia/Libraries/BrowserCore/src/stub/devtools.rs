@@ -1199,6 +1199,20 @@ impl StubBackend {
         Ok(())
     }
 
+    pub(super) fn handle_page_look_up(&self, tab_id: Option<TabId>, text: Option<String>) -> CommandResult {
+        let _target = self.resolve_target_tab(tab_id, "page.look_up")?;
+        let Some(term) = text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) else {
+            return Err(CommandError::InvalidArgument {
+                command: "page.look_up".to_string(),
+                message: "no text selected to look up".to_string(),
+            });
+        };
+        if let Err(reason) = crate::desktop::look_up_in_dictionary(&term) {
+            self.push_toast_message(&reason, Some(3000));
+        }
+        Ok(())
+    }
+
     pub(super) fn handle_report_issue(&self, tab_id: Option<TabId>) -> CommandResult {
         let target = self.resolve_target_tab(tab_id, "page.report_issue")?;
         let (url, user_agent, zoom_level) = {
@@ -1773,7 +1787,7 @@ mod tests {
 
     #[test]
     fn every_in_scope_menu_item_parses_to_a_typed_command() {
-        const OUT_OF_SCOPE: &[&str] = &["page.look_up"];
+        const OUT_OF_SCOPE: &[&str] = &[];
 
         fn collect_commands(items: &[ResolvedMenuItem], out: &mut Vec<(String, Vec<(String, String)>)>) {
             for item in items {

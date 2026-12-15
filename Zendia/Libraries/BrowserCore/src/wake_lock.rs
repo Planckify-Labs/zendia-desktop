@@ -41,9 +41,81 @@ pub fn platform_wake_lock_backend() -> Arc<dyn ScreenWakeLockBackend> {
     {
         Arc::new(LinuxPortalWakeLockBackend::new())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(windows_wake::WindowsWakeLockBackend::new())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         Arc::new(NoopWakeLockBackend)
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_wake {
+    use super::ScreenWakeLockBackend;
+    use std::sync::{Mutex, mpsc};
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
+
+    enum Req {
+        Acquire,
+        Release,
+    }
+
+    /// Windows wake lock backend using `SetThreadExecutionState` on a dedicated thread
+    /// (execution state flags are thread-local in Win32).
+    pub struct WindowsWakeLockBackend {
+        tx: Mutex<Option<mpsc::Sender<Req>>>,
+    }
+
+    impl WindowsWakeLockBackend {
+        pub fn new() -> Self {
+            let (tx, rx) = mpsc::channel::<Req>();
+            let _ = std::thread::Builder::new()
+                .name("zendia-win-wake-lock".into())
+                .spawn(move || {
+                    while let Ok(req) = rx.recv() {
+                        let flags = match req {
+                            Req::Acquire => ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED,
+                            Req::Release => ES_CONTINUOUS,
+                        };
+                        // SAFETY: `SetThreadExecutionState` is a pure Win32 power-state hint for this thread.
+                        unsafe {
+                            SetThreadExecutionState(flags);
+                        }
+                    }
+                    unsafe {
+                        SetThreadExecutionState(ES_CONTINUOUS);
+                    }
+                });
+            Self {
+                tx: Mutex::new(Some(tx)),
+            }
+        }
+    }
+
+    impl Drop for WindowsWakeLockBackend {
+        fn drop(&mut self) {
+            if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(Req::Release);
+            }
+        }
+    }
+
+    impl ScreenWakeLockBackend for WindowsWakeLockBackend {
+        fn acquire(&self, _reason: &str) {
+            if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                let _ = tx.send(Req::Acquire);
+            }
+        }
+
+        fn release(&self) {
+            if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                let _ = tx.send(Req::Release);
+            }
+        }
     }
 }
 

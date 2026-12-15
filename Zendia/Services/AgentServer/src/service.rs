@@ -3301,7 +3301,7 @@ impl ToolboxHooks for ConversationHooks {
 }
 
 /// Runs the `zendia-agent-server` IPC lifecycle on `ui_stream`.
-pub fn run(ui_stream: std::os::unix::net::UnixStream) -> Result<(), String> {
+pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
     let (disconnect_tx, disconnect_rx) = mpsc::channel::<()>();
     let (cmd_tx, cmd_rx) = mpsc::channel::<(Arc<AgentService>, Frame)>();
     let service_slot: Arc<Mutex<Option<Arc<AgentService>>>> = Arc::new(Mutex::new(None));

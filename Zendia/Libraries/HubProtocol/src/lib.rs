@@ -11,11 +11,14 @@ pub mod ipc_types;
 pub mod location;
 
 use libipc_rust::Attachment;
-use libipc_rust::transport::TransportSocket;
+use libipc_rust::transport::Transport;
 use libipc_rust::wire::{self, Decoder, EndpointMessage, SyncMessage};
 use std::io;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -23,8 +26,29 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Platform IPC handle passed to [`HubConnection::new`].
+#[cfg(all(unix, not(target_vendor = "apple")))]
+pub type HubSocket = UnixStream;
+#[cfg(target_vendor = "apple")]
+pub type HubSocket = Transport;
+#[cfg(windows)]
+pub type HubSocket = Transport;
+
 pub use ipc_types::hub_client::Message as HubMessage;
 pub use ipc_types::*;
+
+/// Converts a standard [`std::fs::File`] into a wire [`libipc_rust::wire::File`] across Unix and Windows.
+pub fn wire_file_from_std(file: std::fs::File) -> libipc_rust::wire::File {
+    #[cfg(unix)]
+    {
+        libipc_rust::wire::File(file.into())
+    }
+    #[cfg(windows)]
+    {
+        let handle: std::os::windows::io::OwnedHandle = file.into();
+        libipc_rust::wire::File(handle.into())
+    }
+}
 
 /// What the reader thread hands to the UI.
 pub enum Incoming {
@@ -84,23 +108,31 @@ type RawMessage = (Vec<u8>, Vec<Attachment>);
 const SYNC_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct HubConnection {
-    transport: Arc<TransportSocket>,
+    transport: Arc<Transport>,
     // NB: The UI sends synchronous messages from one thread, one at a time, so one answer at most is ever awaited.
     responses: Mutex<Receiver<RawMessage>>,
     /// A second handle on the socket, so `shutdown` can end the connection while the transport is still shared.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     shutdown_handle: Option<UnixStream>,
 }
 
 impl HubConnection {
     /// Starts reading what the Hub sends on a thread of its own. Each message the UI handles goes to `on_message`,
     /// which must hand it to the UI thread, and the answers to synchronous messages go to whoever awaits them.
-    pub fn new(socket: UnixStream, on_message: impl Fn(Incoming) + Send + 'static) -> Result<Arc<Self>, Error> {
-        let shutdown_handle = socket.try_clone().ok();
-        let transport = Arc::new(TransportSocket::new(socket.into())?);
+    pub fn new(socket: HubSocket, on_message: impl Fn(Incoming) + Send + 'static) -> Result<Arc<Self>, Error> {
+        #[cfg(all(unix, not(target_vendor = "apple")))]
+        let (transport, shutdown_handle) = {
+            let shutdown_handle = socket.try_clone().ok();
+            let transport = Arc::new(Transport::new(socket.into())?);
+            (transport, shutdown_handle)
+        };
+        #[cfg(not(all(unix, not(target_vendor = "apple"))))]
+        let transport = Arc::new(socket);
         let (response_sender, responses) = mpsc::channel();
         let connection = Arc::new(Self {
             transport: Arc::clone(&transport),
             responses: Mutex::new(responses),
+            #[cfg(all(unix, not(target_vendor = "apple")))]
             shutdown_handle,
         });
         std::thread::Builder::new()
@@ -123,9 +155,12 @@ impl HubConnection {
     /// Ends the connection: the Hub sees it close and exits. The UI calls this when it quits, since the connection
     /// itself lives as long as the process does.
     pub fn shutdown(&self) {
+        #[cfg(all(unix, not(target_vendor = "apple")))]
         if let Some(socket) = &self.shutdown_handle {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
+        #[cfg(not(all(unix, not(target_vendor = "apple"))))]
+        self.transport.close();
     }
 
     /// Sends a message and logs why it could not, for the many messages whose sender has nothing else to do then.
@@ -154,7 +189,7 @@ impl HubConnection {
     }
 }
 
-fn read_messages(transport: &TransportSocket, responses: &Sender<RawMessage>, on_message: &impl Fn(Incoming)) {
+fn read_messages(transport: &Transport, responses: &Sender<RawMessage>, on_message: &impl Fn(Incoming)) {
     while let Some(received) = transport.receive() {
         let (bytes, attachments) = received.into_parts();
         let bytes: Vec<u8> = AsRef::<[u8]>::as_ref(&bytes).to_vec();
@@ -193,10 +228,21 @@ pub fn find_hub_executable() -> Result<PathBuf, Error> {
     let executable = std::env::current_exe()?;
     let mut candidates = Vec::new();
     // NB: Ladybird names its helper processes `ladybird-*` since December 2026; `Hub` is the name before that.
+    let names: &[&str] = if cfg!(windows) {
+        &["ladybird-hub.exe", "Hub.exe", "ladybird-hub", "Hub"]
+    } else {
+        &["ladybird-hub", "Hub"]
+    };
+    if let Some(dir) = executable.parent() {
+        for name in names {
+            candidates.push(dir.join(name));
+        }
+    }
     for directory in executable.ancestors().skip(1) {
-        for name in ["ladybird-hub", "Hub"] {
+        for name in names {
             candidates.push(directory.join("libexec").join(name));
             candidates.push(directory.join("Build/release/libexec").join(name));
+            candidates.push(directory.join("Build/release/bin").join(name));
         }
     }
     candidates
@@ -206,10 +252,17 @@ pub fn find_hub_executable() -> Result<PathBuf, Error> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.metadata().map(|metadata| metadata.is_file()).unwrap_or(false)
+    }
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -259,7 +312,7 @@ pub fn decode_session_history_snapshot_hex(hex: &str) -> Result<WebView_SessionH
 }
 
 /// Starts the Hub, which takes over the socket it is given as its connection to the UI.
-pub fn spawn_hub(hub: &Path, arguments: &[String], ui_info: Hub_UIInfo) -> Result<(Child, UnixStream), Error> {
+pub fn spawn_hub(hub: &Path, arguments: &[String], ui_info: Hub_UIInfo) -> Result<(Child, HubSocket), Error> {
     spawn_hub_with_env(hub, arguments, ui_info, &[])
 }
 
@@ -270,58 +323,99 @@ pub fn spawn_hub_with_env(
     arguments: &[String],
     ui_info: Hub_UIInfo,
     extra_env: &[(&str, PathBuf)],
-) -> Result<(Child, UnixStream), Error> {
+) -> Result<(Child, HubSocket), Error> {
     let mut encoder = wire::Encoder::new();
     encoder.encode_owned(ui_info)?;
     let (ui_info_bytes, _) = encoder.finish();
 
-    let (ours, theirs) = UnixStream::pair()?;
-    let their_fd = theirs.as_raw_fd();
-
-    let mut command = Command::new(hub);
-    command
-        .args(arguments)
-        .arg(format!("--ui-info={}", encode_hex(&ui_info_bytes)))
-        .arg(format!("--ui-pid={}", std::process::id()))
-        // NB: The Hub takes its connection to the UI from the table of handles it inherited
-        //     (LibCore/InheritedHandles.h): `name:kind:value` entries.
-        .env("INHERITED_HANDLES", format!("ipc:socket:{their_fd}"));
-    for (key, value) in extra_env {
-        command.env(key, value);
-    }
-    // When running from a packaged install (`<prefix>/libexec/Hub` + `<prefix>/lib`), prepend `<prefix>/lib` to
-    // `LD_LIBRARY_PATH` so Hub and its child services always resolve the packaged Lagom/vcpkg shared libraries even
-    // when the binary is invoked directly without the launcher wrapper script.
-    if let Some(lib_dir) = hub.parent().and_then(Path::parent).map(|prefix| prefix.join("lib"))
-        && lib_dir.is_dir()
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     {
-        let lib_str = lib_dir.to_string_lossy();
-        let next_ld = match std::env::var("LD_LIBRARY_PATH") {
-            Ok(existing) if !existing.is_empty() => {
-                if existing.split(':').next() == Some(lib_str.as_ref()) {
-                    existing
-                } else {
-                    format!("{lib_str}:{existing}")
+        let (ours, theirs) = UnixStream::pair()?;
+        let their_fd = theirs.as_raw_fd();
+
+        let mut command = Command::new(hub);
+        command
+            .args(arguments)
+            .arg(format!("--ui-info={}", encode_hex(&ui_info_bytes)))
+            .arg(format!("--ui-pid={}", std::process::id()))
+            // NB: The Hub takes its connection to the UI from the table of handles it inherited
+            //     (LibCore/InheritedHandles.h): `name:kind:value` entries.
+            .env("INHERITED_HANDLES", format!("ipc:socket:{their_fd}"));
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        if let Some(lib_dir) = hub.parent().and_then(Path::parent).map(|prefix| prefix.join("lib"))
+            && lib_dir.is_dir()
+        {
+            let lib_str = lib_dir.to_string_lossy();
+            let next_ld = match std::env::var("LD_LIBRARY_PATH") {
+                Ok(existing) if !existing.is_empty() => {
+                    if existing.split(':').next() == Some(lib_str.as_ref()) {
+                        existing
+                    } else {
+                        format!("{lib_str}:{existing}")
+                    }
                 }
-            }
-            _ => lib_str.into_owned(),
-        };
-        command.env("LD_LIBRARY_PATH", next_ld);
+                _ => lib_str.into_owned(),
+            };
+            command.env("LD_LIBRARY_PATH", next_ld);
+        }
+        // SAFETY: Between fork and exec, this only calls fcntl(), which is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || {
+                // NB: The Hub's end must outlive the exec, so it is the one descriptor that loses its close-on-exec flag.
+                let flags = libc::fcntl(their_fd, libc::F_GETFD);
+                if flags < 0 || libc::fcntl(their_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn()?;
+        drop(theirs);
+        Ok((child, ours))
     }
-    // SAFETY: Between fork and exec, this only calls fcntl(), which is async-signal-safe.
-    unsafe {
-        command.pre_exec(move || {
-            // NB: The Hub's end must outlive the exec, so it is the one descriptor that loses its close-on-exec flag.
-            let flags = libc::fcntl(their_fd, libc::F_GETFD);
-            if flags < 0 || libc::fcntl(their_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                return Err(io::Error::last_os_error());
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+        let (ours, theirs) = Transport::create_paired()?;
+        let raw_handle = theirs.descriptor.as_raw();
+        // SAFETY: Mark the child end of the overlapped duplex pipe inheritable before spawning Hub.
+        unsafe {
+            if SetHandleInformation(raw_handle as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
+                return Err(Error::Io(io::Error::last_os_error()));
             }
-            Ok(())
-        });
+        }
+        let mut command = Command::new(hub);
+        command
+            .args(arguments)
+            .arg(format!("--ui-info={}", encode_hex(&ui_info_bytes)))
+            .arg(format!("--ui-pid={}", std::process::id()))
+            .env("INHERITED_HANDLES", format!("ipc:overlapped:{raw_handle}"));
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let child = command.spawn()?;
+        drop(theirs);
+        Ok((child, ours))
     }
-    let child = command.spawn()?;
-    drop(theirs);
-    Ok((child, ours))
+
+    #[cfg(target_vendor = "apple")]
+    {
+        let (ours, _theirs) = Transport::create_paired()?;
+        let mut command = Command::new(hub);
+        command
+            .args(arguments)
+            .arg(format!("--ui-info={}", encode_hex(&ui_info_bytes)))
+            .arg(format!("--ui-pid={}", std::process::id()));
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let child = command.spawn()?;
+        Ok((child, ours))
+    }
 }
 
 #[cfg(test)]

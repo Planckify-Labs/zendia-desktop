@@ -654,6 +654,50 @@ impl PinchZoomTracker {
     }
 }
 
+/// Direction of a three-finger vertical touchpad swipe (`browser.gesture.swipe.up` / `.down`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalSwipeDirection {
+    /// Swipe up -> scroll to top of page.
+    Up,
+    /// Swipe down -> scroll to bottom of page.
+    Down,
+}
+
+/// Action resulting from a three-finger vertical swipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalSwipeAction {
+    None,
+    ScrollToTop,
+    ScrollToBottom,
+}
+
+/// Resolves a three-finger vertical swipe into a page scroll action when gestures are enabled.
+pub fn resolve_vertical_swipe(direction: VerticalSwipeDirection, enabled: bool) -> VerticalSwipeAction {
+    if !enabled {
+        return VerticalSwipeAction::None;
+    }
+    match direction {
+        VerticalSwipeDirection::Up => VerticalSwipeAction::ScrollToTop,
+        VerticalSwipeDirection::Down => VerticalSwipeAction::ScrollToBottom,
+    }
+}
+
+/// Action resulting from a two-finger double tap (`browser.gesture.tap` on macOS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoubleTapAction {
+    None,
+    ResetZoom,
+}
+
+/// Resolves a two-finger double tap into a zoom reset when pinch/zoom gestures are enabled.
+pub fn resolve_double_tap(enabled: bool) -> DoubleTapAction {
+    if enabled {
+        DoubleTapAction::ResetZoom
+    } else {
+        DoubleTapAction::None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1100,5 +1144,23 @@ mod tests {
             pinch.on_pinch(0.2, GesturePhase::Started, false, false),
             PinchAction::None
         );
+    }
+
+    #[test]
+    fn vertical_swipe_and_double_tap_respect_enabled_setting() {
+        assert_eq!(
+            resolve_vertical_swipe(VerticalSwipeDirection::Up, true),
+            VerticalSwipeAction::ScrollToTop
+        );
+        assert_eq!(
+            resolve_vertical_swipe(VerticalSwipeDirection::Down, true),
+            VerticalSwipeAction::ScrollToBottom
+        );
+        assert_eq!(
+            resolve_vertical_swipe(VerticalSwipeDirection::Up, false),
+            VerticalSwipeAction::None
+        );
+        assert_eq!(resolve_double_tap(true), DoubleTapAction::ResetZoom);
+        assert_eq!(resolve_double_tap(false), DoubleTapAction::None);
     }
 }

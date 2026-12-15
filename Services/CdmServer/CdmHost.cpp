@@ -12,7 +12,11 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
 #include <LibCore/System.h>
-#include <dlfcn.h>
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Windows.h>
+#else
+#    include <dlfcn.h>
+#endif
 #include <openssl/evp.h>
 
 namespace CdmServer {
@@ -259,17 +263,36 @@ private:
 
 ErrorOr<NonnullOwnPtr<CdmLibrary>> CdmLibrary::load(ByteString const& path, bool initialize_now)
 {
+#if defined(AK_OS_WINDOWS)
+    HMODULE module = LoadLibraryA(path.characters());
+    if (!module)
+        return Error::from_windows_error();
+    void* handle = reinterpret_cast<void*>(module);
+    auto resolve_symbol = [module](char const* name) -> void* {
+        return reinterpret_cast<void*>(GetProcAddress(module, name));
+    };
+    auto close_library = [](void* h) {
+        FreeLibrary(reinterpret_cast<HMODULE>(h));
+    };
+#else
     void* handle = dlopen(path.characters(), RTLD_NOW | RTLD_LOCAL);
     if (!handle)
         return Error::from_string_view(StringView { dlerror(), strlen(dlerror()) });
+    auto resolve_symbol = [handle](char const* name) -> void* {
+        return dlsym(handle, name);
+    };
+    auto close_library = [](void* h) {
+        dlclose(h);
+    };
+#endif
 
-    auto init_fn = reinterpret_cast<cdm::InitializeCdmModuleFunc>(dlsym(handle, "InitializeCdmModule_4"));
-    auto deinit_fn = reinterpret_cast<cdm::DeinitializeCdmModuleFunc>(dlsym(handle, "DeinitializeCdmModule"));
-    auto create_fn = reinterpret_cast<cdm::CreateCdmInstanceFunc>(dlsym(handle, "CreateCdmInstance"));
-    auto version_fn = reinterpret_cast<cdm::GetCdmVersionFunc>(dlsym(handle, "GetCdmVersion"));
+    auto init_fn = reinterpret_cast<cdm::InitializeCdmModuleFunc>(resolve_symbol("InitializeCdmModule_4"));
+    auto deinit_fn = reinterpret_cast<cdm::DeinitializeCdmModuleFunc>(resolve_symbol("DeinitializeCdmModule"));
+    auto create_fn = reinterpret_cast<cdm::CreateCdmInstanceFunc>(resolve_symbol("CreateCdmInstance"));
+    auto version_fn = reinterpret_cast<cdm::GetCdmVersionFunc>(resolve_symbol("GetCdmVersion"));
 
     if (!init_fn || !create_fn) {
-        dlclose(handle);
+        close_library(handle);
         return Error::from_string_literal("CDM library is missing required entry points");
     }
 
@@ -308,8 +331,13 @@ CdmLibrary::~CdmLibrary()
 {
     if (m_initialized && m_deinitialize)
         m_deinitialize();
-    if (m_handle)
+    if (m_handle) {
+#if defined(AK_OS_WINDOWS)
+        FreeLibrary(reinterpret_cast<HMODULE>(m_handle));
+#else
         dlclose(m_handle);
+#endif
+    }
 }
 
 void* CdmInstance::get_cdm_host_callback(int host_interface_version, void* user_data)

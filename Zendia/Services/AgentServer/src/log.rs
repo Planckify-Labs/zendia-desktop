@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -199,9 +200,11 @@ impl AgentLog {
     pub fn new(logs_dir: &Path, agent: &str, enabled: bool, stdout_enabled: bool) -> Self {
         let mut path = None;
         if enabled && fs::create_dir_all(logs_dir).is_ok() {
+            #[cfg(unix)]
             let _ = fs::set_permissions(logs_dir, fs::Permissions::from_mode(0o700));
             let file_path = logs_dir.join(format!("{}-{}-{}.jsonl", utc_stamp(), agent, rand_suffix()));
             if fs::write(&file_path, "").is_ok() {
+                #[cfg(unix)]
                 let _ = fs::set_permissions(&file_path, fs::Permissions::from_mode(0o600));
                 prune_logs(logs_dir);
                 path = Some(file_path);

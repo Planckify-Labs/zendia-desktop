@@ -163,6 +163,10 @@ pub enum WindowInboxMsg {
     },
     /// A touchpad pinch, forwarded to the focused window (the pinch channel is process-wide).
     Pinch(crate::ui::page::gestures::RawPinchGesture),
+    /// A two-finger double-tap gesture (macOS smart magnify -> zoom reset).
+    DoubleTap(crate::ui::page::gestures::RawDoubleTapGesture),
+    /// A three-finger vertical swipe gesture (macOS swipe up/down -> scroll to top/bottom).
+    VerticalSwipe(crate::ui::page::gestures::RawVerticalSwipeGesture),
     /// Stages a captured screenshot file path as an attachment in the Agent panel composer.
     AgentAttachFile {
         path: String,
@@ -956,6 +960,34 @@ impl BrowserRuntime {
                     let focused = rt.core.model().focused_window().unwrap_or(WindowId(1));
                     if let Some(tx) = rt.sender_for_window(focused) {
                         let _ = tx.try_send(WindowInboxMsg::Pinch(pinch));
+                    }
+                }
+            });
+        }
+
+        // Two-finger double-tap (macOS smart magnify) goes to the focused browser window.
+        {
+            let rt = Arc::clone(self);
+            spawn_global(async move {
+                let rx = crate::ui::page::gestures::double_tap_gesture_receiver();
+                while let Ok(tap) = rx.recv().await {
+                    let focused = rt.core.model().focused_window().unwrap_or(WindowId(1));
+                    if let Some(tx) = rt.sender_for_window(focused) {
+                        let _ = tx.try_send(WindowInboxMsg::DoubleTap(tap));
+                    }
+                }
+            });
+        }
+
+        // Three-finger vertical swipe (macOS swipe up/down) goes to the focused browser window.
+        {
+            let rt = Arc::clone(self);
+            spawn_global(async move {
+                let rx = crate::ui::page::gestures::vertical_swipe_gesture_receiver();
+                while let Ok(swipe) = rx.recv().await {
+                    let focused = rt.core.model().focused_window().unwrap_or(WindowId(1));
+                    if let Some(tx) = rt.sender_for_window(focused) {
+                        let _ = tx.try_send(WindowInboxMsg::VerticalSwipe(swipe));
                     }
                 }
             });

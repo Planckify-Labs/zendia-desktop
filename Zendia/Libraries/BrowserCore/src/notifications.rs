@@ -372,17 +372,31 @@ impl NotificationBackend for UnavailableNotificationBackend {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
+    use std::process::{Command, Stdio};
 
-    /// Stub for macOS `UNUserNotificationCenter` (implemented when macOS support lands).
+    /// macOS notification backend via `osascript` (native Notification Center banner).
     pub struct MacOsNotificationBackend;
 
     impl NotificationBackend for MacOsNotificationBackend {
         fn is_available(&self) -> bool {
-            false
+            true
         }
 
-        fn show(&self, _notification: &WebNotification) -> Result<(), String> {
-            Err("macOS notification backend is not implemented yet".to_string())
+        fn show(&self, notification: &WebNotification) -> Result<(), String> {
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "display notification \"{}\" with title \"{}\"",
+                esc(&notification.body),
+                esc(&notification.title)
+            );
+            Command::new("/usr/bin/osascript")
+                .args(["-e", &script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("macOS notification failed: {e}"))
         }
 
         fn close(&self, _id: u64) {}
@@ -392,17 +406,47 @@ mod macos {
 #[cfg(target_os = "windows")]
 mod windows {
     use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
 
-    /// Stub for Windows toast notifications (implemented when Windows support lands).
+    /// Windows toast notification backend via WinRT `ToastNotificationManager`.
     pub struct WindowsNotificationBackend;
+
+    fn xml_escape(input: &str) -> String {
+        input
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
 
     impl NotificationBackend for WindowsNotificationBackend {
         fn is_available(&self) -> bool {
-            false
+            true
         }
 
-        fn show(&self, _notification: &WebNotification) -> Result<(), String> {
-            Err("Windows notification backend is not implemented yet".to_string())
+        fn show(&self, notification: &WebNotification) -> Result<(), String> {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let title = xml_escape(&notification.title);
+            let body = xml_escape(&notification.body);
+            let ps = format!(
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+                 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+                 $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{title}</text><text id=\"2\">{body}</text></binding></visual></toast>'); \
+                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Zendia').Show($toast)"
+            );
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Windows toast notification failed: {e}"))
         }
 
         fn close(&self, _id: u64) {}

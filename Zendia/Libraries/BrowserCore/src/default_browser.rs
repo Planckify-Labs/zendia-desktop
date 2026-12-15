@@ -156,12 +156,79 @@ pub fn platform_default_browser_backend() -> Arc<dyn DefaultBrowserBackend> {
     {
         Arc::new(LinuxDefaultBrowserBackend::from_env())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
-        // macOS (Launch Services) and Windows (Default Apps / registry) plug in here.
+        Arc::new(WindowsDefaultBrowserBackend)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        // macOS (Launch Services) plugs in here.
         Arc::new(NoopDefaultBrowserBackend {
             initial_status: DefaultBrowserStatus::Unavailable,
         })
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub struct WindowsDefaultBrowserBackend;
+
+#[cfg(target_os = "windows")]
+impl DefaultBrowserBackend for WindowsDefaultBrowserBackend {
+    fn check_status(&self) -> DefaultBrowserStatus {
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+
+        let read_prog_id = |scheme: &str| -> Option<String> {
+            let subkey: Vec<u16> = format!(
+                "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice"
+            )
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+            let value_name: Vec<u16> = "ProgId".encode_utf16().chain(std::iter::once(0)).collect();
+            let mut buf = [0u16; 256];
+            let mut byte_len = (buf.len() * 2) as u32;
+            // SAFETY: Valid NUL-terminated UTF-16 subkey/value and stack buffer with matching byte length.
+            let rc = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    value_name.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut byte_len,
+                )
+            };
+            if rc != 0 {
+                return None;
+            }
+            let units = (byte_len as usize / 2).saturating_sub(1);
+            Some(String::from_utf16_lossy(&buf[..units]))
+        };
+
+        let http_is_zendia = read_prog_id("http").is_some_and(|p| p.to_ascii_lowercase().starts_with("zendia"));
+        let https_is_zendia = read_prog_id("https").is_some_and(|p| p.to_ascii_lowercase().starts_with("zendia"));
+        if http_is_zendia && https_is_zendia {
+            DefaultBrowserStatus::Default
+        } else {
+            DefaultBrowserStatus::NotDefault
+        }
+    }
+
+    fn set_as_default(&self) -> MakeDefaultBrowserResult {
+        // Windows 10/11 requires users to confirm default browser changes in Windows Settings.
+        match open::that("ms-settings:defaultapps") {
+            Ok(()) => MakeDefaultBrowserResult {
+                failed: false,
+                system_message: Some("Choose Zendia in Windows Default Apps settings.".to_string()),
+                status: self.check_status(),
+            },
+            Err(err) => MakeDefaultBrowserResult {
+                failed: true,
+                system_message: Some(format!("Could not open Windows Default Apps settings: {err}")),
+                status: self.check_status(),
+            },
+        }
     }
 }
 

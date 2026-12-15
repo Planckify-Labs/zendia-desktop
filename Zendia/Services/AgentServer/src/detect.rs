@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -275,7 +276,14 @@ fn is_executable_file(path: &Path) -> bool {
     if !meta.is_file() {
         return false;
     }
-    meta.permissions().mode() & 0o111 != 0
+    #[cfg(unix)]
+    {
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn file_stamp(path: &Path) -> Option<String> {

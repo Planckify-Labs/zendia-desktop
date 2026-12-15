@@ -89,6 +89,11 @@ impl EngineError {
         if err.raw_os_error() == Some(libc::EFBIG) {
             return Self::new(DownloadErrorKind::FileTooLargeForFs, format!("{context}: {err}"), false);
         }
+        #[cfg(windows)]
+        if matches!(err.raw_os_error(), Some(39 | 112)) {
+            // ERROR_HANDLE_DISK_FULL (39) / ERROR_DISK_FULL (112)
+            return Self::new(DownloadErrorKind::DiskFull, format!("{context}: {err}"), false);
+        }
         let (kind, retryable) = match err.kind() {
             ErrorKind::PermissionDenied => (DownloadErrorKind::PermissionDenied, false),
             ErrorKind::StorageFull => (DownloadErrorKind::DiskFull, false),

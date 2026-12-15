@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::os::unix::net::UnixStream;
+use zendia_service::IpcStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -83,8 +83,8 @@ type PromptCallback = Box<dyn FnOnce(bool)>;
 type DownloadCallback = Box<dyn FnOnce(Result<Vec<u8>, String>)>;
 
 struct SharedState {
-    ui_writer: UnixStream,
-    hub_writer: Option<UnixStream>,
+    ui_writer: IpcStream,
+    hub_writer: Option<IpcStream>,
     storage: Option<ExtensionStorage>,
     locale: String,
     auto_accept_prompts: bool,
@@ -489,7 +489,7 @@ struct ServerState {
 }
 
 impl ServerState {
-    fn new(ui_writer: UnixStream, hub_writer: Option<UnixStream>) -> Self {
+    fn new(ui_writer: IpcStream, hub_writer: Option<IpcStream>) -> Self {
         let shared = Rc::new(RefCell::new(SharedState {
             ui_writer,
             hub_writer,
@@ -2732,7 +2732,7 @@ fn now_ms() -> i64 {
 }
 
 /// Runs the `ExtensionServer` main loop until the UI connection closes.
-pub fn run(ui_stream: UnixStream, hub_stream: Option<UnixStream>) -> io::Result<()> {
+pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()> {
     let mut ui_reader = ui_stream.try_clone()?;
     let (tx, rx) = mpsc::channel::<Inbox>();
 
@@ -2817,8 +2817,8 @@ mod tests {
 
     #[test]
     fn extension_server_handshake_and_fixture_install_work() {
-        let (ui_client, ui_server) = UnixStream::pair().unwrap();
-        let (hub_client, hub_server) = UnixStream::pair().unwrap();
+        let (ui_client, ui_server) = zendia_service::ipc_pair().unwrap();
+        let (hub_client, hub_server) = zendia_service::ipc_pair().unwrap();
 
         let thread = std::thread::spawn(move || {
             run(ui_server, Some(hub_server)).unwrap();

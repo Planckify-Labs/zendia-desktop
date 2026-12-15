@@ -12,13 +12,18 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// The best store available: the Secret Service, or `fallback_file` when there is none.
+/// The best store available: the OS keychain (Secret Service on Linux, Credential Manager on Windows),
+/// or `fallback_file` when there is none.
 pub fn open_secret_store(fallback_file: PathBuf) -> Box<dyn SecretStore> {
     #[cfg(target_os = "linux")]
     if std::env::var_os("ZENDIA_SECRETS_FILE_ONLY").is_none()
         && let Some(store) = secret_service::SecretServiceStore::connect()
     {
         return Box::new(store);
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("ZENDIA_SECRETS_FILE_ONLY").is_none() {
+        return Box::new(windows_cred::WindowsCredentialStore);
     }
     Box::new(FileSecretStore::new(fallback_file))
 }
@@ -89,6 +94,84 @@ impl SecretStore for FileSecretStore {
 
     fn location(&self) -> String {
         "a private file in your profile (no system keychain found)".to_string()
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_cred {
+    //! Windows Credential Manager backend (`CredReadW` / `CredWriteW` / `CredDeleteW`).
+
+    use crate::download_prefs::SecretStore;
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
+    };
+
+    pub struct WindowsCredentialStore;
+
+    fn target_wide(key: &str) -> Vec<u16> {
+        format!("Zendia:{key}").encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    impl SecretStore for WindowsCredentialStore {
+        fn get(&self, key: &str) -> Option<String> {
+            let target = target_wide(key);
+            let mut cred_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+            // SAFETY: `target` is NUL-terminated UTF-16; on success `cred_ptr` is freed with `CredFree`.
+            let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+            if ok == 0 || cred_ptr.is_null() {
+                return None;
+            }
+            let result = unsafe {
+                let cred = &*cred_ptr;
+                if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
+                    None
+                } else {
+                    let bytes =
+                        std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize);
+                    String::from_utf8(bytes.to_vec()).ok()
+                }
+            };
+            unsafe { CredFree(cred_ptr.cast()) };
+            result
+        }
+
+        fn set(&self, key: &str, label: &str, value: &str) -> Result<(), String> {
+            let mut target = target_wide(key);
+            let mut comment: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut user: Vec<u16> = "zendia".encode_utf16().chain(std::iter::once(0)).collect();
+            let mut blob = value.as_bytes().to_vec();
+            let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
+            cred.Type = CRED_TYPE_GENERIC;
+            cred.TargetName = target.as_mut_ptr();
+            cred.Comment = comment.as_mut_ptr();
+            cred.UserName = user.as_mut_ptr();
+            cred.CredentialBlobSize = blob.len() as u32;
+            cred.CredentialBlob = blob.as_mut_ptr();
+            cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+            // SAFETY: All pointers in `cred` remain valid for the duration of `CredWriteW`.
+            let ok = unsafe { CredWriteW(&cred, 0) };
+            if ok == 0 {
+                Err(format!(
+                    "Windows Credential Manager write failed: {}",
+                    std::io::Error::last_os_error()
+                ))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn delete(&self, key: &str) -> Result<(), String> {
+            let target = target_wide(key);
+            // SAFETY: `target` is NUL-terminated UTF-16.
+            unsafe {
+                let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+            }
+            Ok(())
+        }
+
+        fn location(&self) -> String {
+            "Windows Credential Manager".to_string()
+        }
     }
 }
 

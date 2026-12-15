@@ -7667,6 +7667,7 @@ impl BrowserCore for StubBackend {
             Command::PageUndo { tab_id } => self.handle_page_undo(tab_id),
             Command::PageRedo { tab_id } => self.handle_page_redo(tab_id),
             Command::PageCopyLinkToHighlight { tab_id } => self.handle_copy_link_to_highlight(tab_id),
+            Command::PageLookUp { tab_id, text } => self.handle_page_look_up(tab_id, text),
             Command::PageSearchSelectedText { tab_id, query } => self.handle_search_selected_text(tab_id, query),
             Command::PageReportIssue { tab_id } => self.handle_report_issue(tab_id),
             Command::PageReportIssueSubmit {

@@ -41,12 +41,19 @@ class WEBVIEW_API EmbedderExtensionBridge final : public Weakable<EmbedderExtens
     AK_MAKE_NONMOVABLE(EmbedderExtensionBridge);
 
 public:
-    static NonnullOwnPtr<EmbedderExtensionBridge> create(int socket_fd);
+    using NativeSocket = Core::SocketHandle::NativeType;
+#if defined(AK_OS_WINDOWS)
+    static constexpr NativeSocket invalid_socket = ~static_cast<NativeSocket>(0);
+#else
+    static constexpr NativeSocket invalid_socket = -1;
+#endif
+
+    static NonnullOwnPtr<EmbedderExtensionBridge> create(NativeSocket socket_fd);
     // Zendia: the UI process's fetch host goes in at startup, so its HTTP logins need no extension server.
     static void install_fetch_host();
     ~EmbedderExtensionBridge();
 
-    bool is_connected() const { return m_fd >= 0; }
+    bool is_connected() const { return m_fd != invalid_socket; }
     void disconnect();
 
     // Packed resource response for WebContentClient::did_request_extension_resource:
@@ -90,7 +97,7 @@ public:
     bool is_popup_view(u64 view_id) const;
 
 private:
-    explicit EmbedderExtensionBridge(int socket_fd);
+    explicit EmbedderExtensionBridge(NativeSocket socket_fd);
 
     enum class FrameKind : u8 {
         Request = 0,
@@ -127,7 +134,7 @@ private:
     void handle_hub_host_call(u64 token, ByteString const& extension_id, StringView function, JsonObject const& args);
     void handle_download_url(u64 token, URL::URL url, u32 redirects = 0);
 
-    int m_fd { -1 };
+    NativeSocket m_fd { invalid_socket };
     RefPtr<Core::Notifier> m_notifier;
     ByteBuffer m_read_buffer;
     Vector<Frame> m_deferred_frames;

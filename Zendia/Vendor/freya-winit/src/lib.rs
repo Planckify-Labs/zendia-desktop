@@ -23,12 +23,15 @@ use crate::{
     },
 };
 mod accessibility;
+pub mod backdrop;
 mod clipboard;
 pub mod config;
 pub mod dnd;
 mod drivers;
 pub mod extensions;
 pub mod integration;
+pub mod macos_dnd;
+pub mod macos_gestures;
 pub mod page_a11y;
 pub mod page_ime;
 pub mod plugins;
@@ -38,6 +41,7 @@ mod tray_icon;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland_dnd;
 mod window;
+pub mod windows_dnd;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use drivers::{
     DmaBufImportParams,

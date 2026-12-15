@@ -130,6 +130,59 @@ pub fn emit_pinch_gesture(event: RawPinchGesture) {
     let _ = pinch_channel().0.try_send(event);
 }
 
+/// Raw two-finger double-tap / smart-magnify gesture event (`browser.gesture.tap`).
+#[derive(Clone, Debug)]
+pub struct RawDoubleTapGesture {
+    pub cursor: CursorPoint,
+    pub modifiers: Modifiers,
+}
+
+fn double_tap_channel() -> &'static (
+    async_channel::Sender<RawDoubleTapGesture>,
+    async_channel::Receiver<RawDoubleTapGesture>,
+) {
+    static CHAN: OnceLock<(
+        async_channel::Sender<RawDoubleTapGesture>,
+        async_channel::Receiver<RawDoubleTapGesture>,
+    )> = OnceLock::new();
+    CHAN.get_or_init(async_channel::unbounded)
+}
+
+pub fn double_tap_gesture_receiver() -> async_channel::Receiver<RawDoubleTapGesture> {
+    double_tap_channel().1.clone()
+}
+
+pub fn emit_double_tap_gesture(event: RawDoubleTapGesture) {
+    let _ = double_tap_channel().0.try_send(event);
+}
+
+/// Raw three-finger vertical swipe gesture (`browser.gesture.swipe.up` / `.down`).
+#[derive(Clone, Debug)]
+pub struct RawVerticalSwipeGesture {
+    pub direction_up: bool,
+    pub cursor: CursorPoint,
+    pub modifiers: Modifiers,
+}
+
+fn vertical_swipe_channel() -> &'static (
+    async_channel::Sender<RawVerticalSwipeGesture>,
+    async_channel::Receiver<RawVerticalSwipeGesture>,
+) {
+    static CHAN: OnceLock<(
+        async_channel::Sender<RawVerticalSwipeGesture>,
+        async_channel::Receiver<RawVerticalSwipeGesture>,
+    )> = OnceLock::new();
+    CHAN.get_or_init(async_channel::unbounded)
+}
+
+pub fn vertical_swipe_gesture_receiver() -> async_channel::Receiver<RawVerticalSwipeGesture> {
+    vertical_swipe_channel().1.clone()
+}
+
+pub fn emit_vertical_swipe_gesture(event: RawVerticalSwipeGesture) {
+    let _ = vertical_swipe_channel().0.try_send(event);
+}
+
 /// Converts Freya's `TouchPhase` to browser-core's platform-neutral [`GesturePhase`].
 pub fn gesture_phase_from_touch(phase: TouchPhase) -> GesturePhase {
     match phase {
@@ -663,6 +716,59 @@ impl PageGestureState {
         let web_mods = input::key_modifiers(pinch.modifiers);
         let event = input::pinch_event(position, web_mods, scale_delta, continues_gesture);
         page_ctx.tracker().borrow().send_pinch(view_id, event);
+    }
+
+    /// Processes a two-finger double-tap gesture (`browser.gesture.tap` on macOS): resets page zoom.
+    pub fn on_double_tap(&self, _tap: RawDoubleTapGesture, core: &CoreView) {
+        let enabled = core.model().peek().settings.touchpad_pinch_zoom;
+        if zendia_browser_core::gestures::resolve_double_tap(enabled)
+            == zendia_browser_core::gestures::DoubleTapAction::ResetZoom
+        {
+            core.invoke_or_log(Command::ZoomReset { tab_id: None });
+        }
+    }
+
+    /// Processes a three-finger vertical swipe (`browser.gesture.swipe.up` / `.down`): scrolls the
+    /// hovered or focused page to top (`Home`) or bottom (`End`).
+    pub fn on_vertical_swipe(
+        &self,
+        swipe: RawVerticalSwipeGesture,
+        core: &CoreView,
+        page_ctx: &PageSurfaceContext,
+    ) {
+        use zendia_browser_core::gestures::{
+            VerticalSwipeAction, VerticalSwipeDirection, resolve_vertical_swipe,
+        };
+        let enabled = core.model().peek().settings.touchpad_swipe_navigation;
+        let dir = if swipe.direction_up {
+            VerticalSwipeDirection::Up
+        } else {
+            VerticalSwipeDirection::Down
+        };
+        let (key, code) = match resolve_vertical_swipe(dir, enabled) {
+            VerticalSwipeAction::None => return,
+            VerticalSwipeAction::ScrollToTop => (
+                freya::prelude::Key::Named(freya::prelude::NamedKey::Home),
+                freya::prelude::Code::Home,
+            ),
+            VerticalSwipeAction::ScrollToBottom => (
+                freya::prelude::Key::Named(freya::prelude::NamedKey::End),
+                freya::prelude::Code::End,
+            ),
+        };
+        let hit = {
+            let tracker = page_ctx.tracker().borrow();
+            tracker
+                .hit_test_view(swipe.cursor.x as f32, swipe.cursor.y as f32)
+                .map(|(vid, _)| vid)
+                .or_else(|| tracker.focused_view())
+        };
+        let Some(view_id) = hit else {
+            return;
+        };
+        let tracker = page_ctx.tracker().borrow();
+        tracker.send_key(view_id, input::key_event(true, &key, code, Modifiers::empty()));
+        tracker.send_key(view_id, input::key_event(false, &key, code, Modifiers::empty()));
     }
 
     fn apply_swipe_outcome(&self, outcome: SwipeOutcome, core: &CoreView) {

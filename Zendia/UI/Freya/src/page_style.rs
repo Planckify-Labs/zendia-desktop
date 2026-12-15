@@ -11,9 +11,9 @@
 //! tint that looks like it over white, so dark text stays readable on it. Dark content gets it translucent, a dark
 //! green that keeps light text readable.
 
-use hub_protocol::Core_AnonymousBuffer;
+use hub_protocol::{Core_AnonymousBuffer, OwnedDescriptor};
+#[cfg(unix)]
 use std::io::{Seek, SeekFrom, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, OnceLock};
 
 /// INSERT's green.
@@ -83,7 +83,7 @@ fn system_theme_bytes() -> Vec<u8> {
 
 /// The system theme every view gets, in shared memory made once.
 pub fn system_theme() -> Core_AnonymousBuffer {
-    static THEME: OnceLock<Option<(u64, Arc<OwnedFd>)>> = OnceLock::new();
+    static THEME: OnceLock<Option<(u64, Arc<OwnedDescriptor>)>> = OnceLock::new();
     let shared_memory = THEME
         .get_or_init(|| match shared_memory_with(&system_theme_bytes()) {
             Ok(memory) => Some(memory),
@@ -96,7 +96,10 @@ pub fn system_theme() -> Core_AnonymousBuffer {
     Core_AnonymousBuffer { shared_memory }
 }
 
-fn shared_memory_with(bytes: &[u8]) -> std::io::Result<(u64, Arc<OwnedFd>)> {
+#[cfg(target_os = "linux")]
+fn shared_memory_with(bytes: &[u8]) -> std::io::Result<(u64, Arc<OwnedDescriptor>)> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
     // SAFETY: The name is a valid C string, and a descriptor memfd_create() returns is ours to own.
     let fd = unsafe {
         libc::memfd_create(
@@ -125,6 +128,21 @@ fn shared_memory_with(bytes: &[u8]) -> std::io::Result<(u64, Arc<OwnedFd>)> {
         return Err(std::io::Error::last_os_error());
     }
     Ok((bytes.len() as u64, Arc::new(OwnedFd::from(file))))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn shared_memory_with(bytes: &[u8]) -> std::io::Result<(u64, Arc<OwnedDescriptor>)> {
+    let fd = libipc_rust::create_anonymous_file()?;
+    let mut file = std::fs::File::from(fd);
+    file.write_all(bytes)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok((bytes.len() as u64, Arc::new(OwnedDescriptor::from(file))))
+}
+
+#[cfg(windows)]
+fn shared_memory_with(bytes: &[u8]) -> std::io::Result<(u64, Arc<OwnedDescriptor>)> {
+    let section = libipc_rust::copy_payload_to_section(bytes)?;
+    Ok((bytes.len() as u64, Arc::new(section)))
 }
 
 #[cfg(test)]

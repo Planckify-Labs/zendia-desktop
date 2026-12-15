@@ -196,7 +196,7 @@ public:
     Web::NavigatorCompatibilityMode navigator_compatibility_mode() const;
 
     static EmbedderExtensionBridge* extension_bridge() { return s_the ? s_the->m_extension_bridge.ptr() : nullptr; }
-    void connect_extension_bridge(int socket_fd);
+    void connect_extension_bridge(Core::SocketHandle::NativeType socket_fd);
     CookieJar* default_cookie_jar() const;
 
     struct ZendiaDownloadOffer {

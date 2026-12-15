@@ -331,6 +331,15 @@ impl AppWindow {
             }
         );
 
+        let backdrop_outcome = crate::backdrop::apply_window_backdrop(
+            &window,
+            window_config.backdrop,
+            window_attributes.transparent,
+        );
+        if let crate::backdrop::BackdropOutcome::Failed(reason) = backdrop_outcome {
+            tracing::warn!("Could not apply native window backdrop: {reason}");
+        }
+
         if let Some(window_handle_hook) = window_config.window_handle_hook.take() {
             window_handle_hook(&mut window);
         }

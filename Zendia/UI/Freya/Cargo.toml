@@ -27,12 +27,10 @@ name = "zendia-gallery"
 path = "src/bin/gallery.rs"
 
 [dependencies]
-# Touchpad pinch on X11 (XInput 2.4 gestures, which winit does not read).
-x11rb = { version = "0.13", features = ["xinput"] }
-# Gamepads for the Gamepad API (evdev on Linux).
+# Gamepads for the Gamepad API (evdev on Linux, XInput/WGI on Windows, GameController on macOS).
 gilrs = "0.11"
 # The screenshot tool's Copy puts an image on the clipboard, which Freya's text-only clipboard cannot.
-arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 async-channel = "2.3"
 base64 = "0.22"
 cpal = "0.15"
@@ -42,7 +40,6 @@ freya-winit = "0.5.4"
 # Runtime effects, image filters and child shaders for the liquid glass (same crate freya-engine builds).
 freya-skia-safe = { version = "0.104.0", default-features = false }
 hub-protocol = { workspace = true }
-libc = "0.2"
 libipc_rust = { workspace = true }
 png = "0.18"
 rfd = "0.17"
@@ -58,3 +55,19 @@ zendia-keymap = { workspace = true }
 zendia-module-api = { workspace = true }
 zendia-service = { workspace = true }
 zendia-sync-protocol = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+# Touchpad pinch on X11 (XInput 2.4 gestures, which winit does not read).
+x11rb = { version = "0.13", features = ["xinput"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+] }

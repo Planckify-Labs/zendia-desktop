@@ -125,9 +125,19 @@ impl ExtensionAdapter {
 
         // Hand the server's Hub socket directly to Hub before initializing extensions so background pages and
         // WebContent hooks can talk to ExtensionServer immediately without crossing the UI thread.
+        #[cfg(unix)]
+        let hub_file = File(hub_fd);
+        #[cfg(windows)]
+        let hub_file = {
+            use libipc_rust::transport_windows::{DescriptorKind, OwnedDescriptor};
+            use std::os::windows::io::IntoRawSocket;
+            let raw = hub_fd.into_raw_socket() as usize;
+            // SAFETY: `hub_fd` transfers exclusive ownership of the WinSock socket to `OwnedDescriptor`.
+            File(unsafe { OwnedDescriptor::from_raw(raw, DescriptorKind::Socket) })
+        };
         hub::connection().post_or_log(server::ConnectEmbedderChannel {
             name: Utf8String::from("extensions"),
-            socket: File(hub_fd),
+            socket: hub_file,
         });
 
         let generation = {

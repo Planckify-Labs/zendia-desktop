@@ -15,6 +15,7 @@ use hub_protocol::*;
 use libipc_rust::wire::Utf8String;
 use std::collections::HashMap;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -56,6 +57,7 @@ fn default_ui_info() -> Hub_UIInfo {
 )]
 fn write_ppm(path: &str, bitmap: &SharedBitmap) -> std::io::Result<()> {
     let length = bitmap.size_in_bytes();
+    #[cfg(unix)]
     // SAFETY: The Hub gave us a descriptor of shared memory at least this large, which we only read.
     let pixels = unsafe {
         let address = libc::mmap(
@@ -72,6 +74,11 @@ fn write_ppm(path: &str, bitmap: &SharedBitmap) -> std::io::Result<()> {
         let pixels = std::slice::from_raw_parts(address as *const u8, length).to_vec();
         libc::munmap(address, length);
         pixels
+    };
+    #[cfg(windows)]
+    let pixels = {
+        let cloned = bitmap.fd.try_clone()?;
+        libipc_rust::copy_payload_from_section(cloned, length)?
     };
     let (width, height) = (bitmap.size.width as usize, bitmap.size.height as usize);
     let mut file = std::fs::File::create(path)?;

@@ -699,7 +699,7 @@ impl PageSurfaceTracker {
     }
 
     fn build_selected_files(paths: &[PathBuf]) -> Vec<Web_HTML_SelectedFile> {
-        use libipc_rust::wire::{File as WireFile, Utf16String};
+        use libipc_rust::wire::Utf16String;
         paths
             .iter()
             .filter(|path| path.is_file())
@@ -709,7 +709,7 @@ impl PageSurfaceTracker {
                 let last_modified = hub_protocol::file_last_modified_millis(&file);
                 Some(Web_HTML_SelectedFile {
                     name: Utf16String::from(name.as_str()),
-                    contents: Web_HTML_SelectedFileContents::File(WireFile(file.into())),
+                    contents: Web_HTML_SelectedFileContents::File(hub_protocol::wire_file_from_std(file)),
                     last_modified,
                 })
             })

@@ -256,8 +256,6 @@ fn build_relaunch_args(profile_args: &[String], cli: &ParsedCliArgs) -> Vec<Stri
 }
 
 fn reexec_with_profile(profile_path: &std::path::Path, passthrough: &[String]) -> ! {
-    use std::os::unix::process::CommandExt;
-
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(err) => {
@@ -265,14 +263,28 @@ fn reexec_with_profile(profile_path: &std::path::Path, passthrough: &[String]) -
             std::process::exit(1);
         }
     };
-    let err = std::process::Command::new(&exe)
-        .arg("--profile-path")
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--profile-path")
         .arg(profile_path)
         .arg("--skip-profile-picker")
-        .args(passthrough)
-        .exec();
-    eprintln!("zendia: failed to exec {}: {err}", exe.display());
-    std::process::exit(1);
+        .args(passthrough);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = cmd.exec();
+        eprintln!("zendia: failed to exec {}: {err}", exe.display());
+        std::process::exit(1);
+    }
+    #[cfg(not(unix))]
+    {
+        match cmd.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(err) => {
+                eprintln!("zendia: failed to launch {}: {err}", exe.display());
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Box<dyn std::error::Error>> {
@@ -425,6 +437,20 @@ fn main() {
                     },
                 );
             })
+            .with_double_tap_handler(|cursor, modifiers| {
+                zendia::ui::page::gestures::emit_double_tap_gesture(
+                    zendia::ui::page::gestures::RawDoubleTapGesture { cursor, modifiers },
+                );
+            })
+            .with_vertical_swipe_handler(|direction_up, cursor, modifiers| {
+                zendia::ui::page::gestures::emit_vertical_swipe_gesture(
+                    zendia::ui::page::gestures::RawVerticalSwipeGesture {
+                        direction_up,
+                        cursor,
+                        modifiers,
+                    },
+                );
+            })
             .with_external_dnd_handler(|event| {
                 zendia::ui::dnd::emit_external_dnd(event);
             })
@@ -463,16 +489,28 @@ fn main() {
     }
 
     if let Some(relaunch) = zendia::updater::take_pending_relaunch() {
-        use std::os::unix::process::CommandExt;
-
-        let err = std::process::Command::new(&relaunch.executable)
-            .args(&relaunch.args)
-            .env("ZENDIA_RESTORE_SESSION_ONCE", "1")
-            .exec();
-        eprintln!(
-            "zendia: failed to relaunch updated binary {}: {err}",
-            relaunch.executable.display()
-        );
-        std::process::exit(1);
+        let mut cmd = std::process::Command::new(&relaunch.executable);
+        cmd.args(&relaunch.args).env("ZENDIA_RESTORE_SESSION_ONCE", "1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let err = cmd.exec();
+            eprintln!(
+                "zendia: failed to relaunch updated binary {}: {err}",
+                relaunch.executable.display()
+            );
+            std::process::exit(1);
+        }
+        #[cfg(not(unix))]
+        {
+            if let Err(err) = cmd.spawn() {
+                eprintln!(
+                    "zendia: failed to relaunch updated binary {}: {err}",
+                    relaunch.executable.display()
+                );
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
     }
 }

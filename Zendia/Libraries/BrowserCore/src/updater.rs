@@ -781,6 +781,24 @@ pub fn detect_linux_install_kind() -> InstallKind {
                     };
                 }
             }
+            "macos-app" | "macos" => {
+                if let Ok(dir) = std::env::var("ZENDIA_INSTALL_DIR")
+                    && !dir.trim().is_empty()
+                {
+                    return InstallKind::MacOsApp {
+                        bundle_path: PathBuf::from(dir),
+                    };
+                }
+            }
+            "windows-install" | "windows" => {
+                if let Ok(dir) = std::env::var("ZENDIA_INSTALL_DIR")
+                    && !dir.trim().is_empty()
+                {
+                    return InstallKind::WindowsInstall {
+                        install_dir: PathBuf::from(dir),
+                    };
+                }
+            }
             "source" => return InstallKind::SourceBuild,
             _ => {}
         }
@@ -829,6 +847,12 @@ pub fn detect_linux_install_kind() -> InstallKind {
             launcher_path: install_dir.join("zendia"),
             install_dir,
         };
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(detected) = detect_install_kind_for_exe(&exe) {
+            return detected;
+        }
     }
 
     if let Ok(exe) = std::env::current_exe()
@@ -1235,6 +1259,93 @@ impl UpdateBackend for LinuxUpdateBackend {
                     is_directory_swap: true,
                 })
             }
+            InstallKind::MacOsApp { bundle_path } => {
+                let parent = bundle_path
+                    .parent()
+                    .ok_or_else(|| UpdateError::StageFailed("bundle_path has no parent".to_string()))?;
+                let dir_name = bundle_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Zendia.app".to_string());
+                let extract_root = parent.join(format!(".{dir_name}.extract-{}", std::process::id()));
+                let staging_dir = parent.join(format!("{dir_name}.staging"));
+                let _ = fs::remove_dir_all(&extract_root);
+                let _ = fs::remove_dir_all(&staging_dir);
+                fs::create_dir_all(&extract_root).map_err(|e| UpdateError::StageFailed(e.to_string()))?;
+
+                let status = ProcessCommand::new("tar")
+                    .arg("-xf")
+                    .arg(&staged.download_path)
+                    .arg("-C")
+                    .arg(&extract_root)
+                    .status()
+                    .map_err(|e| UpdateError::StageFailed(format!("failed to execute tar: {e}")))?;
+                if !status.success() {
+                    let _ = fs::remove_dir_all(&extract_root);
+                    return Err(UpdateError::StageFailed(format!(
+                        "macOS update extraction failed with status {status}"
+                    )));
+                }
+
+                // Locate `Zendia.app` either at the root or as the sole directory inside the archive.
+                let payload_bundle = if extract_root.join("Contents/MacOS/zendia").is_file() {
+                    extract_root.clone()
+                } else {
+                    let candidate = fs::read_dir(&extract_root)
+                        .map_err(|e| UpdateError::StageFailed(e.to_string()))?
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| p.is_dir() && p.join("Contents/MacOS/zendia").is_file());
+                    let Some(found) = candidate else {
+                        let _ = fs::remove_dir_all(&extract_root);
+                        return Err(UpdateError::StageFailed(
+                            "extracted macOS update archive is missing Contents/MacOS/zendia".to_string(),
+                        ));
+                    };
+                    found
+                };
+
+                fs::rename(&payload_bundle, &staging_dir).map_err(|e| UpdateError::StageFailed(e.to_string()))?;
+                let _ = fs::remove_dir_all(&extract_root);
+
+                Ok(PreparedInstall {
+                    version: staged.release.version.clone(),
+                    release_notes_url: staged.release.release_notes_url.clone(),
+                    staged_path: staging_dir,
+                    target_path: bundle_path.clone(),
+                    is_directory_swap: true,
+                })
+            }
+            InstallKind::WindowsInstall { install_dir } => {
+                // Windows updates are distributed as `.msi` installers (Compound File Binary magic).
+                const MSI_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+                let mut header = [0u8; 8];
+                let mut f = File::open(&staged.download_path)
+                    .map_err(|e| UpdateError::StageFailed(format!("failed to open Windows MSI: {e}")))?;
+                f.read_exact(&mut header)
+                    .map_err(|_| UpdateError::StageFailed("downloaded Windows update is not a valid .msi file".to_string()))?;
+                if header != MSI_MAGIC {
+                    return Err(UpdateError::StageFailed(
+                        "downloaded Windows update is missing the MSI compound-file header".to_string(),
+                    ));
+                }
+                let staging_msi = self
+                    .lock_dir
+                    .join(format!("Zendia-{}.msi", staged.release.version));
+                if let Some(parent) = staging_msi.parent() {
+                    fs::create_dir_all(parent).map_err(|e| UpdateError::StageFailed(e.to_string()))?;
+                }
+                fs::copy(&staged.download_path, &staging_msi)
+                    .map_err(|e| UpdateError::StageFailed(e.to_string()))?;
+
+                Ok(PreparedInstall {
+                    version: staged.release.version.clone(),
+                    release_notes_url: staged.release.release_notes_url.clone(),
+                    staged_path: staging_msi,
+                    target_path: install_dir.clone(),
+                    is_directory_swap: false,
+                })
+            }
             InstallKind::LinuxFlatpak | InstallKind::LinuxSystemPackage { .. } => Err(UpdateError::ManagedByOs),
             _ => Err(UpdateError::ManualUpdateRequired {
                 version: staged.release.version.clone(),
@@ -1277,13 +1388,47 @@ impl UpdateBackend for LinuxUpdateBackend {
                 let _ = fs::remove_dir_all(&backup);
             }
             let _ = fs::remove_file(self.lock_file_path());
-            let launcher = if prepared.target_path.join("zendia").is_file() {
+            let launcher = if prepared.target_path.join("Contents/MacOS/zendia").is_file() {
+                prepared.target_path.join("Contents/MacOS/zendia")
+            } else if prepared.target_path.join("zendia.exe").is_file() {
+                prepared.target_path.join("zendia.exe")
+            } else if prepared.target_path.join("bin/zendia.exe").is_file() {
+                prepared.target_path.join("bin/zendia.exe")
+            } else if prepared.target_path.join("zendia").is_file() {
                 prepared.target_path.join("zendia")
             } else {
                 prepared.target_path.join("bin/zendia")
             };
             Ok(RelaunchSpec {
                 executable: launcher,
+                args: relaunch_args.to_vec(),
+                updated_to_version: prepared.version.clone(),
+            })
+        } else if prepared
+            .staged_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("msi"))
+        {
+            // Windows `.msi` in-place upgrade via Windows Installer (`msiexec /i <msi> /qn /norestart`).
+            #[cfg(target_os = "windows")]
+            {
+                let status = ProcessCommand::new("msiexec.exe")
+                    .arg("/i")
+                    .arg(&prepared.staged_path)
+                    .arg("/qn")
+                    .arg("/norestart")
+                    .status()
+                    .map_err(|e| UpdateError::ApplyFailed(format!("failed to launch msiexec: {e}")))?;
+                if !status.success() {
+                    return Err(UpdateError::ApplyFailed(format!(
+                        "msiexec exited with status {status}"
+                    )));
+                }
+            }
+            let _ = fs::remove_file(self.lock_file_path());
+            Ok(RelaunchSpec {
+                executable: prepared.target_path.join("zendia.exe"),
                 args: relaunch_args.to_vec(),
                 updated_to_version: prepared.version.clone(),
             })
@@ -1373,16 +1518,53 @@ impl UpdateBackend for NoopUpdateBackend {
 
 /// Returns the platform update backend for the live browser.
 pub fn platform_update_backend(https_fetcher: Option<CustomHttpGet>) -> Arc<dyn UpdateBackend> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         Arc::new(LinuxUpdateBackend::from_env(https_fetcher))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = https_fetcher;
-        // macOS and Windows updaters plug in behind the same `UpdateBackend` trait.
         Arc::new(NoopUpdateBackend)
     }
+}
+
+/// Detects a macOS `.app` bundle or Windows installation directory from an executable path.
+pub fn detect_install_kind_for_exe(exe: &Path) -> Option<InstallKind> {
+    // macOS bundle layout: `.../Zendia.app/Contents/MacOS/zendia`
+    if let Some(macos_dir) = exe.parent()
+        && macos_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
+        && let Some(contents_dir) = macos_dir.parent()
+        && contents_dir.file_name().and_then(|n| n.to_str()) == Some("Contents")
+        && let Some(bundle_dir) = contents_dir.parent()
+        && bundle_dir
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        return Some(InstallKind::MacOsApp {
+            bundle_path: bundle_dir.to_path_buf(),
+        });
+    }
+
+    // Windows installed layout: `<install_dir>/zendia.exe` with `share/Lagom/package-format` == `WindowsInstall`.
+    if exe
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && let Some(install_dir) = exe.parent()
+    {
+        let marker = install_dir.join("share/Lagom/package-format");
+        if let Ok(fmt) = fs::read_to_string(&marker)
+            && fmt.trim() == "WindowsInstall"
+        {
+            return Some(InstallKind::WindowsInstall {
+                install_dir: install_dir.to_path_buf(),
+            });
+        }
+    }
+
+    None
 }
 
 fn now_unix_secs() -> u64 {
@@ -1683,6 +1865,121 @@ mod tests {
             .download_update(&release, &dir.join("stage"), &|_, _| {})
             .unwrap_err();
         assert!(matches!(err, UpdateError::VerificationFailed(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_macos_bundle_and_windows_install_paths() {
+        let dir = temp_dir("detect-platforms");
+        let mac_exe = dir.join("Zendia.app/Contents/MacOS/zendia");
+        fs::create_dir_all(mac_exe.parent().unwrap()).unwrap();
+        fs::write(&mac_exe, b"bin").unwrap();
+        assert_eq!(
+            detect_install_kind_for_exe(&mac_exe),
+            Some(InstallKind::MacOsApp {
+                bundle_path: dir.join("Zendia.app"),
+            })
+        );
+
+        let win_dir = dir.join("ZendiaWin");
+        fs::create_dir_all(win_dir.join("share/Lagom")).unwrap();
+        fs::write(win_dir.join("share/Lagom/package-format"), "WindowsInstall\n").unwrap();
+        let win_exe = win_dir.join("zendia.exe");
+        fs::write(&win_exe, b"MZ").unwrap();
+        assert_eq!(
+            detect_install_kind_for_exe(&win_exe),
+            Some(InstallKind::WindowsInstall { install_dir: win_dir })
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_and_windows_updates_stage_and_swap_atomically() {
+        let dir = temp_dir("macos-win-swap");
+
+        // 1. macOS .app bundle update
+        let current_app = dir.join("Zendia.app");
+        fs::create_dir_all(current_app.join("Contents/MacOS")).unwrap();
+        fs::write(current_app.join("Contents/MacOS/zendia"), b"old-mac").unwrap();
+
+        let new_src = dir.join("src-mac");
+        fs::create_dir_all(new_src.join("Zendia.app/Contents/MacOS")).unwrap();
+        fs::write(new_src.join("Zendia.app/Contents/MacOS/zendia"), b"new-mac").unwrap();
+        let mac_archive = dir.join("zendia-0.2.0-macos.tar.gz");
+        assert!(
+            ProcessCommand::new("tar")
+                .args(["-czf", mac_archive.to_str().unwrap(), "-C", new_src.to_str().unwrap(), "Zendia.app"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let mac_backend = LinuxUpdateBackend::for_testing(
+            InstallKind::MacOsApp {
+                bundle_path: current_app.clone(),
+            },
+            "0.1.0",
+            None,
+            None,
+            dir.join("mac-work"),
+        );
+        let mac_staged = StagedUpdate {
+            release: AvailableRelease {
+                version: "0.2.0".to_string(),
+                build_id: None,
+                release_notes_url: DEFAULT_RELEASE_NOTES_URL.to_string(),
+                details_url: None,
+                manual_download_url: DEFAULT_MANUAL_DOWNLOAD_URL.to_string(),
+                supported: true,
+                artifact: None,
+            },
+            download_path: mac_archive,
+            sha256: "abc".to_string(),
+            bytes_downloaded: 0,
+        };
+        let prepared = mac_backend.stage_update(&mac_staged).unwrap();
+        let relaunch = mac_backend.apply_prepared(&prepared, &[]).unwrap();
+        assert_eq!(relaunch.executable, current_app.join("Contents/MacOS/zendia"));
+        assert_eq!(
+            fs::read(current_app.join("Contents/MacOS/zendia")).unwrap(),
+            b"new-mac"
+        );
+
+        // 2. Windows .msi installer update
+        let current_win = dir.join("ZendiaWin");
+        fs::create_dir_all(&current_win).unwrap();
+        fs::write(current_win.join("zendia.exe"), b"old-win").unwrap();
+
+        let win_msi = dir.join("Zendia-0.2.0-windows-x86_64.msi");
+        let mut msi_bytes = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        msi_bytes.extend_from_slice(b"fake-msi-payload");
+        fs::write(&win_msi, &msi_bytes).unwrap();
+
+        let win_backend = LinuxUpdateBackend::for_testing(
+            InstallKind::WindowsInstall {
+                install_dir: current_win.clone(),
+            },
+            "0.1.0",
+            None,
+            None,
+            dir.join("win-work"),
+        );
+        let win_staged = StagedUpdate {
+            release: mac_staged.release,
+            download_path: win_msi,
+            sha256: "def".to_string(),
+            bytes_downloaded: msi_bytes.len() as u64,
+        };
+        let prepared_win = win_backend.stage_update(&win_staged).unwrap();
+        assert!(!prepared_win.is_directory_swap);
+        assert_eq!(
+            prepared_win.staged_path.extension().and_then(|e| e.to_str()),
+            Some("msi")
+        );
+        let relaunch_win = win_backend.apply_prepared(&prepared_win, &[]).unwrap();
+        assert_eq!(relaunch_win.executable, current_win.join("zendia.exe"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

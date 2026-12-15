@@ -12,8 +12,11 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -21,10 +24,46 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+/// Cross-platform bidirectional byte stream used between the UI process and Zendia services.
+#[cfg(unix)]
+pub type IpcStream = UnixStream;
+/// Cross-platform bidirectional byte stream used between the UI process and Zendia services.
+#[cfg(windows)]
+pub type IpcStream = std::net::TcpStream;
+
+/// Platform handle for the optional direct Hub embedder channel.
+#[cfg(unix)]
+pub type EmbedderHandle = OwnedFd;
+/// Platform handle for the optional direct Hub embedder channel.
+#[cfg(windows)]
+pub type EmbedderHandle = std::net::TcpStream;
+
+/// Creates an in-process connected pair of [`IpcStream`]s (Unix `socketpair` on Unix,
+/// localhost TCP pair with `TCP_NODELAY` on Windows).
+pub fn ipc_pair() -> io::Result<(IpcStream, IpcStream)> {
+    #[cfg(unix)]
+    {
+        UnixStream::pair()
+    }
+    #[cfg(windows)]
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let client = std::net::TcpStream::connect(addr)?;
+        let (server, _) = listener.accept()?;
+        let _ = client.set_nodelay(true);
+        let _ = server.set_nodelay(true);
+        Ok((client, server))
+    }
+}
+
 /// Environment variable carrying the inherited UI-process IPC socket descriptor in every Zendia service.
 pub const ENV_UI_SOCKET_FD: &str = "ZENDIA_UI_FD";
 /// Environment variable carrying the optional inherited Hub embedder-channel socket descriptor.
 pub const ENV_EMBEDDER_SOCKET_FD: &str = "ZENDIA_EMBEDDER_FD";
+/// Windows loopback address / shared-secret environment variable suffixes (`<ENV>_ADDR`, `<ENV>_TOKEN`).
+pub const ENV_ADDR_SUFFIX: &str = "_ADDR";
+pub const ENV_TOKEN_SUFFIX: &str = "_TOKEN";
 
 /// Maximum frame body size (64 MiB — large enough for extension packages while bounding allocations).
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -200,9 +239,9 @@ pub fn read_frame<R: Read>(reader: &mut R) -> io::Result<Option<Frame>> {
     Ok(Some(Frame { kind, id, json, binary }))
 }
 
-/// Full-duplex client/server connection over a Unix stream with request/response correlation and an event callback.
+/// Full-duplex client/server connection over an [`IpcStream`] with request/response correlation and an event callback.
 pub struct ServiceConnection {
-    writer: Mutex<UnixStream>,
+    writer: Mutex<IpcStream>,
     next_id: AtomicU64,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Frame>>>>,
 }
@@ -211,7 +250,7 @@ impl ServiceConnection {
     /// Starts a reader thread on `stream` and delivers incoming requests and events to `on_incoming`.
     /// When the remote end disconnects, `on_disconnect` runs once.
     pub fn start(
-        stream: UnixStream,
+        stream: IpcStream,
         thread_name: impl Into<String>,
         on_incoming: impl Fn(Frame) + Send + 'static,
         on_disconnect: impl FnOnce() + Send + 'static,
@@ -349,26 +388,106 @@ pub fn verify_service_handshake(
     })
 }
 
-/// Takes ownership of a Unix socket passed from the parent UI process in `env_var`.
-pub fn take_inherited_stream(env_var: &str) -> io::Result<UnixStream> {
-    let raw = std::env::var(env_var).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("missing inherited socket environment variable `{env_var}`"),
-        )
-    })?;
-    let fd: i32 = raw.parse().map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid file descriptor in `{env_var}`: `{raw}`"),
-        )
-    })?;
-    if fd < 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "negative file descriptor"));
+/// Generates a 16-byte authentication token formatted as 32 lowercase hex characters for Windows
+/// loopback service IPC handshakes.
+pub fn generate_ipc_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut bytes = [0u8; 16];
+    for chunk in bytes.chunks_mut(8) {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        let v = h.finish().to_le_bytes();
+        chunk.copy_from_slice(&v[..chunk.len()]);
     }
-    // SAFETY: the parent UI process cleared FD_CLOEXEC and passed exclusive ownership of `fd` to this child.
-    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    Ok(UnixStream::from(owned))
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Accepts one authenticated localhost TCP client presenting the exact 32-byte `expected_token`.
+pub fn accept_authenticated_tcp(
+    listener: &std::net::TcpListener,
+    expected_token: &str,
+    timeout: Duration,
+) -> io::Result<std::net::TcpStream> {
+    listener.set_nonblocking(true)?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                stream.set_nonblocking(false)?;
+                let _ = stream.set_nodelay(true);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut got = vec![0u8; expected_token.len()];
+                if stream.read_exact(&mut got).is_ok() && got == expected_token.as_bytes() {
+                    let _ = stream.set_read_timeout(None);
+                    return Ok(stream);
+                }
+                // Reject unauthenticated local probes and keep waiting until deadline.
+            }
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "timed out waiting for service IPC connection",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Connects to an authenticated localhost TCP listener and writes `token`.
+pub fn connect_authenticated_tcp(addr: &str, token: &str) -> io::Result<std::net::TcpStream> {
+    let mut stream = std::net::TcpStream::connect(addr)?;
+    let _ = stream.set_nodelay(true);
+    stream.write_all(token.as_bytes())?;
+    stream.flush()?;
+    Ok(stream)
+}
+
+/// Takes ownership of an IPC stream passed from the parent UI process in `env_var`.
+pub fn take_inherited_stream(env_var: &str) -> io::Result<IpcStream> {
+    #[cfg(unix)]
+    {
+        let raw = std::env::var(env_var).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("missing inherited socket environment variable `{env_var}`"),
+            )
+        })?;
+        let fd: i32 = raw.parse().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid file descriptor in `{env_var}`: `{raw}`"),
+            )
+        })?;
+        if fd < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "negative file descriptor"));
+        }
+        // SAFETY: the parent UI process cleared FD_CLOEXEC and passed exclusive ownership of `fd` to this child.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        Ok(UnixStream::from(owned))
+    }
+    #[cfg(windows)]
+    {
+        let addr_var = format!("{env_var}{ENV_ADDR_SUFFIX}");
+        let token_var = format!("{env_var}{ENV_TOKEN_SUFFIX}");
+        let addr = std::env::var(&addr_var).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("missing inherited IPC address environment variable `{addr_var}`"),
+            )
+        })?;
+        let token = std::env::var(&token_var).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("missing inherited IPC token environment variable `{token_var}`"),
+            )
+        })?;
+        connect_authenticated_tcp(&addr, &token)
+    }
 }
 
 /// Locates a Zendia service binary (such as `zendia-extension-server`) next to the current executable or via `env_var`.
@@ -379,18 +498,26 @@ pub fn find_service_executable(binary_name: &str, env_var: Option<&str>) -> io::
         return Ok(PathBuf::from(path));
     }
 
+    let names: Vec<String> = if cfg!(windows) && !binary_name.ends_with(".exe") {
+        vec![format!("{binary_name}.exe"), binary_name.to_string()]
+    } else {
+        vec![binary_name.to_string()]
+    };
+
     let exe = std::env::current_exe()?;
     let mut candidates = Vec::new();
-    if let Some(dir) = exe.parent() {
-        candidates.push(dir.join(binary_name));
-        // Support running from a test binary inside `target/<profile>/deps/`.
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join(binary_name));
+    for name in &names {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(name));
+            // Support running from a test binary inside `target/<profile>/deps/`.
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join(name));
+            }
         }
-    }
-    for ancestor in exe.ancestors().skip(1) {
-        candidates.push(ancestor.join("Zendia/target/release").join(binary_name));
-        candidates.push(ancestor.join("Zendia/target/debug").join(binary_name));
+        for ancestor in exe.ancestors().skip(1) {
+            candidates.push(ancestor.join("Zendia/target/release").join(name));
+            candidates.push(ancestor.join("Zendia/target/debug").join(name));
+        }
     }
 
     candidates
@@ -405,61 +532,123 @@ pub fn find_service_executable(binary_name: &str, env_var: Option<&str>) -> io::
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .map(|metadata| metadata.is_file() && (metadata.permissions().mode() & 0o111) != 0)
-        .unwrap_or(false)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .map(|metadata| metadata.is_file() && (metadata.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.metadata().map(|metadata| metadata.is_file()).unwrap_or(false)
+    }
 }
 
-/// A newly spawned Zendia service process together with its UI socket and optional Hub embedder socket.
+/// A newly spawned Zendia service process together with its UI stream and optional Hub embedder handle.
 pub struct SpawnedService {
     pub child: Child,
-    pub ui_stream: UnixStream,
-    pub embedder_hub_fd: Option<OwnedFd>,
+    pub ui_stream: IpcStream,
+    pub embedder_hub_fd: Option<EmbedderHandle>,
 }
 
-/// Spawns a Zendia service binary with an inherited UI IPC socket and an optional direct Hub embedder socket.
+/// Spawns a Zendia service binary with an inherited UI IPC stream and an optional direct Hub embedder stream.
 pub fn spawn_service(executable: &Path, args: &[String], with_embedder_channel: bool) -> io::Result<SpawnedService> {
-    let (ui_ours, ui_theirs) = UnixStream::pair()?;
-    let ui_their_fd = ui_theirs.as_raw_fd();
+    #[cfg(unix)]
+    {
+        let (ui_ours, ui_theirs) = UnixStream::pair()?;
+        let ui_their_fd = ui_theirs.as_raw_fd();
 
-    let (embedder_ours, embedder_theirs) = if with_embedder_channel {
-        let (a, b) = UnixStream::pair()?;
-        (Some(a), Some(b))
-    } else {
-        (None, None)
-    };
-    let embedder_their_fd = embedder_theirs.as_ref().map(AsRawFd::as_raw_fd);
+        let (embedder_ours, embedder_theirs) = if with_embedder_channel {
+            let (a, b) = UnixStream::pair()?;
+            (Some(a), Some(b))
+        } else {
+            (None, None)
+        };
+        let embedder_their_fd = embedder_theirs.as_ref().map(AsRawFd::as_raw_fd);
 
-    let mut command = Command::new(executable);
-    command.args(args).env(ENV_UI_SOCKET_FD, ui_their_fd.to_string());
-    if let Some(fd) = embedder_their_fd {
-        command.env(ENV_EMBEDDER_SOCKET_FD, fd.to_string());
+        let mut command = Command::new(executable);
+        command.args(args).env(ENV_UI_SOCKET_FD, ui_their_fd.to_string());
+        if let Some(fd) = embedder_their_fd {
+            command.env(ENV_EMBEDDER_SOCKET_FD, fd.to_string());
+        }
+
+        // SAFETY: pre_exec only invokes async-signal-safe fcntl() to clear FD_CLOEXEC on inherited socket fds.
+        unsafe {
+            command.pre_exec(move || {
+                for fd in std::iter::once(ui_their_fd).chain(embedder_their_fd) {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+
+        let child = command.spawn()?;
+        drop(ui_theirs);
+        drop(embedder_theirs);
+
+        let embedder_hub_fd = embedder_ours.map(OwnedFd::from);
+        Ok(SpawnedService {
+            child,
+            ui_stream: ui_ours,
+            embedder_hub_fd,
+        })
     }
+    #[cfg(windows)]
+    {
+        let ui_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let ui_addr = ui_listener.local_addr()?.to_string();
+        let ui_token = generate_ipc_token();
 
-    // SAFETY: pre_exec only invokes async-signal-safe fcntl() to clear FD_CLOEXEC on inherited socket fds.
-    unsafe {
-        command.pre_exec(move || {
-            for fd in std::iter::once(ui_their_fd).chain(embedder_their_fd) {
-                let flags = libc::fcntl(fd, libc::F_GETFD);
-                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                    return Err(io::Error::last_os_error());
+        let embedder_setup = if with_embedder_channel {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?.to_string();
+            let token = generate_ipc_token();
+            Some((listener, addr, token))
+        } else {
+            None
+        };
+
+        let mut command = Command::new(executable);
+        command
+            .args(args)
+            .env(format!("{ENV_UI_SOCKET_FD}{ENV_ADDR_SUFFIX}"), &ui_addr)
+            .env(format!("{ENV_UI_SOCKET_FD}{ENV_TOKEN_SUFFIX}"), &ui_token);
+        if let Some((_, ref addr, ref token)) = embedder_setup {
+            command
+                .env(format!("{ENV_EMBEDDER_SOCKET_FD}{ENV_ADDR_SUFFIX}"), addr)
+                .env(format!("{ENV_EMBEDDER_SOCKET_FD}{ENV_TOKEN_SUFFIX}"), token);
+        }
+
+        let mut child = command.spawn()?;
+        let ui_stream = match accept_authenticated_tcp(&ui_listener, &ui_token, Duration::from_secs(10)) {
+            Ok(stream) => stream,
+            Err(err) => {
+                let _ = child.kill();
+                return Err(err);
+            }
+        };
+        let embedder_hub_fd = if let Some((listener, _, token)) = embedder_setup {
+            match accept_authenticated_tcp(&listener, &token, Duration::from_secs(10)) {
+                Ok(stream) => Some(stream),
+                Err(err) => {
+                    let _ = child.kill();
+                    return Err(err);
                 }
             }
-            Ok(())
-        });
+        } else {
+            None
+        };
+
+        Ok(SpawnedService {
+            child,
+            ui_stream,
+            embedder_hub_fd,
+        })
     }
-
-    let child = command.spawn()?;
-    drop(ui_theirs);
-    drop(embedder_theirs);
-
-    let embedder_hub_fd = embedder_ours.map(OwnedFd::from);
-    Ok(SpawnedService {
-        child,
-        ui_stream: ui_ours,
-        embedder_hub_fd,
-    })
 }
 
 #[cfg(test)]
@@ -483,13 +672,13 @@ mod tests {
 
     #[test]
     fn service_connection_sync_request_and_handshake() {
-        let (a, b) = UnixStream::pair().unwrap();
+        let (a, b) = ipc_pair().unwrap();
         let server_conn = ServiceConnection::start(b, "test-service-server", |_| {}, || {}).unwrap();
         // Replace with an echoing server on a fresh pair.
         drop(server_conn);
         drop(a);
 
-        let (client_sock, mut server_sock) = UnixStream::pair().unwrap();
+        let (client_sock, mut server_sock) = ipc_pair().unwrap();
         let server_thread = std::thread::spawn(move || {
             let req = read_frame(&mut server_sock).unwrap().unwrap();
             assert_eq!(req.op(), Some("hello"));
@@ -506,7 +695,7 @@ mod tests {
 
     #[test]
     fn service_handshake_rejects_version_mismatch() {
-        let (client_sock, mut server_sock) = UnixStream::pair().unwrap();
+        let (client_sock, mut server_sock) = ipc_pair().unwrap();
         let server_thread = std::thread::spawn(move || {
             let req = read_frame(&mut server_sock).unwrap().unwrap();
             let reply = Frame::response_ok(req.id, json!({ "service": "extension_server", "protocolVersion": 99 }));
@@ -517,5 +706,30 @@ mod tests {
         let err = verify_service_handshake(&client, "extension_server", 1).unwrap_err();
         assert!(err.to_string().contains("protocol version mismatch"));
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn authenticated_tcp_ipc_rejects_wrong_token_and_accepts_valid() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let token = generate_ipc_token();
+        assert_eq!(token.len(), 32);
+
+        let token_clone = token.clone();
+        let addr_clone = addr.clone();
+        let client_thread = std::thread::spawn(move || {
+            // Wrong token probe should be ignored by server
+            let mut bad = std::net::TcpStream::connect(&addr_clone).unwrap();
+            let _ = bad.write_all(b"00000000000000000000000000000000");
+            drop(bad);
+
+            let mut good = connect_authenticated_tcp(&addr_clone, &token_clone).unwrap();
+            write_frame(&mut good, &Frame::event(json!({ "op": "ping" }))).unwrap();
+        });
+
+        let mut server = accept_authenticated_tcp(&listener, &token, Duration::from_secs(5)).unwrap();
+        let frame = read_frame(&mut server).unwrap().unwrap();
+        assert_eq!(frame.op(), Some("ping"));
+        client_thread.join().unwrap();
     }
 }

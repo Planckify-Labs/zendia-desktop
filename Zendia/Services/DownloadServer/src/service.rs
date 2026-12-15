@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::net::UnixStream;
+use zendia_service::IpcStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -77,11 +77,11 @@ impl ServerState {
     }
 }
 
-pub fn run(ui_stream: UnixStream) -> Result<(), String> {
+pub fn run(ui_stream: IpcStream) -> Result<(), String> {
     run_with_sandbox(ui_stream, true)
 }
 
-pub fn run_with_sandbox(ui_stream: UnixStream, enforce_sandbox: bool) -> Result<(), String> {
+pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
@@ -1160,7 +1160,7 @@ mod tests {
         let path = dl_dir.join("pack.zip");
         fs::write(&path, &hurt).unwrap();
 
-        let (ui_sock, srv_sock) = UnixStream::pair().unwrap();
+        let (ui_sock, srv_sock) = zendia_service::ipc_pair().unwrap();
         std::thread::spawn(move || {
             let _ = run_with_sandbox(srv_sock, false);
         });
@@ -1285,7 +1285,7 @@ mod tests {
         fs::create_dir_all(&data_dir).unwrap();
         fs::create_dir_all(&dl_dir).unwrap();
 
-        let (ui_sock, srv_sock) = UnixStream::pair().unwrap();
+        let (ui_sock, srv_sock) = zendia_service::ipc_pair().unwrap();
         let srv_thread = std::thread::spawn(move || {
             run_with_sandbox(srv_sock, false).unwrap();
         });

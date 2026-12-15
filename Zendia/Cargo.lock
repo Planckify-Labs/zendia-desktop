@@ -3648,6 +3648,7 @@ dependencies = [
  "libc",
  "libipc_rust",
  "url",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -9684,6 +9685,7 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+ "windows-sys 0.60.2",
  "x11rb",
  "zendia-aria2-rpc",
  "zendia-automation",
@@ -9701,7 +9703,6 @@ name = "zendia-agent-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "libc",
  "rand 0.9.5",
  "regex",
  "serde",
@@ -9755,6 +9756,7 @@ dependencies = [
  "sha2",
  "tungstenite",
  "url",
+ "windows-sys 0.60.2",
  "zbus",
  "zendia-automation",
  "zendia-download-protocol",
@@ -9802,6 +9804,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
+ "windows-sys 0.60.2",
  "zbus",
  "zendia-download-extract",
  "zendia-download-lab",

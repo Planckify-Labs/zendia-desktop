@@ -394,6 +394,10 @@ pub enum NativeEvent {
     #[cfg(target_os = "linux")]
     X11Dnd(crate::x11_dnd::X11DndEvent),
     OutgoingDragStatus(crate::dnd::OutgoingDragStatus),
+    VerticalSwipeGesture {
+        window_id: WindowId,
+        direction_up: bool,
+    },
     InjectIme(Ime),
 }
 
@@ -734,7 +738,28 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                     wl_dnd.start_drag(window_id, surface_ptr, payload);
                                 }
                             }
-                            #[cfg(not(target_os = "linux"))]
+                            #[cfg(target_os = "macos")]
+                            if let Some(app) = self.windows.get(&window_id) {
+                                if crate::macos_dnd::start_macos_drag(
+                                    window_id,
+                                    &app.window,
+                                    &payload,
+                                    &self.proxy,
+                                ) {
+                                    self.active_outgoing_drag_window = Some(window_id);
+                                }
+                            }
+                            #[cfg(target_os = "windows")]
+                            if self.windows.contains_key(&window_id) {
+                                if crate::windows_dnd::start_windows_drag(
+                                    window_id,
+                                    &payload,
+                                    &self.proxy,
+                                ) {
+                                    self.active_outgoing_drag_window = Some(window_id);
+                                }
+                            }
+                            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
                             let _ = (window_id, payload);
                         }
                         NativePlatformErasedEventAction::UpdateExternalDragPointer {
@@ -1173,6 +1198,25 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     PluginEvent::OutgoingDragStatus { status },
                     PluginHandle::new(&self.proxy),
                 );
+            }
+            NativeEvent::VerticalSwipeGesture {
+                window_id,
+                direction_up,
+            } => {
+                if let Some(app) = self.windows.get(&window_id) {
+                    let scale = app.effective_scale_factor().max(0.1);
+                    let cursor = CursorPoint::from((app.position.x / scale, app.position.y / scale));
+                    let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
+                    self.plugins.send(
+                        PluginEvent::VerticalSwipeGesture {
+                            window: &app.window,
+                            direction_up,
+                            cursor,
+                            modifiers,
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
+                }
             }
             NativeEvent::InjectIme(ime) => {
                 let target_window = self
@@ -1689,6 +1733,19 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             window: &app.window,
                             delta,
                             phase: map_winit_touch_phase(phase),
+                            cursor,
+                            modifiers,
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
+                }
+                WindowEvent::DoubleTapGesture { .. } => {
+                    let scale = app.effective_scale_factor().max(0.1);
+                    let cursor = CursorPoint::from((app.position.x / scale, app.position.y / scale));
+                    let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
+                    self.plugins.send(
+                        PluginEvent::DoubleTapGesture {
+                            window: &app.window,
                             cursor,
                             modifiers,
                         },

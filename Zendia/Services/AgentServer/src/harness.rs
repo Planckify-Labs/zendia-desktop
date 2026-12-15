@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -1506,9 +1507,11 @@ pub fn holds_json(found: &Value, wanted: &Value) -> bool {
 fn write_private_json(path: &Path, data: &Value) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
+        #[cfg(unix)]
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
     fs::write(path, "")?;
+    #[cfg(unix)]
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     let pretty = serde_json::to_string_pretty(data).unwrap_or_else(|_| "{}".to_string());
     fs::write(path, pretty)
@@ -1613,6 +1616,7 @@ impl AgentRun {
             self.finish(Some(format!("Could not prepare agent directory: {e}")));
             return;
         }
+        #[cfg(unix)]
         let _ = fs::set_permissions(&turn.dir, fs::Permissions::from_mode(0o700));
 
         for file in &spec.files {
