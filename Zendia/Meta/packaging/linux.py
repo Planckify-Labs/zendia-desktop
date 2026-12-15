@@ -20,6 +20,7 @@ import platform
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -65,6 +66,13 @@ SYSTEM_LIB_PREFIXES: tuple[str, ...] = (
     "libasound.so",
     "libpulse.so",
     "libdbus-1.so",
+)
+
+# Shared libraries loaded at runtime via `dlopen(..., RTLD_LOCAL)` rather than ELF `DT_NEEDED`, so `ldd` alone
+# cannot discover them. Mirrors `BundledFFmpeg::AVCODEC` / `BundledFFmpeg::LIBSWRESAMPLE` in `UI/cmake/InstallRules.cmake`.
+RUNTIME_DLOPEN_LIB_PREFIXES: tuple[str, ...] = (
+    "libavcodec-ladybird.so",
+    "libswresample-ladybird.so",
 )
 
 ZENDIA_BINARIES: tuple[str, ...] = (
@@ -236,6 +244,225 @@ def _write_sha256_sidecar(artifact: Path) -> Path:
 
 def _is_system_lib(name: str) -> bool:
     return any(name.startswith(prefix) for prefix in SYSTEM_LIB_PREFIXES)
+
+
+_ELF_MAGIC = b"\x7fELF"
+_PT_LOAD = 1
+_PT_DYNAMIC = 2
+_DT_NULL = 0
+_DT_STRTAB = 5
+_DT_STRSZ = 10
+_DT_RPATH = 15
+_DT_RUNPATH = 29
+
+
+def _find_elf_runpath_entries(f) -> list[tuple[int, int, bytes]]:
+    """Returns `(file_offset, d_tag, raw_value_bytes)` for each DT_RPATH / DT_RUNPATH in an ELF file."""
+    f.seek(0)
+    ident = f.read(16)
+    if len(ident) < 16 or ident[:4] != _ELF_MAGIC:
+        return []
+
+    ei_class = ident[4]
+    ei_data = ident[5]
+    if ei_class not in (1, 2) or ei_data not in (1, 2):
+        return []
+    endian = "<" if ei_data == 1 else ">"
+
+    if ei_class == 2:
+        f.seek(32)
+        (e_phoff,) = struct.unpack(endian + "Q", f.read(8))
+        f.seek(54)
+        e_phentsize, e_phnum = struct.unpack(endian + "HH", f.read(4))
+        ph_fmt = endian + "IIQQQQQQ"
+        dyn_fmt = endian + "qQ"
+        dyn_sz = 16
+    else:
+        f.seek(28)
+        (e_phoff,) = struct.unpack(endian + "I", f.read(4))
+        f.seek(42)
+        e_phentsize, e_phnum = struct.unpack(endian + "HH", f.read(4))
+        ph_fmt = endian + "IIIIIIII"
+        dyn_fmt = endian + "iI"
+        dyn_sz = 8
+
+    if e_phoff == 0 or e_phnum == 0 or e_phentsize < struct.calcsize(ph_fmt):
+        return []
+
+    loads: list[tuple[int, int, int]] = []
+    dyn_off: int | None = None
+    dyn_filesz = 0
+    f.seek(e_phoff)
+    ph_bytes = f.read(e_phentsize * e_phnum)
+    if len(ph_bytes) < e_phentsize * e_phnum:
+        return []
+
+    for i in range(e_phnum):
+        off = i * e_phentsize
+        if ei_class == 2:
+            p_type, _p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, _p_memsz, _p_align = struct.unpack_from(
+                ph_fmt, ph_bytes, off
+            )
+        else:
+            p_type, p_offset, p_vaddr, _p_paddr, p_filesz, _p_memsz, _p_flags, _p_align = struct.unpack_from(
+                ph_fmt, ph_bytes, off
+            )
+        if p_type == _PT_LOAD:
+            loads.append((p_vaddr, p_offset, p_filesz))
+        elif p_type == _PT_DYNAMIC:
+            dyn_off = p_offset
+            dyn_filesz = p_filesz
+
+    if dyn_off is None or dyn_filesz < dyn_sz:
+        return []
+
+    f.seek(dyn_off)
+    dyn_bytes = f.read(dyn_filesz)
+    strtab_vaddr: int | None = None
+    strtab_size: int | None = None
+    rpath_entries: list[tuple[int, int]] = []
+    for pos in range(0, len(dyn_bytes) - (len(dyn_bytes) % dyn_sz), dyn_sz):
+        d_tag, d_val = struct.unpack_from(dyn_fmt, dyn_bytes, pos)
+        if d_tag == _DT_NULL:
+            break
+        if d_tag == _DT_STRTAB:
+            strtab_vaddr = d_val
+        elif d_tag == _DT_STRSZ:
+            strtab_size = d_val
+        elif d_tag in (_DT_RPATH, _DT_RUNPATH):
+            rpath_entries.append((d_tag, d_val))
+
+    if strtab_vaddr is None or not rpath_entries:
+        return []
+
+    strtab_off: int | None = None
+    for p_vaddr, p_offset, p_filesz in loads:
+        if p_vaddr <= strtab_vaddr < p_vaddr + p_filesz:
+            strtab_off = p_offset + (strtab_vaddr - p_vaddr)
+            break
+    if strtab_off is None:
+        return []
+
+    results: list[tuple[int, int, bytes]] = []
+    for d_tag, str_offset in rpath_entries:
+        abs_off = strtab_off + str_offset
+        f.seek(abs_off)
+        max_read = (strtab_size - str_offset) if (strtab_size is not None and str_offset < strtab_size) else 4096
+        chunk = f.read(max(1, max_read))
+        nul = chunk.find(b"\x00")
+        if nul < 0:
+            raise ValueError(f"Unterminated DT_RUNPATH/DT_RPATH string at offset {abs_off}")
+        results.append((abs_off, d_tag, chunk[:nul]))
+    return results
+
+
+def _read_elf_runpaths(path: Path) -> list[str]:
+    """Reads all DT_RPATH / DT_RUNPATH strings from an ELF file, or [] if not an ELF file or none set."""
+    if path.is_symlink() or not path.is_file():
+        return []
+    with path.open("rb") as f:
+        return [raw.decode("utf-8", errors="surrogateescape") for _, _, raw in _find_elf_runpath_entries(f)]
+
+
+def _break_hardlink(path: Path) -> None:
+    """Replaces a hardlinked file with an independent copy so in-place edits never mutate its source."""
+    st = path.stat()
+    if st.st_nlink <= 1:
+        return
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        os.close(fd)
+        shutil.copy2(path, tmp_path)
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+
+def _rewrite_elf_runpath(path: Path, new_runpath: str) -> bool:
+    """Rewrites existing DT_RPATH / DT_RUNPATH entries on an ELF file to `new_runpath`.
+
+    Ladybird's helper processes run with `LD_LIBRARY_PATH` stripped by `Process::helper_process_environment()`, so
+    packaged ELF binaries and shared libraries must carry `$ORIGIN`-relative `DT_RUNPATH` entries instead of the
+    hardcoded `Build/release` build-tree runpaths.
+
+    Breaks any hardlink before writing so `Build/release` remains strictly read-only. Returns True if modified.
+    """
+    if path.is_symlink() or not path.is_file():
+        return False
+
+    with path.open("rb") as f:
+        entries = _find_elf_runpath_entries(f)
+    if not entries:
+        return False
+
+    new_bytes = new_runpath.encode("utf-8")
+    if all(raw == new_bytes for _, _, raw in entries):
+        return False
+
+    # Never mutate a file shared with Build/release via `--link-engine`.
+    _break_hardlink(path)
+
+    needs_patchelf = any(len(new_bytes) > len(raw) for _, _, raw in entries)
+    if needs_patchelf:
+        patchelf = shutil.which("patchelf")
+        if not patchelf:
+            raise RuntimeError(
+                f"Cannot rewrite RUNPATH on {path} to {new_runpath!r}: new runpath is longer than existing entry "
+                "and `patchelf` is not installed."
+            )
+        subprocess.run([patchelf, "--set-rpath", new_runpath, str(path)], check=True)
+        return True
+
+    st = path.stat()
+    orig_mode = stat.S_IMODE(st.st_mode)
+    made_writable = False
+    if not (orig_mode & stat.S_IWUSR):
+        path.chmod(orig_mode | stat.S_IWUSR)
+        made_writable = True
+    try:
+        with path.open("r+b") as f:
+            for file_offset, _d_tag, old_bytes in entries:
+                padded = new_bytes + b"\x00" * (len(old_bytes) - len(new_bytes))
+                f.seek(file_offset)
+                f.write(padded)
+    finally:
+        if made_writable:
+            path.chmod(orig_mode)
+    return True
+
+
+def _verify_packaged_runpaths(root: Path) -> None:
+    """Ensures no packaged ELF file retains an absolute build-tree DT_RPATH / DT_RUNPATH."""
+    bad: list[tuple[Path, str]] = []
+    for subdir in ("bin", "libexec", "lib"):
+        directory = root / subdir
+        if not directory.is_dir():
+            continue
+        for entry in sorted(directory.iterdir()):
+            for runpath in _read_elf_runpaths(entry):
+                for component in runpath.split(":"):
+                    if component and not component.startswith("$ORIGIN"):
+                        bad.append((entry, runpath))
+                        break
+    if bad:
+        details = ", ".join(f"{p.relative_to(root)} ({rp})" for p, rp in bad[:5])
+        raise RuntimeError(f"Packaged ELF files still contain non-$ORIGIN RUNPATH entries: {details}")
+
+
+def _discover_runtime_dlopen_libs(allowed_roots: list[Path]) -> list[Path]:
+    """Finds runtime `dlopen()`-loaded engine libraries (and their SONAME symlinks) under `allowed_roots`."""
+    found: list[Path] = []
+    for root in allowed_roots:
+        if not root.is_dir():
+            continue
+        for entry in sorted(root.iterdir()):
+            if any(entry.name == prefix or entry.name.startswith(prefix + ".") for prefix in RUNTIME_DLOPEN_LIB_PREFIXES):
+                if entry.is_file() or entry.is_symlink():
+                    found.append(entry)
+    return found
 
 
 def _discover_ldd_libs(binaries: Iterable[Path], allowed_roots: list[Path]) -> list[Path]:
@@ -471,13 +698,17 @@ class LinuxPackager(PlatformPackager):
         if not (libexec_dir / "ladybird-hub").is_file() and not (libexec_dir / "Hub").is_file():
             raise FileNotFoundError(f"Expected `ladybird-hub` executable in {engine_libexec}")
 
-        # 3. Runtime shared libraries referenced by `bin/*` and `libexec/*`.
+        # 3. Runtime shared libraries referenced by `bin/*` and `libexec/*`, plus `dlopen()`-loaded bundled FFmpeg.
         allowed_lib_roots = [
             self.paths.engine_build_dir / "lib",
             self.paths.engine_build_dir / "vcpkg_installed" / "x64-linux-dynamic" / "lib",
             self.paths.engine_build_dir / "vcpkg_installed" / "arm64-linux-dynamic" / "lib",
         ]
-        libs = _discover_ldd_libs(installed_bins, allowed_lib_roots)
+        dlopen_libs = _discover_runtime_dlopen_libs(allowed_lib_roots)
+        libs_by_path: dict[Path, Path] = {entry: entry for entry in dlopen_libs}
+        for dep in _discover_ldd_libs([*installed_bins, *dlopen_libs], allowed_lib_roots):
+            libs_by_path.setdefault(dep, dep)
+        libs = sorted(libs_by_path.keys())
         copied_real_files: set[Path] = set()
         for lib_entry in libs:
             real_target = lib_entry.resolve()
@@ -490,6 +721,18 @@ class LinuxPackager(PlatformPackager):
                 if link_dst.exists() or link_dst.is_symlink():
                     link_dst.unlink()
                 os.symlink(real_target.name, link_dst)
+
+        # 3b. Rewrite build-tree DT_RUNPATH/DT_RPATH entries to `$ORIGIN`-relative paths.
+        # Ladybird's `Process::helper_process_environment()` strips `LD_LIBRARY_PATH` when spawning sandboxed helpers
+        # (such as `ladybird-render`), so leaving `Build/release` in `DT_RUNPATH` makes installed helpers load stale
+        # or ABI-mismatched libraries from the build tree (and fail to start on machines without it).
+        for entry in sorted(bin_dir.iterdir()):
+            _rewrite_elf_runpath(entry, "$ORIGIN:$ORIGIN/../lib")
+        for entry in sorted(libexec_dir.iterdir()):
+            _rewrite_elf_runpath(entry, "$ORIGIN:$ORIGIN/../lib")
+        for entry in sorted(lib_dir.iterdir()):
+            _rewrite_elf_runpath(entry, "$ORIGIN")
+        _verify_packaged_runpaths(root)
 
         # 4. Ladybird engine resources (`share/Lagom/{fonts,icons,ladybird,themes}`).
         _copy_tree(self.paths.engine_build_dir / "share" / "Lagom", share_lagom, link=self.link_engine)
