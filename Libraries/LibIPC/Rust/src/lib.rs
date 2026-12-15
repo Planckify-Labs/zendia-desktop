@@ -78,6 +78,12 @@ pub use attachment::Attachment;
 pub use shared_memory::create_anonymous_file;
 #[cfg(windows)]
 pub use windows_section::{copy_payload_from_section, copy_payload_to_section};
+#[cfg(all(windows, any(test, feature = "local_handle_broker")))]
+pub use handle_broker::install_remote_broker as install_remote_handle_broker;
+#[cfg(windows)]
+pub fn make_windows_duplex_pipe() -> std::io::Result<(transport_windows::OwnedDescriptor, transport_windows::OwnedDescriptor)> {
+    handle_broker::make_duplex_pipe()
+}
 pub use wire::{
     Decode, DecodeError, Decoder, DispatchError, Encode, EncodeError, EncodedMessage, Encoder, EndpointMessage,
     Misbehavior,

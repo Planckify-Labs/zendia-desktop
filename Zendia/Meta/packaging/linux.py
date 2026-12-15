@@ -81,9 +81,29 @@ ZENDIA_BINARIES: tuple[str, ...] = (
     "zendia-agent-server",
     "zendia-download-server",
     "zendia-torrent-server",
+    "zendia-sync-server",
     "zendia-input-server",
     "zendia-plugin-host",
     "zendia-download-cli",
+)
+
+# Pre-December-2026 Ladybird helper names superseded by `ladybird-*`. Skipped when `ladybird-hub` is present
+# so stale helper binaries left in an incremental `Build/release/libexec` do not bloat packages.
+LEGACY_HELPER_NAMES: frozenset[str] = frozenset(
+    {
+        "AudioServer",
+        "CameraServer",
+        "CdmServer",
+        "Compositor",
+        "Hub",
+        "ImageDecoder",
+        "MediaServer",
+        "RequestServer",
+        "SystemProbe",
+        "VideoDecoderServer",
+        "WebContent",
+        "WebRTCClient",
+    }
 )
 
 DEFAULT_MIME_TYPES: tuple[str, ...] = (
@@ -688,7 +708,10 @@ class LinuxPackager(PlatformPackager):
 
         # 2. Upstream Ladybird engine helpers from `Build/release/libexec` (strictly read-only).
         engine_libexec = self.paths.engine_build_dir / "libexec"
+        has_modern_hub = (engine_libexec / "ladybird-hub").is_file()
         for entry in sorted(engine_libexec.iterdir()):
+            if has_modern_hub and entry.name in LEGACY_HELPER_NAMES:
+                continue
             if _is_executable_file(entry):
                 dst = libexec_dir / entry.name
                 _copy_or_link(entry, dst, link=self.link_engine)
@@ -899,6 +922,7 @@ class LinuxPackager(PlatformPackager):
             appimage_path = output_dir / f"Zendia-{self.paths.version}-{self.paths.arch}.AppImage"
             env = os.environ.copy()
             env.setdefault("ARCH", self.paths.arch)
+            env.setdefault("APPIMAGE_EXTRACT_AND_RUN", "1")
             subprocess.run([appimagetool, str(appdir), str(appimage_path)], env=env, check=True)
             sha_path = _write_sha256_sidecar(appimage_path)
 

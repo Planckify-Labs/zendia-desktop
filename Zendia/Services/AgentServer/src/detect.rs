@@ -7,7 +7,8 @@
 //! Finding installed AI coding agent CLIs (`claude`, `codex`, `cursor-agent`, `agy`, `opencode`, `kiro-cli`)
 //! even when the browser was launched from a desktop launcher without login-shell PATH initialization.
 //!
-//! Ported from `ZendiaAgentDetect.sys.mjs`.
+//! Ported from `ZendiaAgentDetect.sys.mjs` with full Unix and Windows support (Registry PATH, Windows
+//! toolchain/WinGet/nvm/fnm directories, `.exe`/`.cmd`/`.bat` probing, and `.cmd`/`.bat` shim unwrapping).
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,9 @@ const SHELL_TIMEOUT: Duration = Duration::from_millis(5000);
 const MANAGER_TIMEOUT: Duration = Duration::from_millis(4000);
 const VERSION_TIMEOUT: Duration = Duration::from_millis(5000);
 
+/// Executable extensions tried within a directory on Windows, real executables before batch shims.
+pub const WINDOWS_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat"];
+
 /// Static catalog descriptor for a supported coding agent CLI.
 #[derive(Clone, Debug)]
 pub struct AgentSpec {
@@ -38,7 +42,20 @@ pub struct AgentSpec {
     pub accent_rgb: (u8, u8, u8),
     pub bin: &'static str,
     pub paths: &'static [&'static str],
+    pub win_dirs: &'static [&'static str],
     pub install: &'static str,
+    pub install_win: &'static str,
+}
+
+impl AgentSpec {
+    /// Returns the platform-appropriate install command for the current OS.
+    pub const fn install_for_os(&self) -> &'static str {
+        if cfg!(windows) {
+            self.install_win
+        } else {
+            self.install
+        }
+    }
 }
 
 /// Supported coding agents in the order offered to the user.
@@ -56,7 +73,9 @@ pub const ZENDIA_AGENTS: &[AgentSpec] = &[
             "/opt/homebrew/bin/claude",
             "/usr/local/bin/claude",
         ],
+        win_dirs: &[r"~\.local\bin", r"~\.claude\local"],
         install: "curl -fsSL https://claude.ai/install.sh | bash",
+        install_win: "irm https://claude.ai/install.ps1 | iex",
     },
     AgentSpec {
         id: "codex",
@@ -72,7 +91,9 @@ pub const ZENDIA_AGENTS: &[AgentSpec] = &[
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex",
         ],
+        win_dirs: &[r"%LOCALAPPDATA%\Programs\OpenAI\Codex\bin", "%CODEX_INSTALL_DIR%"],
         install: "npm install -g @openai/codex",
+        install_win: "npm install -g @openai/codex",
     },
     AgentSpec {
         id: "cursor",
@@ -82,7 +103,9 @@ pub const ZENDIA_AGENTS: &[AgentSpec] = &[
         accent_rgb: (168, 139, 250),
         bin: "cursor-agent",
         paths: &["~/.local/bin/cursor-agent", "~/.cursor/bin/cursor-agent"],
+        win_dirs: &[r"%LOCALAPPDATA%\cursor-agent"],
         install: "curl https://cursor.com/install -fsS | bash",
+        install_win: "irm 'https://cursor.com/install?win32=true' | iex",
     },
     AgentSpec {
         id: "antigravity",
@@ -92,7 +115,9 @@ pub const ZENDIA_AGENTS: &[AgentSpec] = &[
         accent_rgb: (74, 222, 128),
         bin: "agy",
         paths: &["~/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"],
+        win_dirs: &[r"%LOCALAPPDATA%\agy\bin"],
         install: "Install the Antigravity CLI (agy) from antigravity.google",
+        install_win: "irm https://antigravity.google/cli/install.ps1 | iex",
     },
     AgentSpec {
         id: "opencode",
@@ -102,7 +127,13 @@ pub const ZENDIA_AGENTS: &[AgentSpec] = &[
         accent_rgb: (251, 191, 36),
         bin: "opencode",
         paths: &["~/.opencode/bin/opencode", "/opt/homebrew/bin/opencode"],
+        win_dirs: &[
+            r"~\.opencode\bin",
+            r"%LOCALAPPDATA%\Programs\opencode",
+            r"%LOCALAPPDATA%\opencode",
+        ],
         install: "curl -fsSL https://opencode.ai/install | bash",
+        install_win: "npm install -g opencode-ai",
     },
     AgentSpec {
         id: "kiro",
@@ -117,7 +148,13 @@ pub const ZENDIA_AGENTS: &[AgentSpec] = &[
             "/opt/homebrew/bin/kiro-cli",
             "/usr/local/bin/kiro-cli",
         ],
+        win_dirs: &[
+            r"%ProgramFiles%\Kiro-Cli",
+            r"%LOCALAPPDATA%\Programs\Kiro-Cli",
+            r"%LOCALAPPDATA%\Kiro-Cli",
+        ],
         install: "curl -fsSL https://cli.kiro.dev/install | bash",
+        install_win: "irm https://cli.kiro.dev/install.ps1 | iex",
     },
 ];
 
@@ -143,6 +180,31 @@ const TOOLCHAIN_DIRS: &[&str] = &[
     "%VOLTA_HOME%/bin",
     "%MISE_DATA_DIR%/shims",
     "%ASDF_DATA_DIR%/shims",
+];
+
+const WINDOWS_TOOLCHAIN_DIRS: &[&str] = &[
+    r"%APPDATA%\npm",
+    r"~\.local\bin",
+    r"~\.bun\bin",
+    r"%LOCALAPPDATA%\pnpm",
+    "%PNPM_HOME%",
+    r"%VOLTA_HOME%\bin",
+    r"%LOCALAPPDATA%\Volta\bin",
+    r"%LOCALAPPDATA%\Yarn\bin",
+    r"%LOCALAPPDATA%\Microsoft\WinGet\Links",
+    r"%BUN_INSTALL%\bin",
+    "%NPM_CONFIG_PREFIX%",
+    r"%SCOOP%\shims",
+    r"~\scoop\shims",
+    r"%SCOOP_GLOBAL%\shims",
+    r"%ProgramData%\scoop\shims",
+    r"%ProgramFiles%\WinGet\Links",
+    r"%LOCALAPPDATA%\mise\shims",
+    r"%MISE_DATA_DIR%\shims",
+    r"%ChocolateyInstall%\bin",
+    r"%ProgramData%\chocolatey\bin",
+    r"%ProgramFiles%\nodejs",
+    "%NVM_SYMLINK%",
 ];
 
 struct PackageManagerSpec {
@@ -196,6 +258,14 @@ pub struct DetectResult {
     pub path: String,
 }
 
+/// Unwrapped target of a Windows `.cmd` / `.bat` shim so it can be spawned directly without `cmd.exe`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnwrappedCommand {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct DetectCache {
     #[serde(default)]
@@ -224,18 +294,60 @@ pub fn normalize_agent_id(id: &str) -> &str {
 }
 
 fn home_dir() -> PathBuf {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return PathBuf::from(profile);
+        }
+        if let (Some(drive), Some(path)) = (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH")) {
+            let mut combined = drive;
+            combined.push(path);
+            if !combined.is_empty() {
+                return PathBuf::from(combined);
+            }
+        }
+    }
+    PathBuf::from("/")
 }
 
-/// Expands a leading `~/` and `%VAR%` placeholders using `getenv`.
+fn env_var_lookup(name: &str) -> Option<String> {
+    if let Ok(val) = env::var(name)
+        && !val.is_empty()
+    {
+        return Some(val);
+    }
+    #[cfg(windows)]
+    {
+        for (k, v) in env::vars() {
+            if k.eq_ignore_ascii_case(name) && !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// Whether `path` starts at a Windows drive (`C:\` / `C:/`) or UNC share (`\\`).
+pub fn is_windows_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/'))
+        || path.starts_with(r"\\")
+}
+
+/// Expands a leading `~/` or `~\` and `%VAR%` placeholders using `getenv`.
 pub fn expand_path_with<F>(raw: &str, mut getenv: F) -> Option<String>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return Some(home_dir().join(rest).to_string_lossy().into_owned());
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix(r"~\")) {
+        let mut path = home_dir();
+        for component in rest.split(['/', '\\']).filter(|c| !c.is_empty()) {
+            path.push(component);
+        }
+        return Some(path.to_string_lossy().into_owned());
     }
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -266,7 +378,43 @@ where
 }
 
 fn expand_path(raw: &str) -> Option<String> {
-    expand_path_with(raw, |k| env::var(k).ok())
+    expand_path_with(raw, env_var_lookup)
+}
+
+/// Parses a semicolon-separated Windows PATH string into expanded absolute directories.
+pub fn parse_windows_path_with<F>(value: &str, mut getenv: F) -> Vec<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    value
+        .split(';')
+        .filter_map(|raw| {
+            let trimmed = raw.trim();
+            let unquoted = trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(trimmed)
+                .trim();
+            if unquoted.is_empty() {
+                return None;
+            }
+            let expanded = expand_path_with(unquoted, &mut getenv)?;
+            is_windows_absolute(&expanded).then_some(expanded)
+        })
+        .collect()
+}
+
+/// Returns candidate executable file paths for `bin` inside `dir`.
+pub fn candidates_in(dir: &str, bin: &str, windows: bool) -> Vec<String> {
+    if windows {
+        let base = dir.trim_end_matches(['\\', '/']);
+        WINDOWS_EXTENSIONS
+            .iter()
+            .map(|ext| format!("{base}\\{bin}{ext}"))
+            .collect()
+    } else {
+        vec![Path::new(dir).join(bin).to_string_lossy().into_owned()]
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -282,7 +430,8 @@ fn is_executable_file(path: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        true
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        WINDOWS_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
     }
 }
 
@@ -297,6 +446,264 @@ fn file_stamp(path: &Path) -> Option<String> {
     Some(format!("{mtime}:{}", meta.len()))
 }
 
+/// Parses commands forwarding `%*` in a Windows npm/pnpm/yarn `.cmd` / `.bat` shim.
+pub fn parse_batch_shim(text: &str) -> Vec<Vec<String>> {
+    static WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""([^"]*)"|([^\s"]+)"#).unwrap());
+    let mut commands = Vec::new();
+    for line in text.lines() {
+        let Some(end) = line.rfind("%*") else {
+            continue;
+        };
+        let prefix = &line[..end];
+        let after_amp = prefix.rfind('&').map(|i| &prefix[i + 1..]).unwrap_or(prefix);
+        let command = after_amp.trim().trim_start_matches('@');
+        let words: Vec<String> = WORD_RE
+            .captures_iter(command)
+            .filter_map(|cap| cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str().to_string()))
+            .collect();
+        if !words.is_empty() {
+            commands.push(words);
+        }
+    }
+    commands
+}
+
+fn shim_program(text: &str) -> String {
+    static PROG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)SET\s+"_prog=([^"]+)""#).unwrap());
+    PROG_RE
+        .captures_iter(text)
+        .filter_map(|cap| cap.get(1).map(|m| m.as_str()))
+        .filter(|name| !name.contains('%'))
+        .last()
+        .unwrap_or("node")
+        .to_string()
+}
+
+/// Picks the newest Cursor version directory (`YYYY.M.D-commit` or `YYYY.M.D-HH-MM-SS-commit`).
+pub fn newest_cursor_version<'a>(names: &'a [String]) -> Option<&'a str> {
+    static VER_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})(-\d{2}-\d{2}-\d{2})?-[a-f0-9]+$").unwrap());
+    let mut dated: Vec<(u32, &str)> = names
+        .iter()
+        .filter_map(|name| {
+            let cap = VER_RE.captures(name)?;
+            let y: u32 = cap[1].parse().ok()?;
+            let m: u32 = cap[2].parse().ok()?;
+            let d: u32 = cap[3].parse().ok()?;
+            Some((y * 10000 + m * 100 + d, name.as_str()))
+        })
+        .collect();
+    dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(a.1)));
+    dated.first().map(|(_, name)| *name)
+}
+
+fn find_windows_exe(bin: &str, search_path: &str, extra_dirs: &[&str]) -> Option<String> {
+    let stem = bin
+        .strip_suffix(".exe")
+        .or_else(|| bin.strip_suffix(".EXE"))
+        .unwrap_or(bin);
+    let mut dirs: Vec<String> = extra_dirs.iter().map(|s| (*s).to_string()).collect();
+    dirs.extend(parse_windows_path_with(search_path, env_var_lookup));
+    for dir in dirs {
+        let candidate = format!("{}\\{stem}.exe", dir.trim_end_matches(['\\', '/']));
+        if Path::new(&candidate).is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn unwrap_cursor_launcher(file: &Path, text: &str) -> Option<UnwrappedCommand> {
+    static PS1_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)-File\s+"%SCRIPT_DIR%\\cursor-agent\.ps1"\s+%\*"#).unwrap());
+    if !PS1_RE.is_match(text) {
+        return None;
+    }
+    let dir = file.parent()?;
+    let mut root = dir.to_path_buf();
+    if !dir.join("node.exe").is_file() {
+        let versions_dir = dir.join("versions");
+        let names: Vec<String> = fs::read_dir(&versions_dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let newest = newest_cursor_version(&names)?;
+        root = versions_dir.join(newest);
+    }
+    let command = root.join("node.exe");
+    let script = root.join("index.js");
+    if !command.is_file() || !script.is_file() {
+        return None;
+    }
+    let mut env_pairs = Vec::new();
+    if let Some(fname) = file.file_name().and_then(|s| s.to_str()) {
+        env_pairs.push(("CURSOR_INVOKED_AS".to_string(), fname.to_string()));
+    }
+    if env_var_lookup("NODE_COMPILE_CACHE").is_none()
+        && let Some(local) = env_var_lookup("LOCALAPPDATA")
+    {
+        env_pairs.push((
+            "NODE_COMPILE_CACHE".to_string(),
+            format!("{}\\cursor-compile-cache", local.trim_end_matches(['\\', '/'])),
+        ));
+    }
+    Some(UnwrappedCommand {
+        command: command.to_string_lossy().into_owned(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: env_pairs,
+    })
+}
+
+fn normalize_windows_slashes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_sep = false;
+    for (idx, ch) in raw.chars().enumerate() {
+        let is_sep = ch == '/' || ch == '\\';
+        if is_sep {
+            // Preserve leading UNC `\\`, collapse duplicate internal separators.
+            if idx <= 1 || !prev_sep {
+                out.push('\\');
+            }
+            prev_sep = true;
+        } else {
+            out.push(ch);
+            prev_sep = false;
+        }
+    }
+    out
+}
+
+/// Unwraps a Windows `.cmd` / `.bat` shim (npm, pnpm, yarn, Cursor) into a direct executable + leading args
+/// so spawning avoids `cmd.exe` quoting/newline truncation.
+pub fn unwrap_batch_shim(file: &Path, search_path: &str) -> Option<UnwrappedCommand> {
+    unwrap_batch_shim_inner(file, search_path, 2)
+}
+
+fn unwrap_batch_shim_inner(file: &Path, search_path: &str, depth: usize) -> Option<UnwrappedCommand> {
+    let text = fs::read_to_string(file).ok()?;
+    if let Some(cursor) = unwrap_cursor_launcher(file, &text) {
+        return Some(cursor);
+    }
+    let dir = file.parent()?.to_string_lossy().into_owned();
+    let dir_prefix = format!("{}\\", dir.trim_end_matches(['\\', '/']));
+    let program = shim_program(&text);
+    static DP0_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)%dp0%|%~dp0").unwrap());
+    static BARE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w.-]+$").unwrap());
+
+    for words in parse_batch_shim(&text) {
+        let mut resolved = Vec::with_capacity(words.len());
+        let mut ok = true;
+        for word in words {
+            let mut value = DP0_RE.replace_all(&word, dir_prefix.as_str()).into_owned();
+            if value.eq_ignore_ascii_case("%_prog%") {
+                value = program.clone();
+            }
+            if value.contains('%') {
+                ok = false;
+                break;
+            }
+            if resolved.is_empty() && BARE_RE.is_match(&value) {
+                let Some(found) = find_windows_exe(&value, search_path, &[dir.as_str()]) else {
+                    ok = false;
+                    break;
+                };
+                value = found;
+            } else if value.contains('\\') || value.contains('/') {
+                value = normalize_windows_slashes(&value);
+            }
+            resolved.push(value);
+        }
+        if !ok || resolved.is_empty() || !Path::new(&resolved[0]).is_file() {
+            continue;
+        }
+        let command = resolved.remove(0);
+        let lower = command.to_ascii_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            if depth == 0 {
+                return None;
+            }
+            let mut inner = unwrap_batch_shim_inner(Path::new(&command), search_path, depth - 1)?;
+            inner.args.extend(resolved);
+            return Some(inner);
+        }
+        return Some(UnwrappedCommand {
+            command,
+            args: resolved,
+            env: Vec::new(),
+        });
+    }
+    None
+}
+
+/// Builds a [`Command`] for running an agent or tool executable, unwrapping Windows `.cmd`/`.bat` shims,
+/// setting `CREATE_NO_WINDOW` on Windows, and deduplicating case-variant `Path`/`PATH` entries.
+pub fn prepare_command(
+    executable: &str,
+    args: &[String],
+    path_env: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> Command {
+    let effective_path = path_env
+        .map(str::to_string)
+        .or_else(|| env_var_lookup("PATH"))
+        .unwrap_or_default();
+
+    let mut actual_exe = executable.to_string();
+    let mut actual_args: Vec<String> = Vec::with_capacity(args.len() + 4);
+    let mut shim_env: Vec<(String, String)> = Vec::new();
+
+    if cfg!(windows) {
+        let lower = executable.to_ascii_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            if let Some(unwrapped) = unwrap_batch_shim(Path::new(executable), &effective_path) {
+                actual_exe = unwrapped.command;
+                actual_args.extend(unwrapped.args);
+                shim_env = unwrapped.env;
+            } else {
+                actual_exe = env_var_lookup("ComSpec").unwrap_or_else(|| "cmd.exe".to_string());
+                actual_args.push("/d".to_string());
+                actual_args.push("/s".to_string());
+                actual_args.push("/c".to_string());
+                actual_args.push(executable.to_string());
+            }
+        }
+    }
+    actual_args.extend(args.iter().cloned());
+
+    let mut cmd = Command::new(&actual_exe);
+    cmd.args(&actual_args);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    // Never trick nested CLIs into thinking they are inside a Claude Code terminal, and on Windows
+    // clear differently-cased `Path` entries before setting `PATH`.
+    for (k, _) in env::vars() {
+        if k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_") {
+            cmd.env_remove(&k);
+        }
+        if cfg!(windows) && path_env.is_some() && k.eq_ignore_ascii_case("PATH") && k != "PATH" {
+            cmd.env_remove(&k);
+        }
+    }
+    if let Some(p) = path_env {
+        cmd.env("PATH", p);
+    }
+    cmd.env("NO_COLOR", "1");
+    for (k, v) in &shim_env {
+        cmd.env(k, v);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
 /// Runs a command with an optional stdin payload and timeout, returning `(stdout, exit_code)`.
 pub fn run_capture(
     executable: &str,
@@ -306,24 +713,10 @@ pub fn run_capture(
     input: Option<&str>,
     timeout: Duration,
 ) -> (String, Option<i32>) {
-    let mut cmd = Command::new(executable);
-    cmd.args(args)
-        .stdout(Stdio::piped())
+    let mut cmd = prepare_command(executable, args, path_env, extra_env);
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::null())
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    if let Some(p) = path_env {
-        cmd.env("PATH", p);
-    }
-    cmd.env("NO_COLOR", "1");
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    // Never trick nested CLIs into thinking they are inside a Claude Code terminal.
-    for (k, _) in env::vars() {
-        if k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_") {
-            cmd.env_remove(&k);
-        }
-    }
 
     let Ok(mut child) = cmd.spawn() else {
         return (String::new(), None);
@@ -370,9 +763,9 @@ pub fn run_capture(
     (stdout, exit_code)
 }
 
-/// Asks the user's login shell for its PATH once, guarded against recursion via `ZENDIA_RESOLVING_ENVIRONMENT=1`.
+/// Asks the user's login shell for its PATH once on Unix, guarded against recursion via `ZENDIA_RESOLVING_ENVIRONMENT=1`.
 fn resolve_login_shell_path() -> Option<String> {
-    if env::var("ZENDIA_RESOLVING_ENVIRONMENT").is_ok() {
+    if cfg!(windows) || env::var("ZENDIA_RESOLVING_ENVIRONMENT").is_ok() {
         return None;
     }
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
@@ -390,6 +783,77 @@ fn resolve_login_shell_path() -> Option<String> {
         SHELL_TIMEOUT,
     );
     extract_marked_path(&stdout)
+}
+
+#[cfg(windows)]
+fn read_windows_registry_path() -> String {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+
+    fn read_value(root: HKEY, subkey: &str, value_name: &str) -> String {
+        let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let value_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hkey: HKEY = std::ptr::null_mut();
+        // SAFETY: Null-terminated UTF-16 registry subkey; closed below if open succeeds.
+        if unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+            return String::new();
+        }
+        let mut kind: u32 = 0;
+        let mut bytes: u32 = 0;
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut bytes,
+            )
+        };
+        let mut out = String::new();
+        if status == 0 && bytes >= 2 && (kind == REG_SZ || kind == REG_EXPAND_SZ) {
+            let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+            let mut actual = (buf.len() * 2) as u32;
+            if unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    value_w.as_ptr(),
+                    std::ptr::null_mut(),
+                    &mut kind,
+                    buf.as_mut_ptr().cast(),
+                    &mut actual,
+                )
+            } == 0
+            {
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                out = String::from_utf16_lossy(&buf[..len]);
+            }
+        }
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        out
+    }
+
+    let machine = read_value(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        "Path",
+    );
+    let user = read_value(HKEY_CURRENT_USER, "Environment", "Path");
+    match (machine.is_empty(), user.is_empty()) {
+        (false, false) => format!("{machine};{user}"),
+        (false, true) => machine,
+        (true, false) => user,
+        (true, true) => String::new(),
+    }
+}
+
+#[cfg(not(windows))]
+fn read_windows_registry_path() -> String {
+    String::new()
 }
 
 /// Extracts PATH between `BEGIN_MARKER` and `END_MARKER`.
@@ -414,12 +878,39 @@ fn npm_rc_prefix() -> Option<String> {
             if let Some(val) = rest.strip_prefix('=') {
                 let raw = val.trim().trim_matches('"');
                 if let Some(expanded) = expand_path(raw) {
+                    if cfg!(windows) {
+                        return Some(expanded.trim_end_matches(['\\', '/']).to_string());
+                    }
                     return Some(format!("{}/bin", expanded.trim_end_matches('/')));
                 }
             }
         }
     }
     None
+}
+
+fn version_sub_dirs(root: &str, sub: Option<&str>) -> Vec<String> {
+    let Some(expanded) = expand_path(root) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&expanded) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let target = match sub {
+                Some(s) => e.path().join(s),
+                None => e.path(),
+            };
+            target.is_dir().then_some((name, target))
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    dirs.into_iter()
+        .map(|(_, p)| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn nvm_node_bins() -> Vec<String> {
@@ -440,23 +931,71 @@ fn nvm_node_bins() -> Vec<String> {
             bin.is_dir().then_some((name, bin))
         })
         .collect();
-    // Newest version first.
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
     dirs.into_iter()
         .map(|(_, p)| p.to_string_lossy().into_owned())
         .collect()
 }
 
+fn windows_node_bins() -> Vec<String> {
+    let mut dirs = Vec::new();
+    if let Some(prefix) = npm_rc_prefix() {
+        dirs.push(prefix);
+    }
+    dirs.extend(version_sub_dirs("%NVM_HOME%", None));
+    dirs.extend(version_sub_dirs(r"%APPDATA%\nvm", None));
+    dirs.extend(version_sub_dirs(r"%APPDATA%\fnm\node-versions", Some("installation")));
+    dirs.extend(version_sub_dirs(
+        r"%LOCALAPPDATA%\fnm\node-versions",
+        Some("installation"),
+    ));
+    dirs
+}
+
+fn winget_package_dirs(spec: &AgentSpec) -> Vec<String> {
+    let Some(root) = expand_path(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages") else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let needles = [spec.id.to_ascii_lowercase(), spec.bin.to_ascii_lowercase()];
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            needles
+                .iter()
+                .any(|needle| name.contains(needle))
+                .then(|| path.to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
 /// Parses the global bin directory printed by `npm`/`pnpm`/`yarn`/`bun`.
 pub fn parse_manager_dir(output: &str, prefix: bool) -> Option<String> {
+    parse_manager_dir_for(output, prefix, cfg!(windows))
+}
+
+/// Platform-parameterized version of [`parse_manager_dir`] for deterministic unit testing.
+pub fn parse_manager_dir_for(output: &str, prefix: bool, windows: bool) -> Option<String> {
     let line = output
         .lines()
         .map(|l| l.trim().trim_matches('"'))
         .rfind(|l| !l.is_empty())?;
-    if !line.starts_with('/') {
+    let valid = if windows {
+        is_windows_absolute(line)
+    } else {
+        line.starts_with('/')
+    };
+    if !valid {
         return None;
     }
-    if prefix {
+    if prefix && !windows {
         Some(format!("{}/bin", line.trim_end_matches('/')))
     } else {
         Some(line.to_string())
@@ -465,7 +1004,7 @@ pub fn parse_manager_dir(output: &str, prefix: bool) -> Option<String> {
 
 /// Extracts a version string from `--version` output (e.g. `1.2.3`).
 pub fn parse_version(output: &str) -> Option<String> {
-    static VER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b").unwrap());
+    static VER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?\b").unwrap());
     let trimmed = output.trim();
     if trimmed.is_empty() {
         return None;
@@ -482,44 +1021,87 @@ pub fn parse_version(output: &str) -> Option<String> {
 
 fn find_in_dirs(bin: &str, dirs: &[String]) -> Option<String> {
     for dir in dirs {
-        let candidate = Path::new(dir).join(bin);
-        if is_executable_file(&candidate) {
-            return Some(candidate.to_string_lossy().into_owned());
+        for candidate in candidates_in(dir, bin, cfg!(windows)) {
+            if is_executable_file(Path::new(&candidate)) {
+                return Some(candidate);
+            }
         }
     }
     None
+}
+
+fn path_separator() -> &'static str {
+    if cfg!(windows) { ";" } else { ":" }
 }
 
 fn build_search_dirs(extra_paths: &[String]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut dirs = Vec::new();
     let mut push = |dir: String| {
-        let cleaned = dir.trim().trim_end_matches('/').to_string();
-        if !cleaned.is_empty() && cleaned.starts_with('/') && seen.insert(cleaned.clone()) {
+        let cleaned = dir.trim().trim_end_matches(['/', '\\']).to_string();
+        if cleaned.is_empty() {
+            return;
+        }
+        let valid = if cfg!(windows) {
+            is_windows_absolute(&cleaned)
+        } else {
+            cleaned.starts_with('/')
+        };
+        if !valid {
+            return;
+        }
+        let key = if cfg!(windows) {
+            cleaned.to_ascii_lowercase()
+        } else {
+            cleaned.clone()
+        };
+        if seen.insert(key) {
             dirs.push(cleaned);
         }
     };
 
-    if let Some(shell_path) = resolve_login_shell_path() {
-        for part in shell_path.split(':') {
-            push(part.to_string());
+    if cfg!(windows) {
+        if let Some(env_path) = env_var_lookup("PATH") {
+            for dir in parse_windows_path_with(&env_path, env_var_lookup) {
+                push(dir);
+            }
         }
-    }
-    if let Ok(env_path) = env::var("PATH") {
-        for part in env_path.split(':') {
-            push(part.to_string());
+        let reg_path = read_windows_registry_path();
+        if !reg_path.is_empty() {
+            for dir in parse_windows_path_with(&reg_path, env_var_lookup) {
+                push(dir);
+            }
         }
-    }
-    for dir in TOOLCHAIN_DIRS {
-        if let Some(expanded) = expand_path(dir) {
-            push(expanded);
+        for dir in WINDOWS_TOOLCHAIN_DIRS {
+            if let Some(expanded) = expand_path(dir) {
+                push(expanded);
+            }
         }
-    }
-    if let Some(prefix_bin) = npm_rc_prefix() {
-        push(prefix_bin);
-    }
-    for bin in nvm_node_bins() {
-        push(bin);
+        for dir in windows_node_bins() {
+            push(dir);
+        }
+    } else {
+        if let Some(shell_path) = resolve_login_shell_path() {
+            for part in shell_path.split(':') {
+                push(part.to_string());
+            }
+        }
+        if let Ok(env_path) = env::var("PATH") {
+            for part in env_path.split(':') {
+                push(part.to_string());
+            }
+        }
+        for dir in TOOLCHAIN_DIRS {
+            if let Some(expanded) = expand_path(dir) {
+                push(expanded);
+            }
+        }
+        if let Some(prefix_bin) = npm_rc_prefix() {
+            push(prefix_bin);
+        }
+        for bin in nvm_node_bins() {
+            push(bin);
+        }
     }
     for dir in extra_paths {
         push(dir.clone());
@@ -565,16 +1147,22 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
     let cache_path = cache_dir.join("detect-cache.json");
     let mut cache = load_cache(&cache_path);
     let mut dirs = build_search_dirs(&[]);
-    let mut path_str = dirs.join(":");
+    let sep = path_separator();
+    let mut path_str = dirs.join(sep);
 
     let mut found_execs: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
     let mut missing_any = false;
     for spec in ZENDIA_AGENTS {
         let exe = find_in_dirs(spec.bin, &dirs).or_else(|| {
-            spec.paths
-                .iter()
-                .filter_map(|p| expand_path(p))
-                .find(|p| is_executable_file(Path::new(p)))
+            if cfg!(windows) {
+                let win_dirs: Vec<String> = spec.win_dirs.iter().filter_map(|d| expand_path(d)).collect();
+                find_in_dirs(spec.bin, &win_dirs)
+            } else {
+                spec.paths
+                    .iter()
+                    .filter_map(|p| expand_path(p))
+                    .find(|p| is_executable_file(Path::new(p)))
+            }
         });
         if exe.is_none() {
             missing_any = true;
@@ -582,21 +1170,34 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
         found_execs.insert(spec.id, exe);
     }
 
-    // Only pay for package manager probing if at least one agent wasn't found in PATH/toolchains.
+    // Only pay for package manager / WinGet probing if at least one agent wasn't found in PATH/toolchains.
     if missing_any {
         let extra = discover_package_manager_dirs(&dirs, &path_str);
         if !extra.is_empty() {
             for d in extra {
-                if !dirs.contains(&d) {
+                let exists = dirs
+                    .iter()
+                    .any(|existing| if cfg!(windows) { existing.eq_ignore_ascii_case(&d) } else { existing == &d });
+                if !exists {
                     dirs.push(d);
                 }
             }
-            path_str = dirs.join(":");
+            path_str = dirs.join(sep);
             for spec in ZENDIA_AGENTS {
                 if found_execs.get(spec.id).and_then(|v| v.as_ref()).is_none()
                     && let Some(exe) = find_in_dirs(spec.bin, &dirs)
                 {
                     found_execs.insert(spec.id, Some(exe));
+                }
+            }
+        }
+        if cfg!(windows) {
+            for spec in ZENDIA_AGENTS {
+                if found_execs.get(spec.id).and_then(|v| v.as_ref()).is_none() {
+                    let pkg_dirs = winget_package_dirs(spec);
+                    if let Some(exe) = find_in_dirs(spec.bin, &pkg_dirs) {
+                        found_execs.insert(spec.id, Some(exe));
+                    }
                 }
             }
         }
@@ -609,11 +1210,18 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
         let mut version = None;
         if let Some(ref exe) = executable {
             // Ensure the directory holding the found executable is on PATH too.
-            if let Some(parent) = Path::new(exe).parent().map(|p| p.to_string_lossy().into_owned())
-                && !dirs.contains(&parent)
-            {
-                dirs.push(parent);
-                path_str = dirs.join(":");
+            if let Some(parent) = Path::new(exe).parent().map(|p| p.to_string_lossy().into_owned()) {
+                let exists = dirs.iter().any(|existing| {
+                    if cfg!(windows) {
+                        existing.eq_ignore_ascii_case(&parent)
+                    } else {
+                        existing == &parent
+                    }
+                });
+                if !exists {
+                    dirs.push(parent);
+                    path_str = dirs.join(sep);
+                }
             }
             let stamp = file_stamp(Path::new(exe)).unwrap_or_default();
             if let Some(entry) = cache.entries.get(spec.id)
@@ -649,7 +1257,7 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
             icon: spec.icon.to_string(),
             accent_rgb: spec.accent_rgb,
             bin: spec.bin.to_string(),
-            install: spec.install.to_string(),
+            install: spec.install_for_os().to_string(),
             installed: executable.is_some(),
             executable,
             version,
@@ -674,6 +1282,8 @@ mod tests {
         });
         assert_eq!(expanded.as_deref(), Some("/opt/custom/bin"));
         assert_eq!(expand_path_with("%UNSET_VAR%/bin", |_| None), None);
+        let win_tilde = expand_path_with(r"~\.bun\bin", |_| None).unwrap();
+        assert!(win_tilde.ends_with(".bun/bin") || win_tilde.ends_with(r".bun\bin"));
     }
 
     #[test]
@@ -682,10 +1292,56 @@ mod tests {
         assert_eq!(extract_marked_path(raw).as_deref(), Some("/usr/local/bin:/usr/bin"));
         assert_eq!(parse_version("2.1.42 (Claude Code)\n").as_deref(), Some("2.1.42"));
         assert_eq!(
-            parse_manager_dir("/home/me/.npm-global\n", true).as_deref(),
+            parse_manager_dir_for("/home/me/.npm-global\n", true, false).as_deref(),
             Some("/home/me/.npm-global/bin")
         );
-        assert_eq!(parse_manager_dir("error: unknown command\n", false), None);
+        assert_eq!(
+            parse_manager_dir_for("C:\\Users\\me\\AppData\\Roaming\\npm\r\n", true, true).as_deref(),
+            Some(r"C:\Users\me\AppData\Roaming\npm")
+        );
+        assert_eq!(parse_manager_dir_for("error: unknown command\n", false, false), None);
+    }
+
+    #[test]
+    fn windows_path_candidates_and_shim_parsing() {
+        assert!(is_windows_absolute(r"C:\Users\me\.bun\bin"));
+        assert!(is_windows_absolute(r"\\server\share\bin"));
+        assert!(!is_windows_absolute("relative\\bin"));
+
+        let parsed = parse_windows_path_with(r#""%APPDATA%\npm";C:\Tools;relative;%MISSING%\bin"#, |k| {
+            (k == "APPDATA").then(|| r"C:\Users\me\AppData\Roaming".to_string())
+        });
+        assert_eq!(parsed, vec![r"C:\Users\me\AppData\Roaming\npm", r"C:\Tools"]);
+
+        assert_eq!(
+            candidates_in(r"C:\Users\me\.bun\bin\", "opencode", true),
+            vec![
+                r"C:\Users\me\.bun\bin\opencode.exe",
+                r"C:\Users\me\.bun\bin\opencode.cmd",
+                r"C:\Users\me\.bun\bin\opencode.bat",
+            ]
+        );
+
+        let npm_shim = r#"@ECHO off
+SET "_prog=node"
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*
+"#;
+        let cmds = parse_batch_shim(npm_shim);
+        assert_eq!(
+            cmds,
+            vec![vec![
+                "%_prog%".to_string(),
+                r"%dp0%\node_modules\@openai\codex\bin\codex.js".to_string(),
+            ]]
+        );
+        assert_eq!(shim_program(npm_shim), "node");
+
+        let versions = vec![
+            "2026.2.10-abc123".to_string(),
+            "2026.10.1-def456".to_string(),
+            "2026.10.1-999999".to_string(),
+        ];
+        assert_eq!(newest_cursor_version(&versions), Some("2026.10.1-def456"));
     }
 
     #[test]

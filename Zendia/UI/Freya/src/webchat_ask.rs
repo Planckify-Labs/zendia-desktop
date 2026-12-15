@@ -1876,6 +1876,11 @@ fn fetch_via_curl(
 ) -> Option<(Vec<u8>, String)> {
     // HTTPS fallback using curl if installed (no shell invocation; args passed directly).
     let mut cmd = std::process::Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd.arg("-fsSL")
         .arg("--max-time")
         .arg(timeout.as_secs().max(1).to_string())

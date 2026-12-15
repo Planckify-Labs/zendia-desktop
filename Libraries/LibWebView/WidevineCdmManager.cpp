@@ -52,13 +52,12 @@ static u64 directory_size_bytes(ByteString const& path)
         return 0;
     while (it.has_next()) {
         auto full = it.next_full_path();
-        auto st = Core::System::lstat(full);
-        if (st.is_error())
+        if (FileSystem::is_link(full))
             continue;
-        if (S_ISDIR(st.value().st_mode))
+        if (FileSystem::is_directory(full))
             total += directory_size_bytes(full);
-        else
-            total += static_cast<u64>(st.value().st_size);
+        else if (auto size = FileSystem::size_from_stat(full); !size.is_error())
+            total += size.value();
     }
     return total;
 }

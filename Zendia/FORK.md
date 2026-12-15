@@ -805,3 +805,15 @@ release builds without a licence) and the `widevine` Cargo feature.
 - `Libraries/LibWeb/HTML/WakeLockSentinel.h` (new)
 - `Libraries/LibWeb/HTML/WakeLockSentinel.idl` (new)
 - `Libraries/LibWeb/idl_files.cmake`
+
+### Out-of-process Windows Hub & Rust Handle Broker Client
+
+Enables `ladybird-hub.exe` to run as an out-of-process Hub on Windows for Zendia's Rust UI (`zendia.exe`): Hub keeps
+its own `LocalHandleBroker` / `HandleBrokerServer`, adopts the UI's overlapped `ipc` pipe directly, registers the UI
+process over `ui-handle-broker`, watches `--ui-pid` on Windows, and exposes a Rust remote handle-broker client in
+`libipc_rust` (`feature = "local_handle_broker"`) so shared-memory frames and file handles cross the UI ↔ Hub boundary.
+
+- `Libraries/LibIPC/Rust/src/attachment.rs`
+- `Libraries/LibIPC/Rust/src/handle_broker.rs`
+- `Libraries/LibIPC/Rust/src/lib.rs`
+- `Services/Hub/main.cpp`

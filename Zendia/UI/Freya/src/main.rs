@@ -7,6 +7,8 @@
 //! Ladybird, with a UI written in Rust with Freya. Like the Qt UI, it is a process of its own, which starts the Hub and
 //! shows the views that live there.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use freya::prelude::*;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
@@ -325,9 +327,14 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
             // under `<profile_root>/engine/` while Hub's Unix socket stays in short `$XDG_RUNTIME_DIR/Ladybird/Profiles/<id>`.
             hub_arguments.push("--profile".to_string());
             hub_arguments.push(hub_id);
-            hub_extra_env.push(("XDG_CONFIG_HOME", engine_cfg));
-            hub_extra_env.push(("XDG_DATA_HOME", engine_data));
+            hub_extra_env.push(("XDG_CONFIG_HOME", engine_cfg.clone()));
+            hub_extra_env.push(("XDG_DATA_HOME", engine_data.clone()));
             hub_extra_env.push(("XDG_CACHE_HOME", engine_cache));
+            #[cfg(windows)]
+            {
+                hub_extra_env.push(("APPDATA", engine_cfg));
+                hub_extra_env.push(("LOCALAPPDATA", engine_data));
+            }
             zendia::updater::set_relaunch_args(build_relaunch_args(&["--profile-path".to_string(), root_str], cli));
         }
         StartupProfileDecision::LaunchTemporary { zendia_dir_override } => {
@@ -338,6 +345,18 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
     }
 
     let hub_path = find_hub_executable()?;
+    #[cfg(windows)]
+    {
+        let has_cert_arg = hub_arguments
+            .iter()
+            .any(|a| a == "--certificate" || a == "-C" || a.starts_with("--certificate="));
+        if !has_cert_arg && let Some(prefix) = hub_path.parent().and_then(std::path::Path::parent) {
+            let cacert = prefix.join("share").join("Lagom").join("cacert.pem");
+            if cacert.is_file() {
+                hub_arguments.push(format!("--certificate={}", cacert.display()));
+            }
+        }
+    }
     let locale = system_locale();
     // NB: The Hub takes the same arguments as the Qt UI does, such as the URLs to open and the profile to use.
     let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, ui_info(&locale), &hub_extra_env)?;
@@ -410,13 +429,49 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
     Ok(Some(child))
 }
 
+#[cfg(windows)]
+fn report_windows_fatal_error(title: &str, detail: &str) {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::temp_dir()))
+    {
+        let log_dir = base.join("Zendia");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let _ = std::fs::write(log_dir.join("startup-error.log"), format!("{title}\n\n{detail}\n"));
+    }
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let title_w: Vec<u16> = OsStr::new(title).encode_wide().chain(Some(0)).collect();
+    let body_w: Vec<u16> = OsStr::new(detail).encode_wide().chain(Some(0)).collect();
+    // SAFETY: Both strings are valid NUL-terminated UTF-16 buffers alive for the duration of MessageBoxW.
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), body_w.as_ptr(), title_w.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            prev(info);
+            report_windows_fatal_error("Zendia crashed", &info.to_string());
+        }));
+    }
+
     let cli = parse_cli_args();
     let mut hub_process = match connect_to_hub(&cli) {
         Ok(Some(process)) => process,
         Ok(None) => return,
         Err(error) => {
             eprintln!("zendia: {error}");
+            #[cfg(windows)]
+            report_windows_fatal_error(
+                "Zendia failed to start",
+                &format!("Zendia could not start its browser engine:\n\n{error}\n\nDetails were saved to %LOCALAPPDATA%\\Zendia\\startup-error.log."),
+            );
             std::process::exit(1);
         }
     };

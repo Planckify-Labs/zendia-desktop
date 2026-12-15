@@ -25,6 +25,28 @@ namespace {
 
 static constexpr size_t MAX_CDM_FILE_BYTES = 16 * MiB;
 
+static bool remove_file_if_exists(ByteString const& path)
+{
+#if defined(AK_OS_WINDOWS)
+    if (DeleteFileA(path.characters()))
+        return true;
+    auto err = GetLastError();
+    return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+#else
+    auto unlink_result = Core::System::unlink(path);
+    return !unlink_result.is_error() || (unlink_result.error().is_errno() && unlink_result.error().code() == ENOENT);
+#endif
+}
+
+static bool replace_file(ByteString const& source, ByteString const& destination)
+{
+#if defined(AK_OS_WINDOWS)
+    return MoveFileExA(source.characters(), destination.characters(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return !Core::System::rename(source, destination).is_error();
+#endif
+}
+
 class HostBuffer final : public cdm::Buffer {
 public:
     explicit HostBuffer(u32 capacity)
@@ -197,8 +219,7 @@ public:
         } else {
             auto path = LexicalPath::join(m_owner->storage_directory(), m_file_name.bytes_as_string_view()).string();
             if (!data || data_size == 0) {
-                auto unlink_result = Core::System::unlink(path);
-                if (unlink_result.is_error() && !(unlink_result.error().is_errno() && unlink_result.error().code() == ENOENT))
+                if (!remove_file_if_exists(path))
                     status = cdm::FileIOClient::Status::kError;
             } else {
                 auto tmp_path = ByteString::formatted("{}.tmp", path);
@@ -207,12 +228,12 @@ public:
                     status = cdm::FileIOClient::Status::kError;
                 } else if (auto write_res = file.value()->write_until_depleted(ReadonlyBytes { data, data_size }); write_res.is_error()) {
                     status = cdm::FileIOClient::Status::kError;
-                    (void)Core::System::unlink(tmp_path);
+                    (void)remove_file_if_exists(tmp_path);
                 } else {
                     file.value()->close();
-                    if (Core::System::rename(tmp_path, path).is_error()) {
+                    if (!replace_file(tmp_path, path)) {
                         status = cdm::FileIOClient::Status::kError;
-                        (void)Core::System::unlink(tmp_path);
+                        (void)remove_file_if_exists(tmp_path);
                     }
                 }
             }

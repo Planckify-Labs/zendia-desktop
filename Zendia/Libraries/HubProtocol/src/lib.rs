@@ -378,27 +378,40 @@ pub fn spawn_hub_with_env(
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let (ours, theirs) = Transport::create_paired()?;
-        let raw_handle = theirs.descriptor.as_raw();
-        // SAFETY: Mark the child end of the overlapped duplex pipe inheritable before spawning Hub.
+        let (broker_ours, broker_theirs) = libipc_rust::make_windows_duplex_pipe()?;
+        let raw_ipc = theirs.descriptor.as_raw();
+        let raw_broker = broker_theirs.as_raw();
+        // SAFETY: Mark the child ends of both overlapped duplex pipes inheritable before spawning Hub.
         unsafe {
-            if SetHandleInformation(raw_handle as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
+            if SetHandleInformation(raw_ipc as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
+                return Err(Error::Io(io::Error::last_os_error()));
+            }
+            if SetHandleInformation(raw_broker as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
                 return Err(Error::Io(io::Error::last_os_error()));
             }
         }
+        libipc_rust::install_remote_handle_broker(broker_ours)?;
         let mut command = Command::new(hub);
         command
+            .creation_flags(CREATE_NO_WINDOW)
             .args(arguments)
             .arg(format!("--ui-info={}", encode_hex(&ui_info_bytes)))
             .arg(format!("--ui-pid={}", std::process::id()))
-            .env("INHERITED_HANDLES", format!("ipc:overlapped:{raw_handle}"));
+            .env(
+                "INHERITED_HANDLES",
+                format!("ipc:overlapped:{raw_ipc};ui-handle-broker:overlapped:{raw_broker}"),
+            );
         for (key, value) in extra_env {
             command.env(key, value);
         }
         let child = command.spawn()?;
         drop(theirs);
+        drop(broker_theirs);
         Ok((child, ours))
     }
 

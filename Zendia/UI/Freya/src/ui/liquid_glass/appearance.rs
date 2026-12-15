@@ -141,13 +141,17 @@ mod desktop {
     use std::time::{Duration, Instant};
 
     fn run(program: &str, args: &[&str]) -> Option<String> {
-        let mut child = Command::new(program)
-            .args(args)
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn().ok()?;
         let deadline = Instant::now() + Duration::from_millis(400);
         loop {
             match child.try_wait() {
@@ -206,21 +210,35 @@ mod desktop {
 
     /// Whether the desktop asks for high contrast.
     pub fn high_contrast() -> Option<bool> {
-        if let Some(value) = portal("org.freedesktop.appearance", "contrast") {
-            return Some(value == 1);
+        #[cfg(target_os = "windows")]
+        {
+            return None;
         }
-        gsettings("org.gnome.desktop.a11y.interface", "high-contrast")
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(value) = portal("org.freedesktop.appearance", "contrast") {
+                return Some(value == 1);
+            }
+            gsettings("org.gnome.desktop.a11y.interface", "high-contrast")
+        }
     }
 
     /// The corners the compositor rounds windows to: Hyprland's `decoration:rounding` (logical px) and
-    /// `decoration:rounding_power` (the curve's exponent).
+    /// `decoration:rounding_power` (the curve's exponent), or Windows 11's native 8px rounded corners.
     pub fn window_corner() -> Option<(f32, f32)> {
-        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-        let radius = json_number(&run("hyprctl", &["getoption", "decoration:rounding", "-j"])?, "int")?;
-        let exponent = run("hyprctl", &["getoption", "decoration:rounding_power", "-j"])
-            .and_then(|out| json_number(&out, "float"))
-            .unwrap_or(2.0);
-        Some((radius, exponent))
+        #[cfg(target_os = "windows")]
+        {
+            return Some((8.0, 2.0));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+            let radius = json_number(&run("hyprctl", &["getoption", "decoration:rounding", "-j"])?, "int")?;
+            let exponent = run("hyprctl", &["getoption", "decoration:rounding_power", "-j"])
+                .and_then(|out| json_number(&out, "float"))
+                .unwrap_or(2.0);
+            Some((radius, exponent))
+        }
     }
 
     /// A number from hyprctl's JSON answer: `{"option": "decoration:rounding", "int": 15, "set": true }`.
@@ -236,15 +254,22 @@ mod desktop {
 
     /// Whether the desktop asks for less motion.
     pub fn reduced_motion() -> Option<bool> {
-        if let Some(value) = portal("org.freedesktop.appearance", "reduced-motion") {
-            return Some(value == 1);
+        #[cfg(target_os = "windows")]
+        {
+            return None;
         }
-        if let Some(enabled) = gsettings("org.gnome.desktop.interface", "enable-animations") {
-            return Some(!enabled);
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(value) = portal("org.freedesktop.appearance", "reduced-motion") {
+                return Some(value == 1);
+            }
+            if let Some(enabled) = gsettings("org.gnome.desktop.interface", "enable-animations") {
+                return Some(!enabled);
+            }
+            // KDE: an animation speed of 0 turns animations off.
+            let factor = run("kreadconfig6", &["--group", "KDE", "--key", "AnimationDurationFactor"])?;
+            factor.parse::<f32>().ok().map(|factor| factor == 0.0)
         }
-        // KDE: an animation speed of 0 turns animations off.
-        let factor = run("kreadconfig6", &["--group", "KDE", "--key", "AnimationDurationFactor"])?;
-        factor.parse::<f32>().ok().map(|factor| factor == 0.0)
     }
 }
 

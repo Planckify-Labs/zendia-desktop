@@ -899,22 +899,28 @@ fn detect_update_feed_url(install_kind: &InstallKind) -> Option<String> {
         let trimmed = url.trim();
         return (!trimmed.is_empty()).then(|| trimmed.to_string());
     }
-    if let InstallKind::LinuxLocalInstall { install_dir, .. } = install_kind {
-        let file = install_dir.join("share/Lagom/update-feed-url");
-        if let Ok(raw) = fs::read_to_string(&file) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
+    let feed_file = match install_kind {
+        InstallKind::LinuxLocalInstall { install_dir, .. } | InstallKind::WindowsInstall { install_dir } => {
+            Some(install_dir.join("share/Lagom/update-feed-url"))
+        }
+        InstallKind::MacOsApp { bundle_path } => {
+            Some(bundle_path.join("Contents/Resources/share/Lagom/update-feed-url"))
+        }
+        _ => None,
+    };
+    if let Some(file) = feed_file
+        && let Ok(raw) = fs::read_to_string(&file)
+    {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
         }
     }
-    // Packages Zendia updates itself (an AppImage, a local install) use the release server; the rest update with
-    // their package manager, and a source build doesn't update.
-    matches!(
-        install_kind,
-        InstallKind::LinuxAppImage { .. } | InstallKind::LinuxLocalInstall { .. }
-    )
-    .then(|| DEFAULT_UPDATE_FEED_URL.to_string())
+    // Packages Zendia updates itself (AppImage, local install, macOS app, Windows MSI) use the release server;
+    // the rest update with their package manager, and a source build doesn't update.
+    install_kind
+        .supports_self_update()
+        .then(|| DEFAULT_UPDATE_FEED_URL.to_string())
 }
 
 fn detect_policy_path(install_kind: &InstallKind) -> Option<PathBuf> {
@@ -1547,20 +1553,31 @@ pub fn detect_install_kind_for_exe(exe: &Path) -> Option<InstallKind> {
         });
     }
 
-    // Windows installed layout: `<install_dir>/zendia.exe` with `share/Lagom/package-format` == `WindowsInstall`.
+    // Windows installed layout: `<install_dir>/bin/zendia.exe` (standard, matching Ladybird's `find_prefix`) or
+    // `<install_dir>/zendia.exe` with `<install_dir>/share/Lagom/package-format` == `WindowsInstall`.
     if exe
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        && let Some(install_dir) = exe.parent()
+        && let Some(exe_dir) = exe.parent()
     {
-        let marker = install_dir.join("share/Lagom/package-format");
-        if let Ok(fmt) = fs::read_to_string(&marker)
-            && fmt.trim() == "WindowsInstall"
+        let mut candidates = Vec::new();
+        if exe_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+            && let Some(prefix) = exe_dir.parent()
         {
-            return Some(InstallKind::WindowsInstall {
-                install_dir: install_dir.to_path_buf(),
-            });
+            candidates.push(prefix.to_path_buf());
+        }
+        candidates.push(exe_dir.to_path_buf());
+        for install_dir in candidates {
+            let marker = install_dir.join("share/Lagom/package-format");
+            if let Ok(fmt) = fs::read_to_string(&marker)
+                && fmt.trim() == "WindowsInstall"
+            {
+                return Some(InstallKind::WindowsInstall { install_dir });
+            }
         }
     }
 
@@ -1882,8 +1899,17 @@ mod tests {
         );
 
         let win_dir = dir.join("ZendiaWin");
+        fs::create_dir_all(win_dir.join("bin")).unwrap();
         fs::create_dir_all(win_dir.join("share/Lagom")).unwrap();
         fs::write(win_dir.join("share/Lagom/package-format"), "WindowsInstall\n").unwrap();
+        let win_bin_exe = win_dir.join("bin/zendia.exe");
+        fs::write(&win_bin_exe, b"MZ").unwrap();
+        assert_eq!(
+            detect_install_kind_for_exe(&win_bin_exe),
+            Some(InstallKind::WindowsInstall {
+                install_dir: win_dir.clone()
+            })
+        );
         let win_exe = win_dir.join("zendia.exe");
         fs::write(&win_exe, b"MZ").unwrap();
         assert_eq!(

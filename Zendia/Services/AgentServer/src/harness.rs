@@ -17,13 +17,12 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1640,9 +1639,17 @@ impl AgentRun {
             }
         }
 
-        let mut cmd = Command::new(executable);
-        cmd.args(&spec.args)
-            .current_dir(&turn.dir)
+        let extra_env: Vec<(&str, &str)> = spec
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain([
+                (URL_ENV, turn.mcp_url.as_str()),
+                (TOKEN_ENV, turn.mcp_token.as_str()),
+            ])
+            .collect();
+        let mut cmd = crate::detect::prepare_command(executable, &spec.args, Some(path_env), &extra_env);
+        cmd.current_dir(&turn.dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(if spec.stdin_prompt.is_some() {
@@ -1650,19 +1657,6 @@ impl AgentRun {
             } else {
                 Stdio::null()
             });
-
-        for (k, _) in env::vars() {
-            if k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_") {
-                cmd.env_remove(&k);
-            }
-        }
-        cmd.env("PATH", path_env);
-        cmd.env(URL_ENV, &turn.mcp_url);
-        cmd.env(TOKEN_ENV, &turn.mcp_token);
-        cmd.env("NO_COLOR", "1");
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,

@@ -325,27 +325,37 @@ impl OpenGLDriver {
     }
 
     fn config_template(transparent: bool) -> ConfigTemplateBuilder {
-        ConfigTemplateBuilder::new()
+        let mut builder = ConfigTemplateBuilder::new()
             // Always with alpha on Android, without it, Skia cannot read the window's
             // framebuffer back there, and a backdrop blur silently draws nothing.
             .with_alpha_size(if transparent || cfg!(target_os = "android") {
                 8
             } else {
                 0
-            })
-            .with_transparency(transparent)
+            });
+        // On Windows WGL, `with_transparency(true)` requests `WGL_TRANSPARENT_ARB` (an obsolete
+        // color-keying flag that causes `wglChoosePixelFormatARB` to return 0 configs on modern
+        // NVIDIA/AMD/Intel drivers, forcing a fallback to opaque ANGLE/Software!). Real per-pixel
+        // alpha compositing with DWM only needs an 8-bit alpha channel (`WGL_ALPHA_BITS_ARB = 8`).
+        if !cfg!(target_os = "windows") {
+            builder = builder.with_transparency(transparent);
+        }
+        builder
     }
 
     /// Pick the OpenGL config.
     fn pick_config(configs: Box<dyn Iterator<Item = Config> + '_>, transparent: bool) -> Config {
         configs
             .max_by_key(|config| {
-                let supports_transparency =
-                    transparent && config.supports_transparency().unwrap_or(false);
+                let has_alpha = transparent && config.alpha_size() >= 8;
+                let supports_transparency = transparent
+                    && (config.supports_transparency().unwrap_or(false)
+                        || (cfg!(target_os = "windows") && has_alpha));
 
                 (
                     config.hardware_accelerated(),
                     supports_transparency,
+                    has_alpha,
                     -(config.num_samples() as i32),
                 )
             })

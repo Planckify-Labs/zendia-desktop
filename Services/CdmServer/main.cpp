@@ -12,6 +12,7 @@
 #include <LibCore/CrashHandler.h>
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/InheritedHandles.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibIPC/SingleServer.h>
@@ -46,10 +47,18 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     args_parser.add_option(disable_sandbox, "Disable process sandboxing", "disable-sandbox");
     args_parser.parse(arguments);
 
+#if defined(AK_OS_WINDOWS)
+    if (auto crash_report = Core::take_inherited_handle("crash-report"sv); !crash_report.is_error()) {
+        if (auto result = Core::CrashHandler::initialize(crash_report.value()); result.is_error())
+            warnln("CdmServer: could not install crash report handler: {}", result.error());
+        (void)crash_report.release_value().release();
+    }
+#else
     if (crash_report_fd >= 0) {
         if (auto result = Core::CrashHandler::initialize(crash_report_fd); result.is_error())
             warnln("CdmServer: could not install crash report handler: {}", result.error());
     }
+#endif
 
     if (wait_for_debugger)
         Core::Process::wait_for_debugger_and_break();

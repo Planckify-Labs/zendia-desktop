@@ -116,12 +116,27 @@ pub fn active_profile_file(relative_path: impl AsRef<Path>) -> Option<PathBuf> {
     active_profile_dir().map(|dir| dir.join(relative_path))
 }
 
-/// Returns the legacy XDG config directory (`$XDG_CONFIG_HOME/zendia` or `$HOME/.config/zendia`).
+/// Returns the legacy config directory (`$XDG_CONFIG_HOME/zendia`, `%APPDATA%\zendia` on Windows, or `$HOME/.config/zendia`).
 pub fn legacy_config_dir() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
         return Some(PathBuf::from(xdg).join("zendia"));
+    }
+    #[cfg(windows)]
+    {
+        for var in ["APPDATA", "LOCALAPPDATA"] {
+            if let Ok(dir) = std::env::var(var)
+                && !dir.trim().is_empty()
+            {
+                return Some(PathBuf::from(dir).join("zendia"));
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE")
+            && !profile.trim().is_empty()
+        {
+            return Some(PathBuf::from(profile).join("AppData").join("Roaming").join("zendia"));
+        }
     }
     std::env::var("HOME")
         .ok()
@@ -129,12 +144,27 @@ pub fn legacy_config_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".config").join("zendia"))
 }
 
-/// Returns the XDG data root for Zendia (`$XDG_DATA_HOME/zendia` or `$HOME/.local/share/zendia`).
+/// Returns the data root for Zendia (`$XDG_DATA_HOME/zendia`, `%LOCALAPPDATA%\zendia` on Windows, or `$HOME/.local/share/zendia`).
 pub fn xdg_data_root() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
         && !xdg.trim().is_empty()
     {
         return Some(PathBuf::from(xdg).join("zendia"));
+    }
+    #[cfg(windows)]
+    {
+        for var in ["LOCALAPPDATA", "APPDATA"] {
+            if let Ok(dir) = std::env::var(var)
+                && !dir.trim().is_empty()
+            {
+                return Some(PathBuf::from(dir).join("zendia"));
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE")
+            && !profile.trim().is_empty()
+        {
+            return Some(PathBuf::from(profile).join("AppData").join("Local").join("zendia"));
+        }
     }
     std::env::var("HOME")
         .ok()

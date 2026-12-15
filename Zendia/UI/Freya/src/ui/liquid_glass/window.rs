@@ -48,6 +48,10 @@ impl WindowCorner {
 
 /// How much a window's chrome lets the desktop through at the clearest setting. As macOS's sidebars: mostly the
 /// frosted desktop with a light wash over it, so its colours carry, rather than a coat of grey.
+/// On Windows, DWM Acrylic already adds its own frost veil underneath, so use a lighter tint wash.
+#[cfg(target_os = "windows")]
+const CHROME_CLEAR: f32 = 0.16;
+#[cfg(not(target_os = "windows"))]
 const CHROME_CLEAR: f32 = 0.3;
 /// A content pane (an empty page) at the clearest setting: a whiter frost over the chrome, as a window's content area.
 /// It's a material, not glass: no rim or light of its own.

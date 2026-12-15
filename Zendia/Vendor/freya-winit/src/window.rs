@@ -331,11 +331,35 @@ impl AppWindow {
             }
         );
 
+        crate::backdrop::configure_windows_frameless(&window, !window_config.decorations);
+
         let backdrop_outcome = crate::backdrop::apply_window_backdrop(
             &window,
             window_config.backdrop,
             window_attributes.transparent,
         );
+        #[cfg(target_os = "windows")]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            use std::io::Write;
+            let log_dir = std::path::PathBuf::from(local).join("Zendia");
+            let _ = std::fs::create_dir_all(&log_dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_dir.join("graphics-info.log"))
+            {
+                let _ = writeln!(
+                    f,
+                    "title={:?} driver={} gpu={} transparent={} decorations={} backdrop={:?}",
+                    window.title(),
+                    driver.name(),
+                    driver.gpu_name().unwrap_or("unknown"),
+                    window_attributes.transparent,
+                    window_config.decorations,
+                    backdrop_outcome,
+                );
+            }
+        }
         if let crate::backdrop::BackdropOutcome::Failed(reason) = backdrop_outcome {
             tracing::warn!("Could not apply native window backdrop: {reason}");
         }

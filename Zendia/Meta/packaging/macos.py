@@ -126,7 +126,7 @@ class MacOsPackager:
                 "zendia-plugin-host",
                 "zendia-sync-server",
                 "zendia-torrent-server",
-                "zendia-translate-server",
+                "zendia-download-cli",
             ):
                 src = zendia_bin / name
                 if src.is_file():

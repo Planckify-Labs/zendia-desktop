@@ -206,6 +206,8 @@
 //                          | Software          |
 //                          +-------------------+
 
+#[cfg(all(target_os = "windows", feature = "gpu"))]
+mod angle;
 #[cfg(all(
     any(target_os = "linux", target_os = "windows", target_os = "android"),
     feature = "gpu"
@@ -321,6 +323,8 @@ pub struct GraphicsContext {
 
 #[allow(clippy::large_enum_variant)]
 pub enum GraphicsDriver {
+    #[cfg(all(target_os = "windows", feature = "gpu"))]
+    Angle(angle::AngleDriver),
     #[cfg(all(
         any(target_os = "linux", target_os = "windows", target_os = "android"),
         feature = "gpu"
@@ -394,6 +398,39 @@ impl GraphicsDriver {
                 Ok((driver, window)) => return (Self::OpenGl(driver), window),
                 Err(err) => {
                     tracing::warn!("OpenGL initialization failed, falling back to software: {err}");
+                }
+            }
+        }
+
+        #[cfg(all(target_os = "windows", feature = "gpu"))]
+        if renderer == RendererPreference::Auto && window_attributes.transparent {
+            match angle::AngleDriver::new(
+                event_loop,
+                window_attributes.clone(),
+                gpu_resource_cache_limit,
+            ) {
+                Ok((driver, window)) => {
+                    vulkan::set_active_driver_non_vulkan();
+                    tracing::info!(
+                        gpu = driver.gpu_name().unwrap_or("unknown"),
+                        "Selected ANGLE D3D11 DirectComposition renderer"
+                    );
+                    return (Self::Angle(driver), window);
+                }
+                Err(err) => {
+                    tracing::warn!("ANGLE DirectComposition initialization failed, falling back to WGL: {err}");
+                    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                        use std::io::Write;
+                        let log_dir = std::path::PathBuf::from(local).join("Zendia");
+                        let _ = std::fs::create_dir_all(&log_dir);
+                        if let Ok(mut f) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(log_dir.join("graphics-info.log"))
+                        {
+                            let _ = writeln!(f, "ANGLE fallback: {err}");
+                        }
+                    }
                 }
             }
         }
@@ -495,6 +532,11 @@ impl GraphicsDriver {
         render: impl FnOnce(&mut SkiaSurface),
     ) -> Result<(), DriverError> {
         match self {
+            #[cfg(all(target_os = "windows", feature = "gpu"))]
+            Self::Angle(angle) => {
+                angle.present(window, render);
+                Ok(())
+            }
             #[cfg(all(
                 any(target_os = "linux", target_os = "windows", target_os = "android"),
                 feature = "gpu"
@@ -519,6 +561,8 @@ impl GraphicsDriver {
 
     pub fn resource_cache_usage(&self) -> Option<(usize, usize)> {
         match self {
+            #[cfg(all(target_os = "windows", feature = "gpu"))]
+            Self::Angle(driver) => Some(driver.resource_cache_usage()),
             #[cfg(all(
                 any(target_os = "linux", target_os = "windows", target_os = "android"),
                 feature = "gpu"
@@ -535,6 +579,8 @@ impl GraphicsDriver {
     /// The name of the active graphics driver.
     pub fn name(&self) -> &'static str {
         match self {
+            #[cfg(all(target_os = "windows", feature = "gpu"))]
+            Self::Angle(_) => "ANGLE-D3D11",
             #[cfg(all(
                 any(target_os = "linux", target_os = "windows", target_os = "android"),
                 feature = "gpu"
@@ -551,6 +597,8 @@ impl GraphicsDriver {
     /// The name of the GPU picked by the driver, only known for OpenGL and Vulkan.
     pub fn gpu_name(&self) -> Option<&str> {
         match self {
+            #[cfg(all(target_os = "windows", feature = "gpu"))]
+            Self::Angle(angle) => angle.gpu_name(),
             #[cfg(all(
                 any(target_os = "linux", target_os = "windows", target_os = "android"),
                 feature = "gpu"
@@ -579,6 +627,11 @@ impl GraphicsDriver {
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
         match self {
+            #[cfg(all(target_os = "windows", feature = "gpu"))]
+            Self::Angle(angle) => {
+                angle.resize(size);
+                Ok(())
+            }
             #[cfg(all(
                 any(target_os = "linux", target_os = "windows", target_os = "android"),
                 feature = "gpu"

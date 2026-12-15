@@ -91,10 +91,7 @@ impl WindowBackdrop {
             Self::None => ResolvedBackdrop::None,
             Self::Auto => match target_os.as_bytes() {
                 b"macos" => ResolvedBackdrop::MacOs(MacOsVibrancyMaterial::UnderWindowBackground),
-                b"windows" => ResolvedBackdrop::WindowsMica {
-                    dark: None,
-                    fallback_acrylic: true,
-                },
+                b"windows" => ResolvedBackdrop::WindowsAcrylic { dark: None },
                 b"linux" => ResolvedBackdrop::LinuxCompositor,
                 _ => ResolvedBackdrop::None,
             },
@@ -128,7 +125,9 @@ impl WindowBackdrop {
 
 /// Windows DWM attribute and backdrop constants.
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 pub const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+pub const DWMWCP_ROUND: u32 = 2;
 pub const DWMSBT_MAINWINDOW: u32 = 2;
 pub const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 
@@ -232,6 +231,98 @@ fn apply_macos_vibrancy(_window: &Window, _material: MacOsVibrancyMaterial) -> B
     BackdropOutcome::UnsupportedPlatform
 }
 
+/// Configures native Win32 frame behavior on Windows:
+/// - Intercepts `Alt+Space` (`WM_SYSCOMMAND` `SC_KEYMENU` & `WM_SYSCHAR` `' '`) so Windows never opens its native
+///   Restore/Move/Size/Minimize/Maximize/Close system menu over Zendia's `Hold Alt+Space` shortcut.
+/// - When `suppress_decorations` is true (borderless window), strips `WS_SYSMENU` both immediately and in
+///   `WM_STYLECHANGING` so Windows 11 DWM never paints ghost `- [] X` caption buttons over custom window controls.
+#[cfg(target_os = "windows")]
+pub fn configure_windows_frameless(window: &Window, suppress_decorations: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongW, SC_KEYMENU, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, WM_NCDESTROY,
+        WM_STYLECHANGING, WM_SYSCHAR, WM_SYSCOMMAND, WS_SYSMENU,
+    };
+
+    const SUBCLASS_ID: usize = 0x5A45_4E44; // "ZEND"
+
+    unsafe extern "system" fn zendia_win_subclass(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        subclass_id: usize,
+        ref_data: usize,
+    ) -> LRESULT {
+        let strip_sysmenu = ref_data != 0;
+        match msg {
+            WM_STYLECHANGING if strip_sysmenu && wparam == GWL_STYLE as usize && lparam != 0 => {
+                // SAFETY: `lparam` points to a valid `STYLESTRUCT` provided by Win32.
+                let ss = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+                ss.styleNew &= !WS_SYSMENU;
+            }
+            WM_SYSCOMMAND if ((wparam as u32) & 0xFFF0) == SC_KEYMENU => {
+                // Block Alt+Space / Alt-mnemonic native system menu; keep Alt+F4 (`SC_CLOSE`),
+                // minimize/maximize/restore/move/size intact.
+                return 0;
+            }
+            WM_SYSCHAR if wparam == 0x20 => {
+                // Suppress Windows default system beep on Alt+Space.
+                return 0;
+            }
+            WM_NCDESTROY => {
+                // SAFETY: Removing our own installed subclass on window destruction.
+                unsafe {
+                    let _ = RemoveWindowSubclass(hwnd, Some(zendia_win_subclass), subclass_id);
+                }
+            }
+            _ => {}
+        }
+        // SAFETY: Forward all remaining messages to the next window procedure in the subclass chain.
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+
+    // SAFETY: `hwnd` is a valid Win32 window handle owned by winit on the UI thread.
+    unsafe {
+        let _ = SetWindowSubclass(
+            hwnd,
+            Some(zendia_win_subclass),
+            SUBCLASS_ID,
+            usize::from(suppress_decorations),
+        );
+        if suppress_decorations {
+            let style = GetWindowLongW(hwnd, GWL_STYLE);
+            let updated = style & !(WS_SYSMENU as i32);
+            if updated != style {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, updated);
+                let _ = SetWindowPos(
+                    hwnd,
+                    core::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn configure_windows_frameless(_window: &Window, _suppress_decorations: bool) {}
+
 #[cfg(target_os = "windows")]
 fn apply_windows_backdrop(
     window: &Window,
@@ -255,13 +346,14 @@ fn apply_windows_backdrop(
 
     // SAFETY: `hwnd` is a valid Win32 window handle owned by winit.
     unsafe {
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        // Preserve native Windows 11 rounded corners even when decorations are hidden.
+        let corner_pref = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
 
         if let Some(is_dark) = dark {
             let dark_val: i32 = if is_dark { 1 } else { 0 };
@@ -272,6 +364,30 @@ fn apply_windows_backdrop(
                 std::mem::size_of::<i32>() as u32,
             );
         }
+
+        // Check if this HWND uses DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`, e.g. ANGLE D3D11).
+        // For DirectComposition on Windows 11, Microsoft's official `DwmExtendFrameIntoClientArea(-1)`
+        // + `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_TRANSIENTWINDOW` = Acrylic) composites premultiplied
+        // swapchain alpha directly over live desktop blur on AMD, NVIDIA, and Intel with zero drag lag.
+        // For legacy WGL redirection windows, fall back to `SetWindowCompositionAttribute`.
+        let ex_style = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+            hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+        ) as u32;
+        let uses_dcomp =
+            (ex_style & windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP) != 0;
+
+        if !uses_dcomp && backdrop_type == DWMSBT_TRANSIENTWINDOW && apply_windows_acrylic_composition(hwnd) {
+            return BackdropOutcome::Applied;
+        }
+
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
         let mut hr = DwmSetWindowAttribute(
             hwnd,
@@ -289,11 +405,66 @@ fn apply_windows_backdrop(
             );
         }
         if hr < 0 {
+            if apply_windows_acrylic_composition(hwnd) {
+                return BackdropOutcome::Applied;
+            }
             return BackdropOutcome::Failed(format!("DwmSetWindowAttribute failed: 0x{hr:08x}"));
         }
     }
 
     BackdropOutcome::Applied
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn apply_windows_acrylic_composition(hwnd: *mut core::ffi::c_void) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: i32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        pv_data: *mut core::ffi::c_void,
+        cb_data: usize,
+    }
+
+    type SetWindowCompositionAttributeFn =
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut WindowCompositionAttribData) -> i32;
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
+
+    let user32_name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+    // SAFETY: Calling Win32 `GetModuleHandleW` / `GetProcAddress` with null-terminated strings.
+    let hmodule = unsafe { GetModuleHandleW(user32_name.as_ptr()) };
+    if hmodule.is_null() {
+        return false;
+    }
+    let proc = unsafe { GetProcAddress(hmodule, c"SetWindowCompositionAttribute".as_ptr().cast()) };
+    let Some(proc) = proc else {
+        return false;
+    };
+    let func: SetWindowCompositionAttributeFn = unsafe { core::mem::transmute(proc) };
+    let mut policy = AccentPolicy {
+        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+        accent_flags: 2,
+        // Minimal alpha (1/255) so DWM enables live frosted acrylic blur over desktop & windows
+        // while Freya's WindowGlass controls 100% of the Liquid Glass tint, sheen, and rim.
+        gradient_color: 0x01FF_FFFF,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: (&mut policy as *mut AccentPolicy).cast(),
+        cb_data: core::mem::size_of::<AccentPolicy>(),
+    };
+    unsafe { func(hwnd, &mut data) != 0 }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -318,10 +489,7 @@ mod tests {
         );
         assert_eq!(
             WindowBackdrop::Auto.resolve_for_os(true, "windows"),
-            ResolvedBackdrop::WindowsMica {
-                dark: None,
-                fallback_acrylic: true,
-            }
+            ResolvedBackdrop::WindowsAcrylic { dark: None }
         );
         assert_eq!(
             WindowBackdrop::Auto.resolve_for_os(true, "linux"),

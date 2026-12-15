@@ -21,7 +21,12 @@
 #    include <poll.h>
 #    include <sys/syscall.h>
 #endif
-#if !defined(AK_OS_WINDOWS)
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Windows.h>
+#    include <LibCore/InheritedHandles.h>
+#    include <LibIPC/HandleBrokerServer.h>
+#    include <LibIPC/Transport.h>
+#else
 #    include <errno.h>
 #    include <signal.h>
 #    include <unistd.h>
@@ -78,10 +83,30 @@ static void wait_for_process_to_exit(pid_t pid)
 // not taken that connection yet, or while its main thread waits for something else. A Hub that the UI left behind has
 // no window to tell the user of it, yet it keeps its helpers running and the profile to itself. So this watches the UI
 // from a thread of its own, and ends a Hub that does not end by itself.
-static void end_with_ui_process([[maybe_unused]] Main::Arguments const& arguments)
+static void end_with_ui_process(Main::Arguments const& arguments)
 {
-    // FIXME: Do this on Windows as well.
-#if !defined(AK_OS_WINDOWS)
+#if defined(AK_OS_WINDOWS)
+    Optional<u32> ui_pid;
+    for (auto argument : arguments.strings) {
+        if (argument.starts_with("--ui-pid="sv))
+            ui_pid = argument.substring_view("--ui-pid="sv.length()).to_number<u32>();
+    }
+    if (!ui_pid.has_value() || *ui_pid == 0)
+        return;
+
+    HANDLE ui_process = OpenProcess(SYNCHRONIZE, FALSE, *ui_pid);
+    if (!ui_process)
+        return;
+
+    auto watcher = Threading::Thread::construct("UIExitWatcher"sv, [ui_process]() -> intptr_t {
+        WaitForSingleObject(ui_process, INFINITE);
+        CloseHandle(ui_process);
+        Sleep(10'000);
+        Core::Process::terminate_immediately(1);
+    });
+    watcher->start();
+    watcher->detach();
+#else
     // NB: This starts before the arguments are parsed, as that is where the Hub may begin to wait.
     Optional<pid_t> ui_pid;
     for (auto argument : arguments.strings) {
@@ -125,7 +150,29 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     // Headless mode runs on its own, with no UI to serve.
     RefPtr<Hub::ConnectionFromUI> connection;
     if (!Hub::Application::browser_options().headless_mode.has_value()) {
+#if defined(AK_OS_WINDOWS)
+        // Hub::Application already installed LocalHandleBroker and started HandleBrokerServer for its helpers.
+        // Adopt the UI's overlapped IPC pipe directly and, when Zendia provides a `ui-handle-broker` channel,
+        // register the UI process as a client of Hub's HandleBrokerServer so shared-memory frames and file
+        // attachments can be exchanged across the UI <-> Hub boundary.
+        auto ipc_handle = TRY(Core::take_inherited_handle("ipc"sv));
+        if (auto broker_channel = Core::take_inherited_handle("ui-handle-broker"sv); !broker_channel.is_error()) {
+            Optional<u32> ui_pid;
+            for (auto argument : arguments.strings) {
+                if (argument.starts_with("--ui-pid="sv))
+                    ui_pid = argument.substring_view("--ui-pid="sv.length()).to_number<u32>();
+            }
+            if (ui_pid.has_value() && *ui_pid > 0) {
+                if (HANDLE ui_process_handle = OpenProcess(PROCESS_DUP_HANDLE, FALSE, *ui_pid)) {
+                    auto ui_process = Core::Handle::adopt(ui_process_handle);
+                    WebView::Application::handle_broker_server().add_child(ui_process, broker_channel.release_value(), nullptr);
+                }
+            }
+        }
+        auto transport = TRY(IPC::Transport::adopt_pipe(move(ipc_handle)));
+#else
         auto transport = TRY(IPC::take_over_startup_transport(application->ui_mach_server_name()));
+#endif
         connection = Hub::ConnectionFromUI::construct(move(transport));
 
         // NB: Translating and finding the location need a run loop on macOS, and the UI is the process that has one.

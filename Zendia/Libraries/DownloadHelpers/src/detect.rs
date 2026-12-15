@@ -86,12 +86,16 @@ pub fn find(helpers: &HelpersDir, own: &OwnPaths, path: Option<&std::ffi::OsStr>
 
 /// The first line a program prints for its version arguments, within a few seconds.
 pub fn version_of(program: &Path, args: &[String]) -> Option<String> {
-    let out = std::process::Command::new(program)
-        .args(args)
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
         .stdin(std::process::Stdio::null())
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
+        .env("LC_ALL", "C");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
     let text = String::from_utf8_lossy(if out.stdout.is_empty() {
         &out.stderr
     } else {

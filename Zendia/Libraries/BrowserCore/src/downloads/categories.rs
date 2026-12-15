@@ -134,6 +134,7 @@ pub fn category_dir(folder: &str, main_folder: &Path) -> PathBuf {
         PathBuf::from(folder)
     } else if let Some(rest) = folder.strip_prefix("~/") {
         std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(|h| PathBuf::from(h).join(rest))
             .unwrap_or_else(|| main_folder.join(rest))
     } else {

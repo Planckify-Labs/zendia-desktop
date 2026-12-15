@@ -92,6 +92,17 @@ struct PickerAgentItem {
 }
 
 fn agent_install_hint(agent_id: &str) -> &'static str {
+    if cfg!(windows) {
+        return match agent_id {
+            "claude-code" | "claude" => "irm https://claude.ai/install.ps1 | iex",
+            "codex" => "npm install -g @openai/codex",
+            "cursor" => "irm 'https://cursor.com/install?win32=true' | iex",
+            "antigravity" => "irm https://antigravity.google/cli/install.ps1 | iex",
+            "opencode" => "npm install -g opencode-ai",
+            "kiro" => "irm https://cli.kiro.dev/install.ps1 | iex",
+            _ => "Install from agent documentation",
+        };
+    }
     match agent_id {
         "claude-code" | "claude" => "npm i -g @anthropic-ai/claude-code",
         "codex" => "npm i -g @openai/codex",

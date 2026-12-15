@@ -1761,16 +1761,20 @@ impl LocalTranslatorBackend {
         use std::io::Write;
         use std::process::{Command as ProcessCommand, Stdio};
 
-        let mut child = ProcessCommand::new(bin)
-            .arg("--from")
+        let mut cmd = ProcessCommand::new(bin);
+        cmd.arg("--from")
             .arg(source)
             .arg("--to")
             .arg(target)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn().ok()?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(text.as_bytes());
         }

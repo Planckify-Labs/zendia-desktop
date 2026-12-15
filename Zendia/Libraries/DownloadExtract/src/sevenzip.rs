@@ -91,6 +91,11 @@ pub fn parse_listing(text: &str) -> Vec<Listed> {
 fn base_command(program: &Path) -> Command {
     let mut c = Command::new(program);
     c.env("LC_ALL", "C").env("LANG", "C").stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
     c
 }
 

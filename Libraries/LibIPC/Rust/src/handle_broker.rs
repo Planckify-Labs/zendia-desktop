@@ -87,20 +87,105 @@ mod broker {
     use super::{Channel, Token};
     use crate::Attachment;
     use crate::transport::lock;
-    use crate::windows_descriptor::OwnedDescriptor;
+    use crate::transport_windows::BlockingChannel;
+    use crate::windows_descriptor::{DescriptorKind, OwnedDescriptor};
+    use crate::wire::{ByteString, Decoder, Encode as _, Encoder};
     use std::collections::HashMap;
     use std::io;
-    use std::sync::{LazyLock, Mutex};
+    use std::sync::{LazyLock, Mutex, OnceLock};
 
     type ParkedAttachments = HashMap<Token, (Channel, Vec<Attachment>)>;
 
     static PARKED: LazyLock<Mutex<ParkedAttachments>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static REMOTE: OnceLock<BlockingChannel> = OnceLock::new();
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "it stands in for LibIPC's broker, which can refuse"
-    )]
+    const OP_PARK: u8 = 0;
+    const OP_REDEEM: u8 = 1;
+    const OP_FORGET_CHANNEL: u8 = 2;
+    const OP_DISCARD: u8 = 3;
+
+    pub(crate) fn install_remote(channel: OwnedDescriptor) -> io::Result<()> {
+        let blocking = BlockingChannel::new(channel)?;
+        REMOTE
+            .set(blocking)
+            .map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists, "remote handle broker already installed"))
+    }
+
+    fn encode_request(operation: u8, token: Token, channel: Channel, handles: &[(u64, u32)]) -> io::Result<Vec<u8>> {
+        let mut encoder = Encoder::new();
+        operation
+            .encode(&mut encoder)
+            .and_then(|()| token.encode(&mut encoder))
+            .and_then(|()| channel.encode(&mut encoder))
+            .and_then(|()| (handles.len() as u32).encode(&mut encoder))
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        for &(value, kind) in handles {
+            value
+                .encode(&mut encoder)
+                .and_then(|()| kind.encode(&mut encoder))
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        }
+        // pipe = Duplex (0), path = "", file = Contents (0)
+        0u8.encode(&mut encoder)
+            .and_then(|()| ByteString(Vec::new()).encode(&mut encoder))
+            .and_then(|()| 0u8.encode(&mut encoder))
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let (bytes, _) = encoder.finish();
+        Ok(bytes)
+    }
+
+    fn decode_response(expected_op: u8, bytes: &[u8]) -> io::Result<(Token, Vec<(u64, u32)>)> {
+        let mut decoder = Decoder::new(bytes, std::iter::empty());
+        let op: u8 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let err: i32 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let token: u64 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let count: u32 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        if op != expected_op {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected handle broker response op",
+            ));
+        }
+        if err != 0 {
+            return Err(io::Error::from_raw_os_error(err));
+        }
+        let mut handles = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let value: u64 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            let kind: u32 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            handles.push((value, kind));
+        }
+        Ok((token, handles))
+    }
+
+    #[allow(unsafe_code, reason = "adopting handles duplicated into this process by Hub's HandleBrokerServer")]
+    unsafe fn adopt_broker_handles(raw_handles: &[(u64, u32)]) -> io::Result<Vec<Attachment>> {
+        let mut out = Vec::with_capacity(raw_handles.len());
+        for &(value, raw_kind) in raw_handles {
+            let kind = DescriptorKind::from_raw(raw_kind)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown handle kind from broker"))?;
+            let descriptor = unsafe { OwnedDescriptor::from_raw(value as usize, kind) };
+            out.push(Attachment::from_descriptor(descriptor));
+        }
+        Ok(out)
+    }
+
     pub(super) fn park(channel: Channel, attachments: Vec<Attachment>) -> io::Result<Token> {
+        if let Some(remote) = REMOTE.get() {
+            let handles: Vec<(u64, u32)> = attachments
+                .iter()
+                .map(|attachment| {
+                    let descriptor = attachment.as_descriptor();
+                    (descriptor.as_raw() as u64, descriptor.kind() as u32)
+                })
+                .collect();
+            let req = encode_request(OP_PARK, 0, channel, &handles)?;
+            // Keep `attachments` alive until the remote broker confirms it duplicated them.
+            let resp = remote.exchange(&req)?;
+            let (token, _) = decode_response(OP_PARK, &resp)?;
+            drop(attachments);
+            return Ok(token);
+        }
         let mut parked = lock(&PARKED);
         let mut token = 0;
         while token == 0 || parked.contains_key(&token) {
@@ -111,6 +196,17 @@ mod broker {
     }
 
     pub(super) fn redeem(token: Token, count: usize) -> io::Result<Vec<Attachment>> {
+        if let Some(remote) = REMOTE.get() {
+            let req = encode_request(OP_REDEEM, token, 0, &[])?;
+            let resp = remote.exchange(&req)?;
+            let (_, raw_handles) = decode_response(OP_REDEEM, &resp)?;
+            if raw_handles.len() != count {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            // SAFETY: The remote HandleBrokerServer duplicated each handle into our process before replying.
+            #[allow(unsafe_code, reason = "adopting handles duplicated into this process by Hub's HandleBrokerServer")]
+            return unsafe { adopt_broker_handles(&raw_handles) };
+        }
         let (_, attachments) = lock(&PARKED)
             .remove(&token)
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
@@ -121,6 +217,12 @@ mod broker {
     }
 
     pub(super) fn forget_channel(channel: Channel) {
+        if let Some(remote) = REMOTE.get() {
+            if let Ok(req) = encode_request(OP_FORGET_CHANNEL, 0, channel, &[]) {
+                let _ = remote.exchange(&req);
+            }
+            return;
+        }
         let forgotten: Vec<_> = {
             let mut parked = lock(&PARKED);
             let tokens: Vec<Token> = parked
@@ -134,6 +236,12 @@ mod broker {
     }
 
     pub(super) fn discard(token: Token) {
+        if let Some(remote) = REMOTE.get() {
+            if let Ok(req) = encode_request(OP_DISCARD, token, 0, &[]) {
+                let _ = remote.exchange(&req);
+            }
+            return;
+        }
         let discarded = lock(&PARKED).remove(&token);
         drop(discarded);
     }
@@ -150,6 +258,11 @@ mod broker {
     pub(crate) fn parked_count() -> usize {
         lock(&PARKED).len()
     }
+}
+
+#[cfg(any(test, feature = "local_handle_broker"))]
+pub fn install_remote_broker(channel: OwnedDescriptor) -> io::Result<()> {
+    broker::install_remote(channel)
 }
 
 #[cfg(test)]

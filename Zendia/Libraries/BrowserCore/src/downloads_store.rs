@@ -53,7 +53,7 @@ pub fn default_user_downloads_dir() -> PathBuf {
     {
         return PathBuf::from(custom);
     }
-    if let Ok(home) = std::env::var("HOME")
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
         && !home.trim().is_empty()
     {
         return PathBuf::from(home).join("Downloads");

@@ -612,8 +612,12 @@ pub fn spawn_service(executable: &Path, args: &[String], with_embedder_channel: 
             None
         };
 
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let mut command = Command::new(executable);
         command
+            .creation_flags(CREATE_NO_WINDOW)
             .args(args)
             .env(format!("{ENV_UI_SOCKET_FD}{ENV_ADDR_SUFFIX}"), &ui_addr)
             .env(format!("{ENV_UI_SOCKET_FD}{ENV_TOKEN_SUFFIX}"), &ui_token);

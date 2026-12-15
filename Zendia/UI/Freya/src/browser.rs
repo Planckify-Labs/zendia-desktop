@@ -71,6 +71,8 @@ pub fn browser_window_config(window_id: WindowId, kind: WindowKind) -> WindowCon
     WindowConfig::new_app(BrowserWindowApp { window_id })
         .with_title(title)
         .with_size(1280., 860.)
+        // Zendia draws its own Liquid Glass window controls; hide the duplicate native Win32 titlebar.
+        .with_decorations(!cfg!(target_os = "windows"))
         // See-through, so the window is glass over the desktop (`ui::liquid_glass::window`).
         .with_transparency(crate::ui::chrome::window_glass_enabled())
         .with_background(Color::TRANSPARENT)

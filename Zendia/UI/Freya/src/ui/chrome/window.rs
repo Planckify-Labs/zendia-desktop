@@ -1656,12 +1656,118 @@ impl Component for WindowShell {
                 None => FullscreenNoticeLayer::new(),
             })
             .child(crate::ui::dnd::DragOverlayLayer)
+            .maybe_child((cfg!(target_os = "windows") && self.interactive_window_controls && !dom_fs).then_some(WindowsResizeEdges))
             // Shallow, so it paints under the chrome; last, so mounting it never shifts its siblings.
             .maybe_child(window_glass.then(|| WindowGlass::new(glass_tokens)))
     }
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+/// Invisible outer edge and corner resize grips for undecorated Windows browser windows, letting the user
+/// drag-resize from any edge/corner once the native Win32 frame is hidden.
+#[derive(Clone, Copy, PartialEq)]
+struct WindowsResizeEdges;
+
+impl Component for WindowsResizeEdges {
+    fn render(&self) -> impl IntoElement {
+        use freya::winit::window::ResizeDirection;
+
+        const EDGE: f32 = 5.0;
+        const CORNER: f32 = 10.0;
+
+        let grip = |layer: i16, pos: Position, w: Size, h: Size, cursor: CursorIcon, dir: ResizeDirection| {
+            rect()
+                .layer(Layer::Relative(layer))
+                .position(pos)
+                .width(w)
+                .height(h)
+                .cursor(cursor)
+                .on_pointer_down(move |e: Event<PointerEventData>| {
+                    if e.button() != Some(MouseButton::Left) {
+                        return;
+                    }
+                    Platform::get().with_window(Platform::window_id(), move |window| {
+                        if !window.is_maximized() {
+                            let _ = window.drag_resize_window(dir);
+                        }
+                    });
+                })
+        };
+
+        rect()
+            .position(Position::new_absolute().left(0.0).top(0.0))
+            .width(Size::percent(100.0))
+            .height(Size::percent(100.0))
+            .interactive(Interactive::No)
+            // Edges (corners sit one layer above so diagonal resize wins at corners).
+            .child(grip(
+                94,
+                Position::new_absolute().left(0.0).top(0.0),
+                Size::percent(100.0),
+                Size::px(EDGE),
+                CursorIcon::NsResize,
+                ResizeDirection::North,
+            ))
+            .child(grip(
+                94,
+                Position::new_absolute().left(0.0).bottom(0.0),
+                Size::percent(100.0),
+                Size::px(EDGE),
+                CursorIcon::NsResize,
+                ResizeDirection::South,
+            ))
+            .child(grip(
+                94,
+                Position::new_absolute().left(0.0).top(0.0),
+                Size::px(EDGE),
+                Size::percent(100.0),
+                CursorIcon::EwResize,
+                ResizeDirection::West,
+            ))
+            .child(grip(
+                94,
+                Position::new_absolute().right(0.0).top(0.0),
+                Size::px(EDGE),
+                Size::percent(100.0),
+                CursorIcon::EwResize,
+                ResizeDirection::East,
+            ))
+            // Corners
+            .child(grip(
+                95,
+                Position::new_absolute().left(0.0).top(0.0),
+                Size::px(CORNER),
+                Size::px(CORNER),
+                CursorIcon::NwseResize,
+                ResizeDirection::NorthWest,
+            ))
+            .child(grip(
+                95,
+                Position::new_absolute().right(0.0).top(0.0),
+                Size::px(CORNER),
+                Size::px(CORNER),
+                CursorIcon::NeswResize,
+                ResizeDirection::NorthEast,
+            ))
+            .child(grip(
+                95,
+                Position::new_absolute().left(0.0).bottom(0.0),
+                Size::px(CORNER),
+                Size::px(CORNER),
+                CursorIcon::NeswResize,
+                ResizeDirection::SouthWest,
+            ))
+            .child(grip(
+                95,
+                Position::new_absolute().right(0.0).bottom(0.0),
+                Size::px(CORNER),
+                Size::px(CORNER),
+                CursorIcon::NwseResize,
+                ResizeDirection::SouthEast,
+            ))
     }
 }
 

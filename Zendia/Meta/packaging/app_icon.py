@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import re
 import shutil
+import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 ICON_SIZES: tuple[int, ...] = (16, 32, 48, 64, 128, 256, 512)
@@ -161,3 +163,46 @@ def generate_app_icons(mascot_data_path: Path, hicolor_root: Path, icon_name: st
         rasterize_svg_to_png(svg_path, png_path, size)
         generated[str(size)] = png_path
     return generated
+
+
+def write_ico_from_pngs(png_by_size: dict[int, Path], ico_path: Path) -> Path:
+    """Packs PNG-encoded icon frames into a Windows `.ico` container (Vista+ standard format)."""
+    entries: list[tuple[int, bytes]] = []
+    for size in sorted(png_by_size):
+        if size > 256:
+            continue
+        entries.append((size, png_by_size[size].read_bytes()))
+    if not entries:
+        raise ValueError("Need at least one <=256px PNG frame to build an .ico file")
+
+    ico_path.parent.mkdir(parents=True, exist_ok=True)
+    header = struct.pack("<HHH", 0, 1, len(entries))
+    offset = 6 + 16 * len(entries)
+    dir_chunks: list[bytes] = []
+    img_chunks: list[bytes] = []
+    for size, data in entries:
+        dim = 0 if size == 256 else size
+        dir_chunks.append(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset))
+        img_chunks.append(data)
+        offset += len(data)
+    ico_path.write_bytes(header + b"".join(dir_chunks) + b"".join(img_chunks))
+    return ico_path
+
+
+def generate_windows_ico(mascot_data_path: Path, ico_path: Path) -> Path | None:
+    """Generates a multi-size Windows `.ico` from `mascot_data.rs`, or returns `None` if no SVG rasterizer exists."""
+    if not mascot_data_path.is_file():
+        return None
+    if not any(shutil.which(tool) for tool in ("resvg", "rsvg-convert", "magick")):
+        return None
+    svg_text = render_zendia_icon_svg(mascot_data_path)
+    with tempfile.TemporaryDirectory(prefix="zendia-ico-") as tmp:
+        tmp_dir = Path(tmp)
+        svg_path = tmp_dir / "zendia.svg"
+        svg_path.write_text(svg_text, encoding="utf-8")
+        pngs: dict[int, Path] = {}
+        for size in (16, 32, 48, 64, 128, 256):
+            png = tmp_dir / f"zendia-{size}.png"
+            rasterize_svg_to_png(svg_path, png, size)
+            pngs[size] = png
+        return write_ico_from_pngs(pngs, ico_path)
