@@ -212,6 +212,11 @@ void ConnectionFromUI::zendia_dispatch_push(String scope_url, bool is_private, O
     WebView::Application::the().zendia_dispatch_push(scope_url, is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No, move(data));
 }
 
+void ConnectionFromUI::zendia_dispatch_push_subscription_change(String scope_url, bool is_private, String details_json)
+{
+    WebView::Application::the().zendia_dispatch_push_subscription_change(scope_url, is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No, details_json);
+}
+
 void ConnectionFromUI::zendia_set_display_source(u64 view_id, IPC::File pipewire_remote, u32 node_id)
 {
     if (auto* view = find_view(view_id))

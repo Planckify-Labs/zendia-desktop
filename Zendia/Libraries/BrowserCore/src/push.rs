@@ -78,7 +78,9 @@ impl PushStore {
     }
 
     pub fn for_scope(&self, scope: &str) -> Option<&PushSubscriptionRecord> {
-        self.subscriptions.iter().find(|subscription| subscription.scope == scope)
+        self.subscriptions
+            .iter()
+            .find(|subscription| subscription.scope == scope)
     }
 
     pub fn for_channel(&self, channel_id: &str) -> Option<&PushSubscriptionRecord> {
@@ -89,7 +91,8 @@ impl PushStore {
 
     /// Keeps a subscription, replacing the scope's earlier one.
     pub fn add(&mut self, record: PushSubscriptionRecord) {
-        self.subscriptions.retain(|subscription| subscription.scope != record.scope);
+        self.subscriptions
+            .retain(|subscription| subscription.scope != record.scope);
         self.subscriptions.push(record);
     }
 

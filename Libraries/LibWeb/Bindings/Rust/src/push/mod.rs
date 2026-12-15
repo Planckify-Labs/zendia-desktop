@@ -10,6 +10,7 @@ pub(crate) mod push_event;
 pub(crate) mod push_manager;
 pub(crate) mod push_message_data;
 pub(crate) mod push_subscription;
+pub(crate) mod push_subscription_change_event;
 pub(crate) mod push_subscription_options;
 
 const BASE64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

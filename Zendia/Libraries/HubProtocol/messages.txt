@@ -99,6 +99,7 @@ zendia_set_display_source
 zendia_clear_display_source
 zendia_answer_service_worker_request
 zendia_dispatch_push
+zendia_dispatch_push_subscription_change
 zendia_create_view_in_container
 gamepad_connected
 gamepad_disconnected

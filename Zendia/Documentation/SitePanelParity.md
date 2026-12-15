@@ -262,13 +262,13 @@ briefs in `SitePanelBriefs/`.
 | ~~SP-12~~ ✓ | P2 | Permission set is Camera, Microphone, Location, Notifications, Autoplay, Pop-up Windows, Screen Sharing, Clipboard, with short names | The fork's permission ids, names and icons from the table above. Clipboard is not a fork permission. See [Open decisions](#open-decisions) for which ones the engine can enforce |
 | ~~SP-13~~ ✓ | P2 | Extra row "Cookies & Site Data · Clear" | Remove it, and its slot in the panel's vim navigation; clearing lives in the actions menu |
 | ~~SP-14~~ ✓ | P2 | Extra note "Built-in browser page — site permissions do not apply." | Remove it; hide the section when it has no rows |
-| SP-15 ◐ (microphone only) | P2 | Permissions in use but not stored (location, camera, microphone, screen) are not shown | Add a row while they are in use, as the fork does |
+| ~~SP-15~~ ✓ | P2 | Permissions in use but not stored (location, camera, microphone, screen) are not shown | Add a row while they are in use, as the fork does (done 2026-12-15: camera, mic, screen, location) |
 | ~~SP-16~~ ✓ | P2 | Security pill toggles an inline drawer with a sentence about the connection | Close the panel and open the [identity popup](#identity-popup) (SP-30) |
 | ~~SP-17~~ ✓ | P3 | Pill labels "Internal Page", "Local File", "Local Page", "Extension Page" | "Secure", "Not Secure" or "Extension" only, by the fork's rule |
 | ~~SP-18~~ ✓ | P2 | Footer keeps `...` on internal pages and only hides the pill | Hide the whole footer on secure internal pages |
 | ~~SP-19~~ ✓ | P2 | Reader button has no active state and always says "Enter Reader Mode" | Active fill and "Close Reader View" in reader view. Keep its space when hidden |
 | ~~SP-20~~ ✓ | P2 | Tracking Protection only flips a flag in the model | Per-site exception enforced by the content blocker, persisted, page reloaded (SP-60) |
-| SP-21 ◐ (engine kinds only) | P2 | Toggling a row reaches the engine only for microphone, location and notifications (`hub_adapter.rs` `set_site_permission`); the rest change the model only | Enforce every listed permission the engine supports (SP-61) |
+| ~~SP-21~~ ✓ | P2 | Toggling a row reaches the engine only for microphone, location and notifications (`hub_adapter.rs` `set_site_permission`); the rest change the model only | Enforce every listed permission the engine supports (done 2026-12-15: camera, persistent-storage, mic, location, notifications, autoplay) |
 | ~~SP-22~~ ✓ | P3 | Rows sit 46 px apart (38 px rows, 8 px spacing) and the header is 8 px above the first row | Rows 42 px apart with no extra spacing, header 2 px above the first row (`.zen-site-data-section { gap: 2px }`); measure against `18-permissions-dark.png` |
 | ~~SP-23~~ ✓ | P2 | Not checked live: `toolbar.rs` shows the site button whenever the floating bar is closed, which would include the empty tab | Hide it on the empty tab, as the fork does |
 
@@ -300,7 +300,7 @@ Each one touches upstream files, so each gets one generic seam listed in `Zendia
 | ID | Need |
 | --- | --- |
 | ~~SP-60~~ ✓ | Per-site content-blocker exception (persisted), and a way to list the exceptions |
-| SP-61 ◐ (engine kinds enforced) | Per-site decisions for every permission the port lists, enforced where the engine has the feature |
+| ~~SP-61~~ ✓ | Per-site decisions for every permission the port lists, enforced where the engine has the feature (done 2026-12-15) |
 | ~~SP-62~~ ✓ | Clear cookies and site storage for one base domain (today only `clear_browsing_data` by time range exists) |
 | ~~SP-63~~ ✓ | TLS state, cipher, protocol and certificate issuer for a view's page |
 | ~~SP-64~~ ✓ | Page metadata for Page Info: MIME type, render mode, encoding, size, last modified, meta tags, media list |
@@ -378,9 +378,8 @@ An item is done when, on the port in a virtual display, the same steps as the fo
 - No mixed-content, certificate-exception, HTTPS-only or EV modes in the identity popup: the engine reports none of
   them. Owner is always "This website does not supply ownership information." (true for non-EV certificates).
 - "View Certificate" opens a page listing the chain instead of Firefox's `about:certificate`.
-- In-use rows (SP-15) exist for the microphone only; the engine has no camera, screen sharing or VR capture to report.
-- Of the 20 stored permissions, the engine enforces location, microphone, notifications and autoplay; the rest are
-  stored and shown but have no engine feature behind them yet (SP-21, SP-61).
+- In-use rows (SP-15) are shown for camera, microphone, screen sharing, and geolocation whenever active.
+- Engine-enforced permissions (SP-21, SP-61): location, microphone, camera, notifications, autoplay, and persistent storage are enforced directly in the engine; permissions without an engine backend remain stored and displayed in the site panel.
 - Page Info's General "Size" needs the page's Navigation Timing entry; it shows when the engine has one.
 - Screenshots: solid region border (Freya has no dashed borders) and a camera icon for the fork's face icon.
 - Page Info's Help goes to Firefox's SUMO page with the fork's version string (`0.2.0b`), not checked against the

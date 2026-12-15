@@ -72,6 +72,66 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
     theme
 }
 
+fn env_glass_tinting_override() -> Option<f32> {
+    static ENV_TINTING: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *ENV_TINTING.get_or_init(|| {
+        std::env::var("ZENDIA_GLASS_TINTING")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|v| v.clamp(0.0, 1.0))
+    })
+}
+
+fn appearance_from_settings(
+    s: &zendia_browser_core::settings::BrowserSettings,
+    desktop_contrast: bool,
+    desktop_motion: bool,
+    window_focused: bool,
+) -> crate::ui::liquid_glass::GlassAppearance {
+    crate::ui::liquid_glass::GlassAppearance {
+        tinting: env_glass_tinting_override().unwrap_or_else(|| s.glass_tinting()),
+        blur_scale: s.glass_blur_scale(),
+        reduce_transparency: s.glass_reduce_transparency,
+        increase_contrast: s.glass_increase_contrast || desktop_contrast,
+        reduce_motion: s.glass_reduce_motion || desktop_motion,
+        adaptive: s.glass_adaptive,
+        window_focused,
+    }
+}
+
+/// Provides [`GlassAppearance`](crate::ui::liquid_glass::GlassAppearance) synchronized with both the desktop portal
+/// (`high_contrast`, `reduced_motion`) and `core`'s persisted `BrowserSettings` (`glass.*`).
+pub fn use_browser_glass_appearance(core: &CoreView) -> State<crate::ui::liquid_glass::GlassAppearance> {
+    let mut appearance = crate::ui::liquid_glass::use_provide_glass_appearance(|| {
+        let model = core.model().peek();
+        appearance_from_settings(&model.settings, false, false, true)
+    });
+    let desktop_flags = use_state(|| (false, false));
+    use_hook(move || {
+        let mut desktop_flags = desktop_flags;
+        spawn(async move {
+            let read = thread(crate::ui::liquid_glass::GlassAppearance::from_desktop).await;
+            desktop_flags.set((read.increase_contrast, read.reduce_motion));
+        });
+    });
+
+    let (desktop_contrast, desktop_motion) = *desktop_flags.read();
+    let current = *appearance.peek();
+    let desired = {
+        let model = core.model().read();
+        appearance_from_settings(
+            &model.settings,
+            desktop_contrast,
+            desktop_motion,
+            current.window_focused,
+        )
+    };
+    if current != desired {
+        appearance.set(desired);
+    }
+    appearance
+}
+
 /// Theme roles as fills (a window button's dot, a panel's stick) rather than text. The light scheme deepens its
 /// colours so text in them stays legible, which turns a small filled mark olive, brown or murky green; a fill takes
 /// the dark scheme's vivid tone instead, pulled 15% toward the light one on light so it still sits on light glass.

@@ -12,8 +12,8 @@ use crate::gallery::sections::{demo_card, glass_backdrop, state_caption};
 use crate::ui::chrome::address_bar::{AddressBarMode, FloatingAddressBarCard, SiteDataPanelCard};
 use crate::ui::chrome::menus::AppMenuInteractive;
 use crate::ui::devtools::{
-    CompositorLayersView, CrashReportsCard, DevToolsBanner, PerformanceMonitorBar, ShortcutsCard, TaskManagerView,
-    WebCompatReportCard,
+    CompositorLayersView, CrashReportsCard, DevToolsBanner, DevToolsDockPane, PerformanceMonitorBar, ShortcutsCard,
+    TaskManagerView, WebCompatReportCard,
 };
 use crate::ui::page::crash_overlay::CrashOverlay;
 use freya::prelude::*;
@@ -184,6 +184,83 @@ impl Component for DevToolsSection {
                     ),
                 )
             }
+            "dock-inspector" => rect()
+                .width(Size::fill())
+                .height(Size::px(420.0))
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    DevToolsDockPane::new()
+                        .with_snapshot(crate::devtools_client::DevToolsSnapshot::sample_for_gallery())
+                        .with_panel(zendia_browser_core::devtools::DevToolsPanelTab::Inspector),
+                )
+                .into_element(),
+            "dock-console" => rect()
+                .width(Size::fill())
+                .height(Size::px(420.0))
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    DevToolsDockPane::new()
+                        .with_snapshot(crate::devtools_client::DevToolsSnapshot::sample_for_gallery())
+                        .with_panel(zendia_browser_core::devtools::DevToolsPanelTab::Console),
+                )
+                .into_element(),
+            "dock-debugger" => rect()
+                .width(Size::fill())
+                .height(Size::px(420.0))
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    DevToolsDockPane::new()
+                        .with_snapshot(crate::devtools_client::DevToolsSnapshot::sample_for_gallery())
+                        .with_panel(zendia_browser_core::devtools::DevToolsPanelTab::Debugger),
+                )
+                .into_element(),
+            "dock-style-editor" => rect()
+                .width(Size::fill())
+                .height(Size::px(420.0))
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    DevToolsDockPane::new()
+                        .with_snapshot(crate::devtools_client::DevToolsSnapshot::sample_for_gallery())
+                        .with_panel(zendia_browser_core::devtools::DevToolsPanelTab::StyleEditor),
+                )
+                .into_element(),
+            "dock-accessibility" => rect()
+                .width(Size::fill())
+                .height(Size::px(420.0))
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    DevToolsDockPane::new()
+                        .with_snapshot(crate::devtools_client::DevToolsSnapshot::sample_for_gallery())
+                        .with_panel(zendia_browser_core::devtools::DevToolsPanelTab::Accessibility),
+                )
+                .into_element(),
+            "dock-network" => rect()
+                .width(Size::fill())
+                .height(Size::px(420.0))
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    DevToolsDockPane::new()
+                        .with_snapshot(crate::devtools_client::DevToolsSnapshot::sample_for_gallery())
+                        .with_panel(zendia_browser_core::devtools::DevToolsPanelTab::Network),
+                )
+                .into_element(),
+            "dock-storage" => rect()
+                .width(Size::fill())
+                .height(Size::px(420.0))
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .child(
+                    DevToolsDockPane::new()
+                        .with_snapshot(crate::devtools_client::DevToolsSnapshot::sample_for_gallery())
+                        .with_panel(zendia_browser_core::devtools::DevToolsPanelTab::Storage),
+                )
+                .into_element(),
             "task-manager" => rect()
                 .width(Size::fill())
                 .height(Size::px(560.0))

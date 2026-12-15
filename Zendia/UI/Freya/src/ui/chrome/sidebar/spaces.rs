@@ -623,9 +623,7 @@ impl Component for SpaceSwitcherButton {
         let on_mouse_down = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
-                if sidebar_state
-                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
-                {
+                if sidebar_state.is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort()) {
                     if let Some(menu_state) = &menu_state {
                         menu_state.suppress_context_menu_briefly();
                     }
@@ -792,30 +790,30 @@ impl Component for SpaceSwitcherButton {
                     .width(Size::px(rendered_w))
                     .height(Size::px(rendered_h))
                     .corner_radius(CornerRadius::new_all(if self.floating { 999.0 } else { 6.0 }))
-                .background(bg)
-                .border(focus_border)
-                .opacity(rendered_opacity)
-                .center()
-                .cursor(CursorIcon::Pointer)
-                .on_sized({
-                    let drag_ctx = drag_ctx.clone();
-                    move |e: Event<SizedEventData>| {
-                        if let Some(ref dnd) = drag_ctx {
-                            dnd.register_space_icon(space_id, crate::ui::dnd::RectBounds::from_area(e.area));
+                    .background(bg)
+                    .border(focus_border)
+                    .opacity(rendered_opacity)
+                    .center()
+                    .cursor(CursorIcon::Pointer)
+                    .on_sized({
+                        let drag_ctx = drag_ctx.clone();
+                        move |e: Event<SizedEventData>| {
+                            if let Some(ref dnd) = drag_ctx {
+                                dnd.register_space_icon(space_id, crate::ui::dnd::RectBounds::from_area(e.area));
+                            }
                         }
-                    }
-                })
-                .on_pointer_over(on_pointer_over)
-                .on_pointer_out(move |_| {
-                    hovered.set_if_modified(false);
-                })
-                .on_pointer_down(on_pointer_down)
-                .on_global_pointer_move(on_global_pointer_move)
-                .on_global_pointer_up(on_global_pointer_up)
-                .on_press(on_press)
-                .on_mouse_down(on_mouse_down)
-                .child(icon_el),
-        )
+                    })
+                    .on_pointer_over(on_pointer_over)
+                    .on_pointer_out(move |_| {
+                        hovered.set_if_modified(false);
+                    })
+                    .on_pointer_down(on_pointer_down)
+                    .on_global_pointer_move(on_global_pointer_move)
+                    .on_global_pointer_up(on_global_pointer_up)
+                    .on_press(on_press)
+                    .on_mouse_down(on_mouse_down)
+                    .child(icon_el),
+            )
     }
 
     fn render_key(&self) -> DiffKey {

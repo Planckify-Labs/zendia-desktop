@@ -1037,7 +1037,11 @@ pub fn read_firefox_cookies(profile_dir: &Path) -> Result<Vec<crate::import::Imp
             continue;
         }
         let raw_expiry = int(4);
-        let expiry = if raw_expiry > 100_000_000_000 { raw_expiry / 1000 } else { raw_expiry };
+        let expiry = if raw_expiry > 100_000_000_000 {
+            raw_expiry / 1000
+        } else {
+            raw_expiry
+        };
         if expiry > 0 && expiry <= now {
             continue;
         }
@@ -1050,7 +1054,9 @@ pub fn read_firefox_cookies(profile_dir: &Path) -> Result<Vec<crate::import::Imp
             host,
             name,
             value: text(2),
-            path: Some(text(3)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".to_string()),
+            path: Some(text(3))
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| "/".to_string()),
             expiry,
             creation: int(5) / 1_000_000,
             secure: int(6) != 0,

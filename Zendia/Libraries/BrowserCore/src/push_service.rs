@@ -26,6 +26,14 @@ pub struct PushDelivery {
     pub data: Option<Vec<u8>>,
 }
 
+/// A subscription that changed or was revoked by the push service (`pushsubscriptionchange` event).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushSubscriptionChange {
+    pub scope: String,
+    pub old_subscription: Option<PushSubscriptionRecord>,
+    pub new_subscription: Option<PushSubscriptionRecord>,
+}
+
 /// Why a subscription could not be made, as the page hears it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubscribeError {
@@ -52,6 +60,7 @@ struct Shared {
     server_url: String,
     commands: Mutex<Option<Sender<ServiceCommand>>>,
     on_delivery: Box<dyn Fn(PushDelivery) + Send + Sync>,
+    on_subscription_change: Box<dyn Fn(PushSubscriptionChange) + Send + Sync>,
 }
 
 /// The browser's push service client.
@@ -67,6 +76,15 @@ const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
 impl PushService {
     /// The service of the profile's `push.json`, which connects at once if it holds subscriptions.
     pub fn start(store_path: Option<PathBuf>, on_delivery: impl Fn(PushDelivery) + Send + Sync + 'static) -> Self {
+        Self::start_with_change(store_path, on_delivery, |_| {})
+    }
+
+    /// Starts the push service with both message delivery and server-initiated subscription change callbacks.
+    pub fn start_with_change(
+        store_path: Option<PathBuf>,
+        on_delivery: impl Fn(PushDelivery) + Send + Sync + 'static,
+        on_subscription_change: impl Fn(PushSubscriptionChange) + Send + Sync + 'static,
+    ) -> Self {
         let store = store_path.as_deref().map(PushStore::load).unwrap_or_default();
         let server_url = std::env::var("ZENDIA_PUSH_SERVICE")
             .ok()
@@ -79,6 +97,7 @@ impl PushService {
                 server_url,
                 commands: Mutex::new(None),
                 on_delivery: Box::new(on_delivery),
+                on_subscription_change: Box::new(on_subscription_change),
             }),
         };
         if !service.store().subscriptions.is_empty() {
@@ -114,8 +133,10 @@ impl PushService {
         user_visible_only: bool,
     ) -> Result<PushSubscriptionRecord, SubscribeError> {
         if let Some(existing) = self.subscription(scope) {
-            if same_application_server_key(existing.application_server_key.as_deref(), application_server_key.as_deref())
-            {
+            if same_application_server_key(
+                existing.application_server_key.as_deref(),
+                application_server_key.as_deref(),
+            ) {
                 return Ok(existing);
             }
             return Err(SubscribeError::KeyDiffers);
@@ -130,7 +151,11 @@ impl PushService {
         let endpoint = match answer.recv_timeout(REGISTER_TIMEOUT) {
             Ok(Ok(endpoint)) => endpoint,
             Ok(Err(error)) => return Err(SubscribeError::Unavailable(error)),
-            Err(_) => return Err(SubscribeError::Unavailable("the push service did not answer".to_string())),
+            Err(_) => {
+                return Err(SubscribeError::Unavailable(
+                    "the push service did not answer".to_string(),
+                ));
+            }
         };
         let record = PushSubscriptionRecord {
             scope: scope.to_string(),
@@ -194,7 +219,12 @@ impl PushService {
 
     fn send(&self, command: ServiceCommand) {
         self.ensure_connection();
-        let sender = self.shared.commands.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        let sender = self
+            .shared
+            .commands
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
         if let Some(sender) = sender {
             let _ = sender.send(command);
         }
@@ -248,9 +278,14 @@ impl PushService {
         }
     }
 
-    fn serve_connection(&self, commands: &Receiver<ServiceCommand>, waiting: &mut Vec<ServiceCommand>) -> Result<(), String> {
+    fn serve_connection(
+        &self,
+        commands: &Receiver<ServiceCommand>,
+        waiting: &mut Vec<ServiceCommand>,
+    ) -> Result<(), String> {
         use tungstenite::Message;
-        let (mut socket, _) = tungstenite::connect(self.shared.server_url.as_str()).map_err(|error| error.to_string())?;
+        let (mut socket, _) =
+            tungstenite::connect(self.shared.server_url.as_str()).map_err(|error| error.to_string())?;
         set_read_timeout(&mut socket, Some(Duration::from_millis(200)));
 
         // Hello, with the user agent id and channels this browser has.
@@ -287,14 +322,19 @@ impl PushService {
                 waiting.extend(commands.try_iter());
             }
             if last_ping.elapsed() > PING_INTERVAL {
-                socket.send(Message::text(autopush::ping())).map_err(|error| error.to_string())?;
+                socket
+                    .send(Message::text(autopush::ping()))
+                    .map_err(|error| error.to_string())?;
                 last_ping = Instant::now();
             }
 
             let message = match socket.read() {
                 Ok(message) => message,
                 Err(tungstenite::Error::Io(error))
-                    if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
                 {
                     continue;
                 }
@@ -311,14 +351,27 @@ impl PushService {
             match autopush::parse(text.as_str()) {
                 ServerMessage::Hello { uaid } => {
                     said_hello = true;
-                    let changed = {
+                    let (changed, dropped) = {
                         let mut store = self.store();
+                        let had_uaid = !store.uaid.is_empty();
                         let changed = store.uaid != uaid;
+                        let dropped = if had_uaid && changed {
+                            std::mem::take(&mut store.subscriptions)
+                        } else {
+                            Vec::new()
+                        };
                         store.uaid = uaid;
-                        changed
+                        (changed, dropped)
                     };
                     if changed {
                         self.save();
+                    }
+                    for old in dropped {
+                        (self.shared.on_subscription_change)(PushSubscriptionChange {
+                            scope: old.scope.clone(),
+                            old_subscription: Some(old),
+                            new_subscription: None,
+                        });
                     }
                 }
                 ServerMessage::Registered { channel_id, endpoint } => {
@@ -333,7 +386,10 @@ impl PushService {
                 }
                 ServerMessage::Notification(notification) => {
                     socket
-                        .send(Message::text(autopush::ack(&notification.channel_id, &notification.version)))
+                        .send(Message::text(autopush::ack(
+                            &notification.channel_id,
+                            &notification.version,
+                        )))
                         .map_err(|error| error.to_string())?;
                     let subscription = self.store().for_channel(&notification.channel_id).cloned();
                     let Some(subscription) = subscription else {
@@ -349,7 +405,10 @@ impl PushService {
                             match web_push::decrypt_aes128gcm(body, &subscription.keys) {
                                 Ok(plaintext) => Some(plaintext),
                                 Err(error) => {
-                                    eprintln!("zendia: push message for {} not decrypted: {error:?}", subscription.scope);
+                                    eprintln!(
+                                        "zendia: push message for {} not decrypted: {error:?}",
+                                        subscription.scope
+                                    );
                                     continue;
                                 }
                             }
@@ -362,7 +421,22 @@ impl PushService {
                         data,
                     });
                 }
-                ServerMessage::Unregistered { .. } | ServerMessage::Ping | ServerMessage::Other => {}
+                ServerMessage::Unregistered { channel_id } => {
+                    let removed = {
+                        let mut store = self.store();
+                        let scope = store.for_channel(&channel_id).map(|s| s.scope.clone());
+                        scope.and_then(|s| store.remove_scope(&s))
+                    };
+                    if let Some(old) = removed {
+                        self.save();
+                        (self.shared.on_subscription_change)(PushSubscriptionChange {
+                            scope: old.scope.clone(),
+                            old_subscription: Some(old),
+                            new_subscription: None,
+                        });
+                    }
+                }
+                ServerMessage::Ping | ServerMessage::Other => {}
             }
         }
     }

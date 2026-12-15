@@ -363,6 +363,12 @@ pub enum Event {
     WebChatLanguagesChanged {
         languages: Vec<String>,
     },
+    /// Published when the Web Chat account roster, active account, or `same_as_browser` mode changes.
+    WebChatAccountsChanged {
+        accounts: Vec<crate::webchat::WebChatAccount>,
+        active_account_id: String,
+        same_as_browser: bool,
+    },
     SearchEngineChanged {
         engine: SearchEngine,
     },
@@ -965,6 +971,8 @@ pub enum ViewRequest {
     },
     /// Toggle the accounts dropdown menu inside the Web Chat panel (`webchat.accounts`).
     WebChatAccountsToggle,
+    /// Destroy any live Web Chat auxiliary views belonging to a removed account container.
+    WebChatAccountRemoved { container: String },
     /// Open the floating URL prompt to start a new download (`download.prompt_url` / `"Download URL..."`).
     DownloadUrlPromptOpen,
     /// Open the Download Details popover anchored to `download_id` (`download.open_details`).

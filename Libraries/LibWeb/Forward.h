@@ -745,6 +745,8 @@ struct NavigationAPIMethodTracker;
 class NavigationObserver;
 class Keyboard;
 class Navigator;
+class WakeLock;
+class WakeLockSentinel;
 class OffscreenCanvas;
 class PluginArray;
 class PreloadEntry;

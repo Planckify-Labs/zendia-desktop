@@ -17,12 +17,12 @@ use core::ffi::c_void;
 use ak::Utf16String;
 use libjs_rust::api::{EmbedderCell, EmbedderClass, EmbedderValue, Gc, Realm, Trace, Vm};
 
+use crate::bindings::Exception;
 use crate::bindings::environment_settings_object::settings_object_of_realm;
 use crate::bindings::interface::with_temporary_execution_context_and_callbacks;
 use crate::bindings::promise::{
     TaskSource, WebIdlPromise, promise_realm, queue_a_global_task, reject_promise_with_exception,
 };
-use crate::bindings::Exception;
 use crate::service_worker::service_worker_container::{
     ServiceWorkerRequestKind, add_pending_request, take_pending_request_of_kinds,
 };
@@ -62,7 +62,15 @@ fn kind_name(kind: ServiceWorkerRequestKind) -> &'static str {
     }
 }
 
-fn send(vm: &Vm, realm: Gc<Realm>, request_id: u64, registration_id: u64, kind: &str, details: &serde_json::Value, bytes: &[u8]) {
+fn send(
+    vm: &Vm,
+    realm: Gc<Realm>,
+    request_id: u64,
+    registration_id: u64,
+    kind: &str,
+    details: &serde_json::Value,
+    bytes: &[u8],
+) {
     let details = details.to_string();
     // SAFETY: The realm is live, and the strings and bytes are lent for the call.
     unsafe {
@@ -187,7 +195,8 @@ pub unsafe extern "C" fn web_rust_zendia_service_worker_request_settled(
     let Some((request, _root)) = take_pending_request_of_kinds(vm, request_id, &ANSWERED_KINDS) else {
         return;
     };
-    let json = serde_json::from_slice(answer.as_slice()).unwrap_or_else(|_| serde_json::json!({ "error": "InvalidStateError" }));
+    let json = serde_json::from_slice(answer.as_slice())
+        .unwrap_or_else(|_| serde_json::json!({ "error": "InvalidStateError" }));
     let settled = SETTLED_REQUEST_CLASS.allocate(vm, |_| SettledRequest {
         promise: request.promise,
         kind: request.kind(),
@@ -220,7 +229,9 @@ pub unsafe extern "C" fn web_rust_zendia_service_worker_request_settled(
 /// process runs the worker.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_rust_zendia_dispatch_functional_event(
-    settings_object: &crate::bindings::cpp_cell::LentCppCell<crate::bindings::cpp_cell::cpp_class::EnvironmentSettingsObject>,
+    settings_object: &crate::bindings::cpp_cell::LentCppCell<
+        crate::bindings::cpp_cell::cpp_class::EnvironmentSettingsObject,
+    >,
     global: *mut c_void,
     event_type: ak::Span<'_, u8>,
     details: ak::Span<'_, u8>,
@@ -234,7 +245,11 @@ pub unsafe extern "C" fn web_rust_zendia_dispatch_functional_event(
     // SAFETY: The caller passes a live settings object and its global EventTarget.
     let (vm, realm, global) = unsafe {
         let (vm, realm) = crate::bindings::environment_settings_object::settings_object_argument(settings_object);
-        (vm, realm, crate::bindings::event_target::CppEventTarget::from_raw(global))
+        (
+            vm,
+            realm,
+            crate::bindings::event_target::CppEventTarget::from_raw(global),
+        )
     };
     crate::service_worker::messages::set_on_pending_events_changed(ctx, on_pending_events_changed);
     let event_type = String::from_utf8_lossy(event_type.as_slice()).into_owned();
@@ -248,45 +263,74 @@ pub unsafe extern "C" fn web_rust_zendia_dispatch_functional_event(
     };
     let name = Utf16String::from_utf8(&event_type);
 
-    let (cpp_event, lifetime) = match event_type.as_str() {
-        // https://w3c.github.io/push-api/#receiving-a-push-message
-        // 2. Fire a functional event named "push" using PushEvent on registration with the following properties:
-        //    data: A new PushMessageData object with bytes set to the bytes of the message, if any.
-        "push" => {
-            let has_data = details.get("hasData").and_then(serde_json::Value::as_bool).unwrap_or(false);
-            let data = has_data.then(|| bytes.as_slice().to_vec());
-            let event = crate::push::push_event::PushEvent::create(vm, realm, &name, &event_init, data);
-            (event.parent().event().clone(), event.parent().lifetime())
-        }
-        // https://notifications.spec.whatwg.org/#activating-a-notification
-        // https://notifications.spec.whatwg.org/#handle-close-events
-        // Fire a service worker notification event named "notificationclick" (or "notificationclose") given the
-        // notification (and the action).
-        "notificationclick" | "notificationclose" => {
-            let registration_id = details
-                .get("registrationId")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_default();
-            let notification = details.get("notification").cloned().unwrap_or_default();
-            let action = details.get("action").and_then(serde_json::Value::as_str).unwrap_or_default();
-            let notification = crate::notifications_api::notification::Notification::create_persistent(
-                vm,
-                realm,
-                registration_id,
-                &notification,
-            );
-            let event = crate::notifications_api::notification_event::NotificationEvent::create(
-                vm,
-                realm,
-                &name,
-                &event_init,
-                notification,
-                Utf16String::from_utf8(action),
-            );
-            (event.parent().event().clone(), event.parent().lifetime())
-        }
-        _ => return 0,
-    };
+    let (cpp_event, lifetime) =
+        match event_type.as_str() {
+            // https://w3c.github.io/push-api/#receiving-a-push-message
+            // 2. Fire a functional event named "push" using PushEvent on registration with the following properties:
+            //    data: A new PushMessageData object with bytes set to the bytes of the message, if any.
+            "push" => {
+                let has_data = details
+                    .get("hasData")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let data = has_data.then(|| bytes.as_slice().to_vec());
+                let event = crate::push::push_event::PushEvent::create(vm, realm, &name, &event_init, data);
+                (event.parent().event().clone(), event.parent().lifetime())
+            }
+            // https://w3c.github.io/push-api/#the-pushsubscriptionchange-event
+            "pushsubscriptionchange" => {
+                let registration_id = details
+                    .get("registrationId")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                let old_subscription = details.get("oldSubscription").filter(|v| v.is_object()).map(|v| {
+                    crate::push::push_subscription::PushSubscription::from_json(vm, realm, registration_id, v)
+                });
+                let new_subscription = details.get("newSubscription").filter(|v| v.is_object()).map(|v| {
+                    crate::push::push_subscription::PushSubscription::from_json(vm, realm, registration_id, v)
+                });
+                let event = crate::push::push_subscription_change_event::PushSubscriptionChangeEvent::create(
+                    vm,
+                    realm,
+                    &name,
+                    &event_init,
+                    new_subscription,
+                    old_subscription,
+                );
+                (event.parent().event().clone(), event.parent().lifetime())
+            }
+            // https://notifications.spec.whatwg.org/#activating-a-notification
+            // https://notifications.spec.whatwg.org/#handle-close-events
+            // Fire a service worker notification event named "notificationclick" (or "notificationclose") given the
+            // notification (and the action).
+            "notificationclick" | "notificationclose" => {
+                let registration_id = details
+                    .get("registrationId")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                let notification = details.get("notification").cloned().unwrap_or_default();
+                let action = details
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let notification = crate::notifications_api::notification::Notification::create_persistent(
+                    vm,
+                    realm,
+                    registration_id,
+                    &notification,
+                );
+                let event = crate::notifications_api::notification_event::NotificationEvent::create(
+                    vm,
+                    realm,
+                    &name,
+                    &event_init,
+                    notification,
+                    Utf16String::from_utf8(action),
+                );
+                (event.parent().event().clone(), event.parent().lifetime())
+            }
+            _ => return 0,
+        };
     cpp_event.set_is_trusted(true);
     global.dispatch_event(&cpp_event);
     crate::service_worker::messages::update_service_worker_extended_events_set(vm, lifetime).unwrap_or(0)

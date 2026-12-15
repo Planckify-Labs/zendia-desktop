@@ -840,6 +840,22 @@ pub enum Command {
         local_x: Option<f32>,
         local_y: Option<f32>,
     },
+    /// Switch the active Web Chat account (enables container isolation for that account).
+    WebChatAccountSelect {
+        account_id: String,
+    },
+    /// Add a new isolated Web Chat account and switch to it.
+    WebChatAccountAdd {
+        name: Option<String>,
+    },
+    /// Remove a Web Chat account (must leave at least one account).
+    WebChatAccountRemove {
+        account_id: String,
+    },
+    /// Toggle whether Web Chat shares regular browsing cookies instead of using an account container.
+    WebChatAccountSetSameAsBrowser {
+        enabled: bool,
+    },
     ThemeSet {
         scheme: Option<ThemeScheme>,
         overrides: Option<ThemeOverrides>,
@@ -2723,6 +2739,10 @@ impl Command {
             Self::WebChatPickImageChosen { .. } => "webchat.pick_image_chosen",
             Self::WebChatAttach { .. } => "webchat.attach",
             Self::WebChatDropData { .. } => "webchat.drop_data",
+            Self::WebChatAccountSelect { .. } => "webchat.account_select",
+            Self::WebChatAccountAdd { .. } => "webchat.account_add",
+            Self::WebChatAccountRemove { .. } => "webchat.account_remove",
+            Self::WebChatAccountSetSameAsBrowser { .. } => "webchat.account_same_as_browser",
             Self::ThemeSet { .. } => "theme.set",
             Self::ThemeSetSystemDark { .. } => "theme.set_system_dark",
             Self::LayoutSetToolbarLayout { .. } => "layout.set_toolbar_layout",
@@ -4219,6 +4239,20 @@ impl Command {
                     local_y: find_arg(args, "y").and_then(|s| s.parse::<f32>().ok()),
                 })
             }
+            "webchat.account_select" => Ok(Self::WebChatAccountSelect {
+                account_id: parse_required_string_arg(name, args, "account_id")?,
+            }),
+            "webchat.account_add" => Ok(Self::WebChatAccountAdd {
+                name: find_arg(args, "name")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string),
+            }),
+            "webchat.account_remove" => Ok(Self::WebChatAccountRemove {
+                account_id: parse_required_string_arg(name, args, "account_id")?,
+            }),
+            "webchat.account_same_as_browser" => Ok(Self::WebChatAccountSetSameAsBrowser {
+                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            }),
             "theme.set" => {
                 let scheme = match find_arg(args, "scheme") {
                     None => None,
@@ -7396,6 +7430,50 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             title: "Toggle Web Chat Panel".to_string(),
             description: "Open or close the web chat side panel".to_string(),
             arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "webchat.account_select".to_string(),
+            title: "Select Web Chat Account".to_string(),
+            description: "Switch Web Chat to the selected isolated account".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "account_id",
+                ArgumentType::String,
+                true,
+                "Web Chat account ID to activate",
+            )],
+        },
+        CommandDescriptor {
+            name: "webchat.account_add".to_string(),
+            title: "Add Web Chat Account".to_string(),
+            description: "Create a new isolated Web Chat account and switch to it".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "name",
+                ArgumentType::String,
+                false,
+                "Optional display name for the new account",
+            )],
+        },
+        CommandDescriptor {
+            name: "webchat.account_remove".to_string(),
+            title: "Remove Web Chat Account".to_string(),
+            description: "Remove a Web Chat account and destroy its container views".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "account_id",
+                ArgumentType::String,
+                true,
+                "Web Chat account ID to remove",
+            )],
+        },
+        CommandDescriptor {
+            name: "webchat.account_same_as_browser".to_string(),
+            title: "Web Chat Same as Regular Browsing".to_string(),
+            description: "Toggle whether Web Chat shares regular browsing sessions".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "enabled",
+                ArgumentType::Bool,
+                true,
+                "True to share regular browsing sessions, false for isolated account containers",
+            )],
         },
         CommandDescriptor {
             name: "webchat.select_site".to_string(),

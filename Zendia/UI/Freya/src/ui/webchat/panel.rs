@@ -71,7 +71,6 @@ impl Component for WebChatPanel {
         let mut custom_error = use_state(|| None::<String>);
         let mut accounts_anchor_left = use_state(|| 10.0f32);
         let mut panel_origin_x = use_state(|| 0.0f32);
-        let mut same_as_browser = use_state(|| true);
         let mut last_drop_hint = use_state(|| None::<WebChatDropHint>);
         let add_input_a11y_id = use_a11y();
         let mut last_add_open = use_state(|| false);
@@ -86,7 +85,17 @@ impl Component for WebChatPanel {
             }
         });
 
-        let (sites, active_site, pending_prompt, dictating, site_status, put_back_ready) = {
+        let (
+            sites,
+            active_site,
+            pending_prompt,
+            dictating,
+            site_status,
+            put_back_ready,
+            webchat_accounts,
+            active_account_id,
+            same_as_browser,
+        ) = {
             let model = core.model().read();
             let sites = model.chat_sites.clone();
             let active = model.active_chat_site().cloned();
@@ -95,7 +104,20 @@ impl Component for WebChatPanel {
             let site_status = model.webchat_site_status.clone();
             let put_back_ready = model.webchat_put_back.as_ref().is_some_and(|t| t.ready)
                 || (webchat_views.is_none() && pending.is_some());
-            (sites, active, pending, dictating, site_status, put_back_ready)
+            let accounts = model.webchat_accounts.clone();
+            let active_account = model.webchat_active_account_id.clone();
+            let same = model.webchat_same_as_browser;
+            (
+                sites,
+                active,
+                pending,
+                dictating,
+                site_status,
+                put_back_ready,
+                accounts,
+                active_account,
+                same,
+            )
         };
         let _ = (dictating, &pending_prompt);
 
@@ -817,14 +839,18 @@ impl Component for WebChatPanel {
 
         // --- Floating Accounts dropdown menu (`WC-06`, `P3-04`: anchored, animated, full-contrast, keyboard nav) ---
         let core_refresh = core.clone();
+        let core_same = core.clone();
         let anchor_x = (*accounts_anchor_left.read()).clamp(8.0, 180.0);
         let accounts_overlay = WebChatAccountsMenu {
             open: accounts_open,
             left: anchor_x,
-            same_as_browser: *same_as_browser.read(),
+            accounts: webchat_accounts,
+            active_account_id,
+            same_as_browser,
             on_toggle_same_as_browser: EventHandler::new(move |()| {
-                let next = !*same_as_browser.peek();
-                same_as_browser.set(next);
+                core_same.invoke_or_log(Command::WebChatAccountSetSameAsBrowser {
+                    enabled: !same_as_browser,
+                });
             }),
             on_refresh_logins: EventHandler::new(move |()| {
                 if let Some(mut ds) = dock_state {
@@ -1326,6 +1352,8 @@ impl Component for WebChatAddSiteButton {
 struct WebChatAccountsMenu {
     open: bool,
     left: f32,
+    accounts: Vec<zendia_browser_core::webchat::WebChatAccount>,
+    active_account_id: String,
     same_as_browser: bool,
     on_toggle_same_as_browser: EventHandler<()>,
     on_refresh_logins: EventHandler<()>,
@@ -1345,14 +1373,17 @@ impl Component for WebChatAccountsMenu {
         let theme = use_theme();
         let a11y_id = use_a11y();
         let mut active_idx = use_state(|| 0usize);
-        let mut accounts = use_state(|| vec!["Account 1".to_string()]);
-        let mut selected_account = use_state(|| 0usize);
-        let mut next_account_num = use_state(|| 2usize);
+
+        let sel_acc = self
+            .accounts
+            .iter()
+            .position(|a| a.id == self.active_account_id)
+            .unwrap_or(0);
 
         let is_open = self.open;
         use_side_effect_with_deps(&is_open, move |open: &bool| {
             if *open {
-                active_idx.set((*selected_account.peek()).min(accounts.peek().len().saturating_sub(1)));
+                active_idx.set(sel_acc);
                 a11y_id.request_focus();
             }
         });
@@ -1361,11 +1392,10 @@ impl Component for WebChatAccountsMenu {
         let active_bg = theme.rgba(ThemeRole::Accent).with_alpha(0.16).to_color();
         let text_col = theme.color(ThemeRole::Text);
 
-        let acc_list = accounts.read().clone();
+        let acc_list = self.accounts.clone();
         let acc_count = acc_list.len();
         let total_rows = acc_count + 3;
         let cur = (*active_idx.read()).min(total_rows.saturating_sub(1));
-        let sel_acc = (*selected_account.read()).min(acc_count.saturating_sub(1));
         let on_toggle_same = self.on_toggle_same_as_browser.clone();
         let on_refresh = self.on_refresh_logins.clone();
         let on_close = self.on_close.clone();
@@ -1374,15 +1404,19 @@ impl Component for WebChatAccountsMenu {
         let on_refresh_key = self.on_refresh_logins.clone();
         let on_close_key = self.on_close.clone();
         let core_keys = core.clone();
+        let core_add = core.clone();
+        let acc_list_keys = acc_list.clone();
 
         let mut account_rows: Vec<Element> = Vec::with_capacity(acc_count);
-        for (idx, acc_name) in acc_list.iter().enumerate() {
-            let is_checked = idx == sel_acc;
+        for (idx, account) in acc_list.iter().enumerate() {
+            let is_checked = !self.same_as_browser && idx == sel_acc;
             let close_acc = on_close.clone();
-            let name_str = acc_name.clone();
+            let core_sel = core.clone();
+            let acc_id = account.id.clone();
+            let name_str = account.name.clone();
             account_rows.push(
                 crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
-                    .key(format!("wc-acc-{idx}-{name_str}"))
+                    .key(format!("wc-acc-{idx}-{acc_id}"))
                     .width(Size::fill())
                     // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                     .child(
@@ -1400,7 +1434,9 @@ impl Component for WebChatAccountsMenu {
                             .on_pointer_over(move |_| active_idx.set_if_modified(idx))
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
-                                selected_account.set_if_modified(idx);
+                                core_sel.invoke_or_log(Command::WebChatAccountSelect {
+                                    account_id: acc_id.clone(),
+                                });
                                 close_acc.call(());
                             })
                             .child(
@@ -1455,14 +1491,10 @@ impl Component for WebChatAccountsMenu {
                         }
                         if matches!(e.key, Key::Named(NamedKey::Delete | NamedKey::Backspace)) {
                             let c = *active_idx.peek();
-                            let mut list = accounts.peek().clone();
-                            if c < list.len() && list.len() > 1 {
-                                list.remove(c);
-                                let new_len = list.len();
-                                accounts.set(list);
-                                if *selected_account.peek() >= new_len {
-                                    selected_account.set(new_len - 1);
-                                }
+                            if c < acc_list_keys.len() && acc_list_keys.len() > 1 {
+                                let remove_id = acc_list_keys[c].id.clone();
+                                core_keys.invoke_or_log(Command::WebChatAccountRemove { account_id: remove_id });
+                                let new_len = acc_list_keys.len() - 1;
                                 active_idx.set(c.min(new_len - 1));
                             }
                             e.stop_propagation();
@@ -1471,7 +1503,7 @@ impl Component for WebChatAccountsMenu {
                         }
                         let vim_enabled = core_keys.model().peek().vim_mode_enabled;
                         if let Some(action) = classify_list_key(&e, ListNavConfig::menu().with_vim_keys(vim_enabled)) {
-                            let n_acc = accounts.peek().len();
+                            let n_acc = acc_list_keys.len();
                             let n_rows = n_acc + 3;
                             match action {
                                 ListNavAction::MoveNext => {
@@ -1495,17 +1527,13 @@ impl Component for WebChatAccountsMenu {
                                 ListNavAction::Activate => {
                                     let c = *active_idx.peek();
                                     if c < n_acc {
-                                        selected_account.set_if_modified(c);
+                                        core_keys.invoke_or_log(Command::WebChatAccountSelect {
+                                            account_id: acc_list_keys[c].id.clone(),
+                                        });
                                         on_close_key.call(());
                                     } else if c == n_acc {
-                                        let num = *next_account_num.peek();
-                                        next_account_num.set(num + 1);
-                                        let mut list = accounts.peek().clone();
-                                        list.push(format!("Account {num}"));
-                                        let new_idx = list.len() - 1;
-                                        accounts.set(list);
-                                        selected_account.set(new_idx);
-                                        active_idx.set(new_idx);
+                                        core_keys.invoke_or_log(Command::WebChatAccountAdd { name: None });
+                                        active_idx.set(n_acc);
                                     } else if c == n_acc + 1 {
                                         on_toggle_key.call(());
                                     } else if c == n_acc + 2 {
@@ -1558,21 +1586,15 @@ impl Component for WebChatAccountsMenu {
                                     .on_pointer_over(move |_| active_idx.set_if_modified(add_row_idx))
                                     .on_press(move |e: Event<PressEventData>| {
                                         e.stop_propagation();
-                                        let num = *next_account_num.peek();
-                                        next_account_num.set(num + 1);
-                                        let mut list = accounts.peek().clone();
-                                        list.push(format!("Account {num}"));
-                                        let new_idx = list.len() - 1;
-                                        accounts.set(list);
-                                        selected_account.set(new_idx);
-                                        active_idx.set(new_idx);
+                                        core_add.invoke_or_log(Command::WebChatAccountAdd { name: None });
+                                        active_idx.set(acc_count);
                                     })
                                     .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
                                     .child(label().text("Add new account").font_size(12.0).color(text_col)),
                             ),
                     )
                     .child(
-                        // Same as regular browsing (primary Text color, matching `account-menu-dark.png`)
+                        // Same as regular browsing (primary Text color)
                         crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
                             .width(Size::fill())
                             // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
@@ -1602,7 +1624,7 @@ impl Component for WebChatAccountsMenu {
                                             .width(Size::px(14.0))
                                             .height(Size::px(14.0))
                                             .center()
-                                            .maybe_child((!self.same_as_browser).then(|| {
+                                            .maybe_child(self.same_as_browser.then(|| {
                                                 Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)
                                             })),
                                     )

@@ -127,8 +127,11 @@ KDE's) does the frost. Over that:
 - With vim mode on the tint is the mode's colour, the one its indicator (the statusline mascot) shows: Normal green,
   Insert pink, Explorer orange, Toolbar blue, as a pastel. A mode change crossfades the glass's colour.
 - An unfocused window with "grey out inactive windows" tints more instead of going solid.
-- `ZENDIA_GLASS_TINTING=0..1` sets the transparency slider until the settings offer it; `ZENDIA_WINDOW_GLASS=0` keeps
-  the old opaque window (for a compositor that doesn't blur, where the desktop would show through sharp).
+- Settings → Look and Feel → Liquid Glass exposes the transparency tinting slider (`glass.tinting`, 0–100%),
+  adaptive floating glass (`glass.adaptive`), Reduce Transparency (`glass.reduce_transparency`), Increase Contrast
+  (`glass.increase_contrast`), and Reduce Motion (`glass.reduce_motion`), synchronized live across all OS windows via
+  `use_browser_glass_appearance`. `ZENDIA_GLASS_TINTING=0..1` remains supported as an environment override;
+  `ZENDIA_WINDOW_GLASS=0` keeps the opaque window fallback.
 
 
 
@@ -207,8 +210,9 @@ gallery's card labels now use the glass's text styles, so they are a little bold
 - The text-only tab bar (no icons) follows glisse's CSS but has no example on glisse's site to compare against.
 - glisse's other components (Button, Switch, Segmented Control, Menu, Sheet, ...) are not ported yet; they build on
   this material.
-- The whole UI is glass now (`LiquidGlassEverywhere.md`), but the appearance settings still live in the gallery's
-  panel and `ZENDIA_GLASS_TINTING`; Zendia's settings page doesn't offer them yet.
+- The whole UI is glass now (`LiquidGlassEverywhere.md`), and Settings → Look and Feel → Liquid Glass exposes the
+  tinting slider, adaptive toggle, Reduce Transparency, Increase Contrast, and Reduce Motion live across every window
+  (2026-12-15).
 - Merged shapes (`GlassGroup`) frost and bend what's behind them with their own shader; they don't use the picture
   optics, so over a picture they match single glass closely but not exactly.
 - Rehearsals (glisse's idle-time warm-ups for browsers) have no equivalent need in Freya and are left out.

@@ -61,6 +61,10 @@ public:
     // Zendia: https://wicg.github.io/keyboard-lock/#navigator-interface
     GC::Ref<Keyboard> keyboard();
 
+    // Zendia: https://w3c.github.io/screen-wake-lock/#extensions-to-the-navigator-interface
+    GC::Ref<WakeLock> wake_lock();
+    GC::Ptr<WakeLock> wake_lock_if_created() const { return m_wake_lock; }
+
     // https://w3c.github.io/web-share/#navigator-interface
     void share(Bindings::ShareData const&, GC::Ref<WebIDL::Promise>);
     bool can_share(Bindings::ShareData const&);
@@ -114,6 +118,7 @@ private:
     GC::Ptr<WebIDL::Promise> m_share_promise;
 
     GC::Ptr<Keyboard> m_keyboard;
+    GC::Ptr<WakeLock> m_wake_lock;
 };
 
 }

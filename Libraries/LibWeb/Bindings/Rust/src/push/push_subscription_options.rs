@@ -49,7 +49,12 @@ impl PushSubscriptionOptions {
     // https://w3c.github.io/push-api/#dom-pushsubscriptionoptions-applicationserverkey
     pub(crate) fn application_server_key<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Value<'w>> {
         let value = match &self.application_server_key {
-            Some(key) => Value::from_object(ArrayBuffer::create_from_bytes(cx.vm(), cx.realm(), key, ArrayBufferShared::No)),
+            Some(key) => Value::from_object(ArrayBuffer::create_from_bytes(
+                cx.vm(),
+                cx.realm(),
+                key,
+                ArrayBufferShared::No,
+            )),
             None => Value::NULL,
         };
         Ok(StoredValue::from(value).load(cx))

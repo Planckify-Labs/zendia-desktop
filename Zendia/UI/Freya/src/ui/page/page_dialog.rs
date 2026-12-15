@@ -695,7 +695,11 @@ impl Component for HttpAuthCard {
             .child(
                 label()
                     .width(Size::flex(1.0))
-                    .text("This site is asking you to sign in.")
+                    .text(if self.prompt.proxy {
+                        "The proxy is asking you to sign in."
+                    } else {
+                        "This site is asking you to sign in."
+                    })
                     .font_size(14.0)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .color(theme.color(ThemeRole::Text)),

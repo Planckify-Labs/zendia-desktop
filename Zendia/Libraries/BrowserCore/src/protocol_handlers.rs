@@ -274,9 +274,7 @@ impl ProtocolHandlerRequest {
             return None;
         }
         let template_url = url::Url::parse(&url_template).ok()?;
-        if !matches!(template_url.scheme(), "http" | "https")
-            || template_url.origin().ascii_serialization() != origin
-        {
+        if !matches!(template_url.scheme(), "http" | "https") || template_url.origin().ascii_serialization() != origin {
             return None;
         }
         let name = template_url.host_str().unwrap_or_default().to_string();
@@ -316,7 +314,10 @@ mod tests {
     #[test]
     fn handler_url_escapes_the_link_into_the_first_placeholder() {
         assert_eq!(
-            handler_url("https://mail.example/compose?to=%s&x=%s", "mailto:ana@example.org?subject=Hi there"),
+            handler_url(
+                "https://mail.example/compose?to=%s&x=%s",
+                "mailto:ana@example.org?subject=Hi there"
+            ),
             "https://mail.example/compose?to=mailto%3Aana%40example.org%3Fsubject%3DHi%20there&x=%s"
         );
     }
@@ -329,9 +330,10 @@ mod tests {
         assert!(!handlers.register(handler("mailto", "https://mail.example/?to=%s")));
         assert_eq!(handlers.action_for("mailto"), SchemeAction::Ask);
         assert_eq!(handlers.engine_json(), r#"{"schemes":{"mailto":{"action":"ask"}}}"#);
-        handlers
-            .actions
-            .insert("mailto".to_string(), SchemeAction::Web("https://mail.example/?to=%s".to_string()));
+        handlers.actions.insert(
+            "mailto".to_string(),
+            SchemeAction::Web("https://mail.example/?to=%s".to_string()),
+        );
         assert_eq!(
             handlers.engine_json(),
             r#"{"schemes":{"mailto":{"action":"web","template":"https://mail.example/?to=%s"}}}"#

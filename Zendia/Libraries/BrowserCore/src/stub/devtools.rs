@@ -17,8 +17,8 @@ use crate::crash_reports::{
     validate_report_url,
 };
 use crate::devtools::{
-    CompositorLayersSnapshot, DevToolsAction, DevToolsClientLauncher, NavigatorCompatMode, ProcessSnapshot,
-    TabPerformanceStats, resolve_user_agent_preset,
+    CompositorLayersSnapshot, DevToolsAction, DevToolsClientLauncher, DevToolsPanelTab, MAX_DEVTOOLS_DOCK_SIZE,
+    MIN_DEVTOOLS_DOCK_SIZE, NavigatorCompatMode, ProcessSnapshot, TabPerformanceStats, resolve_user_agent_preset,
 };
 use crate::events::{Event, ViewRequest};
 use crate::model::TabId;
@@ -27,8 +27,18 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PendingDevToolsAction {
-    Launch { tab_id: Option<TabId> },
-    Inspect { tab_id: TabId, from_context_menu: bool },
+    Launch {
+        tab_id: Option<TabId>,
+    },
+    Inspect {
+        tab_id: TabId,
+        from_context_menu: bool,
+    },
+    Dock {
+        tab_id: Option<TabId>,
+        panel: Option<DevToolsPanelTab>,
+        from_context_menu: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -106,6 +116,25 @@ impl StubBackend {
                         let _ = source.inspect_element(tab_id);
                     }
                 }
+                PendingDevToolsAction::Dock {
+                    tab_id,
+                    panel,
+                    from_context_menu,
+                } => {
+                    let next = {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.devtools.dock_open = true;
+                        state.model.devtools.show_external_banner = false;
+                        if let Some(panel) = panel {
+                            state.model.devtools.active_panel = panel;
+                        }
+                        if from_context_menu {
+                            state.model.devtools.pending_inspect_tab = tab_id;
+                        }
+                        state.model.devtools.clone()
+                    };
+                    self.bus.publish(Event::DevToolsStateChanged { state: next });
+                }
             }
         }
     }
@@ -116,6 +145,9 @@ impl StubBackend {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.devtools.enabled = false;
             state.model.devtools.port = None;
+            state.model.devtools.dock_open = false;
+            state.model.devtools.show_external_banner = false;
+            state.model.devtools.pending_inspect_tab = None;
             state.pending_devtools_action = None;
             state.model.devtools.clone()
         };
@@ -518,8 +550,72 @@ impl StubBackend {
         }
     }
 
+    fn has_custom_devtools_launcher(&self) -> bool {
+        self.devtools_launcher
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
+
+    fn close_devtools_dock(&self) -> CommandResult {
+        let (next, should_disable_server) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.devtools.dock_open = false;
+            state.model.devtools.pending_inspect_tab = None;
+            let disable = state.model.devtools.enabled && !state.model.devtools.show_external_banner;
+            (state.model.devtools.clone(), disable)
+        };
+        self.bus.publish(Event::DevToolsStateChanged { state: next });
+        if should_disable_server {
+            self.trigger_devtools_toggle()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn open_devtools_dock(
+        &self,
+        tab_id: Option<TabId>,
+        panel: Option<DevToolsPanelTab>,
+        from_context_menu: bool,
+    ) -> CommandResult {
+        let enabled = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.devtools.enabled
+        };
+        if enabled {
+            let next = {
+                let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                state.model.devtools.dock_open = true;
+                state.model.devtools.show_external_banner = false;
+                if let Some(panel) = panel {
+                    state.model.devtools.active_panel = panel;
+                }
+                if from_context_menu {
+                    state.model.devtools.pending_inspect_tab = tab_id;
+                }
+                state.model.devtools.clone()
+            };
+            self.bus.publish(Event::DevToolsStateChanged { state: next });
+            Ok(())
+        } else {
+            {
+                let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                state.pending_devtools_action = Some(PendingDevToolsAction::Dock {
+                    tab_id,
+                    panel,
+                    from_context_menu,
+                });
+            }
+            self.trigger_devtools_toggle()
+        }
+    }
+
     pub(super) fn handle_inspect_element(&self, tab_id: Option<TabId>, from_context_menu: bool) -> CommandResult {
         let target = self.resolve_target_tab(tab_id, "page.inspect_element")?;
+        if !self.has_custom_devtools_launcher() {
+            return self.open_devtools_dock(Some(target), Some(DevToolsPanelTab::Inspector), from_context_menu);
+        }
         let enabled = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.devtools.enabled
@@ -546,8 +642,117 @@ impl StubBackend {
         let name = action.name().to_string();
         let tab_source = self.current_tab_source();
         match action {
-            DevToolsAction::Toggle => self.trigger_devtools_toggle(),
-            DevToolsAction::LaunchClient { tab_id } | DevToolsAction::Console { tab_id } => {
+            DevToolsAction::Toggle => {
+                {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    if !state.model.devtools.enabled {
+                        state.model.devtools.show_external_banner = true;
+                    }
+                }
+                self.trigger_devtools_toggle()
+            }
+            DevToolsAction::DockToggle => {
+                let is_open = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.devtools.dock_open
+                };
+                if is_open {
+                    self.close_devtools_dock()
+                } else {
+                    self.open_devtools_dock(None, None, false)
+                }
+            }
+            DevToolsAction::DockOpen { panel } => self.open_devtools_dock(None, panel, false),
+            DevToolsAction::DockClose => self.close_devtools_dock(),
+            DevToolsAction::ToggleSplitConsole => {
+                let next = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.devtools.split_console = !state.model.devtools.split_console;
+                    state.model.devtools.clone()
+                };
+                self.bus.publish(Event::DevToolsStateChanged { state: next });
+                Ok(())
+            }
+            DevToolsAction::TriggerInspectElement { tab_id } => {
+                let target = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let pending = state.model.devtools.pending_inspect_tab.take();
+                    tab_id.or(pending).or(state.model.active_tab)
+                };
+                let next = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .model
+                    .devtools
+                    .clone();
+                self.bus.publish(Event::DevToolsStateChanged { state: next });
+                if let Some(tab_id) = target
+                    && let Some(source) = tab_source
+                {
+                    return source.inspect_element(tab_id);
+                }
+                Ok(())
+            }
+            DevToolsAction::SelectPanel { panel } => {
+                let next = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.devtools.active_panel = panel;
+                    state.model.devtools.clone()
+                };
+                self.bus.publish(Event::DevToolsStateChanged { state: next });
+                Ok(())
+            }
+            DevToolsAction::SetDockSide { side } => {
+                let (next, settings) = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.devtools.dock_side = side;
+                    state.model.settings.devtools_dock_side = side.as_str().to_string();
+                    (state.model.devtools.clone(), state.model.settings.clone())
+                };
+                self.bus.publish(Event::DevToolsStateChanged { state: next });
+                self.bus.publish(Event::BrowserSettingsChanged { settings });
+                Ok(())
+            }
+            DevToolsAction::SetDockSize { size } => {
+                let clamped = size.clamp(MIN_DEVTOOLS_DOCK_SIZE, MAX_DEVTOOLS_DOCK_SIZE);
+                let (next, settings) = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.model.devtools.dock_size = clamped;
+                    state.model.settings.devtools_dock_size = clamped;
+                    (state.model.devtools.clone(), state.model.settings.clone())
+                };
+                self.bus.publish(Event::DevToolsStateChanged { state: next });
+                self.bus.publish(Event::BrowserSettingsChanged { settings });
+                Ok(())
+            }
+            DevToolsAction::LaunchClient { tab_id } => {
+                // Close native docked DevTools first so LibDevTools' single-client TCP server is free for Firefox.
+                let (enabled, was_docked, next_state) = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let was_docked = state.model.devtools.dock_open;
+                    state.model.devtools.dock_open = false;
+                    state.model.devtools.show_external_banner = true;
+                    state.model.devtools.pending_inspect_tab = None;
+                    (state.model.devtools.enabled, was_docked, state.model.devtools.clone())
+                };
+                if was_docked {
+                    self.bus.publish(Event::DevToolsStateChanged { state: next_state });
+                }
+                if enabled {
+                    self.launch_devtools_client_now(tab_id)
+                } else {
+                    {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.pending_devtools_action = Some(PendingDevToolsAction::Launch { tab_id });
+                    }
+                    self.trigger_devtools_toggle()
+                }
+            }
+            DevToolsAction::Console { tab_id } => {
+                if !self.has_custom_devtools_launcher() {
+                    return self.open_devtools_dock(tab_id, Some(DevToolsPanelTab::Console), false);
+                }
                 let enabled = {
                     let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     state.model.devtools.enabled

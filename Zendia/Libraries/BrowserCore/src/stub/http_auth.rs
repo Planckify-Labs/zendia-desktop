@@ -23,8 +23,8 @@ pub(super) struct WaitingAuth {
 /// The session's HTTP logins and the requests that wait for one.
 #[derive(Default)]
 pub(super) struct HttpAuthState {
-    /// Logins that were given this session: (origin, realm, private) → (username, password).
-    logins: std::collections::HashMap<(String, String, bool), (String, String)>,
+    /// Logins that were given this session: (origin, realm, private, proxy) → (username, password).
+    logins: std::collections::HashMap<(String, String, bool, bool), (String, String)>,
     waiting: Vec<WaitingAuth>,
     seq: u64,
 }
@@ -45,11 +45,15 @@ impl StubBackend {
             };
             // NB: Another site's image or script never asks for a login over this page (Firefox's
             //     `network.auth.subresource-http-auth-allow`): it only gets one given this session.
-            if !request.navigation && passwords::origin_of(&page_url).as_deref() != Some(request.origin.as_str()) {
+            //     Proxy authentication (HTTP 407) is for the user's configured proxy rather than a third-party site.
+            if !request.proxy
+                && !request.navigation
+                && passwords::origin_of(&page_url).as_deref() != Some(request.origin.as_str())
+            {
                 request.silent = true;
             }
             let private = state.model.private_tabs.contains(&tab_id);
-            let key = (request.origin.clone(), realm.clone(), private);
+            let key = (request.origin.clone(), realm.clone(), private, request.proxy);
             let given = if request.retry {
                 // NB: The server did not take it: it is asked for again, with what was typed.
                 state.http_auth.logins.remove(&key)
@@ -70,11 +74,10 @@ impl StubBackend {
             if request.silent {
                 return Some(http_auth::engine_answer(None));
             }
-            let already_asked = state
-                .http_auth
-                .waiting
-                .iter()
-                .any(|w| w.request.origin == request.origin && w.realm == realm);
+            let already_asked =
+                state.http_auth.waiting.iter().any(|w| {
+                    w.request.origin == request.origin && w.realm == realm && w.request.proxy == request.proxy
+                });
             state.http_auth.waiting.push(WaitingAuth {
                 tab_id,
                 request: request.clone(),
@@ -101,6 +104,7 @@ impl StubBackend {
                 password: String::new(),
                 insecure: scheme == AuthScheme::Basic && request.origin.starts_with("http:"),
                 offer_save,
+                proxy: request.proxy,
             };
             state.model.http_auth_prompts.insert(tab_id, prompt.clone());
             drop(state);
@@ -173,13 +177,13 @@ impl StubBackend {
             };
             let private = state.model.private_tabs.contains(&tab_id);
             let (answered, waiting): (Vec<WaitingAuth>, Vec<WaitingAuth>) =
-                std::mem::take(&mut state.http_auth.waiting)
-                    .into_iter()
-                    .partition(|w| w.request.origin == prompt.origin && w.realm == prompt.realm);
+                std::mem::take(&mut state.http_auth.waiting).into_iter().partition(|w| {
+                    w.request.origin == prompt.origin && w.realm == prompt.realm && w.request.proxy == prompt.proxy
+                });
             state.http_auth.waiting = waiting;
             if let Some((username, password)) = &login {
                 state.http_auth.logins.insert(
-                    (prompt.origin.clone(), prompt.realm.clone(), private),
+                    (prompt.origin.clone(), prompt.realm.clone(), private, prompt.proxy),
                     (username.clone(), password.clone()),
                 );
             }
@@ -334,6 +338,7 @@ mod tests {
             retry,
             silent: false,
             navigation: path == "/",
+            proxy: false,
         }
     }
 
@@ -449,5 +454,37 @@ mod tests {
         core.feed_http_auth(tab, request(1, "/", false));
         core.feed_http_auth_view_gone(7, tab);
         assert!(core.model().http_auth_prompts.is_empty());
+    }
+
+    #[test]
+    fn proxy_auth_prompts_separately_from_origin_auth() {
+        let (core, answers, tab) = core();
+        let mut proxy_req = request(10, "/", false);
+        proxy_req.proxy = true;
+        proxy_req.challenge = r#"Basic realm="CorpProxy""#.to_string();
+        assert_eq!(core.feed_http_auth(tab, proxy_req.clone()), None);
+        let prompt = core.model().http_auth_prompts[&tab].clone();
+        assert!(prompt.proxy);
+        assert_eq!(
+            prompt.message(),
+            "The proxy http://intranet.test is requesting your username and password. The proxy says: \u{201c}CorpProxy\u{201d}"
+        );
+        sign_in(&core);
+        assert_eq!(
+            answers.take(),
+            vec![(7, 10, r#"{"authorization":"Basic YW5hOnB3"}"#.to_string())]
+        );
+        // Subsequent proxy request for same realm uses cached proxy login.
+        let mut proxy_req2 = proxy_req;
+        proxy_req2.answer_id = 11;
+        assert_eq!(
+            core.feed_http_auth(tab, proxy_req2).as_deref(),
+            Some(r#"{"authorization":"Basic YW5hOnB3"}"#)
+        );
+        // Origin 401 with same origin+realm still prompts separately (proxy credentials do not leak to origin).
+        let mut origin_req = request(12, "/", false);
+        origin_req.challenge = r#"Basic realm="CorpProxy""#.to_string();
+        assert_eq!(core.feed_http_auth(tab, origin_req), None);
+        assert!(!core.model().http_auth_prompts[&tab].proxy);
     }
 }

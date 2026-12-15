@@ -57,13 +57,27 @@ impl MediaKeyMessageEvent {
         message_type: MediaKeyMessageType,
         message: Gc<ArrayBuffer>,
     ) -> Ref<Self> {
-        let event = CppEvent::create_for_owner_at(time_stamp, event_name, event_init.bubbles, event_init.cancelable, event_init.composed);
-        let object = allocate(vm, |_| Self { event, message_type, message });
+        let event = CppEvent::create_for_owner_at(
+            time_stamp,
+            event_name,
+            event_init.bubbles,
+            event_init.cancelable,
+            event_init.composed,
+        );
+        let object = allocate(vm, |_| Self {
+            event,
+            message_type,
+            message,
+        });
         object.event.set_owner(object);
         object
     }
 
-    pub(crate) fn construct(cx: &mut CallContext, r#type: Utf16String, event_init_dict: MediaKeyMessageEventInit) -> WebIdlResult<Ref<Self>> {
+    pub(crate) fn construct(
+        cx: &mut CallContext,
+        r#type: Utf16String,
+        event_init_dict: MediaKeyMessageEventInit,
+    ) -> WebIdlResult<Ref<Self>> {
         Ok(Self::create(
             cx.vm(),
             current_high_resolution_time(cx.realm()),

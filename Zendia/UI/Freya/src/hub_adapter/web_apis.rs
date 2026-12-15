@@ -133,9 +133,15 @@ impl HubTabAdapter {
             | "unregisterProtocolHandler"
             | "storageAccess.has"
             | "storageAccess.request"
-            | "displayMedia" => self
-                .core
-                .feed_page_permission_request(tab_id, view_id, answer_id, kind, details_json),
+            | "displayMedia"
+            | "persistentStorage.query"
+            | "persistentStorage.request" => {
+                self.core
+                    .feed_page_permission_request(tab_id, view_id, answer_id, kind, details_json)
+            }
+            "credentials.get" | "credentials.store" | "credentials.preventSilentAccess" => {
+                Some(self.core.feed_credentials_request(tab_id, kind, details_json))
+            }
             "keyboardLock" => {
                 let keys = serde_json::from_str::<serde_json::Value>(details_json)
                     .ok()

@@ -13,6 +13,7 @@
 //! time, [`DevToolsNetworkFeed::yield_to_external_client`] disconnects cleanly before Firefox DevTools is launched,
 //! allowing `AgentAdapter` to fall back seamlessly to Automation World capture while external DevTools is open.
 
+use hub_protocol::ipc_types::hub_server::messages as server;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -20,7 +21,6 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use hub_protocol::ipc_types::hub_server::messages as server;
 use zendia_browser_core::model::TabId;
 
 const MAX_BUFFERED_PER_TAB: usize = 300;
@@ -158,7 +158,10 @@ impl DevToolsNetworkFeed {
             for view_id in views {
                 st.hub_views.remove(&view_id);
                 st.hub_requests.retain(|(v, _), _| *v != view_id);
-                crate::hub::connection().post_or_log(server::ZendiaWatchNetwork { view_id, enabled: false });
+                crate::hub::connection().post_or_log(server::ZendiaWatchNetwork {
+                    view_id,
+                    enabled: false,
+                });
             }
         }
         if let Some(tx) = self.cmd_tx.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -183,7 +186,9 @@ impl DevToolsNetworkFeed {
                 .map(|pairs| {
                     pairs
                         .iter()
-                        .filter_map(|pair| Some((pair.get(0)?.as_str()?.to_string(), pair.get(1)?.as_str()?.to_string())))
+                        .filter_map(|pair| {
+                            Some((pair.get(0)?.as_str()?.to_string(), pair.get(1)?.as_str()?.to_string()))
+                        })
                         .collect()
                 })
                 .unwrap_or_default()
@@ -237,7 +242,10 @@ impl DevToolsNetworkFeed {
                 let Some(req) = st.hub_requests.remove(&(view_id, id)) else {
                     return;
                 };
-                let size = event.get("size").and_then(Value::as_u64).unwrap_or(req.body.len() as u64) as usize;
+                let size = event
+                    .get("size")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(req.body.len() as u64) as usize;
                 let (body, truncated) = if is_text_mime(&req.mime) && !req.body.is_empty() {
                     let (body, cut) = truncate_chars(&String::from_utf8_lossy(&req.body), MAX_BODY_CHARS);
                     (Some(body), cut || req.body_cut)

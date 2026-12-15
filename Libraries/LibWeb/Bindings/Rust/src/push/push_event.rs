@@ -79,7 +79,11 @@ impl PushEvent {
         self.extendable_event.event()
     }
 
-    pub(crate) fn construct(cx: &mut CallContext, r#type: Utf16String, event_init_dict: PushEventInit) -> WebIdlResult<Ref<Self>> {
+    pub(crate) fn construct(
+        cx: &mut CallContext,
+        r#type: Utf16String,
+        event_init_dict: PushEventInit,
+    ) -> WebIdlResult<Ref<Self>> {
         // 1. If eventInitDict's data member is present, let data be its value, and set event's data attribute to a
         //    new PushMessageData instance with bytes set to: if data is a BufferSource, a copy of its bytes; if data
         //    is a USVString, the result of UTF-8 encoding it.
@@ -88,7 +92,13 @@ impl PushEvent {
             PushMessageDataInit::BufferSource(source) => unsafe { source.with_bytes(<[u8]>::to_vec) },
             PushMessageDataInit::USVString(text) => text.to_utf8().into_bytes(),
         });
-        Ok(Self::create(cx.vm(), cx.realm(), &r#type, &event_init_dict.parent, data))
+        Ok(Self::create(
+            cx.vm(),
+            cx.realm(),
+            &r#type,
+            &event_init_dict.parent,
+            data,
+        ))
     }
 
     // https://w3c.github.io/push-api/#dom-pushevent-data

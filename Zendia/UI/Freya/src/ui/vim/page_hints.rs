@@ -498,16 +498,23 @@ fn draw_scroll_focus_border(
     };
     let radius = edge_aware_radius(area, viewport, 8.0 * zoom);
     let stroke = ((1.5 + 0.5 * wash_opacity) * zoom).max(1.5);
-    let border_alpha = ((195.0 + 45.0 * wash_opacity) * border_opacity).round().clamp(0.0, 240.0) as u8;
-    let glow_alpha = ((58.0 + 34.0 * wash_opacity) * border_opacity).round().clamp(0.0, 110.0) as u8;
+    let border_alpha = ((195.0 + 45.0 * wash_opacity) * border_opacity)
+        .round()
+        .clamp(0.0, 240.0) as u8;
+    let glow_alpha = ((58.0 + 34.0 * wash_opacity) * border_opacity)
+        .round()
+        .clamp(0.0, 110.0) as u8;
     let wash_alpha = (18.0 * wash_opacity).round().clamp(0.0, 24.0) as u8;
     let rim_color = match scheme {
         ResolvedScheme::Dark => {
             Color::from_argb((72.0 * border_opacity).round().clamp(0.0, 88.0) as u8, 0x1b, 0x1d, 0x2b)
         }
-        ResolvedScheme::Light => {
-            Color::from_argb((110.0 * border_opacity).round().clamp(0.0, 128.0) as u8, 0xff, 0xff, 0xff)
-        }
+        ResolvedScheme::Light => Color::from_argb(
+            (110.0 * border_opacity).round().clamp(0.0, 128.0) as u8,
+            0xff,
+            0xff,
+            0xff,
+        ),
     };
 
     let mut frame = rect()
@@ -1259,7 +1266,12 @@ mod tests {
         };
         let r_center = edge_aware_radius(center_box, (800.0, 600.0), 8.0);
         assert_eq!(
-            (r_center.top_left(), r_center.top_right(), r_center.bottom_right(), r_center.bottom_left()),
+            (
+                r_center.top_left(),
+                r_center.top_right(),
+                r_center.bottom_right(),
+                r_center.bottom_left()
+            ),
             (8.0, 8.0, 8.0, 8.0)
         );
 

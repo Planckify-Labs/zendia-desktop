@@ -525,7 +525,10 @@ impl SyncRuntime {
     /// device, sync what another device changed, follow the device list and the profile, or sign in again.
     async fn on_account_push(&mut self, payload: &str) {
         let message: serde_json::Value = serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
-        let command = message.get("command").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let command = message
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
         match command {
             "fxaccounts:command_received" => self.poll_and_dispatch_commands().await,
             "sync:collection_changed" => {
@@ -544,7 +547,8 @@ impl SyncRuntime {
                     && this_device.is_some()
                     && this_device == self.meta.device_id.as_deref()
                 {
-                    self.enter_needs_reauth("This device was disconnected from your account.").await;
+                    self.enter_needs_reauth("This device was disconnected from your account.")
+                        .await;
                     return;
                 }
                 self.refresh_devices(true).await;
@@ -555,7 +559,8 @@ impl SyncRuntime {
                 self.emit_state();
             }
             "fxaccounts:password_changed" | "fxaccounts:password_reset" | "fxaccounts:account_destroyed" => {
-                self.enter_needs_reauth("Please sign in again to reconnect your account.").await;
+                self.enter_needs_reauth("Please sign in again to reconnect your account.")
+                    .await;
             }
             _ => {}
         }

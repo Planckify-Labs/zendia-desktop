@@ -91,8 +91,10 @@ impl PageInfoWindowHost {
                 initial: section,
                 section_rx,
             };
+            let glass = crate::ui::chrome::window_glass_enabled();
             let config = WindowConfig::new_app(app)
-                .with_transparency(crate::ui::chrome::window_glass_enabled())
+                .with_transparency(glass)
+                .with_background(if glass { Color::TRANSPARENT } else { Color::WHITE })
                 // Freya keeps window titles as `&'static str`; one short title per window opened.
                 .with_title(Box::leak(format!("Page Info — {url}").into_boxed_str()))
                 .with_size(WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -136,8 +138,8 @@ impl App for PageInfoApp {
     fn render(&self) -> impl IntoElement {
         let core = use_provide_core_with_observer(Arc::clone(&self.core), |_| {});
         let _theme = use_provide_theme(&core);
-        // The desktop's Increase Contrast and Reduce Motion, for icons and glass (IconGuide.md, sections 3 and 6).
-        let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
+        // Desktop & persisted Liquid Glass appearance (LiquidGlassPort.md, InkSystem.md section 12).
+        let _appearance = crate::ui::theme::use_browser_glass_appearance(&core);
         let _text_focus = use_provide_text_focus();
         let section = use_state(|| self.initial);
         let facts = use_state(|| None::<Result<PageFacts, String>>);

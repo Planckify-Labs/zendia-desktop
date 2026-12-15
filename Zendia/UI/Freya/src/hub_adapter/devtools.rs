@@ -811,6 +811,30 @@ impl HubTabAdapter {
         Ok(())
     }
 
+    /// Yields the background agent network RDP feed so Zendia's native docked DevTools can connect cleanly.
+    pub fn yield_devtools_for_dock(&self) {
+        let yield_cb = {
+            let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());
+            dt.external_devtools_active = true;
+            dt.on_yield_devtools.clone()
+        };
+        if let Some(cb) = yield_cb {
+            cb();
+        }
+    }
+
+    /// Resumes the background agent network RDP feed after Zendia's native docked DevTools disconnects.
+    pub fn resume_devtools_after_dock(&self) {
+        let resume_cb = {
+            let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());
+            dt.external_devtools_active = false;
+            dt.on_resume_devtools.clone()
+        };
+        if let Some(cb) = resume_cb {
+            cb();
+        }
+    }
+
     pub(super) fn do_launch_devtools_client(&self, active_tab_id: Option<TabId>) -> CommandResult {
         let yield_cb = {
             let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());

@@ -88,8 +88,8 @@ struct PutBackRecord {
 }
 
 struct ControllerState {
-    views: HashMap<ChatSiteId, u64>,
-    site_topics: HashMap<ChatSiteId, String>,
+    views: HashMap<(ChatSiteId, Option<String>), u64>,
+    site_topics: HashMap<(ChatSiteId, Option<String>), String>,
     site_status: BTreeMap<ChatSiteId, WebChatSiteStatus>,
     panel_open: bool,
     active_site: Option<ChatSiteId>,
@@ -142,42 +142,82 @@ impl WebChatController {
         self.views_seq.load(Ordering::Acquire)
     }
 
+    fn active_container(&self) -> Option<String> {
+        self.core.model().webchat_active_container()
+    }
+
     pub fn view_for_site(&self, site_id: &ChatSiteId) -> Option<u64> {
+        let key = (site_id.clone(), self.active_container());
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .views
-            .get(site_id)
+            .get(&key)
             .copied()
     }
 
     pub fn ensure_view_for_site(&self, site: &ChatSite) -> Option<u64> {
+        let container = self.active_container();
+        let key = (site.id.clone(), container.clone());
         // Fast path when view already exists.
-        if let Some(view_id) = self.view_for_site(&site.id)
+        if let Some(view_id) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .views
+            .get(&key)
+            .copied()
             && self.adapter.has_view(view_id)
         {
             return Some(view_id);
         }
         // Serialize creation so the WebChatPanel UI thread and background Ask workers never race to create two Hub
-        // views for the same chat site.
+        // views for the same chat site and account container.
         let _create_guard = self.view_create_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(view_id) = self.view_for_site(&site.id) {
+        if let Some(view_id) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .views
+            .get(&key)
+            .copied()
+        {
             if self.adapter.has_view(view_id) {
                 return Some(view_id);
             }
-            self.inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .views
-                .remove(&site.id);
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).views.remove(&key);
         }
-        let view_id = self.adapter.create_auxiliary_view(&site.url)?;
+        let view_id = self
+            .adapter
+            .create_auxiliary_view_in_container(&site.url, container.as_deref())?;
         {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            st.views.insert(site.id.clone(), view_id);
+            st.views.insert(key, view_id);
         }
         self.views_seq.fetch_add(1, Ordering::AcqRel);
         Some(view_id)
+    }
+
+    /// Destroys all live Web Chat auxiliary views belonging to a removed account container.
+    pub fn remove_container_views(&self, container: &str) {
+        let removed_ids: Vec<u64> = {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ids = Vec::new();
+            st.views.retain(|(_, c), vid| {
+                if c.as_deref() == Some(container) {
+                    ids.push(*vid);
+                    false
+                } else {
+                    true
+                }
+            });
+            st.site_topics.retain(|(_, c), _| c.as_deref() != Some(container));
+            ids
+        };
+        for view_id in removed_ids {
+            self.adapter.destroy_auxiliary_view(view_id);
+        }
+        self.views_seq.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn is_loading(&self, site_id: &ChatSiteId) -> bool {
@@ -194,10 +234,11 @@ impl WebChatController {
     }
 
     pub fn navigate_home(&self, site: &ChatSite) {
+        let key = (site.id.clone(), self.active_container());
         let view_id = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            st.site_topics.remove(&site.id);
-            st.views.get(&site.id).copied()
+            st.site_topics.remove(&key);
+            st.views.get(&key).copied()
         };
         if let Some(view_id) = view_id {
             self.adapter.navigate_auxiliary_view(view_id, &site.url);
@@ -205,14 +246,16 @@ impl WebChatController {
     }
 
     pub fn new_chat_all(&self) {
-        let sites = self.core.model().chat_sites.clone();
+        let model = self.core.model();
+        let container = model.webchat_active_container();
+        let sites = model.chat_sites.clone();
         let open_views: Vec<(ChatSite, u64)> = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            st.site_topics.clear();
+            st.site_topics.retain(|(_, c), _| c != &container);
             sites
                 .into_iter()
                 .filter_map(|site| {
-                    let vid = st.views.get(&site.id).copied()?;
+                    let vid = st.views.get(&(site.id.clone(), container.clone())).copied()?;
                     Some((site, vid))
                 })
                 .collect()
@@ -938,9 +981,10 @@ impl WebChatController {
         // Honor `newChatPerPage` (default true): different page topic starts a fresh chat on this site.
         let new_chat_per_page = self.core.model().settings.webchat_new_chat_per_page;
         if new_chat_per_page && let Some(ref topic) = page_topic {
+            let topic_key = (site.id.clone(), self.active_container());
             let need_fresh = {
                 let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                st.site_topics.get(&site.id).is_some_and(|prev| prev != topic)
+                st.site_topics.get(&topic_key).is_some_and(|prev| prev != topic)
             };
             if need_fresh {
                 // Only navigate home if the site has moved away from its home page or already has replies.
@@ -964,7 +1008,7 @@ impl WebChatController {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .site_topics
-                .insert(site.id.clone(), topic.clone());
+                .insert(topic_key, topic.clone());
         }
 
         // Wait for the chat site's composer box to become ready.

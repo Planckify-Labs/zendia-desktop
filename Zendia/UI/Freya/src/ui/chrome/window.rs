@@ -1030,6 +1030,33 @@ impl Component for WindowShell {
         } else {
             (in_flow_top_bar, None)
         };
+        let devtools_dock_side = core.model().read().devtools.dock_side;
+        let devtools_dock_open = !dom_fs && core.model().read().devtools.dock_open;
+        let page_and_devtools = if devtools_dock_open {
+            use zendia_browser_core::devtools::DevToolsDockSide;
+            let page_slot = page_card.width(Size::flex(1.0)).height(Size::flex(1.0));
+            let dock_slot = crate::ui::devtools::DevToolsDockPane::new();
+            let row_or_col = rect()
+                .width(Size::fill())
+                .height(Size::flex(1.0))
+                .content(Content::Flex)
+                .direction(if devtools_dock_side == DevToolsDockSide::Bottom {
+                    Direction::Vertical
+                } else {
+                    Direction::Horizontal
+                });
+            if devtools_dock_side == DevToolsDockSide::Left {
+                row_or_col.child(dock_slot).child(page_slot)
+            } else {
+                row_or_col.child(page_slot).child(dock_slot)
+            }
+        } else {
+            rect()
+                .width(Size::fill())
+                .height(Size::flex(1.0))
+                .content(Content::Flex)
+                .child(page_card.width(Size::fill()).height(Size::flex(1.0)))
+        };
         let page_card = rect()
             .width(Size::flex(1.0))
             .height(Size::fill())
@@ -1038,7 +1065,7 @@ impl Component for WindowShell {
             .maybe_child((!dom_fs).then(crate::ui::devtools::DevToolsBanner::new))
             .maybe_child((!dom_fs).then(crate::ui::devtools::PerformanceMonitorBar::new))
             .maybe_child((!dom_fs).then(crate::ui::page::DrmNotificationBar::new))
-            .child(page_card.width(Size::fill()).height(Size::flex(1.0)))
+            .child(page_and_devtools)
             .maybe_child(floating_top_bar);
 
         let sidebar_side = layout.sidebar_side;

@@ -50,13 +50,27 @@ impl MediaEncryptedEvent {
         init_data_type: Utf16String,
         init_data: Option<Gc<ArrayBuffer>>,
     ) -> Ref<Self> {
-        let event = CppEvent::create_for_owner_at(time_stamp, event_name, event_init.bubbles, event_init.cancelable, event_init.composed);
-        let object = allocate(vm, |_| Self { event, init_data_type, init_data });
+        let event = CppEvent::create_for_owner_at(
+            time_stamp,
+            event_name,
+            event_init.bubbles,
+            event_init.cancelable,
+            event_init.composed,
+        );
+        let object = allocate(vm, |_| Self {
+            event,
+            init_data_type,
+            init_data,
+        });
         object.event.set_owner(object);
         object
     }
 
-    pub(crate) fn construct(cx: &mut CallContext, r#type: Utf16String, event_init_dict: MediaEncryptedEventInit) -> WebIdlResult<Ref<Self>> {
+    pub(crate) fn construct(
+        cx: &mut CallContext,
+        r#type: Utf16String,
+        event_init_dict: MediaEncryptedEventInit,
+    ) -> WebIdlResult<Ref<Self>> {
         Ok(Self::create(
             cx.vm(),
             current_high_resolution_time(cx.realm()),
@@ -107,7 +121,11 @@ pub unsafe extern "C" fn web_rust_eme_fire_encrypted(
             vm,
             current_high_resolution_time(realm),
             &Utf16String::from_utf8("encrypted"),
-            &EventInit { bubbles: false, cancelable: false, composed: false },
+            &EventInit {
+                bubbles: false,
+                cancelable: false,
+                composed: false,
+            },
             init_data_type,
             Some(buffer),
         );

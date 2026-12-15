@@ -2219,7 +2219,9 @@ mod tests {
             .map(|(id, _)| id.clone())
             .find(|id| id == "action:zen.action.settings")
             .expect("the Settings action matches");
-        model.results_learner.record(Some(&settings_id), std::slice::from_ref(&settings_id));
+        model
+            .results_learner
+            .record(Some(&settings_id), std::slice::from_ref(&settings_id));
         let after = actions(&model, "settings");
         assert_eq!(
             after[0],

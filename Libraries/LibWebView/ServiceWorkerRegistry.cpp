@@ -4098,7 +4098,7 @@ static String zendia_error(StringView name, StringView message)
     return answer.serialized();
 }
 
-void ServiceWorkerRegistry::zendia_service_worker_extra(ServiceWorkerClientEnvironment const& client, Optional<Web::HTML::WorkerAgentId> service_worker_agent, Optional<u64> view_id, bool has_activation, u64 request_id, u64 registration_id, String const& kind, String const& details_json, ByteBuffer)
+void ServiceWorkerRegistry::zendia_service_worker_extra(ServiceWorkerClientEnvironment const& client, Optional<Web::HTML::WorkerAgentId> service_worker_agent, Optional<u64> view_id, bool has_activation, u64 request_id, u64 registration_id, String const& kind, String const& details_json, ByteBuffer bytes)
 {
     auto reply = [connection = client.connection, request_id](String answer) {
         connection.visit_open_connection([&](auto& process) { process.async_zendia_service_worker_extra_settled(request_id, answer, {}); });
@@ -4138,7 +4138,7 @@ void ServiceWorkerRegistry::zendia_service_worker_extra(ServiceWorkerClientEnvir
     }
 
     if (kind.starts_with_bytes("notification."sv)) {
-        zendia_notification_request(client.connection, *registration, request_id, kind, details);
+        zendia_notification_request(client.connection, *registration, request_id, kind, details, move(bytes));
         return;
     }
 
@@ -4172,7 +4172,7 @@ void ServiceWorkerRegistry::zendia_service_worker_extra(ServiceWorkerClientEnvir
     Application::the().zendia_ask_ui_for_service_worker(kind, details.serialized(), move(reply));
 }
 
-void ServiceWorkerRegistry::zendia_notification_request(ServiceWorkerClientConnection const& connection, Registration& registration, u64 request_id, StringView kind, JsonObject const& details)
+void ServiceWorkerRegistry::zendia_notification_request(ServiceWorkerClientConnection const& connection, Registration& registration, u64 request_id, StringView kind, JsonObject const& details, ByteBuffer bytes)
 {
     auto reply = [&](String answer) {
         if (request_id == 0)
@@ -4195,7 +4195,7 @@ void ServiceWorkerRegistry::zendia_notification_request(ServiceWorkerClientConne
             reply(zendia_error("TypeError"sv, "Notifications are not available in a third-party context"sv));
             return;
         }
-        NotificationManager::the().show_for_service_worker(*this, registration.id, origin, is_private, details);
+        NotificationManager::the().show_for_service_worker(*this, registration.id, origin, is_private, details, move(bytes));
         reply("{}"_string);
         return;
     }
@@ -4285,6 +4285,25 @@ bool ServiceWorkerRegistry::zendia_dispatch_push(StringView scope_url, Optional<
     JsonObject details;
     details.set("hasData"sv, data.has_value());
     return zendia_dispatch_functional_event(*registration, "push"_string, details.serialized(), data.value_or({}));
+}
+
+// https://w3c.github.io/push-api/#the-pushsubscriptionchange-event
+bool ServiceWorkerRegistry::zendia_dispatch_push_subscription_change(StringView scope_url, StringView details_json)
+{
+    Registration* registration = nullptr;
+    for (auto& [key, candidate] : m_registration_map) {
+        if (key.serialized_scope_url == scope_url && !key.partition.has_cross_site_ancestor) {
+            registration = candidate.ptr();
+            break;
+        }
+    }
+    if (!registration)
+        return false;
+
+    auto parsed = JsonValue::from_string(details_json);
+    auto details = parsed.is_error() || !parsed.value().is_object() ? JsonObject {} : parsed.value().as_object();
+    details.set("registrationId"sv, registration->id);
+    return zendia_dispatch_functional_event(*registration, "pushsubscriptionchange"_string, details.serialized(), {});
 }
 
 // https://notifications.spec.whatwg.org/#activating-a-notification

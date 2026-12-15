@@ -566,7 +566,10 @@ fn visit_compilation(
         };
         if rule.rule_type() == NativeRuleType::Import {
             return sheet.imported_sheet(rule.identity()).is_some_and(|imported| {
-                imported.rules().visit_rules(&mut |child| visit(child, &imported)).is_break()
+                imported
+                    .rules()
+                    .visit_rules(&mut |child| visit(child, &imported))
+                    .is_break()
             });
         }
         rule.visit_children(&mut |child| visit(child, sheet)).is_break()

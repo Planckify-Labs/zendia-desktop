@@ -68,15 +68,15 @@ impl StubBackend {
             if state.model.focus.surface != Some(FocusSurface::Explorer) {
                 return;
             }
-            if state.model.layout.sidebar_expanded || state.model.essential_tabs().is_empty() {
-                state.model.focus.essentials_popover_open = false;
-            } else if state.model.focus.essentials_popover_open
-                && tab_id.is_some_and(|id| {
-                    state
-                        .model
-                        .tab(id)
-                        .is_some_and(|tab| tab.kind != crate::model::TabKind::Essential)
-                })
+            if state.model.layout.sidebar_expanded
+                || state.model.essential_tabs().is_empty()
+                || (state.model.focus.essentials_popover_open
+                    && tab_id.is_some_and(|id| {
+                        state
+                            .model
+                            .tab(id)
+                            .is_some_and(|tab| tab.kind != crate::model::TabKind::Essential)
+                    }))
             {
                 state.model.focus.essentials_popover_open = false;
             }

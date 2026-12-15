@@ -70,7 +70,12 @@ pub fn sample_job(pages: usize) -> RenderedJob {
                     rgb[i..i + 3].copy_from_slice(&[shade, shade, shade + 10]);
                 }
             }
-            SheetImage { width, height, rgb }
+            SheetImage {
+                width,
+                height,
+                rgb,
+                text_runs: Vec::new(),
+            }
         })
         .collect();
     let previews = sheets.iter().map(|sheet| preview_png(sheet, height)).collect();
@@ -166,14 +171,24 @@ fn render_job(
         geometry.content_height_css,
     );
     adapter.destroy_print_view(print_view);
-    let (rgba, width, height, dpr, breaks) = result?;
+    let (rgba, width, height, dpr, breaks, text_runs) = result?;
 
     let sheet_rows = (geometry.content_height_css * dpr).floor() as usize;
     let breaks: Vec<usize> = breaks.iter().map(|y| (y * dpr).round() as usize).collect();
     let cuts = print::cut_sheets(&rgba, width, height, sheet_rows, &breaks);
     let sheets: Vec<SheetImage> = cuts
         .iter()
-        .map(|rows| print::sheet_image(&rgba, width, *rows))
+        .map(|rows| {
+            let mut sheet = print::sheet_image(&rgba, width, *rows);
+            sheet.text_runs = print::slice_text_runs(
+                text_runs
+                    .iter()
+                    .map(|r| (r.x, r.y, r.w, r.h, r.font_size, r.text.as_str())),
+                dpr,
+                *rows,
+            );
+            sheet
+        })
         .collect();
     let previews = sheets.iter().map(|sheet| preview_png(sheet, sheet_rows)).collect();
     let current_page = ((scroll_fraction * sheets.len() as f64) as usize).min(sheets.len().saturating_sub(1));
@@ -380,7 +395,14 @@ fn simplified_copy(adapter: &HubTabAdapter, core: &StubBackend, view_id: u64) ->
     ))
 }
 
-type Picture = (Vec<u8>, usize, usize, f64, Vec<f64>);
+type Picture = (
+    Vec<u8>,
+    usize,
+    usize,
+    f64,
+    Vec<f64>,
+    Vec<zendia_automation::PrintTextRun>,
+);
 
 /// Waits for the copy, measures it and pictures it whole.
 fn picture_copy(
@@ -392,7 +414,7 @@ fn picture_copy(
     height_css: f64,
 ) -> Result<Picture, String> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let (layout_height, breaks) = loop {
+    let (layout_height, breaks, text_runs) = loop {
         if Instant::now() > deadline {
             return Err("The page took too long to lay out for printing".to_string());
         }
@@ -407,9 +429,10 @@ fn picture_copy(
                 height,
                 breaks,
                 marker: seen,
+                text_runs,
                 ..
             }) if seen == marker => {
-                break (height, breaks);
+                break (height, breaks, text_runs);
             }
             _ => std::thread::sleep(Duration::from_millis(250)),
         }
@@ -427,7 +450,7 @@ fn picture_copy(
     loop {
         if let Some(result) = adapter.take_screenshot_result(request) {
             let (width, height, rgba) = result.ok_or("The page could not be pictured")?;
-            return Ok((rgba, width as usize, height as usize, dpr, breaks));
+            return Ok((rgba, width as usize, height as usize, dpr, breaks, text_runs));
         }
         if Instant::now() > deadline {
             return Err("The page could not be pictured".to_string());

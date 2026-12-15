@@ -295,12 +295,11 @@ impl Component for FolderGroup {
                 let page_drop_active = drag.as_ref().is_some_and(|d| d.page_drop.is_some());
                 let suppress_insert_bars = group_merge_active || page_drop_active;
                 let active_drag_target = drag.as_ref().and_then(|d| d.target);
-                let tab_arriving = !suppress_insert_bars
-                    && drag.as_ref().is_some_and(|drag| {
-                        !drag.is_preview
-                            && matches!(drag.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if id == folder_id)
-                            && !self.node.tabs.iter().any(|tab| tab.id == drag.tab_id)
-                    });
+                let tab_arriving = !suppress_insert_bars && drag.as_ref().is_some_and(|drag| {
+                    !drag.is_preview
+                        && matches!(drag.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if id == folder_id)
+                        && !self.node.tabs.iter().any(|tab| tab.id == drag.tab_id)
+                });
                 let folder_drop = state
                     .dragging_folder
                     .read()
@@ -782,9 +781,7 @@ impl Component for FolderHeaderRow {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
                 popup_open.set_if_modified(false);
-                if sidebar_state
-                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
-                {
+                if sidebar_state.is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort()) {
                     if let Some(menu_state) = &menu_state {
                         menu_state.suppress_context_menu_briefly();
                     }
@@ -1541,62 +1538,59 @@ impl Component for FolderTabsPopup {
                             .height(Size::px(popup_h))
                             .corner_radius(CornerRadius::new_all(10.0))
                             .overflow(Overflow::Clip)
-                        .on_pointer_over(move |_| popup_hovered.set_if_modified(true))
-                        .on_pointer_out(move |_| {
-                            popup_hovered.set_if_modified(false);
-                            let seq = popup_seq.peek().wrapping_add(1);
-                            popup_seq.set(seq);
-                            spawn(async move {
-                                timer(FOLDER_POPUP_LEAVE_GRACE).await;
-                                if *popup_seq.peek() == seq && !*popup_hovered.peek() && !*header_hovered.peek() {
+                            .on_pointer_over(move |_| popup_hovered.set_if_modified(true))
+                            .on_pointer_out(move |_| {
+                                popup_hovered.set_if_modified(false);
+                                let seq = popup_seq.peek().wrapping_add(1);
+                                popup_seq.set(seq);
+                                spawn(async move {
+                                    timer(FOLDER_POPUP_LEAVE_GRACE).await;
+                                    if *popup_seq.peek() == seq && !*popup_hovered.peek() && !*header_hovered.peek() {
+                                        popup_open.set_if_modified(false);
+                                    }
+                                });
+                            })
+                            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                                if matches!(e.key, Key::Named(NamedKey::Escape)) {
                                     popup_open.set_if_modified(false);
                                 }
-                            });
-                        })
-                        .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                        .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                            if matches!(e.key, Key::Named(NamedKey::Escape)) {
-                                popup_open.set_if_modified(false);
-                            }
-                        })
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .height(Size::px(36.0))
-                                .padding(Gaps::new(0.0, 8.0, 0.0, 10.0))
-                                .spacing(6.0)
-                                .direction(Direction::Horizontal)
-                                .content(Content::Flex)
-                                .cross_align(Alignment::center())
-                                .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
-                                .child(
-                                    TextField::new(self.query)
-                                        .a11y_id(search_a11y)
-                                        .placeholder("Search tabs...")
-                                        .width(Size::flex(1.0))
-                                        .color(palette.text)
-                                        .placeholder_color(palette.text_muted),
-                                ),
-                        )
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .height(Size::px(1.0))
-                                .background(palette.divider),
-                        )
-                        .child(
-                            ScrollView::new()
-                                .width(Size::fill())
-                                .height(Size::px(list_h))
-                                .child(
+                            })
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::px(36.0))
+                                    .padding(Gaps::new(0.0, 8.0, 0.0, 10.0))
+                                    .spacing(6.0)
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::center())
+                                    .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                    .child(
+                                        TextField::new(self.query)
+                                            .a11y_id(search_a11y)
+                                            .placeholder("Search tabs...")
+                                            .width(Size::flex(1.0))
+                                            .color(palette.text)
+                                            .placeholder_color(palette.text_muted),
+                                    ),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::px(1.0))
+                                    .background(palette.divider),
+                            )
+                            .child(
+                                ScrollView::new().width(Size::fill()).height(Size::px(list_h)).child(
                                     rect()
                                         .width(Size::fill())
                                         .padding(Gaps::new_all(4.0))
                                         .spacing(2.0)
                                         .children(rows),
                                 ),
-                        ),
-                ),
+                            ),
+                    ),
             )
     }
 }

@@ -139,6 +139,8 @@ public:
     void zendia_service_worker_extra(ServiceWorkerClientEnvironment const&, Optional<Web::HTML::WorkerAgentId> service_worker_agent, Optional<u64> view_id, bool has_activation, u64 request_id, u64 registration_id, String const& kind, String const& details_json, ByteBuffer bytes);
     // Zendia: A push message for the first-party registration of the scope; false if there is none to take it.
     bool zendia_dispatch_push(StringView scope_url, Optional<ByteBuffer> data);
+    // Zendia: A pushsubscriptionchange event for the first-party registration of the scope.
+    bool zendia_dispatch_push_subscription_change(StringView scope_url, StringView details_json);
     // Zendia: The user clicked or closed a notification of the registration ("notificationclick",
     // "notificationclose"); false if no worker can take the event.
     bool zendia_dispatch_notification_event(Web::ServiceWorker::ServiceWorkerRegistrationId, StringView type, JsonObject const& notification);
@@ -477,7 +479,7 @@ private:
     void zendia_window_client_became_ready(Web::HTML::EnvironmentId const&);
     void zendia_open_window(ServiceWorkerRecord&, Web::ServiceWorker::ServiceWorkerRequestId, JsonObject const& details);
     void zendia_focus_client(ServiceWorkerRecord&, Web::ServiceWorker::ServiceWorkerRequestId, JsonObject const& details);
-    void zendia_notification_request(ServiceWorkerClientConnection const&, Registration&, u64 request_id, StringView kind, JsonObject const& details);
+    void zendia_notification_request(ServiceWorkerClientConnection const&, Registration&, u64 request_id, StringView kind, JsonObject const& details, ByteBuffer bytes);
     Vector<ZendiaWindowOpening> m_zendia_window_openings;
     static RegistrationKey registration_key(Partition const&, URL::URL const& scope_url);
 

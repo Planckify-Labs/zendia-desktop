@@ -193,6 +193,7 @@ mod tests {
         info.set_permission(SitePermissionKind::Cookies, PermissionState::AllowSession);
         info.set_permission(SitePermissionKind::Autoplay, PermissionState::BlockAll);
         info.set_permission(SitePermissionKind::Camera, PermissionState::Block);
+        info.set_permission(SitePermissionKind::Popups, PermissionState::Block);
 
         let record = record_from_sites([&info], &[]);
         let kinds: Vec<_> = permissions_for(&record, "https://example.com")
@@ -204,7 +205,7 @@ mod tests {
             vec![
                 (SitePermissionKind::Xr, PermissionState::Allow),
                 (SitePermissionKind::Cookies, PermissionState::AllowSession),
-                (SitePermissionKind::Camera, PermissionState::Block),
+                (SitePermissionKind::Popups, PermissionState::Block),
             ],
             "engine kinds stay out; the rest keep their order"
         );

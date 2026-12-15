@@ -34,6 +34,10 @@ pub(super) enum PendingPagePermission {
         answer_id: u64,
         details_json: String,
     },
+    /// `navigator.storage.persist()`: the user decides whether the site may keep persistent storage.
+    PersistentStorage {
+        origin: String,
+    },
 }
 
 /// The prompt of a Push request is keyed apart from the view's own page requests.
@@ -142,6 +146,10 @@ impl StubBackend {
             "storageAccess.has" => Some(granted(self.has_storage_access(tab_id, &document))),
             "storageAccess.request" => self.feed_storage_access_request(tab_id, view_id, answer_id, document),
             "displayMedia" => self.feed_display_media_request(tab_id, view_id, answer_id, document),
+            "persistentStorage.query" => {
+                Some(serde_json::json!({ "persisted": self.has_persistent_storage(tab_id, &document) }).to_string())
+            }
+            "persistentStorage.request" => self.feed_persistent_storage_request(tab_id, view_id, answer_id, document),
             _ => Some(r#"{"error":"unavailable"}"#.to_string()),
         }
     }
@@ -293,6 +301,54 @@ impl StubBackend {
         None
     }
 
+    /// Whether `document`'s origin currently has persistent storage granted (`navigator.storage.persisted()`).
+    fn has_persistent_storage(&self, tab_id: TabId, document: &RequestingDocument) -> bool {
+        if !document.secure || self.is_private_tab(tab_id) {
+            return false;
+        }
+        let origin = origin_for_url(&document.origin);
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.model.site_info.get(&origin).is_some_and(|info| {
+            info.permission_state(crate::site_info::SitePermissionKind::PersistentStorage)
+                == crate::site_info::PermissionState::Allow
+        })
+    }
+
+    /// A page asks for persistent storage (`navigator.storage.persist()`): private tabs and insecure contexts are
+    /// always denied; prior Allow/Block decisions answer immediately; otherwise a permission prompt asks the user.
+    fn feed_persistent_storage_request(
+        &self,
+        tab_id: TabId,
+        view_id: u64,
+        answer_id: u64,
+        document: RequestingDocument,
+    ) -> Option<String> {
+        if !document.secure || self.is_private_tab(tab_id) {
+            return Some(granted(false));
+        }
+        let origin = origin_for_url(&document.origin);
+        {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(info) = state.model.site_info.get(&origin) {
+                match info.permission_state(crate::site_info::SitePermissionKind::PersistentStorage) {
+                    crate::site_info::PermissionState::Allow => return Some(granted(true)),
+                    crate::site_info::PermissionState::Block => return Some(granted(false)),
+                    _ => {}
+                }
+            }
+        }
+        self.ask_page_permission(
+            tab_id,
+            view_id,
+            answer_id,
+            PermissionPromptKind::PersistentStorage,
+            &origin,
+            None,
+            PendingPagePermission::PersistentStorage { origin: origin.clone() },
+        );
+        None
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn ask_page_permission(
         &self,
@@ -419,6 +475,23 @@ impl StubBackend {
                 }
                 granted(false)
             }
+            Some(PendingPagePermission::PersistentStorage { origin }) => {
+                let state = match outcome {
+                    PermissionAnswerOutcome::AllowAlways | PermissionAnswerOutcome::AllowOnce => {
+                        Some(crate::site_info::PermissionState::Allow)
+                    }
+                    PermissionAnswerOutcome::Block => Some(crate::site_info::PermissionState::Block),
+                    _ => None,
+                };
+                if let Some(state) = state {
+                    let _ = self.invoke(Command::SitePermissionSet {
+                        origin: Some(origin),
+                        permission: crate::site_info::SitePermissionKind::PersistentStorage,
+                        state,
+                    });
+                }
+                granted(allowed)
+            }
             None => return,
         };
         if let Some(source) = self.current_tab_source() {
@@ -471,6 +544,7 @@ impl StubBackend {
         self.feed_permission_prompt_cancelled(view_id, Some(PermissionPromptKind::ProtocolHandler), None);
         self.feed_permission_prompt_cancelled(view_id, Some(PermissionPromptKind::StorageAccess), None);
         self.feed_permission_prompt_cancelled(view_id, Some(PermissionPromptKind::ScreenShare), None);
+        self.feed_permission_prompt_cancelled(view_id, Some(PermissionPromptKind::PersistentStorage), None);
     }
 
     /// Keeps (`Some(true)`), refuses (`Some(false)`) or forgets (`None`) `embedded`'s access to its cookies under
@@ -773,9 +847,11 @@ mod tests {
             PermissionDecisionAction::Allow,
         );
         assert_eq!(engine.answers.lock().unwrap().last().unwrap().2, r#"{"granted":true}"#);
+        let last_grants: serde_json::Value =
+            serde_json::from_str(engine.grants.lock().unwrap().last().unwrap()).unwrap();
         assert_eq!(
-            engine.grants.lock().unwrap().last().unwrap(),
-            r#"{"grants":[{"embedded":"https://widgets.example","private":false,"top":"https://news.example"}]}"#
+            last_grants,
+            serde_json::json!({"grants": [{"embedded": "https://widgets.example", "private": false, "top": "https://news.example"}]})
         );
         // Kept: no prompt, no gesture needed.
         let no_gesture = EMBEDDED.replace(r#""activation":true"#, r#""activation":false"#);
@@ -845,6 +921,54 @@ mod tests {
                 .last()
                 .unwrap()
                 .contains(r#""private":true"#)
+        );
+    }
+
+    #[test]
+    fn persistent_storage_prompts_and_persists_per_site() {
+        let (core, engine, tab) = core();
+        let req = r#"{"origin":"https://notes.example","topLevelOrigin":"https://notes.example","secure":true,"activation":true}"#;
+        assert_eq!(
+            core.feed_page_permission_request(tab, 7, 1, "persistentStorage.query", req)
+                .as_deref(),
+            Some(r#"{"persisted":false}"#)
+        );
+        assert_eq!(
+            core.feed_page_permission_request(tab, 7, 2, "persistentStorage.request", req),
+            None
+        );
+        let prompt = core.model().permission_prompts[0].clone();
+        assert_eq!(
+            prompt.message(),
+            "Allow notes.example to store data in persistent storage?"
+        );
+        answer(
+            &core,
+            PermissionPromptKind::PersistentStorage,
+            PermissionDecisionAction::Allow,
+        );
+        assert_eq!(engine.answers.lock().unwrap().last().unwrap().2, r#"{"granted":true}"#);
+        assert_eq!(
+            core.feed_page_permission_request(tab, 7, 3, "persistentStorage.query", req)
+                .as_deref(),
+            Some(r#"{"persisted":true}"#)
+        );
+        assert_eq!(
+            core.feed_page_permission_request(tab, 7, 4, "persistentStorage.request", req)
+                .as_deref(),
+            Some(r#"{"granted":true}"#)
+        );
+        // Private tabs always report false and never prompt.
+        core.state.lock().unwrap().model.private_tabs.insert(tab);
+        assert_eq!(
+            core.feed_page_permission_request(tab, 7, 5, "persistentStorage.query", req)
+                .as_deref(),
+            Some(r#"{"persisted":false}"#)
+        );
+        assert_eq!(
+            core.feed_page_permission_request(tab, 7, 6, "persistentStorage.request", req)
+                .as_deref(),
+            Some(r#"{"granted":false}"#)
         );
     }
 }

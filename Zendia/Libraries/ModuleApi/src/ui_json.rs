@@ -48,12 +48,10 @@ fn tone(value: &Value) -> UiTone {
     }
 }
 
+type ActionResolver<'a> = &'a dyn Fn(&str, Vec<(String, String)>) -> Option<UiAction>;
+
 /// The action of `value[key]`, which `resolve` turns from a name and arguments into a command, or refuses.
-fn action(
-    value: &Value,
-    key: &str,
-    resolve: &dyn Fn(&str, Vec<(String, String)>) -> Option<UiAction>,
-) -> Option<UiAction> {
+fn action(value: &Value, key: &str, resolve: ActionResolver<'_>) -> Option<UiAction> {
     let action = value.get(key)?;
     let (name, args) = match action {
         Value::String(name) => (name.clone(), Vec::new()),
@@ -81,11 +79,7 @@ fn action(
     resolve(&name, args)
 }
 
-fn children(
-    value: &Value,
-    resolve: &dyn Fn(&str, Vec<(String, String)>) -> Option<UiAction>,
-    depth: usize,
-) -> Vec<UiNode> {
+fn children(value: &Value, resolve: ActionResolver<'_>, depth: usize) -> Vec<UiNode> {
     value
         .get("children")
         .and_then(Value::as_array)
@@ -99,11 +93,7 @@ fn children(
 
 const MAXIMUM_DEPTH: usize = 32;
 
-fn node(
-    value: &Value,
-    resolve: &dyn Fn(&str, Vec<(String, String)>) -> Option<UiAction>,
-    depth: usize,
-) -> Option<UiNode> {
+fn node(value: &Value, resolve: ActionResolver<'_>, depth: usize) -> Option<UiNode> {
     if depth > MAXIMUM_DEPTH {
         return None;
     }
@@ -194,10 +184,7 @@ fn node(
 }
 
 /// The declared UI of the JSON, or None if it isn't any.
-pub fn ui_node_from_json(
-    value: &Value,
-    resolve: &dyn Fn(&str, Vec<(String, String)>) -> Option<UiAction>,
-) -> Option<UiNode> {
+pub fn ui_node_from_json(value: &Value, resolve: ActionResolver<'_>) -> Option<UiNode> {
     node(value, resolve, 0)
 }
 

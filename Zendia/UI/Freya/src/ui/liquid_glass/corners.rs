@@ -209,10 +209,7 @@ mod tests {
             Corners::split_right(6.0).radii(100.0, 36.0, None),
             [6.0, 18.0, 18.0, 6.0]
         );
-        assert_eq!(
-            Corners::split_top(6.0).radii(52.0, 120.0, None),
-            [26.0, 26.0, 6.0, 6.0]
-        );
+        assert_eq!(Corners::split_top(6.0).radii(52.0, 120.0, None), [26.0, 26.0, 6.0, 6.0]);
         assert_eq!(
             Corners::split_vertical_middle(6.0).radii(52.0, 80.0, None),
             [6.0, 6.0, 6.0, 6.0]

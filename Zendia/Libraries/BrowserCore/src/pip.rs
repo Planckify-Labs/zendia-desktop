@@ -358,10 +358,7 @@ pub fn document_window_size(requested: (i32, i32), screen_size: (i32, i32)) -> (
     } else {
         (600, 400)
     };
-    let max = (
-        (screen_size.0 * 3 / 4).max(240),
-        (screen_size.1 * 3 / 4).max(52),
-    );
+    let max = ((screen_size.0 * 3 / 4).max(240), (screen_size.1 * 3 / 4).max(52));
     (width.clamp(240, max.0), height.clamp(52, max.1))
 }
 

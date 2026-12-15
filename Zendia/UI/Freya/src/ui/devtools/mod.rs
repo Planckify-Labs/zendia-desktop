@@ -10,12 +10,14 @@
 
 pub mod banner;
 pub mod compositor_layers;
+pub mod dock;
 pub mod modals;
 pub mod performance_monitor;
 pub mod task_manager;
 
 pub use banner::DevToolsBanner;
 pub use compositor_layers::{CompositorLayersView, CompositorLayersWindowHost, use_provide_compositor_layers_host};
+pub use dock::{DevToolsDockPane, try_use_devtools_session, use_provide_devtools_session};
 pub use modals::{
     CrashReportReviewCard, CrashReportsCard, DevToolsModalLayer, DevToolsModalState, ShortcutsCard,
     WebCompatReportCard, use_provide_devtools_modals,

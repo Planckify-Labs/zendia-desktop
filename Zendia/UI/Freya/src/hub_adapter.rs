@@ -408,6 +408,7 @@ impl HubTabAdapter {
         if self.has_view(view_id) && !media_url.is_empty() {
             use zendia_browser_core::site_info::{PermissionState, SitePermissionKind};
             let rows: Vec<(SitePermissionKind, Option<PermissionState>)> = [
+                (Web_Permissions_PermissionName::Camera, SitePermissionKind::Camera),
                 (
                     Web_Permissions_PermissionName::Geolocation,
                     SitePermissionKind::Location,
@@ -441,7 +442,7 @@ impl HubTabAdapter {
             self.core.feed_engine_site_permissions(&media_url, &rows);
             self.core.feed_tab_device_usage(
                 self.tab_id_for_view(view_id),
-                None,
+                Some(state.uses_camera_indicator_visible),
                 Some(state.is_capturing_audio || state.uses_microphone_indicator_visible),
                 None,
                 Some(state.uses_location_indicator_visible),
@@ -1682,10 +1683,15 @@ impl HubTabAdapter {
     ///
     /// Auxiliary views share the browser's cookies like any tab without appearing in the tab sidebar.
     pub fn create_auxiliary_view(&self, url: &str) -> Option<u64> {
+        self.create_auxiliary_view_in_container(url, None)
+    }
+
+    /// Creates a persistent non-tab Hub view in an optional isolated browsing container (`ZendiaCreateViewInContainer`
+    /// when `container` is `Some`, or regular browsing when `None`) and navigates it to `url`.
+    pub fn create_auxiliary_view_in_container(&self, url: &str, container: Option<&str>) -> Option<u64> {
         let (_, device_pixel_ratio) = self.viewport();
-        let hub = hub::connection();
-        let created = match hub.send_sync(server::CreateView {
-            request: Hub_NewViewRequest {
+        let created = match create_tab_view(
+            Hub_NewViewRequest {
                 is_private: WebView_IsPrivate::No,
                 device_pixel_ratio,
                 maximum_frames_per_second: page_frame_rate(),
@@ -1697,7 +1703,8 @@ impl HubTabAdapter {
                 websites_prefer_dark: false,
                 is_tab: false,
             },
-        }) {
+            container.map(str::to_string),
+        ) {
             Ok(created) => created,
             Err(error) => {
                 eprintln!("zendia: Unable to create web chat view for `{url}`: {error}");

@@ -49,10 +49,11 @@ fn insert_binding_requires_field(command: &str) -> bool {
 }
 
 fn is_bare_escape(stroke: Option<KeyStroke>) -> bool {
-    stroke == Some(KeyStroke::new(
-        zendia_keymap::KeyModifiers::NONE,
-        zendia_keymap::KeyCode::Escape,
-    ))
+    stroke
+        == Some(KeyStroke::new(
+            zendia_keymap::KeyModifiers::NONE,
+            zendia_keymap::KeyCode::Escape,
+        ))
 }
 
 struct VimEngines {
@@ -431,10 +432,7 @@ impl KeymapController {
         if vim_consumed {
             return true;
         }
-        if was_idle
-            && mode == InputMode::Normal
-            && is_bare_escape(stroke)
-            && core.model().peek().scroll_focus.is_some()
+        if was_idle && mode == InputMode::Normal && is_bare_escape(stroke) && core.model().peek().scroll_focus.is_some()
         {
             core.invoke_or_log(Command::Page(
                 zendia_browser_core::page_actions::PageAction::ScrollReset,

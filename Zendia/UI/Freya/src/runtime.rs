@@ -1699,6 +1699,9 @@ impl BrowserRuntime {
                         *local_y,
                     );
                 }
+                ViewRequest::WebChatAccountRemoved { container } => {
+                    self.webchat_controller.remove_container_views(container);
+                }
                 ViewRequest::ProfileLaunchRequested { root_dir, .. } => {
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe)

@@ -22,8 +22,8 @@ use crate::import::browsers::{
     arc_sidebar_path, discover_chromium_profiles, discover_mozilla_profiles, has_chromium_bookmarks,
     has_chromium_history, has_chromium_passwords, has_firefox_bookmarks, has_firefox_history, has_firefox_passwords,
     has_zen_spaces, parse_arc_sidebar, parse_bookmarks_html, parse_firefox_bookmarks_json, read_chromium_bookmarks,
-    read_chromium_history, read_chromium_passwords, read_firefox_bookmarks, read_firefox_history,
-    read_firefox_cookies, read_firefox_passwords, read_zen_spaces,
+    read_chromium_history, read_chromium_passwords, read_firefox_bookmarks, read_firefox_cookies, read_firefox_history,
+    read_firefox_passwords, read_zen_spaces,
 };
 use crate::import::crypto::{ChromiumPasswordDecryptor, platform_chromium_decryptor};
 use crate::onboarding::{ImportProfile, ImportSource};
@@ -56,7 +56,13 @@ pub enum ImportResourceKind {
 }
 
 impl ImportResourceKind {
-    pub const ALL: [Self; 5] = [Self::Bookmarks, Self::History, Self::Passwords, Self::Spaces, Self::Cookies];
+    pub const ALL: [Self; 5] = [
+        Self::Bookmarks,
+        Self::History,
+        Self::Passwords,
+        Self::Spaces,
+        Self::Cookies,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -998,7 +1004,8 @@ pub fn run_profile_import(
                         Err(e) => payload.warnings.push(format!("Passwords ({}): {e}", prof.name)),
                     }
                 }
-                if want(ImportResourceKind::Cookies) && prof.available_resources.contains(&ImportResourceKind::Cookies) {
+                if want(ImportResourceKind::Cookies) && prof.available_resources.contains(&ImportResourceKind::Cookies)
+                {
                     match read_firefox_cookies(&profile_dir) {
                         Ok(cookies) => payload.cookies.extend(cookies),
                         Err(e) => payload.warnings.push(format!("Cookies ({}): {e}", prof.name)),
@@ -1233,7 +1240,11 @@ mod tests {
     fn firefox_cookies_are_read_for_the_default_context_only() {
         let dir = std::env::temp_dir().join(format!("zendia-import-cookies-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let future = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 86_400;
+        let future = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 86_400;
         SqliteDb::create_for_test(
             &dir.join("cookies.sqlite"),
             &[

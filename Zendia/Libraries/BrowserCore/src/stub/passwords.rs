@@ -44,6 +44,8 @@ pub(super) struct LoginsRuntime {
     generated: BTreeMap<TabId, String>,
     /// Known breaches, once fetched (`passwords.breach_alerts`).
     breaches: Vec<passwords::Breach>,
+    /// Origins that called `navigator.credentials.preventSilentAccess()` this session.
+    prevent_silent_access: std::collections::HashSet<String>,
     next_seq: u64,
 }
 
@@ -402,6 +404,96 @@ impl StubBackend {
             tab_id,
             prompt: Some(prompt),
         });
+    }
+
+    /// Handles `navigator.credentials.{get,store,preventSilentAccess}` requests for `PasswordCredential`
+    /// (`zendia_page_request` kinds `"credentials.get"`, `"credentials.store"`, `"credentials.preventSilentAccess"`).
+    pub fn feed_credentials_request(&self, tab_id: TabId, kind: &str, details_json: &str) -> String {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(details_json) else {
+            return "{}".to_string();
+        };
+        let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+        let flag = |key: &str| value.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let origin = crate::site_info::origin_for_url(text("origin"));
+        if !flag("secure") || origin.is_empty() {
+            return "{}".to_string();
+        }
+        match kind {
+            "credentials.preventSilentAccess" => {
+                let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                state.logins_runtime.prevent_silent_access.insert(origin);
+                "{}".to_string()
+            }
+            "credentials.store" => {
+                if !flag("sameOriginWithAncestors") {
+                    return "{}".to_string();
+                }
+                let username = text("id").to_string();
+                let password = text("password").to_string();
+                if password.is_empty() {
+                    return "{}".to_string();
+                }
+                {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.logins_runtime.prevent_silent_access.remove(&origin);
+                }
+                self.on_login_submitted(
+                    tab_id,
+                    SubmittedLogin {
+                        origin,
+                        username,
+                        password,
+                        old_password: None,
+                        form_action_origin: None,
+                        http_realm: None,
+                        username_field: String::new(),
+                        password_field: String::new(),
+                    },
+                );
+                "{}".to_string()
+            }
+            "credentials.get" => {
+                if !flag("sameOriginWithAncestors") {
+                    return "{}".to_string();
+                }
+                let mediation = text("mediation");
+                // `required` and `conditional` never resolve silently without explicit user mediation.
+                if matches!(mediation, "required" | "conditional") {
+                    return "{}".to_string();
+                }
+                let (logins, autofill) = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    if state.model.private_tabs.contains(&tab_id)
+                        || state.logins_runtime.key.is_none()
+                        || state.logins_runtime.prevent_silent_access.contains(&origin)
+                    {
+                        return "{}".to_string();
+                    }
+                    (
+                        state.logins_runtime.logins.logins.clone(),
+                        state.model.settings.passwords_autofill,
+                    )
+                };
+                if !autofill {
+                    return "{}".to_string();
+                }
+                let base = |host: &str| self.base_domain(host);
+                let matches = passwords::logins_for(&logins, &origin, None, &base);
+                if matches.len() != 1 {
+                    return "{}".to_string();
+                }
+                let login = matches[0].0;
+                if login.username.is_empty() || login.password.is_empty() {
+                    return "{}".to_string();
+                }
+                serde_json::json!({
+                    "id": login.username,
+                    "password": login.password,
+                })
+                .to_string()
+            }
+            _ => "{}".to_string(),
+        }
     }
 
     /// The tab began loading a page: a folded prompt older than Firefox's 10 seconds goes, an open one stays.
@@ -1203,6 +1295,50 @@ mod tests {
         })
         .unwrap();
         assert_eq!(core.model().logins[0].origin, "https://a.test");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn password_credential_api_gets_stores_and_respects_prevent_silent_access() {
+        let (core, path, _) = core_with_logins();
+        let tab = core.model().tabs[0].id;
+        core.invoke(Command::LoginSave {
+            guid: None,
+            origin: "https://app.example.org".into(),
+            username: "ada".into(),
+            password: "s3cr3t!".into(),
+        })
+        .unwrap();
+
+        let get_details = r#"{"origin":"https://app.example.org","secure":true,"mediation":"optional","sameOriginWithAncestors":true}"#;
+        let got: serde_json::Value =
+            serde_json::from_str(&core.feed_credentials_request(tab, "credentials.get", get_details)).unwrap();
+        assert_eq!(got["id"], "ada");
+        assert_eq!(got["password"], "s3cr3t!");
+
+        // preventSilentAccess blocks subsequent silent/optional gets for the origin.
+        core.feed_credentials_request(
+            tab,
+            "credentials.preventSilentAccess",
+            r#"{"origin":"https://app.example.org","secure":true}"#,
+        );
+        assert_eq!(core.feed_credentials_request(tab, "credentials.get", get_details), "{}");
+
+        // Storing a credential clears preventSilentAccess and opens a save/update prompt for a new login.
+        core.feed_credentials_request(
+            tab,
+            "credentials.store",
+            r#"{"origin":"https://app.example.org","secure":true,"sameOriginWithAncestors":true,"id":"grace","password":"new-password"}"#,
+        );
+        assert!(core.model().password_prompts.contains_key(&tab));
+        // Still only 1 saved login until prompt is accepted, and silent access is unblocked again.
+        let got_after: serde_json::Value =
+            serde_json::from_str(&core.feed_credentials_request(tab, "credentials.get", get_details)).unwrap();
+        assert_eq!(got_after["id"], "ada");
+
+        // Private tabs never return credentials.
+        core.state.lock().unwrap().model.private_tabs.insert(tab);
+        assert_eq!(core.feed_credentials_request(tab, "credentials.get", get_details), "{}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

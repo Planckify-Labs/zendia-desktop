@@ -17,9 +17,7 @@ use crate::ui::settings::controls::{
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::model::{
-    CompactHide, SidebarSide, ThemeGlassOverrides, ThemeOverrides, ThemeScheme, ToolbarLayout,
-};
+use zendia_browser_core::model::{CompactHide, SidebarSide, ThemeScheme, ToolbarLayout};
 use zendia_browser_core::settings::SettingsGroupId;
 
 #[derive(Clone, PartialEq)]
@@ -34,8 +32,8 @@ impl Component for LookAndFeelGroup {
             (model.layout.clone(), model.settings.clone(), model.theme.clone())
         };
 
-        let glass_opacity = theme_settings.overrides.glass.opacity.unwrap_or(theme.glass.opacity);
-        let glass_blur = theme_settings.overrides.glass.blur.unwrap_or(theme.glass.blur);
+        let glass_sliders_overridden =
+            browser_settings.glass_reduce_transparency || browser_settings.glass_increase_contrast;
 
         let core_single = core.clone();
         let core_multi = core.clone();
@@ -61,8 +59,12 @@ impl Component for LookAndFeelGroup {
         let core_pip_respect = core.clone();
         let core_motion = core.clone();
         let core_scheme = core.clone();
-        let core_opacity = core.clone();
-        let core_blur = core.clone();
+        let core_glass_tinting = core.clone();
+        let core_glass_blur = core.clone();
+        let core_glass_adaptive = core.clone();
+        let core_glass_reduce_trans = core.clone();
+        let core_glass_contrast = core.clone();
+        let core_glass_motion = core.clone();
         let core_reset = core.clone();
 
         let scheme_str = match theme_settings.scheme {
@@ -74,8 +76,6 @@ impl Component for LookAndFeelGroup {
             SidebarSide::Left => "left",
             SidebarSide::Right => "right",
         };
-        let overrides_for_opacity = theme_settings.overrides.clone();
-        let overrides_for_blur = theme_settings.overrides.clone();
 
         rect()
             .width(Size::fill())
@@ -243,71 +243,150 @@ impl Component for LookAndFeelGroup {
                 )
                 .key("theme-scheme")
                 .into_element(),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading(
+                    "Liquid Glass",
+                    Some("Tune transparency, frost blur, adaptive backdrop probing, and accessibility for Liquid Glass surfaces."),
+                ),
                 rect()
                     .width(Size::fill())
-                    .padding(Gaps::new(4.0, 4.0, 4.0, 4.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .main_align(Alignment::SpaceBetween)
-                    .spacing(16.0)
+                    .padding(Gaps::new(4.0, 4.0, 6.0, 4.0))
+                    .spacing(6.0)
                     .child(
                         rect()
-                            .width(Size::flex(1.0))
-                            .spacing(4.0)
+                            .width(Size::fill())
+                            .direction(Direction::Horizontal)
+                            .content(Content::Flex)
+                            .cross_align(Alignment::center())
+                            .main_align(Alignment::SpaceBetween)
+                            .spacing(16.0)
                             .child(
-                                label()
-                                    .text(format!("Glass opacity · {}%", (glass_opacity * 100.0).round() as i32))
-                                    .font_size(12.5)
-                                    .color(theme.color(ThemeRole::Text)),
+                                rect()
+                                    .width(Size::flex(1.0))
+                                    .spacing(4.0)
+                                    .child(
+                                        label()
+                                            .text(format!(
+                                                "Glass tinting · {}% (Clear → Tinted)",
+                                                browser_settings.glass_tinting_percent
+                                            ))
+                                            .font_size(12.5)
+                                            .color(if glass_sliders_overridden {
+                                                theme.color(ThemeRole::TextMuted)
+                                            } else {
+                                                theme.color(ThemeRole::Text)
+                                            }),
+                                    )
+                                    .child(
+                                        KitSlider::new(browser_settings.glass_tinting())
+                                            .range(0.0, 1.0)
+                                            .step(Some(0.05))
+                                            .disabled(glass_sliders_overridden)
+                                            .width(Size::fill())
+                                            .key("glass-tinting-slider")
+                                            .on_change(move |val: f32| {
+                                                let pct = (val.clamp(0.0, 1.0) * 100.0).round() as u8;
+                                                core_glass_tinting.invoke_or_log(Command::SettingsSet {
+                                                    key: "glass.tinting".to_string(),
+                                                    value: pct.to_string(),
+                                                });
+                                            }),
+                                    ),
                             )
                             .child(
-                                KitSlider::new(glass_opacity)
-                                    .range(0.4, 1.0)
-                                    .step(Some(0.05))
-                                    .width(Size::fill())
-                                    .on_change(move |val| {
-                                        let mut next: ThemeOverrides = overrides_for_opacity.clone();
-                                        next.glass = ThemeGlassOverrides {
-                                            opacity: Some(val),
-                                            blur: next.glass.blur,
-                                        };
-                                        core_opacity.invoke_or_log(Command::ThemeSet {
-                                            scheme: None,
-                                            overrides: Some(next),
-                                        });
-                                    }),
+                                rect()
+                                    .width(Size::flex(1.0))
+                                    .spacing(4.0)
+                                    .child(
+                                        label()
+                                            .text(format!("Glass blur · {}%", browser_settings.glass_blur_percent))
+                                            .font_size(12.5)
+                                            .color(if glass_sliders_overridden {
+                                                theme.color(ThemeRole::TextMuted)
+                                            } else {
+                                                theme.color(ThemeRole::Text)
+                                            }),
+                                    )
+                                    .child(
+                                        KitSlider::new(browser_settings.glass_blur_scale())
+                                            .range(0.0, 2.0)
+                                            .step(Some(0.1))
+                                            .disabled(glass_sliders_overridden)
+                                            .width(Size::fill())
+                                            .key("glass-blur-slider")
+                                            .on_change(move |val: f32| {
+                                                let pct = (val.clamp(0.0, 2.0) * 100.0).round() as u16;
+                                                core_glass_blur.invoke_or_log(Command::SettingsSet {
+                                                    key: "glass.blur".to_string(),
+                                                    value: pct.to_string(),
+                                                });
+                                            }),
+                                    ),
                             ),
                     )
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(4.0)
-                            .child(
-                                label()
-                                    .text(format!("Glass blur · {} px", glass_blur.round() as i32))
-                                    .font_size(12.5)
-                                    .color(theme.color(ThemeRole::Text)),
+                    .maybe_child(glass_sliders_overridden.then(|| {
+                        label()
+                            .text(
+                                "Locked to a near-opaque frosted coat while Reduce transparency or Increase contrast \
+                                 is on.",
                             )
-                            .child(
-                                KitSlider::new(glass_blur)
-                                    .range(0.0, 64.0)
-                                    .step(Some(2.0))
-                                    .width(Size::fill())
-                                    .on_change(move |val| {
-                                        let mut next: ThemeOverrides = overrides_for_blur.clone();
-                                        next.glass = ThemeGlassOverrides {
-                                            opacity: next.glass.opacity,
-                                            blur: Some(val),
-                                        };
-                                        core_blur.invoke_or_log(Command::ThemeSet {
-                                            scheme: None,
-                                            overrides: Some(next),
-                                        });
-                                    }),
-                            ),
-                    )
+                            .font_size(11.5)
+                            .color(theme.color(ThemeRole::TextMuted))
+                    }))
                     .into_element(),
+                SettingsToggleRow::new(
+                    "Adaptive floating glass",
+                    browser_settings.glass_adaptive,
+                    move |next: bool| {
+                        core_glass_adaptive.invoke_or_log(Command::SettingsSet {
+                            key: "glass.adaptive".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .description("Adapt floating glass bars, buttons, and menus to light or dark page content behind them.")
+                .key("glass-adaptive")
+                .into_element(),
+                SettingsToggleRow::new(
+                    "Reduce transparency",
+                    browser_settings.glass_reduce_transparency,
+                    move |next: bool| {
+                        core_glass_reduce_trans.invoke_or_log(Command::SettingsSet {
+                            key: "glass.reduce_transparency".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .description("Use frostier, near-opaque glass coats across windows and floating surfaces.")
+                .key("glass-reduce-transparency")
+                .into_element(),
+                SettingsToggleRow::new(
+                    "Increase contrast",
+                    browser_settings.glass_increase_contrast,
+                    move |next: bool| {
+                        core_glass_contrast.invoke_or_log(Command::SettingsSet {
+                            key: "glass.increase_contrast".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .description("Raise APCA ink contrast targets and add crisp borders around glass controls.")
+                .key("glass-increase-contrast")
+                .into_element(),
+                SettingsToggleRow::new(
+                    "Reduce glass motion",
+                    browser_settings.glass_reduce_motion,
+                    move |next: bool| {
+                        core_glass_motion.invoke_or_log(Command::SettingsSet {
+                            key: "glass.reduce_motion".to_string(),
+                            value: next.to_string(),
+                        });
+                    },
+                )
+                .description("Replace spring flex and gel overshoot on glass controls with plain fades.")
+                .key("glass-reduce-motion")
+                .into_element(),
             ]))
             .child(settings_group_section(vec![
                 subsection_heading("Show in compact view", Some("Only show the toolbars you use!")),

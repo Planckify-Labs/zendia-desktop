@@ -73,10 +73,9 @@ impl RequestWindowError {
                 "NotAllowedError",
                 "A Picture-in-Picture window can only be opened from a top-level document",
             ),
-            Self::FromPictureInPictureWindow => dom(
-                "NotAllowedError",
-                "A Picture-in-Picture window can't open another one",
-            ),
+            Self::FromPictureInPictureWindow => {
+                dom("NotAllowedError", "A Picture-in-Picture window can't open another one")
+            }
             Self::NoTransientActivation => dom(
                 "NotAllowedError",
                 "A Picture-in-Picture window can only be opened from a user gesture",
@@ -167,7 +166,12 @@ impl DocumentPictureInPicture {
         // The window getter steps are: If this's last-opened window is not null and its navigable is not null, return
         // it; otherwise return null.
         // SAFETY: The Window is live; LibWeb returns null or a live WindowProxy.
-        Ok(unsafe { window_proxy_of_realm(web_html_document_picture_in_picture_window(self.window.as_ptr()), cx.realm()) })
+        Ok(unsafe {
+            window_proxy_of_realm(
+                web_html_document_picture_in_picture_window(self.window.as_ptr()),
+                cx.realm(),
+            )
+        })
     }
 
     fn did_open_window(&self, vm: &Vm, window_proxy: *mut c_void, promise: WebIdlPromise) {

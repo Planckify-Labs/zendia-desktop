@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibGfx/Bitmap.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalTraversable.h>
@@ -292,8 +293,31 @@ void NotificationManager::backend_did_close(u64 id, NotificationBackend::ByUser 
     report_closed(record, by_user == NotificationBackend::ByUser::Yes);
 }
 
+static RefPtr<Gfx::Bitmap const> decode_service_worker_icon_bytes(ByteBuffer const& icon_bytes)
+{
+    if (icon_bytes.size() < 8)
+        return nullptr;
+    u32 width = 0;
+    u32 height = 0;
+    memcpy(&width, icon_bytes.data(), 4);
+    memcpy(&height, icon_bytes.data() + 4, 4);
+    if (width == 0 || height == 0 || width > static_cast<u32>(NotificationManager::icon_maximum_side) || height > static_cast<u32>(NotificationManager::icon_maximum_side))
+        return nullptr;
+    size_t expected_pixels = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    if (icon_bytes.size() != 8 + expected_pixels)
+        return nullptr;
+    auto bitmap_or_error = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, { static_cast<int>(width), static_cast<int>(height) });
+    if (bitmap_or_error.is_error())
+        return nullptr;
+    auto bitmap = bitmap_or_error.release_value();
+    auto const* src = icon_bytes.data() + 8;
+    for (u32 y = 0; y < height; ++y)
+        memcpy(bitmap->scanline_u8(static_cast<int>(y)), src + static_cast<size_t>(y) * static_cast<size_t>(width) * 4, static_cast<size_t>(width) * 4);
+    return bitmap;
+}
+
 // Zendia: https://notifications.spec.whatwg.org/#notification-show-steps, for a persistent notification.
-u64 NotificationManager::show_for_service_worker(ServiceWorkerRegistry& registry, u64 registration_id, URL::Origin const& origin, IsPrivate is_private, JsonObject notification)
+u64 NotificationManager::show_for_service_worker(ServiceWorkerRegistry& registry, u64 registration_id, URL::Origin const& origin, IsPrivate is_private, JsonObject notification, ByteBuffer icon_bytes)
 {
     auto text = [&](StringView key) { return Utf16String::from_utf8(notification.get_string(key).value_or({})); };
     Web::NotificationsAPI::NotificationData data;
@@ -353,6 +377,7 @@ u64 NotificationManager::show_for_service_worker(ServiceWorkerRegistry& registry
         }
     }
 
+    auto icon = decode_service_worker_icon_bytes(icon_bytes);
     auto id = record.id;
     m_records.append(move(record));
     backend().show(PlatformNotification {
@@ -361,7 +386,7 @@ u64 NotificationManager::show_for_service_worker(ServiceWorkerRegistry& registry
         .replaces = replaces,
         .data = move(data),
         .attribution = attribution_for_origin(origin),
-        .icon = nullptr,
+        .icon = move(icon),
     });
     return id;
 }

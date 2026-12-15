@@ -567,11 +567,7 @@ impl SidebarViewState {
     /// Handles `Alt + mouse scroll up/down` anywhere in the window to snap directly to the previous/next space.
     ///
     /// Returns `true` when Alt is held and the event was consumed (preventing page or sidebar scrolling).
-    pub fn handle_alt_space_scroll(
-        &self,
-        e: &Event<WheelEventData>,
-        core: &crate::ui::core_view::CoreView,
-    ) -> bool {
+    pub fn handle_alt_space_scroll(&self, e: &Event<WheelEventData>, core: &crate::ui::core_view::CoreView) -> bool {
         if !*self.alt_held.peek() {
             return false;
         }

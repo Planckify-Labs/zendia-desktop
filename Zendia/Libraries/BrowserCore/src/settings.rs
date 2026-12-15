@@ -337,6 +337,28 @@ pub struct BrowserSettings {
     /// Two-finger pinch on a touchpad zooms the page (`browser.gesture.pinch.*`).
     pub touchpad_pinch_zoom: bool,
 
+    // Liquid Glass appearance (`glass.*`)
+    /// Persisted Tokyonight color scheme (`"system"`, `"dark"`, `"light"`).
+    pub theme_scheme: String,
+    /// Liquid Glass tinting percentage `0..=100` (default `25` -> `0.25`, Apple macOS 27 default).
+    pub glass_tinting_percent: u8,
+    /// Liquid Glass frost blur scale percentage `0..=200` (default `100` -> `1.0x` native blur).
+    pub glass_blur_percent: u16,
+    /// Whether floating glass adapts to what's behind it (default `true`).
+    pub glass_adaptive: bool,
+    /// Frostier, less transparent glass (`glass.reduce_transparency`, default `false`).
+    pub glass_reduce_transparency: bool,
+    /// High-contrast glass with stronger borders and ink contrast targets (`glass.increase_contrast`, default `false`).
+    pub glass_increase_contrast: bool,
+    /// Disable spring/gel motion on glass (`glass.reduce_motion`, default `false`).
+    pub glass_reduce_motion: bool,
+
+    // Developer Tools dock preferences
+    /// Preferred native DevTools dock position (`"bottom"` or `"right"`).
+    pub devtools_dock_side: String,
+    /// Preferred native DevTools dock size in logical pixels.
+    pub devtools_dock_size: u32,
+
     // Media & Picture-in-Picture (Zen's `zen.mediacontrols.enabled`, Firefox's `media.videocontrols.picture-in-picture.*`)
     /// Show the sidebar media controls card for background playing tabs (`zen.mediacontrols.enabled`).
     pub media_controls_enabled: bool,
@@ -529,6 +551,15 @@ pub struct BrowserSettings {
     pub webchat_recent_languages: Vec<String>,
     /// Optional custom Web Chat prompt JSON overrides/additions (`zendia.webchat.prompts`).
     pub webchat_custom_prompts_json: String,
+    /// Configured Web Chat accounts (each isolated in its own Hub container when `webchat_same_as_browser` is false).
+    #[serde(default = "crate::webchat::default_webchat_accounts")]
+    pub webchat_accounts: Vec<crate::webchat::WebChatAccount>,
+    /// Active Web Chat account ID.
+    #[serde(default = "crate::webchat::default_webchat_active_account_id")]
+    pub webchat_active_account_id: String,
+    /// Share regular browsing sessions/cookies with Web Chat instead of using an account container.
+    #[serde(default = "crate::webchat::default_webchat_same_as_browser")]
+    pub webchat_same_as_browser: bool,
 
     // Reader View & Read Aloud (`reader.*`, `narrate.*`)
     /// Typography, colour scheme, custom colours, and Read Aloud voice/rate preferences.
@@ -550,6 +581,15 @@ impl Default for BrowserSettings {
             fullscreen_autohide: true,
             touchpad_swipe_navigation: true,
             touchpad_pinch_zoom: true,
+            theme_scheme: "system".to_string(),
+            glass_tinting_percent: 25,
+            glass_blur_percent: 100,
+            glass_adaptive: true,
+            glass_reduce_transparency: false,
+            glass_increase_contrast: false,
+            glass_reduce_motion: false,
+            devtools_dock_side: "bottom".to_string(),
+            devtools_dock_size: crate::devtools::DEFAULT_DEVTOOLS_DOCK_SIZE,
 
             media_controls_enabled: true,
             pip_video_toggle_enabled: true,
@@ -657,9 +697,24 @@ impl Default for BrowserSettings {
             webchat_ask_menu: true,
             webchat_recent_languages: vec!["en".to_string()],
             webchat_custom_prompts_json: String::new(),
+            webchat_accounts: crate::webchat::default_webchat_accounts(),
+            webchat_active_account_id: crate::webchat::default_webchat_active_account_id(),
+            webchat_same_as_browser: crate::webchat::default_webchat_same_as_browser(),
 
             reader: crate::reader::ReaderSettings::default(),
         }
+    }
+}
+
+impl BrowserSettings {
+    /// Returns Liquid Glass tinting as a normalized `0.0..=1.0` factor.
+    pub fn glass_tinting(&self) -> f32 {
+        f32::from(self.glass_tinting_percent.min(100)) / 100.0
+    }
+
+    /// Returns Liquid Glass frost blur scale in `0.0..=2.0` (`1.0` = native default).
+    pub fn glass_blur_scale(&self) -> f32 {
+        f32::from(self.glass_blur_percent.min(200)) / 100.0
     }
 }
 
@@ -810,6 +865,72 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingControl::Toggle,
         )
         .keywords(&["new tab", "top", "vertical tabs"]),
+        SettingEntry::new(
+            "glass.tinting",
+            SettingsGroupId::LookAndFeel,
+            "Liquid Glass",
+            "Glass tinting",
+            "Adjust Liquid Glass from clearest (0%) to fully tinted (100%).",
+            SettingControl::Choice(vec![
+                opt("0", "Clear (0%)"),
+                opt("25", "Default (25%)"),
+                opt("50", "Medium (50%)"),
+                opt("75", "Tinted (75%)"),
+                opt("100", "Full (100%)"),
+            ]),
+        )
+        .keywords(&["liquid glass", "tinting", "transparency", "opacity", "clear", "frosted"]),
+        SettingEntry::new(
+            "glass.blur",
+            SettingsGroupId::LookAndFeel,
+            "Liquid Glass",
+            "Glass blur",
+            "Scale Liquid Glass frost blur from sharp clear glass (0%) to heavy frost (200%).",
+            SettingControl::Choice(vec![
+                opt("0", "None (0%)"),
+                opt("50", "Light (50%)"),
+                opt("100", "Default (100%)"),
+                opt("150", "Strong (150%)"),
+                opt("200", "Heavy (200%)"),
+            ]),
+        )
+        .keywords(&["liquid glass", "blur", "frost", "backdrop", "clear"]),
+        SettingEntry::new(
+            "glass.adaptive",
+            SettingsGroupId::LookAndFeel,
+            "Liquid Glass",
+            "Adaptive floating glass",
+            "Adapt small floating glass bars and buttons to light or dark page content behind them.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["liquid glass", "adaptive", "backdrop", "probe"]),
+        SettingEntry::new(
+            "glass.reduce_transparency",
+            SettingsGroupId::LookAndFeel,
+            "Liquid Glass",
+            "Reduce transparency",
+            "Make Liquid Glass surfaces frostier and less transparent.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["liquid glass", "reduce transparency", "accessibility", "opaque"]),
+        SettingEntry::new(
+            "glass.increase_contrast",
+            SettingsGroupId::LookAndFeel,
+            "Liquid Glass",
+            "Increase contrast",
+            "Use stronger borders, fuller coats, and higher APCA ink contrast targets on glass.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["liquid glass", "increase contrast", "accessibility", "ink", "apca"]),
+        SettingEntry::new(
+            "glass.reduce_motion",
+            SettingsGroupId::LookAndFeel,
+            "Liquid Glass",
+            "Reduce glass motion",
+            "Replace Liquid Glass spring flex and overshoot with plain cross-fades.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["liquid glass", "reduce motion", "accessibility", "animation", "spring"]),
         SettingEntry::new(
             "layout.compact_mode",
             SettingsGroupId::LookAndFeel,
@@ -1963,6 +2084,10 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "fullscreen.autohide" => Some(s.fullscreen_autohide),
         "gestures.swipe_navigation" => Some(s.touchpad_swipe_navigation),
         "gestures.pinch_zoom" => Some(s.touchpad_pinch_zoom),
+        "glass.adaptive" => Some(s.glass_adaptive),
+        "glass.reduce_transparency" => Some(s.glass_reduce_transparency),
+        "glass.increase_contrast" => Some(s.glass_increase_contrast),
+        "glass.reduce_motion" => Some(s.glass_reduce_motion),
         "media.controls_enabled" => Some(s.media_controls_enabled),
         "media.hardware_keys_enabled" => Some(s.media_hardware_keys_enabled),
         "pip.video_toggle_enabled" => Some(s.pip_video_toggle_enabled),
@@ -2079,6 +2204,8 @@ pub fn setting_choice_value(model: &BrowserModel, key: &str) -> Option<String> {
             }
             .to_string(),
         ),
+        "glass.tinting" => Some(model.settings.glass_tinting_percent.to_string()),
+        "glass.blur" => Some(model.settings.glass_blur_percent.to_string()),
         "pinned.close_shortcut_behavior" => Some(model.settings.pinned_tab_close_behavior.as_str().to_string()),
         "glance.trigger" => Some(model.settings.glance_trigger.as_str().to_string()),
         "vim.statusline_show" => Some(model.statusline.show.as_str().to_string()),
@@ -2327,6 +2454,34 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         "fullscreen.autohide" => settings.fullscreen_autohide = bool_val(value)?,
         "gestures.swipe_navigation" => settings.touchpad_swipe_navigation = bool_val(value)?,
         "gestures.pinch_zoom" => settings.touchpad_pinch_zoom = bool_val(value)?,
+        "glass.tinting" => {
+            let trimmed = value.trim().trim_end_matches('%');
+            let parsed = trimmed
+                .parse::<f32>()
+                .map_err(|_| format!("expected number 0..=1 or 0..=100 for `glass.tinting`, got `{value}`"))?;
+            let pct = if !value.contains('%') && trimmed.contains('.') && (0.0..=1.0).contains(&parsed) {
+                (parsed * 100.0).round() as u8
+            } else {
+                parsed.clamp(0.0, 100.0).round() as u8
+            };
+            settings.glass_tinting_percent = pct.min(100);
+        }
+        "glass.blur" => {
+            let trimmed = value.trim().trim_end_matches('%');
+            let parsed = trimmed
+                .parse::<f32>()
+                .map_err(|_| format!("expected number 0..=200 for `glass.blur`, got `{value}`"))?;
+            let pct = if !value.contains('%') && trimmed.contains('.') && (0.0..=2.0).contains(&parsed) {
+                (parsed * 100.0).round() as u16
+            } else {
+                parsed.clamp(0.0, 200.0).round() as u16
+            };
+            settings.glass_blur_percent = pct.min(200);
+        }
+        "glass.adaptive" => settings.glass_adaptive = bool_val(value)?,
+        "glass.reduce_transparency" => settings.glass_reduce_transparency = bool_val(value)?,
+        "glass.increase_contrast" => settings.glass_increase_contrast = bool_val(value)?,
+        "glass.reduce_motion" => settings.glass_reduce_motion = bool_val(value)?,
         "media.controls_enabled" => settings.media_controls_enabled = bool_val(value)?,
         "media.hardware_keys_enabled" => settings.media_hardware_keys_enabled = bool_val(value)?,
         "pip.video_toggle_enabled" => settings.pip_video_toggle_enabled = bool_val(value)?,
@@ -2595,6 +2750,13 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.fullscreen_autohide = defaults.fullscreen_autohide;
             settings.touchpad_swipe_navigation = defaults.touchpad_swipe_navigation;
             settings.touchpad_pinch_zoom = defaults.touchpad_pinch_zoom;
+            settings.theme_scheme = defaults.theme_scheme;
+            settings.glass_tinting_percent = defaults.glass_tinting_percent;
+            settings.glass_blur_percent = defaults.glass_blur_percent;
+            settings.glass_adaptive = defaults.glass_adaptive;
+            settings.glass_reduce_transparency = defaults.glass_reduce_transparency;
+            settings.glass_increase_contrast = defaults.glass_increase_contrast;
+            settings.glass_reduce_motion = defaults.glass_reduce_motion;
             settings.media_controls_enabled = defaults.media_controls_enabled;
             settings.media_hardware_keys_enabled = defaults.media_hardware_keys_enabled;
             settings.pip_video_toggle_enabled = defaults.pip_video_toggle_enabled;
@@ -2687,6 +2849,9 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.webchat_ask_menu = defaults.webchat_ask_menu;
             settings.webchat_recent_languages = defaults.webchat_recent_languages;
             settings.webchat_custom_prompts_json = defaults.webchat_custom_prompts_json;
+            settings.webchat_accounts = defaults.webchat_accounts;
+            settings.webchat_active_account_id = defaults.webchat_active_account_id;
+            settings.webchat_same_as_browser = defaults.webchat_same_as_browser;
         }
         // Shortcuts have their own "Restore defaults" (`shortcuts.restore_all`).
         SettingsGroupId::Extensions | SettingsGroupId::Shortcuts | SettingsGroupId::Sync => {}
@@ -2957,5 +3122,44 @@ mod tests {
         assert_eq!(setting_bool_value(&model, "vim.enabled"), Some(false));
         assert_eq!(setting_bool_value(&model, "glance.enabled"), Some(true));
         assert_eq!(setting_choice_value(&model, "glance.trigger").as_deref(), Some("alt"));
+        assert_eq!(setting_choice_value(&model, "glass.tinting").as_deref(), Some("25"));
+        assert_eq!(setting_choice_value(&model, "glass.blur").as_deref(), Some("100"));
+        assert_eq!(setting_bool_value(&model, "glass.adaptive"), Some(true));
+    }
+
+    #[test]
+    fn glass_settings_parse_and_reset() {
+        let mut settings = BrowserSettings::default();
+        assert_eq!(settings.glass_tinting_percent, 25);
+        assert_eq!(settings.glass_blur_percent, 100);
+        assert!((settings.glass_blur_scale() - 1.0).abs() < 1e-6);
+
+        apply_browser_setting(&mut settings, "glass.tinting", "1").unwrap();
+        assert_eq!(settings.glass_tinting_percent, 1);
+        apply_browser_setting(&mut settings, "glass.tinting", "0.65").unwrap();
+        assert_eq!(settings.glass_tinting_percent, 65);
+        apply_browser_setting(&mut settings, "glass.tinting", "100%").unwrap();
+        assert_eq!(settings.glass_tinting_percent, 100);
+
+        apply_browser_setting(&mut settings, "glass.blur", "0").unwrap();
+        assert_eq!(settings.glass_blur_percent, 0);
+        assert_eq!(settings.glass_blur_scale(), 0.0);
+        apply_browser_setting(&mut settings, "glass.blur", "1.5").unwrap();
+        assert_eq!(settings.glass_blur_percent, 150);
+        apply_browser_setting(&mut settings, "glass.blur", "200%").unwrap();
+        assert_eq!(settings.glass_blur_percent, 200);
+
+        apply_browser_setting(&mut settings, "glass.adaptive", "false").unwrap();
+        apply_browser_setting(&mut settings, "glass.reduce_transparency", "true").unwrap();
+        apply_browser_setting(&mut settings, "glass.increase_contrast", "true").unwrap();
+        apply_browser_setting(&mut settings, "glass.reduce_motion", "true").unwrap();
+
+        reset_browser_settings_group(&mut settings, SettingsGroupId::LookAndFeel);
+        assert_eq!(settings.glass_tinting_percent, 25);
+        assert_eq!(settings.glass_blur_percent, 100);
+        assert!(settings.glass_adaptive);
+        assert!(!settings.glass_reduce_transparency);
+        assert!(!settings.glass_increase_contrast);
+        assert!(!settings.glass_reduce_motion);
     }
 }

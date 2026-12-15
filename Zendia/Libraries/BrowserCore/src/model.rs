@@ -1387,6 +1387,12 @@ pub struct BrowserModel {
     pub webchat_put_back: Option<crate::webchat::WebChatPutBackTarget>,
     /// Recently selected Web Chat Ask language tags, newest first.
     pub webchat_recent_languages: Vec<String>,
+    /// Configured Web Chat accounts (each maps to an isolated Hub container when `webchat_same_as_browser` is false).
+    pub webchat_accounts: Vec<crate::webchat::WebChatAccount>,
+    /// Active Web Chat account ID.
+    pub webchat_active_account_id: String,
+    /// When true, Web Chat shares the browser's regular cookie jar instead of an account container.
+    pub webchat_same_as_browser: bool,
     pub services: Vec<ServiceState>,
     pub input_mode: InputMode,
     pub pending_keys: Vec<String>,
@@ -2415,6 +2421,11 @@ impl BrowserModel {
             .any(|b| b.url.trim().trim_end_matches('/').eq_ignore_ascii_case(normalized))
     }
 
+    /// Returns the Hub container name for the active Web Chat account (`None` when sharing regular browsing).
+    pub fn webchat_active_container(&self) -> Option<String> {
+        crate::webchat::webchat_container_name(&self.webchat_active_account_id, self.webchat_same_as_browser)
+    }
+
     /// Returns the effective [`SiteInfo`] for `url`, combining per-origin overrides with bookmark status.
     pub fn site_info_for_url(&self, url: &str) -> SiteInfo {
         let origin = origin_for_url(url);
@@ -3439,6 +3450,19 @@ impl BrowserModel {
             Event::WebChatLanguagesChanged { languages } => {
                 self.webchat_recent_languages = languages.clone();
                 self.settings.webchat_recent_languages = languages.clone();
+                true
+            }
+            Event::WebChatAccountsChanged {
+                accounts,
+                active_account_id,
+                same_as_browser,
+            } => {
+                self.webchat_accounts = accounts.clone();
+                self.webchat_active_account_id = active_account_id.clone();
+                self.webchat_same_as_browser = *same_as_browser;
+                self.settings.webchat_accounts = accounts.clone();
+                self.settings.webchat_active_account_id = active_account_id.clone();
+                self.settings.webchat_same_as_browser = *same_as_browser;
                 true
             }
             Event::PageHintsChanged { hints } => {

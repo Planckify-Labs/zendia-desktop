@@ -949,6 +949,12 @@ impl StubBackend {
                     self.bus.publish(Event::PermissionDefaultsChanged { defaults });
                 }
                 if group == SettingsGroupId::LookAndFeel {
+                    let theme = {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.theme = crate::model::ThemeSettings::default();
+                        state.model.theme.clone()
+                    };
+                    self.bus.publish(Event::SettingsChanged { theme });
                     self.sync_mpris();
                 }
                 if group == SettingsGroupId::Privacy {
@@ -1627,6 +1633,7 @@ impl StubBackend {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
 
     #[test]

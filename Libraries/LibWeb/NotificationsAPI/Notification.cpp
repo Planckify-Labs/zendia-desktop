@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibCore/Timer.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibGC/Heap.h>
 #include <LibGfx/Bitmap.h>
@@ -76,10 +77,12 @@ void web_rust_notifications_api_did_show(Notification*);
 void web_rust_notifications_api_did_fail_to_show(Notification*);
 void web_rust_notifications_api_did_click(Notification*);
 void web_rust_notifications_api_did_close(Notification*);
+void web_rust_notifications_api_sw_icon_fetched(u64 callback_id, ReadonlyBytes bytes);
 
 u64 web_notifications_api_register_notification(HTML::Window*, Notification*);
 void web_notifications_api_unregister_notification(HTML::Window*, u64 notification_id);
 NotificationIcon* web_notifications_api_fetch_icon(Notification*, HTML::EnvironmentSettingsObject*, URL::FFI::RustUrl const*);
+void web_notifications_api_fetch_icon_bytes(u64 callback_id, HTML::EnvironmentSettingsObject*, URL::FFI::RustUrl const*);
 void web_notifications_api_stop_icon_fetch(NotificationIcon*);
 void web_notifications_api_show_notification(HTML::Window*, u64 notification_id, NotificationDataAbi const*, NotificationIcon*);
 void web_notifications_api_request_close_notification(HTML::Window*, u64 notification_id);
@@ -231,6 +234,146 @@ void web_notifications_api_stop_icon_fetch(NotificationIcon* icon)
     if (icon->m_fetch_controller)
         icon->m_fetch_controller->stop_fetch();
     icon->m_fetch_controller = nullptr;
+}
+
+namespace {
+
+// Zendia: Fetches and decodes a persistent (service worker) notification icon bounded by a timeout, packing
+// [u32 width][u32 height][BGRA8888 premultiplied pixels] (at most icon_maximum_side x icon_maximum_side).
+class SwNotificationIconFetch final : public GC::Cell {
+    GC_CELL(SwNotificationIconFetch, GC::Cell);
+    GC_DECLARE_ALLOCATOR(SwNotificationIconFetch);
+
+public:
+    explicit SwNotificationIconFetch(u64 callback_id)
+        : m_callback_id(callback_id)
+    {
+    }
+
+    void finish(ReadonlyBytes bytes)
+    {
+        if (m_finished)
+            return;
+        m_finished = true;
+        if (m_timeout) {
+            m_timeout->stop();
+            m_timeout = nullptr;
+        }
+        if (m_fetch_controller) {
+            m_fetch_controller->stop_fetch();
+            m_fetch_controller = nullptr;
+        }
+        web_rust_notifications_api_sw_icon_fetched(m_callback_id, bytes);
+    }
+
+    u64 m_callback_id { 0 };
+    bool m_finished { false };
+    RefPtr<Core::Timer> m_timeout;
+    GC::Ptr<Fetch::Infrastructure::FetchController> m_fetch_controller;
+
+private:
+    virtual void visit_edges(Cell::Visitor& visitor) override
+    {
+        Base::visit_edges(visitor);
+        visitor.visit(m_fetch_controller);
+    }
+};
+
+GC_DEFINE_ALLOCATOR(SwNotificationIconFetch);
+
+static ByteBuffer pack_notification_icon_bitmap(Gfx::Bitmap const& source)
+{
+    auto src_w = source.width();
+    auto src_h = source.height();
+    if (src_w <= 0 || src_h <= 0)
+        return {};
+    int dst_w = src_w;
+    int dst_h = src_h;
+    if (src_w > icon_maximum_side || src_h > icon_maximum_side) {
+        auto scale = static_cast<float>(icon_maximum_side) / static_cast<float>(max(src_w, src_h));
+        dst_w = max(1, static_cast<int>(roundf(src_w * scale)));
+        dst_h = max(1, static_cast<int>(roundf(src_h * scale)));
+    }
+    size_t pixel_bytes = static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 4;
+    auto buffer_or_error = ByteBuffer::create_uninitialized(8 + pixel_bytes);
+    if (buffer_or_error.is_error())
+        return {};
+    auto buffer = buffer_or_error.release_value();
+    auto* data = buffer.data();
+    u32 w = static_cast<u32>(dst_w);
+    u32 h = static_cast<u32>(dst_h);
+    memcpy(data, &w, 4);
+    memcpy(data + 4, &h, 4);
+    auto* out = data + 8;
+    for (int y = 0; y < dst_h; ++y) {
+        int sy = min(src_h - 1, (y * src_h) / dst_h);
+        for (int x = 0; x < dst_w; ++x) {
+            int sx = min(src_w - 1, (x * src_w) / dst_w);
+            auto color = source.get_pixel(sx, sy);
+            // Pack as BGRA8888 premultiplied to match Gfx::BitmapFormat::BGRA8888 + AlphaType::Premultiplied.
+            u8 a = color.alpha();
+            u8 r = static_cast<u8>((static_cast<u16>(color.red()) * a + 127) / 255);
+            u8 g = static_cast<u8>((static_cast<u16>(color.green()) * a + 127) / 255);
+            u8 b = static_cast<u8>((static_cast<u16>(color.blue()) * a + 127) / 255);
+            size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(dst_w) + static_cast<size_t>(x)) * 4;
+            out[idx + 0] = b;
+            out[idx + 1] = g;
+            out[idx + 2] = r;
+            out[idx + 3] = a;
+        }
+    }
+    return buffer;
+}
+
+}
+
+void web_notifications_api_fetch_icon_bytes(u64 callback_id, HTML::EnvironmentSettingsObject* settings, URL::FFI::RustUrl const* rust_url)
+{
+    URL::URL url;
+    url.set_from_rust(*rust_url);
+    auto state = GC::Heap::the().allocate<SwNotificationIconFetch>(callback_id);
+    state->m_timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(5000), [state = GC::Root(state)]() {
+        state->finish({});
+    });
+    state->m_timeout->start();
+
+    auto request = Fetch::Infrastructure::Request::create();
+    request->set_url(url);
+    request->set_client(settings->address());
+    request->set_destination(Fetch::Infrastructure::Request::Destination::Image);
+    request->set_mode(Fetch::Infrastructure::Request::Mode::NoCORS);
+    request->set_credentials_mode(Fetch::Infrastructure::Request::CredentialsMode::Include);
+
+    Fetch::Infrastructure::FetchAlgorithms::Input fetch_algorithms_input { Fetch::Engine::BodyIntent::ConsumeForCallback };
+    fetch_algorithms_input.process_response_consume_body = GC::create_function(GC::Heap::the(), GC::captures(state), [](auto& state, GC::Ref<Fetch::Infrastructure::ResponseView>, Fetch::Infrastructure::FetchAlgorithms::BodyBytes bytes) {
+        state->m_fetch_controller = nullptr;
+        if (state->m_finished)
+            return;
+        if (state->m_timeout) {
+            state->m_timeout->stop();
+            state->m_timeout = nullptr;
+        }
+        if (!bytes.has<Core::ImmutableBytes>()) {
+            state->finish({});
+            return;
+        }
+        auto on_decoded = [state = GC::Root(state)](Platform::DecodedImage& decoded_image) -> ErrorOr<void> {
+            if (decoded_image.session_id != 0)
+                Platform::ImageCodecPlugin::the().stop_animation_decode(decoded_image.session_id);
+            if (state->m_finished)
+                return {};
+            ByteBuffer packed;
+            if (!decoded_image.frames.is_empty() && decoded_image.frames[0].bitmap)
+                packed = pack_notification_icon_bitmap(*decoded_image.frames[0].bitmap);
+            state->finish(packed.bytes());
+            return {};
+        };
+        auto on_decode_failed = [state = GC::Root(state)](Error&) {
+            state->finish({});
+        };
+        (void)Platform::ImageCodecPlugin::the().decode_image(bytes.get<Core::ImmutableBytes>().bytes(), {}, move(on_decoded), move(on_decode_failed));
+    });
+    state->m_fetch_controller = Fetch::Fetching::fetch(*settings, request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)), Fetch::Fetching::UseParallelQueue::Yes);
 }
 
 void web_notifications_api_show_notification(HTML::Window* window, u64 notification_id, NotificationDataAbi const* data, NotificationIcon* icon)

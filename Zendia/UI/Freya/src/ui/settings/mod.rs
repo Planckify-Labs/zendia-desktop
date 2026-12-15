@@ -140,9 +140,11 @@ impl SettingsWindowHost {
                 window_id_slot: Arc::clone(&window_id_slot),
                 group_tx_slot: Arc::clone(&group_tx_on_close),
             };
+            let glass = crate::ui::chrome::window_glass_enabled();
             let config = WindowConfig::new_app(app)
                 // See-through, so the window is glass over the desktop as the main window is.
-                .with_transparency(crate::ui::chrome::window_glass_enabled())
+                .with_transparency(glass)
+                .with_background(if glass { Color::TRANSPARENT } else { Color::WHITE })
                 .with_title("Zendia Settings")
                 .with_size(1080.0, 760.0)
                 .with_min_size(760.0, 520.0)
@@ -190,8 +192,8 @@ impl App for SettingsOsWindowApp {
     fn render(&self) -> impl IntoElement {
         let core = use_provide_core_with_observer(Arc::clone(&self.core), |_| {});
         let _theme_state = use_provide_theme(&core);
-        // The desktop's Increase Contrast and Reduce Motion, for icons and glass (IconGuide.md, sections 3 and 6).
-        let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
+        // Desktop & persisted Liquid Glass appearance (LiquidGlassPort.md).
+        let _appearance = crate::ui::theme::use_browser_glass_appearance(&core);
         let _text_focus = use_provide_text_focus();
         let mut active_group = use_state(|| self.initial_group);
         let search_query = use_state(String::new);
@@ -223,7 +225,7 @@ impl App for SettingsOsWindowApp {
     }
 }
 
-/// Whether the Settings view is drawn as its own glass window: its sidebar then lets the window's glass through.
+/// Whether the Settings view is drawn as its own glass window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SettingsGlassWindow(pub bool);
 
@@ -755,7 +757,6 @@ impl Component for SettingsView {
         let glass_window = self.closable_os_window && crate::ui::chrome::window_glass_enabled();
         let glass_appearance = crate::ui::liquid_glass::use_glass_appearance();
         let glass_tokens = crate::ui::theme::glass_tokens_for(theme.scheme);
-        use_provide_context(|| SettingsGlassWindow(glass_window));
         let pane_bg = if glass_window {
             palette
                 .canvas_bg
@@ -768,14 +769,25 @@ impl Component for SettingsView {
                 (crate::ui::liquid_glass::window_glass_alpha(&glass_tokens, &glass_appearance) * 255.0).round() as u8,
             )
         } else {
-            palette.canvas_bg
+            palette.sidebar_bg
         };
+        use_provide_context(|| SettingsGlassWindow(glass_window));
+        let contrast_divider = glass_appearance.increase_contrast.then(|| {
+            rect()
+                .width(Size::px(1.0))
+                .height(Size::fill())
+                .background(theme.rgba(ThemeRole::Text).with_alpha(0.35).to_color())
+        });
         rect()
             .width(Size::fill())
             .height(Size::fill())
             .direction(Direction::Horizontal)
             .content(Content::Flex)
-            .background(chrome_bg)
+            .background(if glass_window {
+                Color::TRANSPARENT
+            } else {
+                palette.canvas_bg
+            })
             .color(theme.color(ThemeRole::Text))
             .on_sized(move |e: Event<SizedEventData>| {
                 let w = e.area.width();
@@ -792,11 +804,13 @@ impl Component for SettingsView {
                 active_group: current_group,
                 searching: is_searching,
                 compact,
+                glass_bg: glass_window.then_some(chrome_bg),
                 on_select_group: EventHandler::new(move |group| {
                     search_query.set(String::new());
                     active_group.set(group);
                 }),
             })
+            .maybe_child(contrast_divider)
             .child(
                 rect()
                     .width(Size::flex(1.0))

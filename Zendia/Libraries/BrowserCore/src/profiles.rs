@@ -1013,7 +1013,12 @@ mod tests {
 
         let reg = ProfilesRegistry::load_or_init(&cfg, &data);
         let root = &reg.profiles[0].path;
-        let copied = root.join("engine").join("config").join("Ladybird").join("Profiles").join(hub_profile_id(root));
+        let copied = root
+            .join("engine")
+            .join("config")
+            .join("Ladybird")
+            .join("Profiles")
+            .join(hub_profile_id(root));
         assert!(copied.join("Settings.json").is_file());
         let _ = fs::remove_dir_all(base);
     }

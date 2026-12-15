@@ -1120,7 +1120,8 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 | ViewRequest::WebChatPutReply { .. }
                 | ViewRequest::WebChatPickImage { .. }
                 | ViewRequest::WebChatAttach { .. }
-                | ViewRequest::WebChatDropData { .. } => {
+                | ViewRequest::WebChatDropData { .. }
+                | ViewRequest::WebChatAccountRemoved { .. } => {
                     let mut wv = webchat_views;
                     wv.notify_changed();
                 }
@@ -1854,7 +1855,30 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     });
     *core_slot.borrow_mut() = Some(core.clone());
     let _theme = use_provide_theme(&core);
-    let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
+    let _appearance = crate::ui::theme::use_browser_glass_appearance(&core);
+    let devtools_session = {
+        let adapter_claim = Arc::clone(&hub_adapter);
+        let adapter_release = Arc::clone(&hub_adapter);
+        let controller = use_hook(move || {
+            let ctrl = Arc::new(crate::devtools_client::DevToolsSessionController::new());
+            ctrl.set_socket_hooks(
+                Arc::new(move || adapter_claim.yield_devtools_for_dock()),
+                Arc::new(move || adapter_release.resume_devtools_after_dock()),
+            );
+            ctrl
+        });
+        crate::ui::devtools::use_provide_devtools_session(controller)
+    };
+    let mut was_devtools_dock_open = use_state(|| false);
+    {
+        let dock_now = core.model().read().devtools.dock_open;
+        if *was_devtools_dock_open.peek() && !dock_now {
+            devtools_session.detach();
+        }
+        if *was_devtools_dock_open.peek() != dock_now {
+            was_devtools_dock_open.set(dock_now);
+        }
+    }
     let theme = use_theme();
 
     // The tabs the browser starts with, once the first page stage knows its size.

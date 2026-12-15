@@ -199,40 +199,41 @@ impl StubBackend {
         );
         if !is_unsolicited_scroll_focus
             && !matches!(
-            response,
-            AutomationResponse::PageMoved { .. }
-                | AutomationResponse::PageYank { .. }
-                | AutomationResponse::GlanceLinkBox { .. }
-                | AutomationResponse::MediaHover { .. }
-                | AutomationResponse::MediaHoverEnd
-                | AutomationResponse::MediaSnapshot { .. }
-                | AutomationResponse::PipHover { .. }
-                | AutomationResponse::PipHoverEnd
-                | AutomationResponse::PrintRequested
-                | AutomationResponse::PipVideoGone
-                | AutomationResponse::HorizontalScrollability { .. }
-                | AutomationResponse::PageSerialized { .. }
-                | AutomationResponse::PrintSnapshot { .. }
-                | AutomationResponse::PdfPrintCapture { .. }
-                | AutomationResponse::PdfPrintPage { .. }
-                | AutomationResponse::PrintLayout { .. }
-                | AutomationResponse::DownloadLinkClick { .. }
-                | AutomationResponse::GlanceOpen { .. }
-                | AutomationResponse::GlanceEscape { .. }
-                | AutomationResponse::CaptchaWatchReport { .. }
-                | AutomationResponse::CaptchaWatchGone { .. }
-                | AutomationResponse::LoginForms { .. }
-                | AutomationResponse::LoginSubmitted { .. }
-                | AutomationResponse::LoginUsernameSubmitted { .. }
-                | AutomationResponse::LoginFieldFocus { .. }
-                | AutomationResponse::LoginFieldBlur
-                | AutomationResponse::FieldFocus { .. }
-                | AutomationResponse::FieldInput { .. }
-                | AutomationResponse::FieldBlur
-                | AutomationResponse::FormSubmitted { .. }
-                | AutomationResponse::Readerable { .. }
-                | AutomationResponse::ReaderArticleExtracted { .. }
-        ) {
+                response,
+                AutomationResponse::PageMoved { .. }
+                    | AutomationResponse::PageYank { .. }
+                    | AutomationResponse::GlanceLinkBox { .. }
+                    | AutomationResponse::MediaHover { .. }
+                    | AutomationResponse::MediaHoverEnd
+                    | AutomationResponse::MediaSnapshot { .. }
+                    | AutomationResponse::PipHover { .. }
+                    | AutomationResponse::PipHoverEnd
+                    | AutomationResponse::PrintRequested
+                    | AutomationResponse::PipVideoGone
+                    | AutomationResponse::HorizontalScrollability { .. }
+                    | AutomationResponse::PageSerialized { .. }
+                    | AutomationResponse::PrintSnapshot { .. }
+                    | AutomationResponse::PdfPrintCapture { .. }
+                    | AutomationResponse::PdfPrintPage { .. }
+                    | AutomationResponse::PrintLayout { .. }
+                    | AutomationResponse::DownloadLinkClick { .. }
+                    | AutomationResponse::GlanceOpen { .. }
+                    | AutomationResponse::GlanceEscape { .. }
+                    | AutomationResponse::CaptchaWatchReport { .. }
+                    | AutomationResponse::CaptchaWatchGone { .. }
+                    | AutomationResponse::LoginForms { .. }
+                    | AutomationResponse::LoginSubmitted { .. }
+                    | AutomationResponse::LoginUsernameSubmitted { .. }
+                    | AutomationResponse::LoginFieldFocus { .. }
+                    | AutomationResponse::LoginFieldBlur
+                    | AutomationResponse::FieldFocus { .. }
+                    | AutomationResponse::FieldInput { .. }
+                    | AutomationResponse::FieldBlur
+                    | AutomationResponse::FormSubmitted { .. }
+                    | AutomationResponse::Readerable { .. }
+                    | AutomationResponse::ReaderArticleExtracted { .. }
+            )
+        {
             self.set_mode_transition_pending(tab_id, false);
         }
 
@@ -1848,11 +1849,7 @@ impl StubBackend {
                     "xy" => "Scroll in any direction · zz or Esc to reset",
                     _ => "Press zz or Esc to return to page",
                 };
-                self.show_scroll_toast(
-                    format!("Scroll focused on {target_name}"),
-                    Some(desc.to_string()),
-                    2200,
-                );
+                self.show_scroll_toast(format!("Scroll focused on {target_name}"), Some(desc.to_string()), 2200);
             }
             "reset" => {
                 self.show_scroll_toast("Scroll focus reset to page".to_string(), None, 1800);
@@ -2626,13 +2623,7 @@ mod tests {
             activate: false,
         })
         .unwrap();
-        let tab2 = core
-            .model()
-            .tabs
-            .iter()
-            .find(|t| t.id != tab1)
-            .unwrap()
-            .id;
+        let tab2 = core.model().tabs.iter().find(|t| t.id != tab1).unwrap().id;
         let src = Arc::new(MockScrollSource {
             requests: Mutex::new(Vec::new()),
         });
@@ -2714,10 +2705,7 @@ mod tests {
         assert_eq!(toasts.len(), baseline_toasts + 1);
         let latest = toasts.last().unwrap();
         assert_eq!(latest.message, "Scroll focused on sidebar");
-        assert_eq!(
-            latest.description.as_deref(),
-            Some("Press zz or Esc to return to page")
-        );
+        assert_eq!(latest.description.as_deref(), Some("Press zz or Esc to return to page"));
 
         // 2. Vim scrolling inside locked scroller bumps `scroll_seq` without stacking toasts or bumping `lock_seq`.
         core.feed_automation_response(

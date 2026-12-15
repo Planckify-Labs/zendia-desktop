@@ -13,6 +13,7 @@ mod install;
 mod server;
 mod storage;
 mod store;
+mod xpi_verify;
 
 use std::process::ExitCode;
 use zendia_service::{ENV_EMBEDDER_SOCKET_FD, ENV_UI_SOCKET_FD, take_inherited_stream};

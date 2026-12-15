@@ -375,6 +375,7 @@ impl App for GalleryApp {
                     | ViewRequest::ExtensionPopupOpen { .. }
                     | ViewRequest::ExtensionPopupClose
                     | ViewRequest::WebChatAccountsToggle
+                    | ViewRequest::WebChatAccountRemoved { .. }
                     | ViewRequest::WebChatNewChatAll
                     | ViewRequest::WebChatMarkSeen { .. }
                     | ViewRequest::WebChatAskRun { .. }

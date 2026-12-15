@@ -11,11 +11,11 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize, surface_glass, use_liquid_press};
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::liquid_glass::{GlassVariant, use_glass_appearance};
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, motion, use_theme};
 use freya::animation::*;
-use crate::ui::liquid_glass::motion::tokens as glass_motion;
-use crate::ui::liquid_glass::spring::use_spring_spec;
 use freya::prelude::*;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;

@@ -882,7 +882,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             loc,
             "Developer Tools",
             None,
-            "devtools.toggle",
+            "devtools.dock.toggle",
             "dev",
             10,
         ),
@@ -923,10 +923,23 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
         MenuEntry {
             kind: MenuEntryKind::Checkable { checked: false },
             ..child_entry(
+                "zendia.app.developer.dock",
+                "zendia.app.developer",
+                loc,
+                "Docked Developer Tools",
+                None,
+                "devtools.dock.toggle",
+                "1_tools",
+                5,
+            )
+        },
+        MenuEntry {
+            kind: MenuEntryKind::Checkable { checked: false },
+            ..child_entry(
                 "zendia.app.developer.devtools",
                 "zendia.app.developer",
                 loc,
-                "Enable DevTools",
+                "Enable DevTools Server",
                 None,
                 "devtools.toggle",
                 "1_tools",
@@ -937,7 +950,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "zendia.app.developer.launch_client",
             "zendia.app.developer",
             loc,
-            "Launch DevTools Client",
+            "Launch External Firefox DevTools",
             None,
             "devtools.launch_client",
             "1_tools",
@@ -1484,6 +1497,11 @@ fn sync_developer_submenu(
 ) {
     for child in &mut dev_menu.children {
         match child.id.as_str() {
+            "zendia.app.developer.dock" => {
+                child.kind = MenuEntryKind::Checkable {
+                    checked: devtools.dock_open,
+                };
+            }
             "zendia.app.developer.devtools" => {
                 child.label = if devtools.enabled {
                     match devtools.port {
@@ -2596,8 +2614,8 @@ pub fn build_tab_context_menu_for_tabs(
                     .and_then(|t| t.folder_id)
                     .filter(|pid| target_tabs.iter().all(|t| t.folder_id == Some(*pid)));
                 let anchor_parent = shared_parent.or_else(|| tab.and_then(|t| t.folder_id));
-                let can_nest_new = anchor_parent
-                    .is_none_or(|pid| model.folder_depth(pid) + 1 < crate::model::MAX_FOLDER_DEPTH);
+                let can_nest_new =
+                    anchor_parent.is_none_or(|pid| model.folder_depth(pid) + 1 < crate::model::MAX_FOLDER_DEPTH);
                 let new_label = if anchor_parent.is_some() {
                     "New Subfolder…"
                 } else {
@@ -2607,13 +2625,10 @@ pub fn build_tab_context_menu_for_tabs(
                     item.label = format!("Move {} Tabs to Folder", effective_tabs.len());
                 }
                 let mut new_folder_item = if multi {
-                    let mut action = ResolvedMenuItem::action(
-                        "zendia.tab.move_to_folder.new",
-                        new_label,
-                        "folder.group_tabs",
-                    )
-                    .with_arg("tab_ids", &tab_ids_csv)
-                    .with_arg("force_new", "true");
+                    let mut action =
+                        ResolvedMenuItem::action("zendia.tab.move_to_folder.new", new_label, "folder.group_tabs")
+                            .with_arg("tab_ids", &tab_ids_csv)
+                            .with_arg("force_new", "true");
                     if let Some(pid) = anchor_parent {
                         action = action.with_arg("parent_folder_id", pid.0.to_string());
                     }
@@ -2630,8 +2645,8 @@ pub fn build_tab_context_menu_for_tabs(
                     if !folders.is_empty() {
                         children.push(ResolvedMenuItem::separator("zendia.tab.move_to_folder.sep"));
                         for folder in folders {
-                            let all_already_in = !target_tabs.is_empty()
-                                && target_tabs.iter().all(|t| t.folder_id == Some(folder.id));
+                            let all_already_in =
+                                !target_tabs.is_empty() && target_tabs.iter().all(|t| t.folder_id == Some(folder.id));
                             // Subfolders read as a path, so two "Design" folders stay apart.
                             let move_action = if multi {
                                 ResolvedMenuItem::action(

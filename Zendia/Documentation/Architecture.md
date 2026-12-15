@@ -106,8 +106,9 @@ Neovim. Hint labels are drawn by the UI over the page, so pages cannot hide or b
 
 ### Plugins
 
-Sandboxed scripts that add commands, keymaps, panels and agent tools. Simple UI is declared as data and drawn natively
-by Freya. Richer UI runs as a web panel in WebContent.
+Sandboxed Luau scripts that add commands, keymaps, panels and agent tools. All plugin UI is declared as data (lists,
+forms, tables, Markdown) and drawn natively by Freya using the shared component kit — plugins do not run web panels
+in WebContent.
 
 - Process: one PluginHost per plugin.
 - Builds on: the Module API, isolated worlds and module schemes.

@@ -33,6 +33,8 @@ pub enum PermissionPromptKind {
     /// A site embedded in another asks for its cookies there (`document.requestStorageAccess`); `detail` is the
     /// embedded site's host, `host_label` the top-level site's.
     StorageAccess,
+    /// A site asks to store data in persistent storage (`navigator.storage.persist()`).
+    PersistentStorage,
 }
 
 impl PermissionPromptKind {
@@ -46,6 +48,7 @@ impl PermissionPromptKind {
             Self::ScreenShare => "screen_share",
             Self::ProtocolHandler => "protocol_handler",
             Self::StorageAccess => "storage_access",
+            Self::PersistentStorage => "persistent_storage",
         }
     }
 
@@ -59,6 +62,7 @@ impl PermissionPromptKind {
             "screen_share" | "screen" => Some(Self::ScreenShare),
             "protocol_handler" | "register_protocol_handler" => Some(Self::ProtocolHandler),
             "storage_access" => Some(Self::StorageAccess),
+            "persistent_storage" => Some(Self::PersistentStorage),
             _ => None,
         }
     }
@@ -75,6 +79,7 @@ impl PermissionPromptKind {
             Self::ProtocolHandler => &[SitePermissionKind::RegisterProtocolHandler],
             // NB: Kept per embedded site under the top-level site (`SiteInfo::storage_access`), not as one decision.
             Self::StorageAccess => &[],
+            Self::PersistentStorage => &[SitePermissionKind::PersistentStorage],
         }
     }
 
@@ -88,6 +93,7 @@ impl PermissionPromptKind {
             Self::ScreenShare => "screen-share",
             Self::ProtocolHandler => "open-app",
             Self::StorageAccess => "cookies",
+            Self::PersistentStorage => "storage",
         }
     }
 
@@ -101,6 +107,7 @@ impl PermissionPromptKind {
             Self::ScreenShare => "Manage sharing your windows or screen with the site",
             Self::ProtocolHandler => "Choose whether the site opens links of this kind",
             Self::StorageAccess => "Manage the embedded site's access to its cookies",
+            Self::PersistentStorage => "Manage whether the site can store data in persistent storage",
         }
     }
 }
@@ -171,7 +178,9 @@ impl PermissionPrompt {
                 PermissionPromptKind::Geolocation => "Zendia can\u{2019}t access your location".to_string(),
                 PermissionPromptKind::Notifications => "Zendia can\u{2019}t send notifications".to_string(),
                 PermissionPromptKind::ScreenShare => "Zendia can\u{2019}t share your screen".to_string(),
-                PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => String::new(),
+                PermissionPromptKind::ProtocolHandler
+                | PermissionPromptKind::StorageAccess
+                | PermissionPromptKind::PersistentStorage => String::new(),
             };
         }
 
@@ -185,7 +194,9 @@ impl PermissionPrompt {
                     "Allow this local file to use your camera and microphone?".to_string()
                 }
                 PermissionPromptKind::ScreenShare => "Allow this local file to see your screen?".to_string(),
-                PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => String::new(),
+                PermissionPromptKind::ProtocolHandler
+                | PermissionPromptKind::StorageAccess
+                | PermissionPromptKind::PersistentStorage => String::new(),
             };
         }
 
@@ -213,6 +224,9 @@ impl PermissionPrompt {
                 "Allow {} to use its cookies on {host}?",
                 self.detail.as_deref().unwrap_or("this site")
             ),
+            PermissionPromptKind::PersistentStorage => {
+                format!("Allow {host} to store data in persistent storage?")
+            }
         }
     }
 
@@ -226,7 +240,9 @@ impl PermissionPrompt {
                 PermissionPromptKind::Geolocation => "location",
                 PermissionPromptKind::Notifications => "notification",
                 PermissionPromptKind::ScreenShare => "screen sharing",
-                PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => "",
+                PermissionPromptKind::ProtocolHandler
+                | PermissionPromptKind::StorageAccess
+                | PermissionPromptKind::PersistentStorage => "",
             };
             return Some(format!("Grant Zendia {feature} permission in system settings."));
         }
@@ -244,6 +260,9 @@ impl PermissionPrompt {
                 "You may want to block access if it\u{2019}s not clear why {} needs this data.",
                 self.detail.as_deref().unwrap_or("this site")
             ));
+        }
+        if self.kind == PermissionPromptKind::PersistentStorage {
+            return Some("This site will be able to keep offline data until you choose to clear it.".to_string());
         }
         if self.show_os_hint {
             return Some("The system will ask you to grant this permission to Zendia.".to_string());
@@ -273,6 +292,7 @@ impl PermissionPrompt {
                 | PermissionPromptKind::ScreenShare
                 | PermissionPromptKind::ProtocolHandler
                 | PermissionPromptKind::StorageAccess
+                | PermissionPromptKind::PersistentStorage
         )
     }
 
@@ -377,9 +397,9 @@ pub fn resolve_permission_outcome(
             PermissionPromptKind::Notifications => PermissionAnswerOutcome::AllowAlways,
             // Screen sharing is never permanently granted.
             PermissionPromptKind::ScreenShare => PermissionAnswerOutcome::AllowOnce,
-            PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess => {
-                PermissionAnswerOutcome::AllowAlways
-            }
+            PermissionPromptKind::ProtocolHandler
+            | PermissionPromptKind::StorageAccess
+            | PermissionPromptKind::PersistentStorage => PermissionAnswerOutcome::AllowAlways,
             PermissionPromptKind::Geolocation
             | PermissionPromptKind::Microphone
             | PermissionPromptKind::Camera
@@ -395,7 +415,7 @@ pub fn resolve_permission_outcome(
             PermissionPromptKind::Notifications => PermissionAnswerOutcome::Block,
             // "Not Now": nothing is kept.
             PermissionPromptKind::ProtocolHandler => PermissionAnswerOutcome::Dismissed,
-            PermissionPromptKind::StorageAccess => {
+            PermissionPromptKind::StorageAccess | PermissionPromptKind::PersistentStorage => {
                 if prompt.is_private {
                     PermissionAnswerOutcome::Dismissed
                 } else {

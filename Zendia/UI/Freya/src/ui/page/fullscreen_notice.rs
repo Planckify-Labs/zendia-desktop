@@ -304,7 +304,11 @@ impl Component for FullscreenNoticeLayer {
             .position(Position::new_absolute().left(0.0).top(0.0))
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
-            .interactive(if notice_shown { Interactive::Yes } else { Interactive::No })
+            .interactive(if notice_shown {
+                Interactive::Yes
+            } else {
+                Interactive::No
+            })
             .on_sized(move |e: Event<SizedEventData>| {
                 let next = (e.area.min_x(), e.area.min_y());
                 if *shell_origin.peek() != next {

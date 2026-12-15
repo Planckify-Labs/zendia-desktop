@@ -355,7 +355,9 @@ impl StubBackend {
                     //     answered through the page, or the request that waits for it.
                     if matches!(
                         prompt.kind,
-                        PermissionPromptKind::ProtocolHandler | PermissionPromptKind::StorageAccess
+                        PermissionPromptKind::ProtocolHandler
+                            | PermissionPromptKind::StorageAccess
+                            | PermissionPromptKind::PersistentStorage
                     ) || state.page_permissions.is_pending(view_id, answer_id)
                     {
                         let prompts = state.model.permission_prompts.clone();

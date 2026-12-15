@@ -1744,13 +1744,13 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
     //         scheme we can handle with a username/password prompt (Basic or Digest).
     //         Other schemes like PrivateToken (RFC 9577) are not user-prompt-based and should
     //         not trigger credential prompting or request retries.
-    auto www_authenticate_has_credential_based_scheme = [&] {
-        auto www_authenticate = response->header_list()->get("WWW-Authenticate"sv);
-        if (!www_authenticate.has_value())
+    auto header_has_credential_based_scheme = [&](StringView header_name) {
+        auto header = response->header_list()->get(header_name);
+        if (!header.has_value())
             return false;
         // The value is a comma-separated list of challenges. Each challenge starts with a scheme name.
         // We check if any of the schemes are ones we can handle with a username/password prompt.
-        auto value = *www_authenticate;
+        auto value = *header;
         for (auto challenge : value.view().split_view(',')) {
             auto trimmed = challenge.trim_whitespace();
             auto space_index = trimmed.find(' ');
@@ -1759,6 +1759,9 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
                 return true;
         }
         return false;
+    };
+    auto www_authenticate_has_credential_based_scheme = [&] {
+        return header_has_credential_based_scheme("WWW-Authenticate"sv);
     };
 
     // AD-HOC (Zendia): A request that cannot prompt the user (an image, a script, a fetch of the page) is answered
@@ -1898,13 +1901,58 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
         inner_pending_response = http_network_or_cache_fetch(fetch_params, IsAuthenticationFetch::Yes);
     }
 
-    inner_pending_response->when_loaded([fetch_params = NonnullRefPtr { fetch_params }, request, returned_pending_response, is_authentication_fetch, is_new_connection_fetch](NonnullRefPtr<Infrastructure::Response> response) {
+    inner_pending_response->when_loaded([fetch_params = NonnullRefPtr { fetch_params }, http_request, request, returned_pending_response, is_authentication_fetch, is_new_connection_fetch](NonnullRefPtr<Infrastructure::Response> response) {
         dbgln_if(WEB_FETCH_DEBUG, "Fetch: Running 'HTTP network-or-cache fetch' inner_pending_response load callback");
         // 16. If response’s status is 407, then:
         if (response->status() == 407) {
+            auto proxy_authenticate_has_credential_based_scheme = [&] {
+                auto header = response->header_list()->get("Proxy-Authenticate"sv);
+                if (!header.has_value())
+                    return false;
+                auto value = *header;
+                for (auto challenge : value.view().split_view(',')) {
+                    auto trimmed = challenge.trim_whitespace();
+                    auto space_index = trimmed.find(' ');
+                    auto scheme = space_index.has_value() ? trimmed.substring_view(0, *space_index) : trimmed;
+                    if (scheme.equals_ignoring_ascii_case("Basic"sv) || scheme.equals_ignoring_ascii_case("Digest"sv))
+                        return true;
+                }
+                return false;
+            };
+
             // 1. If request’s traversable for user prompts is "no-traversable", then return a network error.
+            // AD-HOC (Zendia): Try cached proxy credentials silently once before failing a no-traversable request,
+            //         matching the 401 subresource path so subresources through an authenticated proxy succeed.
             if (request->traversable_for_user_prompts().has<Infrastructure::Request::TraversableForUserPrompts>()
                 && request->traversable_for_user_prompts().get<Infrastructure::Request::TraversableForUserPrompts>() == Infrastructure::Request::TraversableForUserPrompts::NoTraversable) {
+                if (is_authentication_fetch == IsAuthenticationFetch::No
+                    && !http_request->header_list()->contains("Proxy-Authorization"sv)
+                    && request->body().has<Empty>()
+                    && !fetch_params->is_canceled()
+                    && proxy_authenticate_has_credential_based_scheme()) {
+                    JsonObject details;
+                    details.set("url"sv, request->current_url().serialize());
+                    details.set("origin"sv, request->current_url().origin().serialize());
+                    details.set("method"sv, MUST(String::from_byte_string(request->method())));
+                    details.set("challenge"sv, String::from_utf8_with_replacement_character(response->header_list()->get("Proxy-Authenticate"sv).value_or({})));
+                    details.set("retry"sv, false);
+                    details.set("silent"sv, true);
+                    details.set("proxy"sv, true);
+                    ExtensionHooks::ask_embedder(*request, "zendiaHttpAuth"sv, extension_request_navigable(*request), details, [fetch_params, response, returned_pending_response](JsonObject answer) {
+                        auto authorization = answer.get_string("authorization"sv);
+                        if (fetch_params->is_canceled() || !authorization.has_value() || authorization->is_empty()) {
+                            returned_pending_response->resolve(Infrastructure::Response::network_error("Request requires proxy authentication but has 'no-window' set"_string));
+                            return;
+                        }
+                        fetch_params->discard_response_body(*response);
+                        fetch_params->request()->header_list()->set(HTTP::Header::isomorphic_encode("Proxy-Authorization"sv, *authorization));
+                        auto pending_response = http_network_or_cache_fetch(*fetch_params, IsAuthenticationFetch::Yes);
+                        pending_response->when_loaded([returned_pending_response](NonnullRefPtr<Infrastructure::Response> response) {
+                            returned_pending_response->resolve(response);
+                        });
+                    });
+                    return;
+                }
                 returned_pending_response->resolve(Infrastructure::Response::network_error("Request requires proxy authentication but has 'no-window' set"_string));
                 return;
             }
@@ -1914,16 +1962,58 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
 
             // 3. If fetchParams is canceled, then return the appropriate network error for fetchParams.
             if (fetch_params->is_canceled()) {
+                fetch_params->discard_response_body(*response);
                 returned_pending_response->resolve(Infrastructure::Response::appropriate_network_error(*fetch_params));
                 return;
             }
 
-            // FIXME: 4. Prompt the end user as appropriate in request’s window and store the result as a
-            //           proxy-authentication entry.
-            // NOTE: Remaining details surrounding proxy authentication are defined by HTTP.
+            // 4. Prompt the end user as appropriate in request’s window and store the result as a
+            //    proxy-authentication entry.
+            // 5. Set response to the result of running HTTP-network-or-cache fetch given fetchParams.
+            if (proxy_authenticate_has_credential_based_scheme()) {
+                if (!request->body().has<Empty>()) {
+                    auto source = request->body().get<Infrastructure::FetchBody>().source();
+                    if (!source.has_value()) {
+                        fetch_params->discard_response_body(*response);
+                        returned_pending_response->resolve(Infrastructure::Response::network_error("Request has body but no body source"_string));
+                        return;
+                    }
+                    request->set_body(Infrastructure::FetchBody::from_bytes(*source));
+                }
 
-            // FIXME: 5. Set response to the result of running HTTP-network-or-cache fetch given fetchParams.
-            // (Doing this without step 4 would potentially lead to an infinite request cycle.)
+                JsonObject details;
+                details.set("url"sv, request->current_url().serialize());
+                details.set("origin"sv, request->current_url().origin().serialize());
+                details.set("method"sv, MUST(String::from_byte_string(request->method())));
+                details.set("challenge"sv, String::from_utf8_with_replacement_character(response->header_list()->get("Proxy-Authenticate"sv).value_or({})));
+                details.set("retry"sv, http_request->header_list()->contains("Proxy-Authorization"sv));
+                details.set("navigation"sv, request->mode() == Infrastructure::Request::Mode::Navigate);
+                details.set("proxy"sv, true);
+                ExtensionHooks::ask_embedder(*request, "zendiaHttpAuth"sv, extension_request_navigable(*request), details, [fetch_params, response, returned_pending_response](JsonObject answer) {
+                    if (fetch_params->is_canceled()) {
+                        fetch_params->discard_response_body(*response);
+                        returned_pending_response->resolve(Infrastructure::Response::appropriate_network_error(*fetch_params));
+                        return;
+                    }
+                    auto authorization = answer.get_string("authorization"sv);
+                    if (!authorization.has_value() || authorization->is_empty()) {
+                        if (answer.get_bool("cancelled"sv).value_or(false)) {
+                            returned_pending_response->resolve(response);
+                        } else {
+                            fetch_params->discard_response_body(*response);
+                            returned_pending_response->resolve(Infrastructure::Response::aborted_network_error());
+                        }
+                        return;
+                    }
+                    fetch_params->discard_response_body(*response);
+                    fetch_params->request()->header_list()->set(HTTP::Header::isomorphic_encode("Proxy-Authorization"sv, *authorization));
+                    auto pending_response = http_network_or_cache_fetch(*fetch_params, IsAuthenticationFetch::Yes);
+                    pending_response->when_loaded([returned_pending_response](NonnullRefPtr<Infrastructure::Response> response) {
+                        returned_pending_response->resolve(response);
+                    });
+                });
+                return;
+            }
         }
 
         auto inner_pending_response = PendingResponse::create(*fetch_params, *response);

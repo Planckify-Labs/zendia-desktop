@@ -53,7 +53,7 @@ public:
     // Zendia: The notifications of service worker registrations (persistent notifications), as the registration's
     // worker describes them (see notification_to_json() in the Rust Notification). A click or a close by the user
     // goes to the registration's worker as an event.
-    u64 show_for_service_worker(ServiceWorkerRegistry&, u64 registration_id, URL::Origin const&, IsPrivate, JsonObject notification);
+    u64 show_for_service_worker(ServiceWorkerRegistry&, u64 registration_id, URL::Origin const&, IsPrivate, JsonObject notification, ByteBuffer icon_bytes = {});
     Vector<JsonObject> service_worker_notifications(ServiceWorkerRegistry const&, u64 registration_id, StringView tag) const;
     void close_service_worker_notification(ServiceWorkerRegistry const&, u64 registration_id, u64 id);
 

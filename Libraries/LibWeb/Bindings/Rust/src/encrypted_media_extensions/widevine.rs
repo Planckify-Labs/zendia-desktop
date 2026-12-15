@@ -238,9 +238,34 @@ struct PendingCreateRequest {
 thread_local! {
     static NEXT_REQUEST_ID: Cell<u64> = const { Cell::new(1) };
     static PENDING_ACCESS: RefCell<HashMap<u64, PendingAccessRequest>> = RefCell::new(HashMap::new());
+    static PENDING_GENERIC: RefCell<HashMap<u64, Box<dyn FnOnce(serde_json::Value)>>> = RefCell::new(HashMap::new());
     static PENDING_CREATE: RefCell<HashMap<u64, PendingCreateRequest>> = RefCell::new(HashMap::new());
     // Live Widevine MediaKeys instances rooted while active on this thread.
     static LIVE_INSTANCES: RefCell<HashMap<u64, CellRoot<EmbedderCell<Wrapped<MediaKeys>>>>> = RefCell::new(HashMap::new());
+}
+
+/// Zendia: Generic helper to send a document-scoped request over `Page::zendia_ask_embedder` and receive the JSON
+/// answer on this thread. Used by Persistent Storage, Credential Management, etc.
+pub(crate) fn ask_embedder_json(
+    document_ptr: *mut c_void,
+    kind: &str,
+    details: &serde_json::Value,
+    callback: impl FnOnce(serde_json::Value) + 'static,
+) {
+    let callback_id = next_request_id();
+    PENDING_GENERIC.with(|map| {
+        map.borrow_mut().insert(callback_id, Box::new(callback));
+    });
+    let details_str = details.to_string();
+    // SAFETY: document_ptr is a live DOM::Document*, and the slices are lent for the duration of the call.
+    unsafe {
+        web_document_zendia_ask_embedder(
+            document_ptr,
+            ak::Span::new(kind.as_bytes()),
+            ak::Span::new(details_str.as_bytes()),
+            callback_id,
+        );
+    }
 }
 
 fn next_request_id() -> u64 {
@@ -363,6 +388,12 @@ fn parse_capabilities(json: &serde_json::Value) -> WidevineCapabilities {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_eme_embedder_answered(callback_id: u64, answer_json: ak::Span<'_, u8>) {
+    if let Some(callback) = PENDING_GENERIC.with(|map| map.borrow_mut().remove(&callback_id)) {
+        let text = String::from_utf8_lossy(answer_json.as_slice());
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        callback(parsed);
+        return;
+    }
     let Some(pending) = PENDING_ACCESS.with(|map| map.borrow_mut().remove(&callback_id)) else {
         return;
     };

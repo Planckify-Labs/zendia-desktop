@@ -1478,6 +1478,14 @@ bool Application::zendia_dispatch_push(StringView scope_url, IsPrivate is_privat
     return session->service_worker_registry->zendia_dispatch_push(scope_url, move(data));
 }
 
+bool Application::zendia_dispatch_push_subscription_change(StringView scope_url, IsPrivate is_private, StringView details_json)
+{
+    RefPtr<BrowsingSession> session = is_private == IsPrivate::Yes ? m_private_session.strong_ref() : m_default_session;
+    if (!session)
+        return false;
+    return session->service_worker_registry->zendia_dispatch_push_subscription_change(scope_url, details_json);
+}
+
 void Application::zendia_set_storage_access_grants(StringView grants_json)
 {
     m_zendia_storage_access_grants.clear();

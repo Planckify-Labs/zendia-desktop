@@ -398,4 +398,7 @@ endpoint HubServer
 
     // Zendia: configure the installed Widevine CDM shared library path, version and capabilities JSON (or none when disabled/uninstalled).
     zendia_set_widevine_cdm(Optional<ByteString> cdm_path, String version, String capabilities_json) =|
+
+    // Zendia: notify a first-party service worker registration that its push subscription rotated or dropped.
+    zendia_dispatch_push_subscription_change(String scope_url, bool is_private, String details_json) =|
 }

@@ -1,0 +1,7 @@
+// Zendia: https://w3c.github.io/screen-wake-lock/#the-wakelock-interface
+enum WakeLockType { "screen" };
+
+[Exposed=Window, SecureContext, RustBindings]
+interface WakeLock {
+    [CreatesPromise] Promise<WakeLockSentinel> request(optional WakeLockType type = "screen");
+};

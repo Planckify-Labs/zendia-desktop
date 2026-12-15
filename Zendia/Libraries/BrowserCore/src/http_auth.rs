@@ -211,6 +211,8 @@ pub struct HttpAuthRequest {
     pub silent: bool,
     /// The request loads a page (rather than a subresource of one).
     pub navigation: bool,
+    /// The challenge came from an HTTP proxy (`407 Proxy Authentication Required`).
+    pub proxy: bool,
 }
 
 impl HttpAuthRequest {
@@ -234,6 +236,7 @@ impl HttpAuthRequest {
                 .get("navigation")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            proxy: value.get("proxy").and_then(serde_json::Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -275,12 +278,23 @@ pub struct HttpAuthPrompt {
     pub insecure: bool,
     /// Offer to save it with the logins (not in private windows, nor when saving is off).
     pub offer_save: bool,
+    /// True when authenticating to an HTTP proxy (HTTP 407) rather than the origin server (HTTP 401).
+    pub proxy: bool,
 }
 
 impl HttpAuthPrompt {
     /// "https://intranet.example.com is requesting your username and password. The site says: "Staff only""
     pub fn message(&self) -> String {
-        if self.realm.is_empty() {
+        if self.proxy {
+            if self.realm.is_empty() {
+                format!("The proxy {} is requesting your username and password.", self.origin)
+            } else {
+                format!(
+                    "The proxy {} is requesting your username and password. The proxy says: \u{201c}{}\u{201d}",
+                    self.origin, self.realm
+                )
+            }
+        } else if self.realm.is_empty() {
             format!("{} is requesting your username and password.", self.origin)
         } else {
             format!(
@@ -396,6 +410,15 @@ mod tests {
         .unwrap();
         assert_eq!(request.uri(), "/a/b?c=1");
         assert!(request.retry);
+        assert!(!request.proxy);
         assert_eq!(engine_answer(Some("Basic x")), r#"{"authorization":"Basic x"}"#);
+
+        let proxy_request = HttpAuthRequest::from_engine_json(
+            3,
+            5,
+            r#"{"url":"https://site.test/","origin":"https://site.test","method":"GET","challenge":"Basic realm=\"Corp\"","proxy":true}"#,
+        )
+        .unwrap();
+        assert!(proxy_request.proxy);
     }
 }

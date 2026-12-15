@@ -318,7 +318,10 @@ mod tests {
             shared_text(Some("T"), Some("Look"), Some("https://a.example/")),
             "Look\nhttps://a.example/"
         );
-        assert_eq!(shared_text(Some("T"), None, Some("https://a.example/")), "https://a.example/");
+        assert_eq!(
+            shared_text(Some("T"), None, Some("https://a.example/")),
+            "https://a.example/"
+        );
         assert_eq!(
             shared_text(None, Some("see https://a.example/"), Some("https://a.example/")),
             "see https://a.example/"
@@ -351,7 +354,10 @@ mod tests {
             ids(targets_for(&link, &sites, true)),
             ["copy", "email", "webchat:chatgpt", "qr"]
         );
-        assert_eq!(ids(targets_for(&link, &sites, false)), ["copy", "webchat:chatgpt", "qr"]);
+        assert_eq!(
+            ids(targets_for(&link, &sites, false)),
+            ["copy", "webchat:chatgpt", "qr"]
+        );
         let mut files = request(r#"{"origin":"https://a.example","text":"hi"}"#);
         files.files.push(SharedFile {
             name: "a.png".to_string(),

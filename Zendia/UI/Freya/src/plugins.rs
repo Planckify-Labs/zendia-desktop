@@ -245,7 +245,7 @@ impl PluginManager {
             }
         }
         let mut list: Vec<PluginInfo> = installed.values().map(|plugin| plugin.info.clone()).collect();
-        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        list.sort_by_key(|a| a.name.to_lowercase());
         *self.installed.lock().unwrap_or_else(|e| e.into_inner()) = installed;
         self.core.feed_installed_plugins(list);
         let (all_enabled, plugins) = {

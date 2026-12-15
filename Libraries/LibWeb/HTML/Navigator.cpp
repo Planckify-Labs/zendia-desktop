@@ -27,6 +27,7 @@
 #include <LibWeb/Geolocation/Geolocation.h>
 #include <LibWeb/HTML/Keyboard.h>
 #include <LibWeb/HTML/Navigator.h>
+#include <LibWeb/HTML/WakeLock.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/Loader/ResourceLoader.h>
@@ -126,6 +127,7 @@ void Navigator::visit_edges(GC::Cell::Visitor& visitor)
     visitor.visit(m_battery_promise);
     visitor.visit(m_share_promise);
     visitor.visit(m_keyboard);
+    visitor.visit(m_wake_lock);
     visitor.visit(m_mime_type_array);
     visitor.visit(m_plugin_array);
     visitor.visit(m_clipboard);
@@ -508,6 +510,13 @@ GC::Ref<Keyboard> Navigator::keyboard()
     if (!m_keyboard)
         m_keyboard = Keyboard::create(*m_window);
     return *m_keyboard;
+}
+
+GC::Ref<WakeLock> Navigator::wake_lock()
+{
+    if (!m_wake_lock)
+        m_wake_lock = WakeLock::create(*m_window);
+    return *m_wake_lock;
 }
 
 GC::Ref<PermissionsAPI::Permissions> Navigator::permissions()

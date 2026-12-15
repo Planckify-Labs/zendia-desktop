@@ -203,14 +203,8 @@ impl Component for ClearDataDialogCard {
                         "Cookies and site data",
                         "May sign you out of sites or empty shopping carts",
                     ),
-                    ClearDataItem::Cache => (
-                        "Temporary cached files and pages",
-                        "Helps pages load faster",
-                    ),
-                    ClearDataItem::FormData => (
-                        "Saved form info",
-                        "Includes text entered into forms and search bars",
-                    ),
+                    ClearDataItem::Cache => ("Temporary cached files and pages", "Helps pages load faster"),
+                    ClearDataItem::FormData => ("Saved form info", "Includes text entered into forms and search bars"),
                     ClearDataItem::SiteSettings => (
                         "Site settings",
                         "Includes per-site permissions and content blocker exceptions",
@@ -406,15 +400,13 @@ impl Component for ClearDataDialogCard {
                         ),
                 )
                 // Time range selector
-                .maybe_child(show_time_span.then(|| {
-                    ClearTimeSpanPicker {
-                        selected: state.time_span,
-                        disabled: clearing,
-                        on_select: EventHandler::new(move |span| {
-                            span_core.invoke_or_log(Command::ClearDataSetTimeSpan { time_span: span });
-                        }),
-                        key: DiffKey::from(&"clear-time-span-picker"),
-                    }
+                .maybe_child(show_time_span.then(|| ClearTimeSpanPicker {
+                    selected: state.time_span,
+                    disabled: clearing,
+                    on_select: EventHandler::new(move |span| {
+                        span_core.invoke_or_log(Command::ClearDataSetTimeSpan { time_span: span });
+                    }),
+                    key: DiffKey::from(&"clear-time-span-picker"),
                 }))
                 .maybe_child(warning_banner)
                 .maybe_child(estimating_row)
@@ -883,7 +875,10 @@ impl Component for CertificatesDialogCard {
         let subtitle = if self.source_bundle.is_empty() {
             format!("{total} trusted system Certificate Authorities")
         } else {
-            format!("{total} trusted system Certificate Authorities · {}", self.source_bundle)
+            format!(
+                "{total} trusted system Certificate Authorities · {}",
+                self.source_bundle
+            )
         };
 
         let rows: Vec<Element> = if filtered.is_empty() {

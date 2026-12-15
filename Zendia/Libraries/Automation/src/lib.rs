@@ -1152,6 +1152,9 @@ pub enum AutomationResponse {
         /// The print copy's `<meta name="zendia-print">`, so a blank document that has not loaded it yet is told apart.
         #[serde(default)]
         marker: String,
+        /// Visible text runs measured in CSS pixels on the print copy for embedding a searchable PDF text layer.
+        #[serde(default)]
+        text_runs: Vec<PrintTextRun>,
     },
     /// Unsolicited Content -> Chrome WebChannel message (`WebChannelMessageToChrome`) from a verified FxA origin.
     WebChannelToChrome {
@@ -1169,6 +1172,17 @@ pub enum AutomationResponse {
         text: String,
     },
     Ok,
+}
+
+/// One visible text run measured in CSS pixels on the print copy, used to embed a searchable PDF text layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintTextRun {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub font_size: f64,
+    pub text: String,
 }
 
 /// A form field as the page describes it, for autofill and form history.

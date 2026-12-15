@@ -167,6 +167,7 @@ fn apply_state(gallery_core: &GalleryCore, state: &str) {
                 password: String::new(),
                 insecure: true,
                 offer_save: true,
+                proxy: false,
             },
         );
         stub.replace_model(model);

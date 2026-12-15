@@ -6940,13 +6940,14 @@
         return null;
       }
     };
-    // Content in open shadow roots (web components) goes along as declarative shadow DOM, with the stylesheets the
-    // roots adopted; cloneNode leaves it out.
+    // Content in open and closed shadow roots (web components) goes along as declarative shadow DOM, with the
+    // stylesheets the roots adopted; cloneNode leaves it out.
     const shadowRoots = [];
     const collectShadowRoots = root => root.querySelectorAll("*").forEach(el => {
-      if (el.shadowRoot) {
-        shadowRoots.push(el.shadowRoot);
-        collectShadowRoots(el.shadowRoot);
+      const sr = shadowRootOf(el);
+      if (sr) {
+        shadowRoots.push(sr);
+        collectShadowRoots(sr);
       }
     });
     collectShadowRoots(doc);
@@ -6981,10 +6982,11 @@
       const copy = copies[index];
       if (!copy || copy.tagName !== el.tagName) return;
       const tag = el.tagName;
-      if (el.shadowRoot) {
+      const sr = shadowRootOf(el);
+      if (sr) {
         const template = doc.createElement("template");
         template.setAttribute("shadowrootmode", "open");
-        template.innerHTML = shadowHtml(el.shadowRoot);
+        template.innerHTML = shadowHtml(sr);
         stripScripts(template.content);
         copy.insertBefore(template, copy.firstChild);
       }
@@ -7185,6 +7187,107 @@
       if (doc.body) doc.body.style.setProperty("background-color", "transparent", "important");
     }
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const textRuns = [];
+    const MAX_TEXT_RUNS = 16000;
+    const collectTextRuns = root => {
+      if (!root || textRuns.length >= MAX_TEXT_RUNS) return;
+      const stack = [root];
+      while (stack.length > 0 && textRuns.length < MAX_TEXT_RUNS) {
+        const node = stack.pop();
+        if (!node) continue;
+        if (node.nodeType === 3) {
+          const raw = node.nodeValue || "";
+          const normalized = raw.replace(/\s+/g, " ").trim();
+          if (!normalized) continue;
+          const parent = node.parentElement;
+          if (!parent) continue;
+          const tag = (parent.tagName || "").toUpperCase();
+          if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") continue;
+          const style = getComputedStyle(parent);
+          if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) === 0) continue;
+          const fontSize = parseFloat(style.fontSize) || 12;
+          try {
+            const range = doc.createRange();
+            range.selectNodeContents(node);
+            const rects = range.getClientRects();
+            if (rects.length === 1) {
+              const r = rects[0];
+              if (r.width > 0.5 && r.height > 0.5) {
+                textRuns.push({
+                  x: r.left + window.scrollX,
+                  y: r.top + window.scrollY,
+                  w: r.width,
+                  h: r.height,
+                  font_size: fontSize,
+                  text: normalized,
+                });
+              }
+            } else if (rects.length > 1) {
+              // Multi-line text node: emit one run per visual line by splitting on word boundaries.
+              const words = [];
+              const re = /\S+/g;
+              let m;
+              while ((m = re.exec(raw)) !== null) {
+                words.push({ start: m.index, end: m.index + m[0].length, word: m[0] });
+              }
+              let lineText = "";
+              let lineBox = null;
+              const flushLine = () => {
+                if (lineText && lineBox && lineBox.w > 0.5 && lineBox.h > 0.5 && textRuns.length < MAX_TEXT_RUNS) {
+                  textRuns.push({
+                    x: lineBox.x,
+                    y: lineBox.y,
+                    w: lineBox.w,
+                    h: lineBox.h,
+                    font_size: fontSize,
+                    text: lineText,
+                  });
+                }
+                lineText = "";
+                lineBox = null;
+              };
+              for (const w of words) {
+                range.setStart(node, w.start);
+                range.setEnd(node, w.end);
+                const r = range.getBoundingClientRect();
+                if (r.width <= 0.5 || r.height <= 0.5) continue;
+                const rx = r.left + window.scrollX;
+                const ry = r.top + window.scrollY;
+                if (lineBox && Math.abs(ry - lineBox.y) > Math.max(fontSize * 0.5, 4)) {
+                  flushLine();
+                }
+                if (!lineBox) {
+                  lineBox = { x: rx, y: ry, w: r.width, h: r.height };
+                  lineText = w.word;
+                } else {
+                  const right = Math.max(lineBox.x + lineBox.w, rx + r.width);
+                  const bottom = Math.max(lineBox.y + lineBox.h, ry + r.height);
+                  lineBox.x = Math.min(lineBox.x, rx);
+                  lineBox.y = Math.min(lineBox.y, ry);
+                  lineBox.w = right - lineBox.x;
+                  lineBox.h = bottom - lineBox.y;
+                  lineText += " " + w.word;
+                }
+              }
+              flushLine();
+            }
+          } catch (_) {}
+          continue;
+        }
+        if (node.nodeType === 1) {
+          const tag = (node.tagName || "").toUpperCase();
+          if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") continue;
+          const sr = shadowRootOf(node);
+          if (sr && sr.childNodes) {
+            for (let i = sr.childNodes.length - 1; i >= 0; i -= 1) stack.push(sr.childNodes[i]);
+          }
+        }
+        if (node.childNodes) {
+          for (let i = node.childNodes.length - 1; i >= 0; i -= 1) stack.push(node.childNodes[i]);
+        }
+      }
+    };
+    if (doc.body) collectTextRuns(doc.body);
     const root = doc.documentElement;
     return {
       kind: "print_layout",
@@ -7192,6 +7295,7 @@
       height: Math.max(root.scrollHeight, doc.body ? doc.body.scrollHeight : 0),
       breaks: breaks.filter(y => y > 0),
       marker: (doc.querySelector('meta[name="zendia-print"]') || {}).content || "",
+      text_runs: textRuns,
     };
   }
 

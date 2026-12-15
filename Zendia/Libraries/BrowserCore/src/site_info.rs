@@ -244,7 +244,10 @@ impl SitePermissionKind {
     /// Whether the engine's permission manager stores and enforces this kind itself (it persists those decisions;
     /// the core mirrors them from each view's state).
     pub fn is_engine_permission(self) -> bool {
-        matches!(self, Self::Location | Self::Microphone | Self::Notifications)
+        matches!(
+            self,
+            Self::Camera | Self::Location | Self::Microphone | Self::Notifications
+        )
     }
 
     /// The states Page Info offers for this kind, in its order, besides "Use Default".

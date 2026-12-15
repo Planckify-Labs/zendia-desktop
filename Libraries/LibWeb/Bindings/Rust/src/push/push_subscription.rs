@@ -106,7 +106,12 @@ impl PushSubscription {
             PushEncryptionKeyName::P256dh => &self.p256dh,
             PushEncryptionKeyName::Auth => &self.auth,
         };
-        let key = Value::from_object(ArrayBuffer::create_from_bytes(cx.vm(), cx.realm(), key, ArrayBufferShared::No));
+        let key = Value::from_object(ArrayBuffer::create_from_bytes(
+            cx.vm(),
+            cx.realm(),
+            key,
+            ArrayBufferShared::No,
+        ));
         Ok(StoredValue::from(key).load(cx))
     }
 

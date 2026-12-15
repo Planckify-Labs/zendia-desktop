@@ -21,6 +21,7 @@ pub struct SettingsSidebar {
     pub active_group: SettingsGroupId,
     pub searching: bool,
     pub compact: bool,
+    pub glass_bg: Option<Color>,
     pub on_select_group: EventHandler<SettingsGroupId>,
 }
 
@@ -60,14 +61,8 @@ impl Component for SettingsSidebar {
         rect()
             .width(Size::px(sidebar_width))
             .height(Size::fill())
-            // In a glass window the sidebar is the window's glass itself.
-            .background(
-                if try_consume_context::<super::SettingsGlassWindow>().is_some_and(|glass| glass.0) {
-                    Color::TRANSPARENT
-                } else {
-                    palette.sidebar_bg
-                },
-            )
+            // In a glass window the sidebar paints the window's glass tint directly without doubling under the pane.
+            .background(self.glass_bg.unwrap_or(palette.sidebar_bg))
             .padding(Gaps::new(22.0, 10.0, 16.0, 14.0))
             .spacing(10.0)
             .child(

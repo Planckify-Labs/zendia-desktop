@@ -45,22 +45,34 @@ impl PushMessageData {
     // https://w3c.github.io/push-api/#dom-pushmessagedata-arraybuffer
     pub(crate) fn array_buffer<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Value<'w>> {
         // The arrayBuffer() method steps are to return an ArrayBuffer whose contents are this's bytes.
-        let buffer = Value::from_object(ArrayBuffer::create_from_bytes(cx.vm(), cx.realm(), &self.bytes, ArrayBufferShared::No));
+        let buffer = Value::from_object(ArrayBuffer::create_from_bytes(
+            cx.vm(),
+            cx.realm(),
+            &self.bytes,
+            ArrayBufferShared::No,
+        ));
         Ok(StoredValue::from(buffer).load(cx))
     }
 
     // https://w3c.github.io/push-api/#dom-pushmessagedata-blob
     pub(crate) fn blob(&self, cx: &mut CallContext) -> WebIdlResult<Ref<Blob>> {
         // The blob() method steps are to return a new Blob object whose contents are this's bytes.
-        Ok(allocate(cx.vm(), |_| Blob::new(self.bytes.clone(), Utf16String::from_utf8(""))))
+        Ok(allocate(cx.vm(), |_| {
+            Blob::new(self.bytes.clone(), Utf16String::from_utf8(""))
+        }))
     }
 
     // https://w3c.github.io/push-api/#dom-pushmessagedata-bytes
     pub(crate) fn bytes<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Value<'w>> {
         // The bytes() method steps are to return the result of creating a Uint8Array from this's bytes.
         let buffer = ArrayBuffer::create_from_bytes(cx.vm(), cx.realm(), &self.bytes, ArrayBufferShared::No);
-        let typed_array =
-            create_typed_array_on_buffer(cx.vm(), cx.realm(), TypedArrayKind::Uint8Array, self.bytes.len(), buffer);
+        let typed_array = create_typed_array_on_buffer(
+            cx.vm(),
+            cx.realm(),
+            TypedArrayKind::Uint8Array,
+            self.bytes.len(),
+            buffer,
+        );
         Ok(StoredValue::from(Value::from_object(typed_array.upcast::<Object>())).load(cx))
     }
 

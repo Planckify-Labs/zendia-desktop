@@ -192,7 +192,10 @@ impl SyncAdapter {
     /// Gives the account a push subscription (autopush), once per run, and passes its messages to SyncServer, so
     /// sent tabs and other devices' syncs arrive at once rather than at the next sync.
     fn connect_account_push(&self) {
-        if self.account_push_connected.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if self
+            .account_push_connected
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
             return;
         }
         let weak = self.me.clone();

@@ -505,7 +505,13 @@ makes it useful: `ServiceWorkerRegistration.showNotification()` and `getNotifica
 - `Libraries/LibWeb/Bindings/Rust/src/notifications_api/mod.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/notifications_api/notification.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/notifications_api/notification_event.rs`
-- `Libraries/LibWeb/Bindings/Rust/src/push/` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/push/mod.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/push/push_event.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/push/push_manager.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/push/push_message_data.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/push/push_subscription.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/push/push_subscription_change_event.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/push/push_subscription_options.rs` (new)
 - `Libraries/LibWeb/Bindings/Rust/src/service_worker/clients.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/service_worker/mod.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/service_worker/service_worker_container.rs`
@@ -513,8 +519,14 @@ makes it useful: `ServiceWorkerRegistration.showNotification()` and `getNotifica
 - `Libraries/LibWeb/Bindings/Rust/src/service_worker/window_client.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/service_worker/zendia_requests.rs`
 - `Libraries/LibWeb/CMakeLists.txt`
+- `Libraries/LibWeb/NotificationsAPI/Notification.cpp`
 - `Libraries/LibWeb/NotificationsAPI/NotificationEvent.idl`
-- `Libraries/LibWeb/Push/` (new)
+- `Libraries/LibWeb/Push/PushEvent.idl` (new)
+- `Libraries/LibWeb/Push/PushManager.idl` (new)
+- `Libraries/LibWeb/Push/PushMessageData.idl` (new)
+- `Libraries/LibWeb/Push/PushSubscription.idl` (new)
+- `Libraries/LibWeb/Push/PushSubscriptionChangeEvent.idl` (new)
+- `Libraries/LibWeb/Push/PushSubscriptionOptions.idl` (new)
 - `Libraries/LibWeb/ServiceWorker/Clients.idl`
 - `Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.idl`
 - `Libraries/LibWeb/ServiceWorker/ServiceWorkerRegistration.idl`
@@ -594,9 +606,21 @@ Widevine is not here: it needs Google's licence.
 - `Libraries/LibMediaClient/RemotePlaybackManager.h`
 - `Libraries/LibMediaCodecs/CodedFrame.h`
 - `Libraries/LibMediaCodecs/SampleEncryption.h` (new)
-- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/` (`clear_key.rs`, `media_keys.rs`, `media_key_session.rs`, `media_key_status_map.rs`, `media_key_message_event.rs`, `media_encrypted_event.rs` new; `media_key_system_access.rs`, `mod.rs`)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/clear_key.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_encrypted_event.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_message_event.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_session.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_status_map.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_system_access.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_keys.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/mod.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/html_media_element.rs`
-- `Libraries/LibWeb/EncryptedMediaExtensions/` (`MediaKeys.idl`, `MediaKeySession.idl`, `MediaKeyStatusMap.idl`, `MediaKeyMessageEvent.idl`, `MediaEncryptedEvent.idl` new; `MediaKeySystemAccess.idl`)
+- `Libraries/LibWeb/EncryptedMediaExtensions/MediaEncryptedEvent.idl` (new)
+- `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeyMessageEvent.idl` (new)
+- `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeySession.idl` (new)
+- `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeyStatusMap.idl` (new)
+- `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeySystemAccess.idl`
+- `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeys.idl` (new)
 - `Libraries/LibWeb/HTML/HTMLMediaElement.cpp`
 - `Libraries/LibWeb/HTML/HTMLMediaElement.h`
 - `Libraries/LibWeb/HTML/HTMLMediaElement.idl`
@@ -607,7 +631,9 @@ Widevine is not here: it needs Google's licence.
 - `Services/MediaServer/MediaServer.ipc`
 - `Services/MediaServer/PlaybackSession.cpp`
 - `Tests/LibMedia/CMakeLists.txt`
-- `Tests/LibMedia/TestCENC.cpp` (new), `Tests/LibMedia/cenc_red.mp4` and `cenc_red_decrypted.mp4` (new: a clip ffmpeg encrypted, and what ffmpeg decrypts it to)
+- `Tests/LibMedia/TestCENC.cpp` (new)
+- `Tests/LibMedia/cenc_red.mp4` (new)
+- `Tests/LibMedia/cenc_red_decrypted.mp4` (new)
 - `Tests/LibMedia/TestISOBMFF.cpp`
 
 ### Dragging selected text
@@ -745,3 +771,37 @@ release builds without a licence) and the `widevine` Cargo feature.
 - `Tests/LibMedia/FakeCdm.cpp` (new)
 - `Tests/LibMedia/TestCdmHost.cpp` (new)
 - `UI/Qt/HubConnection.h`
+
+### Screen Wake Lock, Persistent Storage, Credential Management, and HTTP 407 Proxy Auth (seams)
+
+- **Screen Wake Lock API (`navigator.wakeLock`)**: `WakeLock` and `WakeLockSentinel` backed by `ScreenWakeLockHandle`
+  (`Page::acquire_screen_wake_lock` / `release_screen_wake_lock`), automatically releasing active sentinels and firing
+  `release` when the document becomes hidden.
+- **Persistent Storage (`navigator.storage.persist()` / `persisted()`)**: Routes permission queries and requests over
+  `Page::zendia_ask_embedder` (`persistentStorage.query` / `persistentStorage.request`), updating the default storage
+  bucket's mode when granted.
+- **Credential Management (`PasswordCredential`)**: Implements `navigator.credentials.create({ password })`,
+  `get({ password: true })`, `store(PasswordCredential)`, and `preventSilentAccess()` via `Page::zendia_ask_embedder`
+  (`credentials.get`, `credentials.store`, `credentials.preventSilentAccess`).
+- **HTTP 407 Proxy Authentication**: Extends the `zendiaHttpAuth` stage in `Fetching.cpp` to handle HTTP 407
+  `Proxy-Authenticate` challenges (with `"proxy": true` and `Proxy-Authorization` retry).
+
+- `Libraries/LibFetch/Fetch/Fetching/Fetching.cpp`
+- `Libraries/LibWeb/Bindings/Rust/src/credential_management/credentials_container.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/credential_management/password_credential.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/widevine.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/storage_api/storage_bottle.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/storage_api/storage_manager.rs`
+- `Libraries/LibWeb/CMakeLists.txt`
+- `Libraries/LibWeb/DOM/Document.cpp`
+- `Libraries/LibWeb/Forward.h`
+- `Libraries/LibWeb/HTML/Navigator.cpp`
+- `Libraries/LibWeb/HTML/Navigator.h`
+- `Libraries/LibWeb/HTML/Navigator.idl`
+- `Libraries/LibWeb/HTML/WakeLock.cpp` (new)
+- `Libraries/LibWeb/HTML/WakeLock.h` (new)
+- `Libraries/LibWeb/HTML/WakeLock.idl` (new)
+- `Libraries/LibWeb/HTML/WakeLockSentinel.cpp` (new)
+- `Libraries/LibWeb/HTML/WakeLockSentinel.h` (new)
+- `Libraries/LibWeb/HTML/WakeLockSentinel.idl` (new)
+- `Libraries/LibWeb/idl_files.cmake`

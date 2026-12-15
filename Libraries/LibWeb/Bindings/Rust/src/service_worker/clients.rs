@@ -148,7 +148,11 @@ impl Clients {
     }
 
     // Zendia: https://w3c.github.io/ServiceWorker/#clients-openwindow
-    pub(crate) fn open_window(&self, cx: &mut CallContext, url: crate::bindings::conversions::UsvString) -> WebIdlResult<WebIdlPromise> {
+    pub(crate) fn open_window(
+        &self,
+        cx: &mut CallContext,
+        url: crate::bindings::conversions::UsvString,
+    ) -> WebIdlResult<WebIdlPromise> {
         let vm = cx.vm();
 
         // 1. Let url be the result of parsing url with this's relevant settings object's API base URL.

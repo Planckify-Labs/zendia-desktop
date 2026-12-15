@@ -143,7 +143,9 @@ impl PageDialog {
     pub fn heading(&self) -> String {
         match &self.kind {
             PageDialogKind::BeforeUnload => "Are you sure?".to_string(),
-            PageDialogKind::ExternalUrl { scheme, web_handlers, .. } if !web_handlers.is_empty() => {
+            PageDialogKind::ExternalUrl {
+                scheme, web_handlers, ..
+            } if !web_handlers.is_empty() => {
                 format!("Open the {scheme} link with\u{2026}")
             }
             PageDialogKind::ExternalUrl {

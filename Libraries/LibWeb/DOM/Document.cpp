@@ -187,6 +187,7 @@
 #include <LibWeb/HTML/Navigation.h>
 #include <LibWeb/HTML/NavigationParams.h>
 #include <LibWeb/HTML/Navigator.h>
+#include <LibWeb/HTML/WakeLock.h>
 #include <LibWeb/HTML/Numbers.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
 #include <LibWeb/HTML/PopStateEvent.h>
@@ -5733,8 +5734,14 @@ void Document::update_the_visibility_state(HTML::VisibilityState visibility_stat
     },
         m_visibility_state);
     // The page visibility change steps for timers (see WindowOrWorkerGlobalScopeMixin::document_visibility_state_changed()).
-    if (auto window = this->window(); window && &window->associated_document() == this)
+    if (auto window = this->window(); window && &window->associated_document() == this) {
         window->document_visibility_state_changed({});
+        // Zendia: https://w3c.github.io/screen-wake-lock/#handling-document-loss-of-visibility
+        if (m_visibility_state == HTML::VisibilityState::Hidden) {
+            if (auto wake_lock = window->navigator()->wake_lock_if_created())
+                wake_lock->release_all_for_visibility_change();
+        }
+    }
 
     // 7. Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
     auto event = DOM::Event::create(

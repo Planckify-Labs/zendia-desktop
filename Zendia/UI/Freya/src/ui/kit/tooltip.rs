@@ -203,11 +203,7 @@ impl Component for KitTooltip {
                     } else if rect_anchor.x - gap - slot_w >= 8.0 {
                         (rect_anchor.x - gap - slot_w, Alignment::End, 3.0)
                     } else if anchor_right + gap <= window_size.0 - 8.0 {
-                        (
-                            (window_size.0 - slot_w - 8.0).max(8.0),
-                            Alignment::End,
-                            3.0,
-                        )
+                        ((window_size.0 - slot_w - 8.0).max(8.0), Alignment::End, 3.0)
                     } else {
                         (8.0, Alignment::Start, -3.0)
                     };

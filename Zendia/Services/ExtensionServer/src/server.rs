@@ -2512,6 +2512,15 @@ impl AmoDownload {
                 return;
             }
         };
+        if let Err(error) = crate::xpi_verify::verify_mozilla_xpi(&bytes, Some(&summary.id)) {
+            let retry = self.clone();
+            shared.borrow_mut().install_failed(
+                install_id,
+                format!("The download's signature could not be verified: {error}"),
+                Some(Box::new(move || retry.start())),
+            );
+            return;
+        }
 
         let is_update = self.dispatcher.management_info(&summary.id).is_some();
         let title = if is_update {

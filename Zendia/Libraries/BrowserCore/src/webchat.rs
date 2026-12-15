@@ -317,6 +317,45 @@ pub struct WebChatSiteStatus {
     pub unseen: bool,
 }
 
+/// One Web Chat account entry, backed by its own isolated Hub browsing container when not sharing regular browsing.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WebChatAccount {
+    pub id: String,
+    pub name: String,
+}
+
+/// Default Web Chat account list (`Account 1`).
+pub fn default_webchat_accounts() -> Vec<WebChatAccount> {
+    vec![WebChatAccount {
+        id: "default".to_string(),
+        name: "Account 1".to_string(),
+    }]
+}
+
+/// Default active Web Chat account ID.
+pub fn default_webchat_active_account_id() -> String {
+    "default".to_string()
+}
+
+/// Default value for whether Web Chat shares regular browsing cookies (`true`).
+pub fn default_webchat_same_as_browser() -> bool {
+    true
+}
+
+/// Hub container name for a Web Chat account.
+///
+/// Returns `None` when `same_as_browser` is `true` (sharing the regular browsing session / cookie jar), or
+/// `Some("webchat-<account_id>")` for an isolated browsing container.
+pub fn webchat_container_name(account_id: &str, same_as_browser: bool) -> Option<String> {
+    if same_as_browser {
+        None
+    } else {
+        let clean = account_id.trim();
+        let id = if clean.is_empty() { "default" } else { clean };
+        Some(format!("webchat-{id}"))
+    }
+}
+
 /// Tracks a tab's editable selection whose Web Chat reply can be put back in place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebChatPutBackTarget {
@@ -1932,5 +1971,76 @@ mod tests {
         assert!(filter_dropped_files(&[big, dir.clone(), dir.join("missing.txt")]).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_account_container_isolation_and_commands() {
+        use crate::BrowserCore as _;
+        use crate::commands::Command;
+        use crate::events::Event;
+        use crate::stub::StubBackend;
+
+        assert_eq!(webchat_container_name("default", true), None);
+        assert_eq!(
+            webchat_container_name("default", false).as_deref(),
+            Some("webchat-default")
+        );
+        assert_eq!(
+            webchat_container_name("account-2", false).as_deref(),
+            Some("webchat-account-2")
+        );
+
+        let core = StubBackend::new();
+        let rx = core.subscribe();
+        assert_eq!(core.model().webchat_accounts.len(), 1);
+        assert_eq!(core.model().webchat_active_container(), None);
+
+        // Adding a new account switches to it and disables `same_as_browser`.
+        core.invoke(Command::WebChatAccountAdd { name: None }).unwrap();
+        let model = core.model();
+        assert_eq!(model.webchat_accounts.len(), 2);
+        assert_eq!(model.webchat_active_account_id, "account-2");
+        assert!(!model.webchat_same_as_browser);
+        assert_eq!(model.webchat_active_container().as_deref(), Some("webchat-account-2"));
+
+        // Toggling `same_as_browser` back on shares regular browsing sessions.
+        core.invoke(Command::WebChatAccountSetSameAsBrowser { enabled: true })
+            .unwrap();
+        assert_eq!(core.model().webchat_active_container(), None);
+
+        // Selecting Account 1 isolates it in `webchat-default`.
+        core.invoke(Command::WebChatAccountSelect {
+            account_id: "default".to_string(),
+        })
+        .unwrap();
+        assert_eq!(
+            core.model().webchat_active_container().as_deref(),
+            Some("webchat-default")
+        );
+
+        // Removing Account 2 emits ViewRequest::WebChatAccountRemoved and keeps Account 1.
+        core.invoke(Command::WebChatAccountRemove {
+            account_id: "account-2".to_string(),
+        })
+        .unwrap();
+        assert_eq!(core.model().webchat_accounts.len(), 1);
+        let saw_removed = std::iter::from_fn(|| rx.try_recv().ok()).any(|e| {
+            matches!(
+                e,
+                Event::ViewRequested {
+                    request: crate::events::ViewRequest::WebChatAccountRemoved { container },
+                    ..
+                } if container == "webchat-account-2"
+            )
+        });
+        assert!(saw_removed);
+
+        // Cannot remove the last remaining account.
+        assert!(
+            core.invoke(Command::WebChatAccountRemove {
+                account_id: "default".to_string(),
+            })
+            .is_err()
+        );
     }
 }

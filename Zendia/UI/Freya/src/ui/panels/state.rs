@@ -72,6 +72,7 @@ pub struct DockHostState {
     /// Measured global `(min_x, min_y, width, height)` hit-rect of each currently mounted closed Slide handle stick,
     /// keyed by `(panel_id, side == SidePanelSide::Right)`. Read with `.peek()` in pointer handlers so hovering a
     /// stick suppresses compact-sidebar edge reveal without causing re-renders.
+    #[allow(clippy::type_complexity)]
     pub slide_handle_rects: State<BTreeMap<(SidePanelId, bool), (f32, f32, f32, f32)>>,
     /// Measured width of the window's page stage (body excluding sidebar), used for Split fallback checks.
     pub stage_width: State<f32>,

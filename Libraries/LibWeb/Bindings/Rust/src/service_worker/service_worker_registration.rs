@@ -161,7 +161,10 @@ impl ServiceWorkerRegistration {
 
     // https://w3c.github.io/ServiceWorker/#dom-serviceworkerregistration-scope
     // Zendia: https://w3c.github.io/push-api/#dom-serviceworkerregistration-pushmanager
-    pub(crate) fn push_manager(&self, cx: &mut CallContext) -> WebIdlResult<Ref<crate::push::push_manager::PushManager>> {
+    pub(crate) fn push_manager(
+        &self,
+        cx: &mut CallContext,
+    ) -> WebIdlResult<Ref<crate::push::push_manager::PushManager>> {
         // The pushManager attribute exposes a PushManager, which has an associated service worker registration
         // represented by the ServiceWorkerRegistration on which the attribute is exposed.
         if let Some(manager) = self.push_manager.get() {

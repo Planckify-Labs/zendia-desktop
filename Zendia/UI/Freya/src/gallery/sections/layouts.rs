@@ -18,7 +18,9 @@ use freya::prelude::*;
 use std::sync::Arc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::media;
-use zendia_browser_core::model::{BrowserModel, CompactHide, MediaSessionId, SidebarSide, SpaceId, TabId, ToolbarLayout};
+use zendia_browser_core::model::{
+    BrowserModel, CompactHide, MediaSessionId, SidebarSide, SpaceId, TabId, ToolbarLayout,
+};
 use zendia_browser_core::stub::sample_update_notification;
 use zendia_browser_core::toasts::{Toast, ToastAction, ToastId, messages};
 use zendia_module_api::ui::UiTone;

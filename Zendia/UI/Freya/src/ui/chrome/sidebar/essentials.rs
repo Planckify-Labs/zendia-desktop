@@ -13,9 +13,7 @@ use crate::ui::chrome::sidebar::state::{SidebarDragState, favicon_badge_colors, 
 use crate::ui::chrome::sidebar::tab_row::VerticalDropIndicatorBar;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::{use_glass_linger, use_liquid_press};
-use crate::ui::kit::{
-    AnimatedIcon, Icon, IconSize, KitTooltip, Spinner, surface_glass, use_interactive_feedback,
-};
+use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, Spinner, surface_glass, use_interactive_feedback};
 use crate::ui::liquid_glass::{Corners, use_inside_glass};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border, is_explorer_active};
@@ -341,12 +339,20 @@ impl Component for CollapsedEssentialsButton {
             ResolvedScheme::Dark => (
                 Rgba::from_rgb_alpha(44, 44, 52, 0.94).to_color(),
                 Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color(),
-                Shadow::new().x(0.0).y(1.5).blur(4.0).color(Color::from_argb(115, 0, 0, 0)),
+                Shadow::new()
+                    .x(0.0)
+                    .y(1.5)
+                    .blur(4.0)
+                    .color(Color::from_argb(115, 0, 0, 0)),
             ),
             ResolvedScheme::Light => (
                 Rgba::from_rgb_alpha(255, 255, 255, 0.95).to_color(),
                 Rgba::from_rgb_alpha(0, 0, 0, 0.10).to_color(),
-                Shadow::new().x(0.0).y(1.5).blur(4.0).color(Color::from_argb(46, 0, 0, 0)),
+                Shadow::new()
+                    .x(0.0)
+                    .y(1.5)
+                    .blur(4.0)
+                    .color(Color::from_argb(46, 0, 0, 0)),
             ),
         };
 
@@ -376,10 +382,11 @@ impl Component for CollapsedEssentialsButton {
                 .opacity(alpha)
                 .center()
                 .interactive(Interactive::No)
-                .child(
-                    TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone())
-                        .tile(card_sz - 4.0, card_sz - 7.0, 4.0),
-                )
+                .child(TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone()).tile(
+                    card_sz - 4.0,
+                    card_sz - 7.0,
+                    4.0,
+                ))
                 .into_element()
         };
 
@@ -424,14 +431,7 @@ impl Component for CollapsedEssentialsButton {
                     0.90,
                     0.94,
                 ));
-                stack_cards.push(render_card(
-                    ordered[0],
-                    0.0,
-                    3.0 - 1.0 * spread,
-                    0.0,
-                    1.0,
-                    1.0,
-                ));
+                stack_cards.push(render_card(ordered[0], 0.0, 3.0 - 1.0 * spread, 0.0, 1.0, 1.0));
             }
         }
 
@@ -489,9 +489,8 @@ impl Component for CollapsedEssentialsButton {
                         let next = !(*popup_open.peek() || exp_open);
                         popup_open.set(next);
                         if in_explorer {
-                            press_core.invoke_or_log(Command::Vim(VimCommand::SetExplorerEssentialsPopover {
-                                open: next,
-                            }));
+                            press_core
+                                .invoke_or_log(Command::Vim(VimCommand::SetExplorerEssentialsPopover { open: next }));
                         }
                     })
                     .child(mosaic)
@@ -784,9 +783,7 @@ impl Component for EssentialTile {
         let on_mouse_down = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
-                if sidebar_state
-                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
-                {
+                if sidebar_state.is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort()) {
                     if let Some(menu_state) = &menu_state {
                         menu_state.suppress_context_menu_briefly();
                     }

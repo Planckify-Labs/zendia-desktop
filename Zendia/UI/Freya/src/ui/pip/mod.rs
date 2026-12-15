@@ -371,7 +371,7 @@ impl App for PipWindowApp {
     fn render(&self) -> impl IntoElement {
         let core = use_provide_core_with_observer(Arc::clone(&self.core), |_| {});
         let _theme = use_provide_theme(&core);
-        let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
+        let _appearance = crate::ui::theme::use_browser_glass_appearance(&core);
         let _text_focus = use_provide_text_focus();
         let mut frame = use_state(|| (None::<ImageHandle>, 0_u64));
         let mut last_sent_viewport = use_state(|| (0_i32, 0_i32));
@@ -432,11 +432,7 @@ impl App for PipWindowApp {
                 }
             })
             .child(if session.is_document {
-                document::DocumentPipSurface {
-                    pip_view_id,
-                    frame,
-                }
-                .into_element()
+                document::DocumentPipSurface { pip_view_id, frame }.into_element()
             } else {
                 PipPlayerSurface::new(session, None)
                     .live_frame(frame)

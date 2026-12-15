@@ -2017,6 +2017,41 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Liquid Glass DevTools banner on port 6000 (solo and stacked with Performance Monitor).",
             },
             GalleryStateSpec {
+                id: "dock-inspector",
+                label: "Dock · Inspector",
+                description: "Native docked DevTools pane showing live DOM tree, applied CSS rules, computed styles, and box model.",
+            },
+            GalleryStateSpec {
+                id: "dock-console",
+                label: "Dock · Console",
+                description: "Native docked DevTools Console panel with log/warn/error entries, object expansion, stack traces, and JS REPL.",
+            },
+            GalleryStateSpec {
+                id: "dock-debugger",
+                label: "Dock · Debugger",
+                description: "Native docked DevTools Debugger panel with sources, breakpoints, pause/step controls, call stack, and scopes.",
+            },
+            GalleryStateSpec {
+                id: "dock-network",
+                label: "Dock · Network",
+                description: "Native docked DevTools Network panel with category filters, waterfall bars, and Headers/Request/Response/Timings.",
+            },
+            GalleryStateSpec {
+                id: "dock-style-editor",
+                label: "Dock · Styles",
+                description: "Native docked DevTools Style Editor panel listing page stylesheets with line-numbered CSS viewer.",
+            },
+            GalleryStateSpec {
+                id: "dock-storage",
+                label: "Dock · Storage",
+                description: "Native docked DevTools Storage panel showing Cookies, Local Storage, Session Storage, and IndexedDB.",
+            },
+            GalleryStateSpec {
+                id: "dock-accessibility",
+                label: "Dock · A11y",
+                description: "Native docked DevTools Accessibility panel with live accessibility tree, properties, and DOM jump.",
+            },
+            GalleryStateSpec {
                 id: "perf-monitor",
                 label: "Perf Monitor",
                 description: "Per-tab performance monitor bar with CPU sparkline, memory, network rates, and FPS.",

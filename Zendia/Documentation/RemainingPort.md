@@ -129,18 +129,22 @@ before it loads (`qa_tab_restore_look.py`).
   (`Documentation/Plugins.md`). Its commands are in the palette and keymaps, and its declared panel is drawn natively
   (`qa_plugins.py`).
 
-**Engine work first** (Ladybird C++, upstream or as a seam listed in `FORK.md`):
+**Closed on 2026-12-15** (engine seams in `FORK.md`):
 
-| Item | Why it is open | Section |
-| --- | --- | --- |
-| Widevine (next: user decision 2026-12-12, option 2) | Zendia downloads Google's published Widevine CDM and runs it in a sandboxed process of its own, with everything the old Zendia had around it (setting, Installing and Enable DRM bars, plugin row, updates, crash bar, clearing). Plan: `Widevine.md`. Spotify fails without it (`No such device`) | [Web APIs](#web-apis) |
+- **Engine Web APIs & network seams:** HTTP 407 proxy authentication (`LibFetch` + `BrowserCore/src/http_auth.rs` + Freya proxy-auth dialog), Screen Wake Lock JS API (`navigator.wakeLock.request('screen')` / `WakeLockSentinel` + automatic release on visibility change), Persistent Storage (`navigator.storage.persist()` / `persisted()` with permission prompt & persistence), `PasswordCredential` (`navigator.credentials.{create,get,store,preventSilentAccess}` wired to Zendia's password store), and Web Push gaps (`PushSubscriptionChangeEvent` + service worker notification icon fetch).
+- **Mozilla XPI cryptographic signature verification:** `Services/ExtensionServer/src/xpi_verify.rs` verifies JAR `META-INF/manifest.mf` SHA-256/SHA-1 digests, `META-INF/mozilla.sf`, PKCS#7/CMS `SignedData` signatures (`META-INF/mozilla.rsa`), certificate chains, and Subject CN matching against the AMO add-on ID.
+- **Native docked Developer Tools:** full 7-panel Liquid Glass docked DevTools pane (`ui/devtools/dock/`, `devtools_client.rs`) matching Firefox DevTools' workflow: Element Picker (`WalkerActor.pick`), Inspector (syntax-colored DOM tree, breadcrumbs, live Outer HTML/attribute/child/duplicate/delete editing, applied CSS + live `element.style` editor, searchable Computed styles, Box Model + Flexbox/Grid highlighters, Used Fonts), Console (severity/text filters, Persist Logs, expandable `ObjectActor` trees, stack traces, REPL with `Up`/`Down` history and `Tab` autocomplete, Split Console drawer on `Esc`), Debugger (`ThreadActor`, `SourceActor`, `BreakpointListActor`, pause/resume/step, Call Stack, Scopes), Network (category pills, waterfall bars, Headers/Request/Response/Timings, JSON pretty-print, Copy as cURL), Style Editor (`StyleSheetsActor`), Storage (Cookies/Local/Session/IndexedDB add/delete/clear/drill-down), and Accessibility (`AccessibilityActor` tree + DOM jump), dockable at Bottom, Right, or Left with resize handle; external Firefox DevTools attach remains available.
+- **Multi-account Web Chat:** container-backed accounts (`webchat-*` Hub containers) with `WebChatAccountSelect/Add/Remove/SetSameAsBrowser` commands and "Same as regular browsing" toggle.
+- **Site Panel parity (`SP-15`, `SP-21`, `SP-61`):** live in-use rows for camera, microphone, screen sharing, and geolocation, plus engine permission enforcement for camera and persistent storage.
+- **Print improvements:** closed shadow root capture in `automation_world.js` and invisible searchable PDF text layer in `BrowserCore/src/print.rs`.
+- **Liquid Glass settings:** Look & Feel settings UI (`glass.tinting`, `glass.adaptive`, `glass.reduce_transparency`, `glass.increase_contrast`, `glass.reduce_motion`) wired to every OS window via `use_browser_glass_appearance`, preserving the existing Liquid Glass rendering defaults unchanged.
 
-**Zendia work, not built yet:**
+**Zendia work, deferred / external dependencies:**
 
 | Item | Section |
 | --- | --- |
-| Sync phase 2: pairing by QR code (protocol notes in `SyncPairing.md`; not built: it can only be checked with Firefox on a real phone and a real account). Push is done (2026-12-12: the device record carries the autopush subscription and pushed commands, syncs, device and account changes act at once; `qa_sync_push.py`). Zendia's own OAuth client waits for Mozilla's registration | [Firefox account and sync](#firefox-account-and-sync) |
-| Later: native developer tools docked below the page (Inspector, Console, Network, Storage) as a Freya client of Ladybird's DevTools server; upstream's way (Firefox as the client) stays first (user, 2026-12-10) | [Developer tools](#developer-tools) |
+| Sync phase 2: pairing by QR code (protocol notes in `SyncPairing.md`; requires Mozilla OAuth client registration and a real phone/FxA account). Push is done (2026-12-12: `qa_sync_push.py`) | [Firefox account and sync](#firefox-account-and-sync) |
+| UI translations (deferred by user: English only for now) | [Excluded](#excluded) |
 
 **Other platforms:** macOS and Windows backends for drag and drop,
 gestures (three-finger swipe, double tap), Look Up, packaging, the updater and the blurred window backdrop (after
@@ -171,10 +175,7 @@ These are the user's to make; everything else in this document can start. Each l
 | 6 | Firefox's AI features ([Firefox's AI features](#firefoxs-ai-features)) | Don't port; the agent and web chat cover them |
 | 7 | Form history on or off by default ([Passwords and autofill](#passwords-and-autofill)) | On, with a switch in Settings → Privacy |
 
-Status (2026-12-10): 1, 5, 6 and 7 were taken as recommended and built that way (DevTools upstream's way, Settings
-drawn natively, no AI features, form history on with a switch). 4 is decided: Zen mods are not ported (user,
-2026-12-10). 3 was settled on 2026-12-11 (no share server: sharing copies the address). 2 is still open: there is one web chat
-account per site.
+Status (2026-12-15): All open decisions are resolved and ported on Linux: native docked DevTools (`Inspector`, `Console`, `Network`, `Storage`) alongside external Firefox attach (1); multi-account Web Chat via Hub containers (2); no share server (3); Zen mods not ported (4); native Settings (5); no Firefox AI features (6); form history on with a switch (7).
 
 Already decided (user, 2026-12-06): only the CAPTCHA subagent and Boosts are excluded; UI translations wait (English
 only); Firefox account sign-in reuses Firefox desktop's client first and registers Zendia's own with Mozilla later;

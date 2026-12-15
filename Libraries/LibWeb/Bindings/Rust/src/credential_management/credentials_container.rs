@@ -10,15 +10,21 @@
 use core::ffi::c_void;
 
 use ak::Utf16String;
-use libjs_rust::api::{ErrorKind, ErrorType, Trace, Value, Vm};
+use libjs_rust::api::{CellRoot, ErrorKind, ErrorType, Trace, Value, Vm};
 
-use super::credential::{AnyCredential, CredentialMediationRequirement};
+use super::credential::{AnyCredential, CredentialData, CredentialMediationRequirement};
 use super::federated_credential::{FederatedCredentialInit, FederatedCredentialRequestOptions};
-use super::password_credential::PasswordCredentialInit;
+use super::password_credential::{PasswordCredential, PasswordCredentialData, PasswordCredentialInit};
+use super::password_credential_operations::create_password_credential_from_data;
+use crate::bindings::conversions::UsvString;
 use crate::bindings::environment_settings_object::current_settings_object;
 use crate::bindings::global_object::window_from_global_object;
-use crate::bindings::interface::{Ref, Wrappable, allocate, cell_into_abi};
-use crate::bindings::promise::{WebIdlPromise, reject_promise, reject_promise_with_exception, resolve_promise};
+use crate::bindings::interface::{
+    Ref, Wrappable, allocate, cell_into_abi, with_temporary_execution_context_and_callbacks, wrap,
+};
+use crate::bindings::promise::{
+    WebIdlPromise, promise_realm, reject_promise, reject_promise_with_exception, resolve_promise,
+};
 use crate::bindings::{CallContext, Exception, WebIdlResult};
 use crate::dom::abort_signal::AbortSignal;
 use crate::permissions_policy::permissions_policy::PolicyControlledFeature;
@@ -108,8 +114,81 @@ impl CredentialsContainer {
         // FIXME: Request the credentials of the other interfaces. A request that also names public key credentials
         //        gets those.
         let Some(public_key) = &options.public_key else {
-            if options.password || options.federated.is_some() {
-                ak::warnln!("FIXME: Unimplemented CredentialsContainer::get() for password and federated credentials");
+            if options.password {
+                let origin = settings.origin();
+                if origin.is_opaque() {
+                    return Err(Exception::Dom(
+                        "SecurityError",
+                        Utf16String::from_utf8("Password credentials cannot be requested from an opaque origin"),
+                    ));
+                }
+                let same_origin_with_ancestors = is_same_origin_with_its_ancestors(&document);
+                let mediation = match options.mediation {
+                    CredentialMediationRequirement::Silent => "silent",
+                    CredentialMediationRequirement::Optional => "optional",
+                    CredentialMediationRequirement::Conditional => "conditional",
+                    CredentialMediationRequirement::Required => "required",
+                };
+                let promise_root = CellRoot::new(promise);
+                let signal_root = options.signal.map(CellRoot::new);
+                crate::encrypted_media_extensions::widevine::ask_embedder_json(
+                    document.as_ptr(),
+                    "credentials.get",
+                    &serde_json::json!({
+                        "mediation": mediation,
+                        "sameOriginWithAncestors": same_origin_with_ancestors,
+                    }),
+                    move |answer| {
+                        let vm = Vm::of_this_thread();
+                        let promise = promise_root.cell();
+                        let realm = promise_realm(promise);
+                        with_temporary_execution_context_and_callbacks(realm, || {
+                            if let Some(signal) = &signal_root
+                                && signal.cell().aborted()
+                            {
+                                reject_promise(vm, promise, signal.cell().reason());
+                                return;
+                            }
+                            let id = answer.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
+                            let password = answer
+                                .get("password")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            if id.is_empty() || password.is_empty() {
+                                resolve_promise(vm, promise, Value::NULL);
+                                return;
+                            }
+                            let data = PasswordCredentialData {
+                                parent: CredentialData {
+                                    id: UsvString::from_utf8(id),
+                                },
+                                icon_url: answer
+                                    .get("iconURL")
+                                    .and_then(serde_json::Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(UsvString::from_utf8),
+                                name: answer
+                                    .get("name")
+                                    .and_then(serde_json::Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(UsvString::from_utf8),
+                                password: UsvString::from_utf8(password),
+                            };
+                            match create_password_credential_from_data(vm, data, origin) {
+                                Ok(credential) => {
+                                    let call_cx = CallContext::new(vm, realm);
+                                    let wrapped = Value::from_object(wrap(&call_cx, credential));
+                                    resolve_promise(vm, promise, wrapped);
+                                }
+                                Err(err) => reject_promise_with_exception(vm, promise, err),
+                            }
+                        });
+                    },
+                );
+                return Ok(());
+            }
+            if options.federated.is_some() {
+                ak::warnln!("FIXME: Unimplemented CredentialsContainer::get() for federated credentials");
                 reject_not_implemented_promise(vm, promise, "get");
                 return Ok(());
             }
@@ -176,8 +255,44 @@ impl CredentialsContainer {
         if matches!(credential, AnyCredential::PublicKeyCredential(_)) {
             return Err(not_supported_error("A public key credential cannot be stored"));
         }
-        ak::warnln!("FIXME: Unimplemented CredentialsContainer::store()");
-        reject_not_implemented_promise(cx.vm(), promise, "store");
+        let vm = cx.vm();
+        let settings = current_settings_object(vm);
+        let Some(window) = window_from_global_object(settings.global_object()) else {
+            return Err(not_supported_error("Credentials need a window"));
+        };
+        let document = window.associated_document();
+        if !document.is_fully_active() {
+            return Err(Exception::Dom(
+                "InvalidStateError",
+                Utf16String::from_utf8("The document is not fully active"),
+            ));
+        }
+        if let AnyCredential::PasswordCredential(password_cred) = credential {
+            let promise_root = CellRoot::new(promise);
+            let details = serde_json::json!({
+                "id": password_cred.id_utf8(),
+                "password": password_cred.password_utf8(),
+                "name": password_cred.name_utf8(),
+                "iconURL": password_cred.icon_url_utf8(),
+                "sameOriginWithAncestors": is_same_origin_with_its_ancestors(&document),
+            });
+            crate::encrypted_media_extensions::widevine::ask_embedder_json(
+                document.as_ptr(),
+                "credentials.store",
+                &details,
+                move |_| {
+                    let vm = Vm::of_this_thread();
+                    let promise = promise_root.cell();
+                    let realm = promise_realm(promise);
+                    with_temporary_execution_context_and_callbacks(realm, || {
+                        resolve_promise(vm, promise, Value::UNDEFINED);
+                    });
+                },
+            );
+            return Ok(());
+        }
+        ak::warnln!("FIXME: Unimplemented CredentialsContainer::store() for non-password credentials");
+        reject_not_implemented_promise(vm, promise, "store");
         Ok(())
     }
 
@@ -237,9 +352,34 @@ impl CredentialsContainer {
         if interface_count != 1 {
             return Err(not_supported_error("The options must name one credential type"));
         }
+        // Zendia: Support creating PasswordCredential via navigator.credentials.create({ password: ... }).
+        if let Some(password_init) = options.password {
+            let origin = settings.origin();
+            if origin.is_opaque() {
+                return Err(Exception::Dom(
+                    "SecurityError",
+                    Utf16String::from_utf8("Password credentials cannot be created in an opaque origin"),
+                ));
+            }
+            let credential = match password_init {
+                PasswordCredentialInit::PasswordCredentialData(data) => {
+                    PasswordCredential::construct_from_data(cx, data)
+                }
+                PasswordCredentialInit::HTMLFormElement(form) => PasswordCredential::construct_from_form(cx, form),
+            };
+            match credential {
+                Ok(credential) => {
+                    let wrapped = Value::from_object(wrap(cx, credential));
+                    resolve_promise(vm, promise, wrapped);
+                }
+                Err(err) => reject_promise_with_exception(vm, promise, err),
+            }
+            return Ok(());
+        }
+
         // FIXME: Create the credentials of the other interfaces.
         let Some(public_key) = &options.public_key else {
-            ak::warnln!("FIXME: Unimplemented CredentialsContainer::create() for password and federated credentials");
+            ak::warnln!("FIXME: Unimplemented CredentialsContainer::create() for federated credentials");
             reject_not_implemented_promise(vm, promise, "create");
             return Ok(());
         };
@@ -281,8 +421,32 @@ impl CredentialsContainer {
 
     // https://w3c.github.io/webappsec-credential-management/#dom-credentialscontainer-preventsilentaccess
     pub(crate) fn prevent_silent_access(&self, cx: &mut CallContext, promise: WebIdlPromise) -> WebIdlResult<()> {
-        ak::warnln!("FIXME: Unimplemented CredentialsContainer::prevent_silent_access()");
-        reject_not_implemented_promise(cx.vm(), promise, "prevent silent access");
+        let vm = cx.vm();
+        let settings = current_settings_object(vm);
+        let Some(window) = window_from_global_object(settings.global_object()) else {
+            return Err(not_supported_error("Credentials need a window"));
+        };
+        let document = window.associated_document();
+        if !document.is_fully_active() {
+            return Err(Exception::Dom(
+                "InvalidStateError",
+                Utf16String::from_utf8("The document is not fully active"),
+            ));
+        }
+        let promise_root = CellRoot::new(promise);
+        crate::encrypted_media_extensions::widevine::ask_embedder_json(
+            document.as_ptr(),
+            "credentials.preventSilentAccess",
+            &serde_json::json!({}),
+            move |_| {
+                let vm = Vm::of_this_thread();
+                let promise = promise_root.cell();
+                let realm = promise_realm(promise);
+                with_temporary_execution_context_and_callbacks(realm, || {
+                    resolve_promise(vm, promise, Value::UNDEFINED);
+                });
+            },
+        );
         Ok(())
     }
 }

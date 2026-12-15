@@ -66,7 +66,11 @@ pub(crate) fn key_ids_of_initialization_data(init_data_type: &str, init_data: &[
             if position != init_data.len() {
                 return None;
             }
-            let chosen = if common_key_ids.is_empty() { key_ids } else { common_key_ids };
+            let chosen = if common_key_ids.is_empty() {
+                key_ids
+            } else {
+                common_key_ids
+            };
             let mut unique: Vec<KeyId> = Vec::new();
             for key_id in chosen {
                 if !unique.contains(&key_id) {
@@ -84,7 +88,9 @@ pub(crate) fn key_ids_of_initialization_data(init_data_type: &str, init_data: &[
 /// The license request a Clear Key session sends for the key ids: {"kids": [...], "type": "temporary"}.
 pub(crate) fn license_request(key_ids: &[KeyId]) -> Vec<u8> {
     let kids: Vec<String> = key_ids.iter().map(|key_id| base64url_encode(key_id)).collect();
-    serde_json::json!({ "kids": kids, "type": "temporary" }).to_string().into_bytes()
+    serde_json::json!({ "kids": kids, "type": "temporary" })
+        .to_string()
+        .into_bytes()
 }
 
 /// The keys of a Clear Key license, a JSON Web Key Set of symmetric keys, or None if it isn't one.

@@ -122,7 +122,14 @@ pub fn new_channel_id() -> String {
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 #[cfg(test)]
@@ -136,7 +143,9 @@ mod tests {
         assert_eq!(hello_message["use_webpush"], true);
         assert_eq!(
             parse(r#"{"messageType":"hello","uaid":"abc","status":200}"#),
-            ServerMessage::Hello { uaid: "abc".to_string() }
+            ServerMessage::Hello {
+                uaid: "abc".to_string()
+            }
         );
         assert_eq!(
             parse(r#"{"messageType":"register","channelID":"c1","status":200,"pushEndpoint":"https://e/1"}"#),

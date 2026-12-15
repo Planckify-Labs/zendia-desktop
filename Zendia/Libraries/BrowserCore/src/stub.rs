@@ -688,11 +688,39 @@ impl StubBackend {
             if !settings.webchat_recent_languages.is_empty() {
                 state.model.webchat_recent_languages = settings.webchat_recent_languages.clone();
             }
+            if !settings.webchat_accounts.is_empty() {
+                state.model.webchat_accounts = settings.webchat_accounts.clone();
+                let active = if settings
+                    .webchat_accounts
+                    .iter()
+                    .any(|a| a.id == settings.webchat_active_account_id)
+                {
+                    settings.webchat_active_account_id.clone()
+                } else {
+                    settings.webchat_accounts[0].id.clone()
+                };
+                state.model.webchat_active_account_id = active;
+            }
+            state.model.webchat_same_as_browser = settings.webchat_same_as_browser;
+            if let Some(side) = crate::devtools::DevToolsDockSide::parse(&settings.devtools_dock_side) {
+                state.model.devtools.dock_side = side;
+            }
+            state.model.devtools.dock_size = settings.devtools_dock_size.clamp(
+                crate::devtools::MIN_DEVTOOLS_DOCK_SIZE,
+                crate::devtools::MAX_DEVTOOLS_DOCK_SIZE,
+            );
             state.model.privacy.global_privacy_control = settings.global_privacy_control;
+            state.model.theme.scheme = match settings.theme_scheme.trim().to_ascii_lowercase().as_str() {
+                "dark" => ThemeScheme::Dark,
+                "light" => ThemeScheme::Light,
+                _ => ThemeScheme::System,
+            };
             state.model.settings = settings.clone();
         }
         self.sync_spellcheck_state_from_backend(true);
         self.sync_translation_state_from_settings();
+        let theme = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.theme.clone();
+        self.bus.publish(Event::SettingsChanged { theme });
         self.bus.publish(Event::BrowserSettingsChanged { settings });
     }
 
@@ -5142,19 +5170,18 @@ impl StubBackend {
             && parent_folder_id.is_none()
             && let Some(folder_id) = existing_folder
         {
-            let mut insert_idx = {
+            let start_idx = {
                 let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                 state.model.folder(folder_id).map_or(0, |f| f.tab_ids.len())
             };
-            for &tab_id in &anchor_tab[1..] {
+            for (offset, &tab_id) in anchor_tab[1..].iter().enumerate() {
                 self.handle_tab_move(
                     tab_id,
                     TabMoveTarget::Folder {
                         folder_id,
-                        index: insert_idx,
+                        index: start_idx + offset,
                     },
                 )?;
-                insert_idx += 1;
             }
             return Ok(());
         }
@@ -5930,6 +5957,144 @@ impl StubBackend {
         Ok(())
     }
 
+    fn handle_webchat_account_select(&self, account_id: String) -> CommandResult {
+        let trimmed = account_id.trim();
+        let (accounts, active_account_id, same_as_browser, settings) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !state.model.webchat_accounts.iter().any(|a| a.id == trimmed) {
+                return Err(CommandError::TargetNotFound {
+                    command: "webchat.account_select".to_string(),
+                    target: format!("webchat account {trimmed}"),
+                });
+            }
+            state.model.webchat_active_account_id = trimmed.to_string();
+            state.model.webchat_same_as_browser = false;
+            state.model.settings.webchat_active_account_id = trimmed.to_string();
+            state.model.settings.webchat_same_as_browser = false;
+            (
+                state.model.webchat_accounts.clone(),
+                state.model.webchat_active_account_id.clone(),
+                state.model.webchat_same_as_browser,
+                state.model.settings.clone(),
+            )
+        };
+        self.bus.publish(Event::WebChatAccountsChanged {
+            accounts,
+            active_account_id,
+            same_as_browser,
+        });
+        self.bus.publish(Event::BrowserSettingsChanged { settings });
+        Ok(())
+    }
+
+    fn handle_webchat_account_add(&self, name: Option<String>) -> CommandResult {
+        let (accounts, active_account_id, same_as_browser, settings) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut num = state.model.webchat_accounts.len() + 1;
+            let id = loop {
+                let candidate = format!("account-{num}");
+                if !state.model.webchat_accounts.iter().any(|a| a.id == candidate) {
+                    break candidate;
+                }
+                num += 1;
+            };
+            let label = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Account {num}"));
+            state.model.webchat_accounts.push(crate::webchat::WebChatAccount {
+                id: id.clone(),
+                name: label,
+            });
+            state.model.webchat_active_account_id = id.clone();
+            state.model.webchat_same_as_browser = false;
+            state.model.settings.webchat_accounts = state.model.webchat_accounts.clone();
+            state.model.settings.webchat_active_account_id = id;
+            state.model.settings.webchat_same_as_browser = false;
+            (
+                state.model.webchat_accounts.clone(),
+                state.model.webchat_active_account_id.clone(),
+                state.model.webchat_same_as_browser,
+                state.model.settings.clone(),
+            )
+        };
+        self.bus.publish(Event::WebChatAccountsChanged {
+            accounts,
+            active_account_id,
+            same_as_browser,
+        });
+        self.bus.publish(Event::BrowserSettingsChanged { settings });
+        Ok(())
+    }
+
+    fn handle_webchat_account_remove(&self, account_id: String) -> CommandResult {
+        let trimmed = account_id.trim();
+        let (accounts, active_account_id, same_as_browser, settings, removed_container) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.webchat_accounts.len() <= 1 {
+                return Err(CommandError::InvalidArgument {
+                    command: "webchat.account_remove".to_string(),
+                    message: "cannot remove the last webchat account".to_string(),
+                });
+            }
+            let Some(pos) = state.model.webchat_accounts.iter().position(|a| a.id == trimmed) else {
+                return Err(CommandError::TargetNotFound {
+                    command: "webchat.account_remove".to_string(),
+                    target: format!("webchat account {trimmed}"),
+                });
+            };
+            let removed = state.model.webchat_accounts.remove(pos);
+            if state.model.webchat_active_account_id == removed.id {
+                state.model.webchat_active_account_id = state.model.webchat_accounts[0].id.clone();
+            }
+            state.model.settings.webchat_accounts = state.model.webchat_accounts.clone();
+            state.model.settings.webchat_active_account_id = state.model.webchat_active_account_id.clone();
+            let container = crate::webchat::webchat_container_name(&removed.id, false).unwrap_or_default();
+            (
+                state.model.webchat_accounts.clone(),
+                state.model.webchat_active_account_id.clone(),
+                state.model.webchat_same_as_browser,
+                state.model.settings.clone(),
+                container,
+            )
+        };
+        if !removed_container.is_empty() {
+            self.request_view(ViewRequest::WebChatAccountRemoved {
+                container: removed_container,
+            });
+        }
+        self.bus.publish(Event::WebChatAccountsChanged {
+            accounts,
+            active_account_id,
+            same_as_browser,
+        });
+        self.bus.publish(Event::BrowserSettingsChanged { settings });
+        Ok(())
+    }
+
+    fn handle_webchat_account_set_same_as_browser(&self, enabled: bool) -> CommandResult {
+        let (accounts, active_account_id, same_as_browser, settings) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.webchat_same_as_browser = enabled;
+            state.model.settings.webchat_same_as_browser = enabled;
+            (
+                state.model.webchat_accounts.clone(),
+                state.model.webchat_active_account_id.clone(),
+                state.model.webchat_same_as_browser,
+                state.model.settings.clone(),
+            )
+        };
+        self.bus.publish(Event::WebChatAccountsChanged {
+            accounts,
+            active_account_id,
+            same_as_browser,
+        });
+        self.bus.publish(Event::BrowserSettingsChanged { settings });
+        Ok(())
+    }
+
     fn handle_theme_set(&self, scheme: Option<ThemeScheme>, overrides: Option<ThemeOverrides>) -> CommandResult {
         if let Some(overrides) = &overrides {
             if let Some(opacity) = overrides.glass.opacity
@@ -5950,18 +6115,34 @@ impl StubBackend {
             }
         }
 
-        let updated = {
+        let (updated, settings_update) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut settings_changed = false;
             if let Some(scheme) = scheme {
                 state.model.theme.scheme = scheme;
+                let scheme_str = match scheme {
+                    ThemeScheme::System => "system",
+                    ThemeScheme::Light => "light",
+                    ThemeScheme::Dark => "dark",
+                };
+                if state.model.settings.theme_scheme != scheme_str {
+                    state.model.settings.theme_scheme = scheme_str.to_string();
+                    settings_changed = true;
+                }
             }
             if let Some(overrides) = overrides {
                 state.model.theme.overrides = overrides;
             }
-            state.model.theme.clone()
+            (
+                state.model.theme.clone(),
+                settings_changed.then(|| state.model.settings.clone()),
+            )
         };
 
         self.bus.publish(Event::SettingsChanged { theme: updated });
+        if let Some(settings) = settings_update {
+            self.bus.publish(Event::BrowserSettingsChanged { settings });
+        }
         Ok(())
     }
 
@@ -7350,6 +7531,12 @@ impl BrowserCore for StubBackend {
                 local_x,
                 local_y,
             } => self.handle_webchat_drop_data(site_id, text, urls, title, local_x, local_y),
+            Command::WebChatAccountSelect { account_id } => self.handle_webchat_account_select(account_id),
+            Command::WebChatAccountAdd { name } => self.handle_webchat_account_add(name),
+            Command::WebChatAccountRemove { account_id } => self.handle_webchat_account_remove(account_id),
+            Command::WebChatAccountSetSameAsBrowser { enabled } => {
+                self.handle_webchat_account_set_same_as_browser(enabled)
+            }
             Command::ThemeSet { scheme, overrides } => self.handle_theme_set(scheme, overrides),
             Command::ThemeSetSystemDark { prefers_dark } => {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -9019,6 +9206,9 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         webchat_site_status: BTreeMap::new(),
         webchat_put_back: None,
         webchat_recent_languages: vec!["en".to_string()],
+        webchat_accounts: crate::webchat::default_webchat_accounts(),
+        webchat_active_account_id: crate::webchat::default_webchat_active_account_id(),
+        webchat_same_as_browser: crate::webchat::default_webchat_same_as_browser(),
         services,
         input_mode: InputMode::Normal,
         pending_keys: Vec::new(),
@@ -9133,6 +9323,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use crate::events::TryRecvError;

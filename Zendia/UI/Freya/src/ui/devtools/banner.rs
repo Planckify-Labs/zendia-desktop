@@ -56,14 +56,19 @@ impl Component for DevToolsBanner {
         let core = use_core();
         let theme = use_theme();
 
-        let (enabled, port) = if let Some(port) = self.port_override {
-            (true, Some(port))
+        let (enabled, port, dock_open, show_external_banner) = if let Some(port) = self.port_override {
+            (true, Some(port), false, true)
         } else {
             let model = core.model().read();
-            (model.devtools.enabled, model.devtools.port)
+            (
+                model.devtools.enabled,
+                model.devtools.port,
+                model.devtools.dock_open,
+                model.devtools.show_external_banner,
+            )
         };
 
-        if !enabled {
+        if !enabled || dock_open || !show_external_banner {
             return rect().width(Size::px(0.0)).height(Size::px(0.0)).into_element();
         }
 
@@ -72,6 +77,7 @@ impl Component for DevToolsBanner {
             None => "DevTools is enabled".to_string(),
         };
 
+        let dock_core = core.clone();
         let launch_core = core.clone();
         let disable_core = core.clone();
 
@@ -104,8 +110,17 @@ impl Component for DevToolsBanner {
                                 .text_overflow(TextOverflow::Ellipsis),
                         )
                         .child(
-                            GlassActionButton::new("Launch client")
+                            GlassActionButton::new("Open Dock")
                                 .tone(GlassActionTone::Primary)
+                                .compact(true)
+                                .on_press(move |_| {
+                                    dock_core
+                                        .invoke_or_log(Command::DevTools(DevToolsAction::DockOpen { panel: None }));
+                                }),
+                        )
+                        .child(
+                            GlassActionButton::new("Firefox")
+                                .tone(GlassActionTone::Secondary)
                                 .compact(true)
                                 .on_press(move |_| {
                                     launch_core.invoke_or_log(Command::DevTools(DevToolsAction::LaunchClient {

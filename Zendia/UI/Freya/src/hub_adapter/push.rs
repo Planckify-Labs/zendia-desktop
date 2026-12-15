@@ -14,7 +14,7 @@ use crate::hub;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use libipc_rust::wire::Utf8String;
 use serde_json::{Value, json};
-use zendia_browser_core::push_service::{PushDelivery, PushService, SubscribeError};
+use zendia_browser_core::push_service::{PushDelivery, PushService, PushSubscriptionChange, SubscribeError};
 use zendia_browser_core::site_info::PermissionState;
 
 /// The scope of the account's push subscription, as Firefox names it (`FxAccountsPushService`). Its messages go to
@@ -59,20 +59,41 @@ fn refuse(answer_id: u64, error: &str, message: &str) {
 /// messages to their service workers.
 pub fn start_push_service(path: Option<std::path::PathBuf>) {
     let _ = push_service_slot().get_or_init(|| {
-        PushService::start(path, |delivery: PushDelivery| {
-            if delivery.scope == FXA_PUSH_SCOPE {
-                let text = String::from_utf8_lossy(delivery.data.as_deref().unwrap_or_default()).into_owned();
-                if let Some(handler) = fxa_push_handler().lock().unwrap_or_else(|error| error.into_inner()).as_ref() {
-                    handler(text);
+        PushService::start_with_change(
+            path,
+            |delivery: PushDelivery| {
+                if delivery.scope == FXA_PUSH_SCOPE {
+                    let text = String::from_utf8_lossy(delivery.data.as_deref().unwrap_or_default()).into_owned();
+                    if let Some(handler) = fxa_push_handler()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .as_ref()
+                    {
+                        handler(text);
+                    }
+                    return;
                 }
-                return;
-            }
-            hub::connection().post_or_log(server::ZendiaDispatchPush {
-                scope_url: Utf8String::from(delivery.scope.as_str()),
-                is_private: false,
-                data: delivery.data,
-            });
-        })
+                hub::connection().post_or_log(server::ZendiaDispatchPush {
+                    scope_url: Utf8String::from(delivery.scope.as_str()),
+                    is_private: false,
+                    data: delivery.data,
+                });
+            },
+            |change: PushSubscriptionChange| {
+                if change.scope == FXA_PUSH_SCOPE {
+                    return;
+                }
+                let details = json!({
+                    "oldSubscription": change.old_subscription.map(|s| s.engine_json()),
+                    "newSubscription": change.new_subscription.map(|s| s.engine_json()),
+                });
+                hub::connection().post_or_log(server::ZendiaDispatchPushSubscriptionChange {
+                    scope_url: Utf8String::from(change.scope.as_str()),
+                    is_private: false,
+                    details_json: Utf8String::from(details.to_string().as_str()),
+                });
+            },
+        )
     });
 }
 

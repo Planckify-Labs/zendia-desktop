@@ -152,7 +152,7 @@ description = "Go to home page"
 # Developer tools, source view, and Task Manager.
 [[bindings]]
 keys = ["<F12>", "<C-S-i>", "<D-A-i>", "<D-S-i>"]
-command = "devtools.toggle"
+command = "devtools.dock.toggle"
 description = "Toggle Developer Tools"
 
 [[bindings]]

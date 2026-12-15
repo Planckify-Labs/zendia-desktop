@@ -20,6 +20,8 @@ use freya::prelude::*;
 pub struct GlassAppearance {
     /// Apple's transparency slider: 0 is the clearest glass (iOS 26's), 1 fully tinted.
     pub tinting: f32,
+    /// User frost blur scale: `1.0` is the native Liquid Glass blur, `0.0` removes frost blur, up to `2.0`.
+    pub blur_scale: f32,
     /// Frostier glass that hides more of what's behind it.
     pub reduce_transparency: bool,
     /// Glass turns mostly black or white, with a contrasting border; it also reduces transparency.
@@ -41,6 +43,7 @@ impl Default for GlassAppearance {
     fn default() -> Self {
         Self {
             tinting: DEFAULT_TINTING,
+            blur_scale: 1.0,
             reduce_transparency: false,
             increase_contrast: false,
             reduce_motion: false,

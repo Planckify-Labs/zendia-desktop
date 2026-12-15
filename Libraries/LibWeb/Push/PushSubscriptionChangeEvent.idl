@@ -1,0 +1,13 @@
+// Zendia: https://w3c.github.io/push-api/#pushsubscriptionchangeevent-interface
+[Exposed=ServiceWorker, SecureContext, ImplementedIn=Rust]
+interface PushSubscriptionChangeEvent : ExtendableEvent {
+    constructor(DOMString type, optional PushSubscriptionChangeEventInit eventInitDict = {});
+    readonly attribute PushSubscription? newSubscription;
+    readonly attribute PushSubscription? oldSubscription;
+};
+
+// https://w3c.github.io/push-api/#pushsubscriptionchangeeventinit-dictionary
+dictionary PushSubscriptionChangeEventInit : ExtendableEventInit {
+    PushSubscription? newSubscription = null;
+    PushSubscription? oldSubscription = null;
+};

@@ -386,14 +386,8 @@ The UI stays as it is when the services behind it arrive. The stub backend gives
 
 - **Zen Mods.** Decided (user, 2026-12-10): not ported, neither the mods nor the marketplace. Zen's mods are CSS for
   Firefox's chrome, which has no counterpart in Freya.
-- **Several accounts per chat site.** The chat sites run as ordinary websites on Ladybird, with the browser's cookies,
-  so web chat needs no process of its own. The Ask flow is a browser core command that writes into the site's page
-  through the Automation World, as the agent does. The open question is the fork's account menu, which signs one site
-  into several accounts at once. That needs a cookie partition per account in the Hub, which is upstream's code. The
-  recommendation is one account per site, the browser's own, until Ladybird has partitions to build on.
-- **Plugin web panels.** `Architecture.md` ("Plugins") lets richer plugin UI run as a web panel in WebContent. Under
-  the rule that only websites run on the engine, plugins get declared UI only, and that section should change to say
-  so. The declarative tree then needs enough components for real panels (lists, forms, tables, Markdown).
+- **Several accounts per chat site.** Done (2026-12-15): backed by Hub's persistent containers (`webchat-<account-id>`) with `webchat.account_select`, `webchat.account_add`, `webchat.account_remove`, and `webchat.account_same_as_browser` ("Same as regular browsing").
+- **Plugin web panels.** `Architecture.md` ("Plugins") is updated so plugins use declared native UI only (lists, forms, tables, Markdown drawn with Freya's kit).
 - **Extension pages.** WebExtension popups, options pages and sidebars are HTML by the extension standards, so they
   cannot be native. Either they stay on the engine, as Ladybird's internal pages do, shown in Hub views at `chrome-extension://` and
   `moz-extension://`, or extensions ship without their own UI. The first keeps extensions working as users expect.

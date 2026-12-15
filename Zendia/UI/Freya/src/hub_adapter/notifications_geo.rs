@@ -517,6 +517,7 @@ impl HubTabAdapter {
         state: PermissionState,
     ) {
         let name = match permission {
+            SitePermissionKind::Camera => Web_Permissions_PermissionName::Camera,
             SitePermissionKind::Microphone => Web_Permissions_PermissionName::Microphone,
             SitePermissionKind::Location => Web_Permissions_PermissionName::Geolocation,
             SitePermissionKind::Notifications => Web_Permissions_PermissionName::Notifications,
@@ -581,23 +582,29 @@ impl HubTabAdapter {
         self.post_settings_change(serde_json::json!({ section: { "policy": policy } }));
     }
 
-    /// Stops live device capture on `tab_id` by resetting its active Microphone grant on the page's origin so the
-    /// engine halts capture immediately via `update_audio_capture_permission()`.
+    /// Stops live device capture on `tab_id` by resetting its active Microphone/Camera grants and closing any screen
+    /// sharing session on the view.
     pub(super) fn stop_tab_device_sharing_via_hub(&self, tab_id: TabId) {
         let Ok(view_id) = self.view_id_for_tab(tab_id, "sharing.stop") else {
             return;
         };
+        self.stop_display_capture_of_view(view_id);
         let origin = {
             let media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
             media.get(&view_id).and_then(|m| m.permission_origin.clone())
         };
         if let Some(origin) = origin {
-            hub::connection().post_or_log(server::ViewSetSitePermission {
-                view_id,
-                origin,
-                name: Web_Permissions_PermissionName::Microphone,
-                decision: None,
-            });
+            for name in [
+                Web_Permissions_PermissionName::Microphone,
+                Web_Permissions_PermissionName::Camera,
+            ] {
+                hub::connection().post_or_log(server::ViewSetSitePermission {
+                    view_id,
+                    origin: origin.clone(),
+                    name,
+                    decision: None,
+                });
+            }
         }
     }
 }

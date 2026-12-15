@@ -399,8 +399,6 @@ pub(crate) mod window;
 pub(crate) mod window_or_worker_global_scope;
 // AD-HOC (cgx-webext): Script for the isolated worlds of extensions and of the embedder.
 #[cfg(not(test))]
-pub(crate) mod zendia_worlds;
-#[cfg(not(test))]
 pub(crate) mod window_proxy;
 #[cfg(not(test))]
 pub(crate) mod worker;
@@ -414,3 +412,5 @@ pub(crate) mod worker_location;
 pub(crate) mod worker_navigator;
 #[cfg(not(test))]
 pub(crate) mod xml_serializer;
+#[cfg(not(test))]
+pub(crate) mod zendia_worlds;

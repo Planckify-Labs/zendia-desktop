@@ -30,7 +30,6 @@ pub(crate) struct PasswordCredentialData {
 }
 
 /// https://w3c.github.io/webappsec-credential-management/#typedefdef-passwordcredentialinit
-#[expect(dead_code, reason = "create() does not read the options yet")]
 pub(crate) enum PasswordCredentialInit {
     PasswordCredentialData(PasswordCredentialData),
     HTMLFormElement(CppInterface),
@@ -107,5 +106,21 @@ impl PasswordCredential {
     // https://w3c.github.io/webappsec-credential-management/#dom-credentialuserdata-iconurl
     pub(crate) fn icon_url(&self, _: &mut CallContext) -> WebIdlResult<UsvString> {
         Ok(self.user_data.icon_url())
+    }
+
+    pub(crate) fn id_utf8(&self) -> String {
+        self.credential.id_string().to_utf8()
+    }
+
+    pub(crate) fn password_utf8(&self) -> String {
+        self.password.to_utf8()
+    }
+
+    pub(crate) fn name_utf8(&self) -> String {
+        self.user_data.name().to_utf8()
+    }
+
+    pub(crate) fn icon_url_utf8(&self) -> String {
+        self.user_data.icon_url().to_utf8()
     }
 }

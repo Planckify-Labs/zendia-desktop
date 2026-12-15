@@ -368,6 +368,8 @@ set(SOURCES
     HTML/NavigationParamsDescriptor.cpp
     HTML/Keyboard.cpp
     HTML/Navigator.cpp
+    HTML/WakeLock.cpp
+    HTML/WakeLockSentinel.cpp
     HTML/NavigatorBeacon.cpp
     HTML/Numbers.cpp
     HTML/OffscreenCanvas.cpp

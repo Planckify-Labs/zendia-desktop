@@ -232,6 +232,7 @@ public:
     void zendia_ask_ui_for_service_worker(String const& kind, String details_json, Function<void(String)> on_answer);
     void zendia_answer_service_worker_request(u64 answer_id, String answer_json);
     bool zendia_dispatch_push(StringView scope_url, IsPrivate, Optional<ByteBuffer> data);
+    bool zendia_dispatch_push_subscription_change(StringView scope_url, IsPrivate, StringView details_json);
     virtual void zendia_send_service_worker_request(u64 answer_id, String const& kind, String const& details_json);
     bool zendia_has_storage_access(Utf16String const& top_level_site, Utf16String const& site, IsPrivate) const;
     void offer_zendia_download(ZendiaDownloadOffer offer, Function<void()> on_declined);

@@ -359,9 +359,7 @@ impl Component for VerticalTabRow {
         let on_mouse_down = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right) {
                 e.stop_propagation();
-                if sidebar_state
-                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
-                {
+                if sidebar_state.is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort()) {
                     if let Some(menu_state) = &menu_state {
                         menu_state.suppress_context_menu_briefly();
                     }
@@ -379,10 +377,7 @@ impl Component for VerticalTabRow {
                             .active_space
                             .map(|sp| model.ordered_vertical_tab_ids_in_space(sp))
                             .unwrap_or_default();
-                        let mut tabs: Vec<TabId> = ordered_all
-                            .into_iter()
-                            .filter(|id| selected.contains(id))
-                            .collect();
+                        let mut tabs: Vec<TabId> = ordered_all.into_iter().filter(|id| selected.contains(id)).collect();
                         for id in selected {
                             if !tabs.contains(&id) {
                                 tabs.push(id);

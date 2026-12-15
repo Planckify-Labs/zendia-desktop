@@ -44,6 +44,9 @@ interface Navigator {
     // Zendia: https://wicg.github.io/keyboard-lock/#navigator-interface
     [SecureContext, SameObject] readonly attribute Keyboard keyboard;
 
+    // Zendia: https://w3c.github.io/screen-wake-lock/#extensions-to-the-navigator-interface
+    [SecureContext, SameObject] readonly attribute WakeLock wakeLock;
+
     // https://w3c.github.io/web-share/#navigator-interface
     [SecureContext, CreatesPromise] Promise<undefined> share(optional ShareData data = {});
     [SecureContext] boolean canShare(optional ShareData data = {});

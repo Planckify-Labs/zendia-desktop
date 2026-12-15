@@ -1188,9 +1188,7 @@ impl Component for SidebarFrame {
                 top_overflow_open.set(false);
             }
             if e.button == Some(MouseButton::Right) {
-                if sidebar_state
-                    .is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort())
-                {
+                if sidebar_state.is_some_and(|s| s.abort_active_drag() || s.suppress_context_menu_after_drag_abort()) {
                     e.stop_propagation();
                     if let Some(ms) = &menu_state {
                         ms.suppress_context_menu_briefly();
@@ -1327,7 +1325,8 @@ impl Component for SidebarFrame {
                 space_id: active_space_id,
                 index: pinned_count,
             };
-            let is_targeted = !suppress_insert_bars && active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
+            let is_targeted =
+                !suppress_insert_bars && active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
             rect()
                 .width(Size::fill())
                 .height(Size::px(8.0))
@@ -1345,7 +1344,8 @@ impl Component for SidebarFrame {
                 space_id: active_space_id,
                 index: normal_count,
             };
-            let is_targeted = !suppress_insert_bars && active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
+            let is_targeted =
+                !suppress_insert_bars && active_drag.as_ref().is_some_and(|d| d.target == Some(tail_target));
             rect()
                 .width(Size::fill())
                 .height(Size::px(12.0))
@@ -1664,12 +1664,7 @@ impl Component for SidebarFrame {
             .on_sized(move |e: Event<SizedEventData>| {
                 if let Some(state) = sidebar_state {
                     let mut bounds = state.sidebar_bounds;
-                    bounds.set_if_modified(Some((
-                        e.area.min_x(),
-                        e.area.min_y(),
-                        e.area.width(),
-                        e.area.height(),
-                    )));
+                    bounds.set_if_modified(Some((e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height())));
                 }
             })
             .on_pointer_over(move |_| {

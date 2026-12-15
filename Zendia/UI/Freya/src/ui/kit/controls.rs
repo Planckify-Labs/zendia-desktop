@@ -143,6 +143,7 @@ impl IconButton {
 impl Component for IconButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let increase_contrast = use_glass_appearance().increase_contrast;
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
         let liquid = use_liquid_press(enabled);
@@ -172,7 +173,15 @@ impl Component for IconButton {
             theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color()
         };
         let bg = feedback.background(rest_bg, hover_bg, pressed_bg);
-        let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
+        let rest_border = if increase_contrast {
+            Border::new()
+                .width(1.0)
+                .alignment(BorderAlignment::Inner)
+                .fill(theme.rgba(ThemeRole::Text).with_alpha(0.6).to_color())
+        } else {
+            Border::new()
+        };
+        let border = focus_ring_border(focus() == Focus::Keyboard, &theme, rest_border);
         let on_press = self.on_press.clone();
         let on_key_press = self.on_press.clone();
 
@@ -292,6 +301,7 @@ impl KitChip {
 impl Component for KitChip {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let increase_contrast = use_glass_appearance().increase_contrast;
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
         let feedback_liquid = use_liquid_press(enabled);
@@ -324,7 +334,9 @@ impl Component for KitChip {
         let bg = feedback.background(rest_bg, hover_bg, pressed_bg);
 
         let rest_border = if self.selected {
-            accent.with_alpha(0.65).to_color()
+            accent.with_alpha(if increase_contrast { 1.0 } else { 0.65 }).to_color()
+        } else if increase_contrast {
+            theme.rgba(ThemeRole::Text).with_alpha(0.6).to_color()
         } else {
             theme.color(ThemeRole::BorderSubtle)
         };
@@ -454,7 +466,9 @@ impl Component for KitSwitch {
         // while it's held, follows a drag (rubber-banding past the ends), and springs across with a little bounce,
         // stretching along its travel with its speed. With Reduce Motion it slides without bounce or stretch.
         let theme = use_theme();
-        let reduce_motion = use_glass_appearance().reduce_motion;
+        let appearance = use_glass_appearance();
+        let reduce_motion = appearance.reduce_motion;
+        let increase_contrast = appearance.increase_contrast;
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
         let a11y_id = use_a11y();
@@ -515,7 +529,15 @@ impl Component for KitSwitch {
         let on_toggle_press = self.on_toggle.clone();
         let on_toggle_key = self.on_toggle.clone();
         let on_toggle_drag = self.on_toggle.clone();
-        let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
+        let rest_border = if increase_contrast {
+            Border::new()
+                .width(1.0)
+                .alignment(BorderAlignment::Inner)
+                .fill(theme.rgba(ThemeRole::Text).with_alpha(0.6).to_color())
+        } else {
+            Border::new()
+        };
+        let border = focus_ring_border(focus() == Focus::Keyboard, &theme, rest_border);
 
         let mut track = rect()
             .a11y_id(a11y_id)
@@ -727,6 +749,7 @@ impl KitCheckbox {
 impl Component for KitCheckbox {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let increase_contrast = use_glass_appearance().increase_contrast;
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
         let feedback_liquid = use_liquid_press(enabled);
@@ -749,6 +772,8 @@ impl Component for KitCheckbox {
         let box_bg = feedback.background(rest_bg, hover_bg, pressed_bg);
         let box_border_col = if checked {
             accent.to_color()
+        } else if increase_contrast {
+            theme.rgba(ThemeRole::Text).with_alpha(0.65).to_color()
         } else {
             mix_color(
                 theme.color(ThemeRole::Border),

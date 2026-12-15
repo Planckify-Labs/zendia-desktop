@@ -1,0 +1,8 @@
+// Zendia: https://w3c.github.io/screen-wake-lock/#the-wakelocksentinel-interface
+[Exposed=Window, SecureContext, RustBindings]
+interface WakeLockSentinel : EventTarget {
+    readonly attribute boolean released;
+    readonly attribute WakeLockType type;
+    [CreatesPromise] Promise<undefined> release();
+    attribute EventHandler onrelease;
+};

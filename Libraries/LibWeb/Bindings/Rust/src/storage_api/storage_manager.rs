@@ -9,11 +9,11 @@
 //! StorageManager, https://storage.spec.whatwg.org/#storagemanager
 
 use ak::Utf16String;
-use libjs_rust::api::{Gc, Object, PropertyKey, Realm, Trace, Value, Vm};
+use libjs_rust::api::{CellRoot, Gc, Object, PropertyKey, Realm, Trace, Value, Vm};
 
 use crate::bindings::conversions::ToJs;
 use crate::bindings::environment_settings_object::{current_settings_object, relevant_settings_object};
-use crate::bindings::global_object::relevant_global_object;
+use crate::bindings::global_object::{relevant_global_object, window_from_global_object};
 use crate::bindings::interface::{
     Ref, Wrappable, allocate, create_dictionary_object, set_dictionary_member,
     with_temporary_execution_context_and_callbacks,
@@ -89,6 +89,40 @@ impl StorageManager {
         };
 
         // 5. Otherwise, run these steps in parallel:
+        // Zendia: Ask the embedder whether this origin has been granted persistent storage so persisted() reflects
+        // saved site permissions across reloads. When no window/embedder is available, fall back to the bucket mode.
+        if let Some(window) = window_from_global_object(global) {
+            let document = window.associated_document();
+            let promise_root = CellRoot::new(promise);
+            let global_root = CellRoot::new(global);
+            let shelf_root = CellRoot::new(shelf);
+            crate::encrypted_media_extensions::widevine::ask_embedder_json(
+                document.as_ptr(),
+                "persistentStorage.query",
+                &serde_json::json!({}),
+                move |answer| {
+                    let vm = Vm::of_this_thread();
+                    let bucket = shelf_root.cell().bucket("default");
+                    let persisted = if let Some(granted) = answer.get("persisted").and_then(serde_json::Value::as_bool)
+                    {
+                        if granted {
+                            bucket.set_mode(StorageBucketMode::Persistent);
+                        }
+                        granted
+                    } else {
+                        bucket.mode() == Some(StorageBucketMode::Persistent)
+                    };
+                    queue_a_storage_task(
+                        vm,
+                        global_root.cell(),
+                        (promise_root.cell(), persisted),
+                        resolve_promise_with_persisted,
+                    );
+                },
+            );
+            return Ok(promise);
+        }
+
         in_parallel(
             vm,
             self.realm,
@@ -132,26 +166,54 @@ impl StorageManager {
         };
 
         // 5. Otherwise, run these steps in parallel:
+        // Zendia: Ask the embedder to request "persistent-storage" permission for this origin.
+        if let Some(window) = window_from_global_object(global) {
+            let document = window.associated_document();
+            if shelf.bucket("default").mode() == Some(StorageBucketMode::Persistent) {
+                queue_a_storage_task(vm, global, (promise, true), resolve_promise_with_persisted);
+                return Ok(promise);
+            }
+            let promise_root = CellRoot::new(promise);
+            let global_root = CellRoot::new(global);
+            let shelf_root = CellRoot::new(shelf);
+            crate::encrypted_media_extensions::widevine::ask_embedder_json(
+                document.as_ptr(),
+                "persistentStorage.request",
+                &serde_json::json!({}),
+                move |answer| {
+                    let vm = Vm::of_this_thread();
+                    let bucket = shelf_root.cell().bucket("default");
+                    let mut persisted = bucket.mode() == Some(StorageBucketMode::Persistent);
+                    let granted = answer
+                        .get("granted")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if !persisted && granted {
+                        bucket.set_mode(StorageBucketMode::Persistent);
+                        persisted = true;
+                    }
+                    queue_a_storage_task(
+                        vm,
+                        global_root.cell(),
+                        (promise_root.cell(), persisted),
+                        resolve_promise_with_persisted,
+                    );
+                },
+            );
+            return Ok(promise);
+        }
+
         in_parallel(
             vm,
             self.realm,
             (promise, global, shelf),
             |vm, (promise, global, shelf)| {
-                // 1. FIXME: Let permission be the result of requesting permission to use "persistent-storage".
-                // NOTE: User agents are encouraged to not let the user answer this question twice for the same origin
-                //       around the same time and this algorithm is not equipped to handle such a scenario.
-                // NB: Until permission is requested, it is never "granted".
-
                 // 2. Let bucket be shelf's bucket map["default"].
                 let bucket = shelf.bucket("default");
 
                 // 3. Let persisted be true if bucket's mode is "persistent"; otherwise false.
                 // NOTE: It will be false when there's an internal error.
                 let persisted = bucket.mode() == Some(StorageBucketMode::Persistent);
-
-                // 4. If persisted is false and permission is "granted", then:
-                //     1. Set bucket's mode to "persistent".
-                //     2. If there was no internal error, then set persisted to true.
 
                 // 5. Queue a storage task with global to resolve promise with persisted.
                 queue_a_storage_task(vm, global, (promise, persisted), resolve_promise_with_persisted);

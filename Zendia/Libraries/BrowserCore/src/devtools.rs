@@ -15,6 +15,135 @@ use std::sync::Arc;
 /// Default port Ladybird's DevTools server listens on when enabled.
 pub const DEFAULT_DEVTOOLS_PORT: u16 = 6000;
 
+/// Default height/width (in logical px) of the native docked DevTools pane.
+pub const DEFAULT_DEVTOOLS_DOCK_SIZE: u32 = 320;
+pub const MIN_DEVTOOLS_DOCK_SIZE: u32 = 180;
+pub const MAX_DEVTOOLS_DOCK_SIZE: u32 = 900;
+
+/// Side of the browser viewport where the native DevTools pane is docked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum DevToolsDockSide {
+    #[default]
+    Bottom,
+    Right,
+    Left,
+}
+
+impl DevToolsDockSide {
+    pub const ALL: &'static [Self] = &[Self::Bottom, Self::Right, Self::Left];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Right => "right",
+            Self::Left => "left",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bottom => "Dock to Bottom",
+            Self::Right => "Dock to Right",
+            Self::Left => "Dock to Left",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bottom" | "down" => Some(Self::Bottom),
+            "right" | "side" => Some(Self::Right),
+            "left" => Some(Self::Left),
+            _ => None,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Bottom => Self::Right,
+            Self::Right => Self::Left,
+            Self::Left => Self::Bottom,
+        }
+    }
+
+    pub fn is_side_dock(self) -> bool {
+        matches!(self, Self::Right | Self::Left)
+    }
+}
+
+/// Active tab inside the native docked DevTools pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum DevToolsPanelTab {
+    #[default]
+    Inspector,
+    Console,
+    Debugger,
+    Network,
+    StyleEditor,
+    Storage,
+    Accessibility,
+}
+
+impl DevToolsPanelTab {
+    pub const ALL: &'static [Self] = &[
+        Self::Inspector,
+        Self::Console,
+        Self::Debugger,
+        Self::Network,
+        Self::StyleEditor,
+        Self::Storage,
+        Self::Accessibility,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inspector => "inspector",
+            Self::Console => "console",
+            Self::Debugger => "debugger",
+            Self::Network => "network",
+            Self::StyleEditor => "style-editor",
+            Self::Storage => "storage",
+            Self::Accessibility => "accessibility",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inspector => "Inspector",
+            Self::Console => "Console",
+            Self::Debugger => "Debugger",
+            Self::Network => "Network",
+            Self::StyleEditor => "Style Editor",
+            Self::Storage => "Storage",
+            Self::Accessibility => "Accessibility",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Inspector => "Inspector",
+            Self::Console => "Console",
+            Self::Debugger => "Debugger",
+            Self::Network => "Network",
+            Self::StyleEditor => "Styles",
+            Self::Storage => "Storage",
+            Self::Accessibility => "A11y",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "inspector" | "elements" | "dom" => Some(Self::Inspector),
+            "console" | "repl" => Some(Self::Console),
+            "debugger" | "sources" | "js" => Some(Self::Debugger),
+            "network" | "net" => Some(Self::Network),
+            "style-editor" | "style_editor" | "styles" | "stylesheets" => Some(Self::StyleEditor),
+            "storage" | "application" | "cookies" => Some(Self::Storage),
+            "accessibility" | "a11y" => Some(Self::Accessibility),
+            _ => None,
+        }
+    }
+}
+
 /// Injectable callback used to launch the external Firefox DevTools client (`(port, active_view_id)`).
 pub type DevToolsClientLauncher = Arc<dyn Fn(u16, Option<u64>) -> Result<(), String> + Send + Sync>;
 
@@ -341,6 +470,13 @@ impl DebugDumpKind {
 pub struct DevToolsState {
     pub enabled: bool,
     pub port: Option<u16>,
+    pub dock_open: bool,
+    pub dock_side: DevToolsDockSide,
+    pub dock_size: u32,
+    pub active_panel: DevToolsPanelTab,
+    pub split_console: bool,
+    pub show_external_banner: bool,
+    pub pending_inspect_tab: Option<crate::model::TabId>,
     pub client_launch_count: u64,
     pub shows_line_box_borders: bool,
     pub shows_caret_hit_test_debug_overlay: bool,
@@ -360,6 +496,13 @@ impl Default for DevToolsState {
         Self {
             enabled: false,
             port: None,
+            dock_open: false,
+            dock_side: DevToolsDockSide::Bottom,
+            dock_size: DEFAULT_DEVTOOLS_DOCK_SIZE,
+            active_panel: DevToolsPanelTab::Inspector,
+            split_console: false,
+            show_external_banner: false,
+            pending_inspect_tab: None,
             client_launch_count: 0,
             shows_line_box_borders: false,
             shows_caret_hit_test_debug_overlay: false,
@@ -1441,6 +1584,24 @@ pub fn sample_tab_performance_stats() -> TabPerformanceStats {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DevToolsAction {
     Toggle,
+    DockToggle,
+    DockOpen {
+        panel: Option<DevToolsPanelTab>,
+    },
+    DockClose,
+    SelectPanel {
+        panel: DevToolsPanelTab,
+    },
+    SetDockSide {
+        side: DevToolsDockSide,
+    },
+    SetDockSize {
+        size: u32,
+    },
+    ToggleSplitConsole,
+    TriggerInspectElement {
+        tab_id: Option<crate::model::TabId>,
+    },
     LaunchClient {
         tab_id: Option<crate::model::TabId>,
     },
@@ -1548,6 +1709,14 @@ impl DevToolsAction {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Toggle => "devtools.toggle",
+            Self::DockToggle => "devtools.dock.toggle",
+            Self::DockOpen { .. } => "devtools.dock.open",
+            Self::DockClose => "devtools.dock.close",
+            Self::SelectPanel { .. } => "devtools.dock.select_panel",
+            Self::SetDockSide { .. } => "devtools.dock.set_side",
+            Self::SetDockSize { .. } => "devtools.dock.set_size",
+            Self::ToggleSplitConsole => "devtools.dock.toggle_split_console",
+            Self::TriggerInspectElement { .. } => "devtools.dock.trigger_inspect",
             Self::LaunchClient { .. } => "devtools.launch_client",
             Self::Inspect { .. } => "devtools.inspect",
             Self::Console { .. } => "devtools.console",
@@ -1632,6 +1801,55 @@ impl DevToolsAction {
 
         let parsed = match name {
             "devtools.toggle" => Self::Toggle,
+            "devtools.dock.toggle" => Self::DockToggle,
+            "devtools.dock.open" => {
+                let panel = match arg("panel") {
+                    None | Some("") => None,
+                    Some(raw) => Some(
+                        DevToolsPanelTab::parse(raw).ok_or_else(|| CommandError::InvalidArgument {
+                            command: name.to_string(),
+                            message: format!("unknown DevTools panel `{raw}`"),
+                        })?,
+                    ),
+                };
+                Self::DockOpen { panel }
+            }
+            "devtools.dock.close" => Self::DockClose,
+            "devtools.dock.select_panel" => {
+                let raw = arg("panel").ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: "missing required argument `panel`".to_string(),
+                })?;
+                let panel = DevToolsPanelTab::parse(raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown DevTools panel `{raw}`"),
+                })?;
+                Self::SelectPanel { panel }
+            }
+            "devtools.dock.set_side" => {
+                let raw = arg("side").ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: "missing required argument `side`".to_string(),
+                })?;
+                let side = DevToolsDockSide::parse(raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown DevTools dock side `{raw}`"),
+                })?;
+                Self::SetDockSide { side }
+            }
+            "devtools.dock.set_size" => {
+                let raw = arg("size").ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: "missing required argument `size`".to_string(),
+                })?;
+                let size = raw.parse::<u32>().map_err(|_| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("argument `size` expected integer, got `{raw}`"),
+                })?;
+                Self::SetDockSize { size }
+            }
+            "devtools.dock.toggle_split_console" => Self::ToggleSplitConsole,
+            "devtools.dock.trigger_inspect" => Self::TriggerInspectElement { tab_id: opt_tab()? },
             "devtools.launch_client" => Self::LaunchClient { tab_id: opt_tab()? },
             "devtools.inspect" => Self::Inspect { tab_id: opt_tab()? },
             "devtools.console" => Self::Console { tab_id: opt_tab()? },
@@ -1815,9 +2033,73 @@ pub fn command_descriptors() -> Vec<crate::commands::CommandDescriptor> {
             "Enable or disable the Ladybird DevTools server",
         ),
         simple(
+            "devtools.dock.toggle",
+            "Toggle Docked Developer Tools",
+            "Open or close Zendia's built-in docked Developer Tools pane",
+        ),
+        CommandDescriptor {
+            name: "devtools.dock.open".to_string(),
+            title: "Open Docked Developer Tools".to_string(),
+            description: "Open Zendia's built-in docked Developer Tools pane on a specific panel".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "panel",
+                ArgumentType::String,
+                false,
+                "inspector, console, network, or storage",
+            )],
+        },
+        simple(
+            "devtools.dock.close",
+            "Close Docked Developer Tools",
+            "Close Zendia's built-in docked Developer Tools pane",
+        ),
+        CommandDescriptor {
+            name: "devtools.dock.select_panel".to_string(),
+            title: "Switch DevTools Panel".to_string(),
+            description: "Switch between Inspector, Console, Network, and Storage in docked DevTools".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "panel",
+                ArgumentType::String,
+                true,
+                "inspector, console, network, or storage",
+            )],
+        },
+        CommandDescriptor {
+            name: "devtools.dock.set_side".to_string(),
+            title: "Set DevTools Dock Position".to_string(),
+            description: "Dock Developer Tools at the bottom, right, or left of the browser viewport".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "side",
+                ArgumentType::String,
+                true,
+                "bottom, right, or left",
+            )],
+        },
+        CommandDescriptor {
+            name: "devtools.dock.set_size".to_string(),
+            title: "Resize DevTools Dock".to_string(),
+            description: "Set the docked Developer Tools height or width in logical pixels".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "size",
+                ArgumentType::Integer,
+                true,
+                "Size in logical pixels (180..=900)",
+            )],
+        },
+        simple(
+            "devtools.dock.toggle_split_console",
+            "Toggle Split Console",
+            "Toggle the split Console drawer below the active Developer Tools panel",
+        ),
+        simple(
+            "devtools.dock.trigger_inspect",
+            "Trigger Context Inspect Element",
+            "Notify Hub to dispatch the pending right-click Inspect Element target to the attached DevTools client",
+        ),
+        simple(
             "devtools.launch_client",
-            "Launch DevTools Client",
-            "Launch the Firefox DevTools client attached to the active tab",
+            "Launch External Firefox DevTools",
+            "Launch the external Firefox DevTools client attached to the active tab",
         ),
         simple(
             "devtools.inspect",
@@ -2146,5 +2428,79 @@ mod tests {
         let args = build_firefox_client_args(6000, 42, "/tmp/ff-prof");
         assert!(args.contains(&"-no-remote".to_string()));
         assert!(args.contains(&"about:devtools-toolbox?type=tab&id=42&host=localhost&port=6000".to_string()));
+    }
+
+    #[test]
+    fn devtools_dock_commands_and_state() {
+        use crate::BrowserCore as _;
+        use crate::commands::Command;
+        use crate::stub::StubBackend;
+
+        assert_eq!(DevToolsDockSide::parse("bottom"), Some(DevToolsDockSide::Bottom));
+        assert_eq!(DevToolsDockSide::parse("right"), Some(DevToolsDockSide::Right));
+        assert_eq!(DevToolsDockSide::parse("left"), Some(DevToolsDockSide::Left));
+        assert_eq!(DevToolsDockSide::Bottom.toggle(), DevToolsDockSide::Right);
+        assert_eq!(DevToolsDockSide::Right.toggle(), DevToolsDockSide::Left);
+        assert_eq!(DevToolsDockSide::Left.toggle(), DevToolsDockSide::Bottom);
+        assert_eq!(DevToolsPanelTab::parse("console"), Some(DevToolsPanelTab::Console));
+        assert_eq!(DevToolsPanelTab::parse("debugger"), Some(DevToolsPanelTab::Debugger));
+        assert_eq!(DevToolsPanelTab::parse("network"), Some(DevToolsPanelTab::Network));
+        assert_eq!(
+            DevToolsPanelTab::parse("style-editor"),
+            Some(DevToolsPanelTab::StyleEditor)
+        );
+        assert_eq!(DevToolsPanelTab::parse("storage"), Some(DevToolsPanelTab::Storage));
+        assert_eq!(
+            DevToolsPanelTab::parse("accessibility"),
+            Some(DevToolsPanelTab::Accessibility)
+        );
+
+        let core = StubBackend::new();
+        assert!(!core.model().devtools.dock_open);
+        assert_eq!(core.model().devtools.dock_side, DevToolsDockSide::Bottom);
+        assert_eq!(core.model().devtools.dock_size, DEFAULT_DEVTOOLS_DOCK_SIZE);
+
+        // Opening dock enables DevTools server in stub mode and opens the requested panel without banner.
+        core.invoke(Command::DevTools(DevToolsAction::DockOpen {
+            panel: Some(DevToolsPanelTab::Console),
+        }))
+        .unwrap();
+        let dt = core.model().devtools;
+        assert!(dt.enabled);
+        assert!(dt.dock_open);
+        assert!(!dt.show_external_banner);
+        assert_eq!(dt.active_panel, DevToolsPanelTab::Console);
+
+        // Switching dock side, panel, split console, and clamped size persists into settings.
+        core.invoke(Command::DevTools(DevToolsAction::SetDockSide {
+            side: DevToolsDockSide::Right,
+        }))
+        .unwrap();
+        core.invoke(Command::DevTools(DevToolsAction::SetDockSize { size: 480 }))
+            .unwrap();
+        core.invoke(Command::DevTools(DevToolsAction::SelectPanel {
+            panel: DevToolsPanelTab::Debugger,
+        }))
+        .unwrap();
+        core.invoke(Command::DevTools(DevToolsAction::ToggleSplitConsole))
+            .unwrap();
+        let m = core.model();
+        assert_eq!(m.devtools.dock_side, DevToolsDockSide::Right);
+        assert_eq!(m.devtools.dock_size, 480);
+        assert_eq!(m.devtools.active_panel, DevToolsPanelTab::Debugger);
+        assert!(m.devtools.split_console);
+        assert_eq!(m.settings.devtools_dock_side, "right");
+        assert_eq!(m.settings.devtools_dock_size, 480);
+
+        // Toggling dock closes it and disables the native-only DevTools server (no stray banner).
+        core.invoke(Command::DevTools(DevToolsAction::DockToggle)).unwrap();
+        assert!(!core.model().devtools.dock_open);
+        assert!(!core.model().devtools.enabled);
+        assert!(!core.model().devtools.show_external_banner);
+        core.invoke(Command::DevTools(DevToolsAction::DockToggle)).unwrap();
+        assert!(core.model().devtools.dock_open);
+        assert!(core.model().devtools.enabled);
+        core.feed_devtools_disabled();
+        assert!(!core.model().devtools.dock_open);
     }
 }

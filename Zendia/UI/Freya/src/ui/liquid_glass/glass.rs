@@ -157,6 +157,10 @@ impl GlassMaterial {
             self.tint.a += (0.9f32.max(self.tint.a) - self.tint.a) * t;
             self.blur += (20.0 - self.blur).max(0.0) * t;
         }
+        let blur_scale = appearance.blur_scale.clamp(0.0, 2.0);
+        if (blur_scale - 1.0).abs() > f32::EPSILON {
+            self.blur = (self.blur * blur_scale).clamp(0.0, 48.0);
+        }
         if appearance.reduces_transparency() {
             self.tint.a = self.tint.a.max(0.92);
             self.blur = self.blur.max(24.0);
@@ -1369,5 +1373,27 @@ mod tests {
         // A lens keeps its clarity.
         let lens = base.with_appearance(&reduced, &tokens, GlassVariant::Default, true);
         assert_eq!(lens.tint, base.tint);
+        // Blur scale adjusts frost blur while default 1.0 preserves native blur identically.
+        let zero_blur = GlassAppearance {
+            blur_scale: 0.0,
+            ..GlassAppearance::default()
+        };
+        assert_eq!(
+            base.with_appearance(&zero_blur, &tokens, GlassVariant::Regular, false)
+                .blur,
+            0.0
+        );
+        let double_blur = GlassAppearance {
+            blur_scale: 2.0,
+            ..GlassAppearance::default()
+        };
+        let default_blur = base
+            .with_appearance(&GlassAppearance::default(), &tokens, GlassVariant::Regular, false)
+            .blur;
+        assert!(
+            base.with_appearance(&double_blur, &tokens, GlassVariant::Regular, false)
+                .blur
+                > default_blur
+        );
     }
 }

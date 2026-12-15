@@ -130,7 +130,7 @@ pub(crate) enum StorageBucketMode {
 pub(crate) struct StorageBucket {
     // NB: Only a local storage bucket has a mode.
     #[gc(untraced)]
-    mode: Option<StorageBucketMode>,
+    mode: core::cell::Cell<Option<StorageBucketMode>>,
 }
 
 static STORAGE_BUCKET_CLASS: EmbedderClass<StorageBucket> = EmbedderClass::new("StorageBucket");
@@ -157,11 +157,19 @@ impl StorageBucket {
         //         bottle map creates the bottle it returns.
 
         // 5. Return bucket.
-        STORAGE_BUCKET_CLASS.allocate(vm, |_| StorageBucket { mode })
+        STORAGE_BUCKET_CLASS.allocate(vm, |_| StorageBucket {
+            mode: core::cell::Cell::new(mode),
+        })
     }
 
     pub(crate) fn mode(&self) -> Option<StorageBucketMode> {
-        self.mode
+        self.mode.get()
+    }
+
+    pub(crate) fn set_mode(&self, mode: StorageBucketMode) {
+        if self.mode.get().is_some() {
+            self.mode.set(Some(mode));
+        }
     }
 }
 

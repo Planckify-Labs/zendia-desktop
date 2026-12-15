@@ -43,8 +43,10 @@ impl TaskManagerWindowHost {
         let on_close_slot = Arc::clone(&self.window_id);
         spawn_global(async move {
             let app = TaskManagerOsWindowApp { core };
+            let glass = crate::ui::chrome::window_glass_enabled();
             let config = WindowConfig::new_app(app)
-                .with_transparency(crate::ui::chrome::window_glass_enabled())
+                .with_transparency(glass)
+                .with_background(if glass { Color::TRANSPARENT } else { Color::WHITE })
                 .with_title("Task Manager — Zendia")
                 .with_size(WINDOW_WIDTH, WINDOW_HEIGHT)
                 .with_min_size(640.0, 400.0)
@@ -81,7 +83,7 @@ impl App for TaskManagerOsWindowApp {
     fn render(&self) -> impl IntoElement {
         let core = use_provide_core_with_observer(Arc::clone(&self.core), |_| {});
         let _theme = use_provide_theme(&core);
-        let _appearance = crate::ui::liquid_glass::use_desktop_glass_appearance();
+        let _appearance = crate::ui::theme::use_browser_glass_appearance(&core);
         let _text_focus = use_provide_text_focus();
 
         // Live 1-second refresh polling Hub's `process_snapshots`.
@@ -195,9 +197,15 @@ impl Component for TaskManagerView {
         let can_end_selected = selected.is_some_and(|(_, can_term)| can_term);
         let selected_pid_val = selected.map(|(pid, _)| pid);
 
+        let glass_appearance = crate::ui::liquid_glass::use_glass_appearance();
+        let pane_alpha = if self.in_os_window && crate::ui::chrome::window_glass_enabled() {
+            (crate::ui::liquid_glass::window_pane_alpha(&glass_appearance) * 255.0).round() as u8
+        } else {
+            238
+        };
         let bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(232, 22, 24, 30),
-            ResolvedScheme::Light => Color::from_argb(238, 246, 247, 250),
+            ResolvedScheme::Dark => Color::from_argb(pane_alpha, 22, 24, 30),
+            ResolvedScheme::Light => Color::from_argb(pane_alpha, 246, 247, 250),
         };
         let header_bg = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb(20, 255, 255, 255),

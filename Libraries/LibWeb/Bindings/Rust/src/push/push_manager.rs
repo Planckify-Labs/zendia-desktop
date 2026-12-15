@@ -64,7 +64,10 @@ impl PushManager {
 
     // https://w3c.github.io/push-api/#dom-pushmanager-supportedcontentencodings
     pub(crate) fn supported_content_encodings(_: &mut CallContext) -> WebIdlResult<Vec<Utf16String>> {
-        Ok(SUPPORTED_CONTENT_ENCODINGS.iter().map(|encoding| Utf16String::from_utf8(encoding)).collect())
+        Ok(SUPPORTED_CONTENT_ENCODINGS
+            .iter()
+            .map(|encoding| Utf16String::from_utf8(encoding))
+            .collect())
     }
 
     fn rejected(&self, vm: &Vm, exception: Exception) -> WebIdlPromise {
@@ -161,7 +164,14 @@ impl PushManager {
             "fromWindow": window.is_some(),
             "activation": window.as_ref().is_some_and(|window| window.has_transient_activation()),
         });
-        zendia_requests::ask(vm, promise, ServiceWorkerRequestKind::ZendiaPushSubscribe, self.registration_id, &details, &[]);
+        zendia_requests::ask(
+            vm,
+            promise,
+            ServiceWorkerRequestKind::ZendiaPushSubscribe,
+            self.registration_id,
+            &details,
+            &[],
+        );
         promise
     }
 
@@ -221,11 +231,20 @@ impl PushManager {
 
 /// Settles a Push request with the browser's answer: {"subscription": null or a subscription, "registrationId"} for
 /// subscribe() and getSubscription(), {"ok": bool} for unsubscribe().
-pub(crate) fn settle_push_request(vm: &Vm, promise: WebIdlPromise, kind: ServiceWorkerRequestKind, answer: &ZendiaAnswer) {
+pub(crate) fn settle_push_request(
+    vm: &Vm,
+    promise: WebIdlPromise,
+    kind: ServiceWorkerRequestKind,
+    answer: &ZendiaAnswer,
+) {
     let realm = crate::bindings::promise::promise_realm(promise);
     match kind {
         ServiceWorkerRequestKind::ZendiaPushUnsubscribe => {
-            let ok = answer.json.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let ok = answer
+                .json
+                .get("ok")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             resolve_promise(vm, promise, Value::from_bool(ok));
         }
         _ => {

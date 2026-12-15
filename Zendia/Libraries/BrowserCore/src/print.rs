@@ -493,12 +493,24 @@ impl PrintDialog {
     }
 }
 
-/// One sheet's picture: RGB rows, `width` × `height`.
+/// One selectable/searchable text run positioned on a sheet in tenths of a device pixel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetTextRun {
+    pub x_tenths: i32,
+    pub y_tenths: i32,
+    pub width_tenths: i32,
+    pub height_tenths: i32,
+    pub font_size_tenths: u32,
+    pub text: String,
+}
+
+/// One sheet's picture: RGB rows, `width` × `height`, plus optional invisible text runs for PDF search/selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SheetImage {
     pub width: usize,
     pub height: usize,
     pub rgb: Vec<u8>,
+    pub text_runs: Vec<SheetTextRun>,
 }
 
 /// Cuts a sheet out of the rendered page (RGBA), dropping alpha over white, as paper is.
@@ -515,7 +527,40 @@ pub fn sheet_image(rgba: &[u8], width: usize, rows: (usize, usize)) -> SheetImag
         width,
         height: end - start,
         rgb,
+        text_runs: Vec::new(),
     }
+}
+
+/// Slices page-level CSS-pixel text runs (`x, y, w, h, font_size, text`) into the sheet covering device rows `[start, end)`.
+pub fn slice_text_runs<'a>(
+    runs: impl IntoIterator<Item = (f64, f64, f64, f64, f64, &'a str)>,
+    dpr: f64,
+    rows: (usize, usize),
+) -> Vec<SheetTextRun> {
+    let (start, end) = rows;
+    let start_f = start as f64;
+    let end_f = end as f64;
+    let mut out = Vec::new();
+    for (x, y, w, h, font_size, text) in runs {
+        if text.trim().is_empty() || w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let y_px = y * dpr;
+        let h_px = h * dpr;
+        let mid_y = y_px + h_px * 0.5;
+        if mid_y < start_f || mid_y >= end_f {
+            continue;
+        }
+        out.push(SheetTextRun {
+            x_tenths: (x * dpr * 10.0).round() as i32,
+            y_tenths: ((y_px - start_f) * 10.0).round() as i32,
+            width_tenths: (w * dpr * 10.0).round() as i32,
+            height_tenths: (h_px * 10.0).round() as i32,
+            font_size_tenths: (font_size * dpr * 10.0).round().max(10.0) as u32,
+            text: text.to_string(),
+        });
+    }
+    out
 }
 
 /// What the headers and footers say.
@@ -629,6 +674,31 @@ pub fn write_pdf(
                 content,
                 "q {image_w:.3} 0 0 {image_h:.3} {x:.3} {y:.3} cm /Im{index} Do Q"
             );
+            // Invisible searchable/selectable text layer (`3 Tr` = neither fill nor stroke) aligned over the sheet raster.
+            if !image.text_runs.is_empty() {
+                let px_to_pt = points_per_px * fit;
+                let _ = writeln!(content, "BT 3 Tr");
+                for run in &image.text_runs {
+                    let encoded = pdf_string(&run.text);
+                    if encoded.is_empty() {
+                        continue;
+                    }
+                    let font_pt = ((f64::from(run.font_size_tenths) / 10.0) * px_to_pt).clamp(3.0, 200.0);
+                    let run_x = x + (f64::from(run.x_tenths) / 10.0) * px_to_pt;
+                    let run_h = (f64::from(run.height_tenths) / 10.0) * px_to_pt;
+                    let run_top = y + image_h - (f64::from(run.y_tenths) / 10.0) * px_to_pt;
+                    // Baseline sits ~80% down from the top of the glyph box.
+                    let run_y = run_top - (run_h * 0.8).max(font_pt * 0.75);
+                    let target_w = (f64::from(run.width_tenths) / 10.0) * px_to_pt;
+                    let est_w = text_width(&run.text, font_pt).max(1.0);
+                    let tz = (target_w / est_w * 100.0).clamp(35.0, 250.0);
+                    let _ = writeln!(
+                        content,
+                        "/F1 {font_pt:.2} Tf {tz:.1} Tz 1 0 0 1 {run_x:.2} {run_y:.2} Tm ({encoded}) Tj"
+                    );
+                }
+                let _ = writeln!(content, "0 Tr 100 Tz ET");
+            }
             if per_sheet > 1 {
                 // A thin frame shows where each page is.
                 let _ = writeln!(
@@ -957,6 +1027,7 @@ mod tests {
             width: 2,
             height: 2,
             rgb: vec![255; 12],
+            text_runs: Vec::new(),
         };
         let geometry = PrintSettings::default().geometry();
         let texts = PageTexts {
@@ -1000,5 +1071,47 @@ mod tests {
         assert_eq!(PaperSize::for_locale("en_US.UTF-8"), PaperSize::Letter);
         assert_eq!(PaperSize::for_locale("de_DE.UTF-8"), PaperSize::A4);
         assert_eq!(PaperSize::for_locale("C"), PaperSize::A4);
+    }
+
+    #[test]
+    fn searchable_text_runs_slice_into_sheets_and_embed_invisible_pdf_text() {
+        let runs = [
+            (10.0, 20.0, 120.0, 16.0, 14.0, "Hello Zendia"),
+            (10.0, 520.0, 100.0, 16.0, 14.0, "Page Two Text"),
+        ];
+        let sheet1_runs = slice_text_runs(runs, 2.0, (0, 500));
+        let sheet2_runs = slice_text_runs(runs, 2.0, (500, 1200));
+        assert_eq!(sheet1_runs.len(), 1);
+        assert_eq!(sheet1_runs[0].text, "Hello Zendia");
+        assert_eq!(sheet2_runs.len(), 1);
+        assert_eq!(sheet2_runs[0].text, "Page Two Text");
+        assert_eq!(sheet2_runs[0].y_tenths, 5400);
+
+        let sheet = SheetImage {
+            width: 400,
+            height: 500,
+            rgb: vec![255; 400 * 500 * 3],
+            text_runs: sheet1_runs,
+        };
+        let geometry = PrintSettings::default().geometry();
+        let pdf = write_pdf(&[sheet], &geometry, 400, None, PdfLayout::default());
+        // Decompress the first FlateDecode stream to confirm the invisible text layer (`3 Tr`) is emitted.
+        let needle = b"stream\n";
+        let start = pdf
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("content stream")
+            + needle.len();
+        let end_needle = b"\nendstream";
+        let end = pdf[start..]
+            .windows(end_needle.len())
+            .position(|w| w == end_needle)
+            .expect("endstream")
+            + start;
+        let mut decoder = flate2::read::ZlibDecoder::new(&pdf[start..end]);
+        let mut decompressed = String::new();
+        std::io::Read::read_to_string(&mut decoder, &mut decompressed).unwrap();
+        assert!(decompressed.contains("BT 3 Tr"), "{decompressed}");
+        assert!(decompressed.contains("(Hello Zendia) Tj"), "{decompressed}");
     }
 }

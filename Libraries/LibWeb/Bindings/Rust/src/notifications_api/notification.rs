@@ -46,6 +46,7 @@ unsafe extern "C" {
         settings_object: *mut c_void,
         url: &RustUrl,
     ) -> *mut c_void;
+    fn web_notifications_api_fetch_icon_bytes(callback_id: u64, settings_object: *mut c_void, url: &RustUrl);
     fn web_notifications_api_stop_icon_fetch(icon: *mut c_void);
     fn web_notifications_api_show_notification(
         window: *mut c_void,
@@ -1138,7 +1139,9 @@ fn utf8_of(string: &Utf16String) -> String {
 }
 
 fn url_json(url: Option<&Url>) -> serde_json::Value {
-    url.map_or(serde_json::Value::Null, |url| serde_json::Value::from(url.serialize(ExcludeFragment::No)))
+    url.map_or(serde_json::Value::Null, |url| {
+        serde_json::Value::from(url.serialize(ExcludeFragment::No))
+    })
 }
 
 /// What the browser keeps of a notification, and gives back for getNotifications() and the events: the concept
@@ -1195,7 +1198,10 @@ fn notification_from_json(json: &serde_json::Value, origin: Origin) -> ConceptNo
             .and_then(serde_json::Value::as_str)
             .and_then(crate::push::base64url_decode)
             .unwrap_or_default(),
-        timestamp: json.get("timestamp").and_then(serde_json::Value::as_u64).unwrap_or_default(),
+        timestamp: json
+            .get("timestamp")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_default(),
         origin,
         renotify_preference: flag("renotify"),
         silent_preference: json.get("silent").and_then(serde_json::Value::as_bool),
@@ -1295,7 +1301,9 @@ impl Notification {
         let notification = match Self::create_a_notification_with_a_settings_object(cx, title, options, &settings) {
             Ok(notification) => notification,
             Err(exception) => {
-                return Ok(crate::bindings::promise::create_rejected_promise_from_exception(vm, realm, exception));
+                return Ok(crate::bindings::promise::create_rejected_promise_from_exception(
+                    vm, realm, exception,
+                ));
             }
         };
 
@@ -1319,15 +1327,35 @@ impl Notification {
         //    2. Run the notification show steps for notification.
         //    3. Queue a global task on the DOM manipulation task source given global to resolve promise with
         //       undefined.
-        // NB: The browser keeps the list of notifications and shows it; it answers once it has.
-        crate::service_worker::zendia_requests::ask(
-            vm,
-            promise,
-            crate::service_worker::service_worker_container::ServiceWorkerRequestKind::ZendiaShowNotification,
-            registration_id,
-            &notification_to_json(&notification),
-            &[],
-        );
+        // NB: The browser keeps the list of notifications and shows it; it answers once it has. If an icon URL is
+        //     specified, fetch and decode it first (bounded by a timeout) and send the packed BGRA8888 bitmap in bytes.
+        let json = notification_to_json(&notification);
+        if let Some(icon_url) = &notification.icon_url {
+            let callback_id = next_sw_icon_fetch_id();
+            PENDING_SW_ICON_FETCHES.with(|map| {
+                map.borrow_mut().insert(
+                    callback_id,
+                    PendingSwNotificationShow {
+                        promise: libjs_rust::api::CellRoot::new(promise),
+                        registration_id,
+                        details: json,
+                    },
+                );
+            });
+            // SAFETY: settings is live and the RustUrl is lent for the call.
+            unsafe {
+                web_notifications_api_fetch_icon_bytes(callback_id, settings.as_ptr(), &RustUrl::from_url(icon_url));
+            }
+        } else {
+            crate::service_worker::zendia_requests::ask(
+                vm,
+                promise,
+                crate::service_worker::service_worker_container::ServiceWorkerRequestKind::ZendiaShowNotification,
+                registration_id,
+                &json,
+                &[],
+            );
+        }
 
         // 8. Return promise.
         Ok(promise)
@@ -1400,11 +1428,52 @@ pub(crate) fn settle_service_worker_notification_request(
         .into_iter()
         .flatten()
     {
-        objects.push(Notification::create_persistent(vm, realm, registration_id, notification));
+        objects.push(Notification::create_persistent(
+            vm,
+            realm,
+            registration_id,
+            notification,
+        ));
     }
     let array = crate::bindings::conversions::rooted_sequence_to_js(&cx, objects, |object| {
         Ok(Value::from_object(crate::bindings::interface::wrap(&cx, *object)))
     })
     .unwrap_or(Value::UNDEFINED);
     resolve_promise(vm, promise, array);
+}
+
+struct PendingSwNotificationShow {
+    promise: libjs_rust::api::CellRoot<libjs_rust::api::PromiseCapability>,
+    registration_id: u64,
+    details: serde_json::Value,
+}
+
+thread_local! {
+    static NEXT_SW_ICON_FETCH_ID: Cell<u64> = const { Cell::new(1) };
+    static PENDING_SW_ICON_FETCHES: core::cell::RefCell<std::collections::HashMap<u64, PendingSwNotificationShow>> =
+        core::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn next_sw_icon_fetch_id() -> u64 {
+    NEXT_SW_ICON_FETCH_ID.with(|cell| {
+        let id = cell.get();
+        cell.set(id + 1);
+        id
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn web_rust_notifications_api_sw_icon_fetched(callback_id: u64, bytes: ak::Span<'_, u8>) {
+    let Some(pending) = PENDING_SW_ICON_FETCHES.with(|map| map.borrow_mut().remove(&callback_id)) else {
+        return;
+    };
+    let vm = Vm::of_this_thread();
+    crate::service_worker::zendia_requests::ask(
+        vm,
+        pending.promise.cell(),
+        crate::service_worker::service_worker_container::ServiceWorkerRequestKind::ZendiaShowNotification,
+        pending.registration_id,
+        &pending.details,
+        bytes.as_slice(),
+    );
 }

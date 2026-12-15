@@ -85,7 +85,8 @@ mod portal {
             .ok_or_else(|| failed("no unique name on the session bus"))?;
         let request_path = format!("{PATH}/request/{unique}/{handle_token}");
         // NB: The Response may come right after the call returns, so the signal is listened for before calling.
-        let request = Proxy::new(connection, DESTINATION, request_path, "org.freedesktop.portal.Request").map_err(failed)?;
+        let request =
+            Proxy::new(connection, DESTINATION, request_path, "org.freedesktop.portal.Request").map_err(failed)?;
         let mut responses = request.receive_signal("Response").map_err(failed)?;
         let screencast = Proxy::new(connection, DESTINATION, PATH, INTERFACE).map_err(failed)?;
         let _: OwnedObjectPath = screencast.call(method, body).map_err(failed)?;

@@ -648,14 +648,8 @@ pub fn normalize_site_host(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let without_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
-    let authority = without_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
+    let without_scheme = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or(trimmed);
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or_default();
     let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
     let host = if let Some(rest) = host_port.strip_prefix('[') {
         rest.split(']').next().unwrap_or_default()
@@ -1402,7 +1396,12 @@ fn decode_asn1_string(tag: u8, bytes: &[u8]) -> String {
         0x0c | 0x13 | 0x16 | 0x14 => String::from_utf8_lossy(bytes).trim().to_string(),
         // BMPString (UTF-16BE)
         0x1e if bytes.len().is_multiple_of(2) => {
-            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes(*c))
+                .collect();
             String::from_utf16_lossy(&units).trim().to_string()
         }
         _ => String::new(),
@@ -1522,7 +1521,14 @@ mod tests {
         let off = engine_dns_for_doh(DohMode::Off, DohProvider::Cloudflare, "", EngineDnsType::Tls, false).unwrap();
         assert_eq!(off.to_engine_json(), serde_json::json!({ "mode": "system" }));
 
-        let cf = engine_dns_for_doh(DohMode::Increased, DohProvider::Cloudflare, "", EngineDnsType::Tls, true).unwrap();
+        let cf = engine_dns_for_doh(
+            DohMode::Increased,
+            DohProvider::Cloudflare,
+            "",
+            EngineDnsType::Tls,
+            true,
+        )
+        .unwrap();
         let json = cf.to_engine_json();
         assert_eq!(json["mode"], "custom");
         assert_eq!(json["type"], "tls");
@@ -1544,7 +1550,14 @@ mod tests {
         assert_eq!(custom.server, "dns.example.net");
         assert_eq!(custom.port, 853);
         assert!(
-            engine_dns_for_doh(DohMode::Max, DohProvider::Custom, "http://bad", EngineDnsType::Tls, false).is_err()
+            engine_dns_for_doh(
+                DohMode::Max,
+                DohProvider::Custom,
+                "http://bad",
+                EngineDnsType::Tls,
+                false
+            )
+            .is_err()
         );
     }
 
