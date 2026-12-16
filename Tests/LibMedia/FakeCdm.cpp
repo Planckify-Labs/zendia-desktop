@@ -12,10 +12,36 @@
 #include <map>
 #include <string>
 #include <vector>
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Windows.h>
+#else
+#    include <unistd.h>
+#endif
 
 namespace {
 
 static bool g_initialized = false;
+
+static bool read_prefix_and_close(cdm::PlatformFile handle, char* out, size_t max_len, size_t& out_read)
+{
+    out_read = 0;
+    if (handle == cdm::kInvalidPlatformFile)
+        return false;
+#if defined(AK_OS_WINDOWS)
+    DWORD read_bytes = 0;
+    bool ok = ReadFile(static_cast<HANDLE>(handle), out, static_cast<DWORD>(max_len), &read_bytes, nullptr) != 0;
+    CloseHandle(static_cast<HANDLE>(handle));
+    out_read = static_cast<size_t>(read_bytes);
+    return ok;
+#else
+    ssize_t n = ::read(handle, out, max_len);
+    ::close(handle);
+    if (n < 0)
+        return false;
+    out_read = static_cast<size_t>(n);
+    return true;
+#endif
+}
 
 class FakeFileClient final : public cdm::FileIOClient {
 public:
@@ -273,6 +299,34 @@ void InitializeCdmModule_4();
 void DeinitializeCdmModule();
 char const* GetCdmVersion();
 void* CreateCdmInstance(int cdm_interface_version, char const* key_system, u32 key_system_size, cdm::GetCdmHostFunc get_cdm_host_func, void* user_data);
+bool VerifyCdmHost_0(cdm::HostFile const* host_files, u32 num_files);
+
+__attribute__((visibility("default"))) bool VerifyCdmHost_0(cdm::HostFile const* host_files, u32 num_files)
+{
+    bool ran_before_init = !g_initialized;
+    bool all_binaries_readable = host_files != nullptr && num_files >= 2;
+    bool saw_valid_sig = false;
+
+    for (u32 i = 0; i < num_files; ++i) {
+        auto const& entry = host_files[i];
+        char bin_buf[8] {};
+        size_t bin_read = 0;
+        if (!entry.file_path || !read_prefix_and_close(entry.file, bin_buf, sizeof(bin_buf), bin_read) || bin_read < 4)
+            all_binaries_readable = false;
+
+        if (entry.sig_file != cdm::kInvalidPlatformFile) {
+            char sig_buf[16] {};
+            size_t sig_read = 0;
+            if (read_prefix_and_close(entry.sig_file, sig_buf, sizeof(sig_buf), sig_read)
+                && sig_read >= 8
+                && std::memcmp(sig_buf, "FAKE-SIG", 8) == 0) {
+                saw_valid_sig = true;
+            }
+        }
+    }
+
+    return ran_before_init && all_binaries_readable && saw_valid_sig;
+}
 
 __attribute__((visibility("default"))) void InitializeCdmModule_4()
 {

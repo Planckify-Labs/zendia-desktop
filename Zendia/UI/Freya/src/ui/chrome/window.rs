@@ -1691,7 +1691,7 @@ impl Component for WindowsResizeEdges {
                     }
                     Platform::get().with_window(Platform::window_id(), move |window| {
                         if !window.is_maximized() {
-                            let _ = window.drag_resize_window(dir);
+                            freya_winit::backdrop::start_windows_drag_resize(window, dir);
                         }
                     });
                 })

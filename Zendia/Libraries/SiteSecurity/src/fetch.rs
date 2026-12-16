@@ -126,12 +126,28 @@ fn request_once(
     timeout: Duration,
 ) -> Result<Response, String> {
     let (tls, host, port, path) = split_url(url)?;
-    let address = (host.as_str(), port)
+    let mut addresses: Vec<std::net::SocketAddr> = (host.as_str(), port)
         .to_socket_addrs()
         .map_err(|error| format!("resolve {host}: {error}"))?
-        .next()
-        .ok_or_else(|| format!("resolve {host}: no address"))?;
-    let socket = TcpStream::connect_timeout(&address, timeout).map_err(|error| error.to_string())?;
+        .collect();
+    if addresses.is_empty() {
+        return Err(format!("resolve {host}: no address"));
+    }
+    // Prefer IPv4 addresses first so broken/blackholed IPv6 routes don't stall downloads until timeout.
+    addresses.sort_by_key(|addr| u8::from(addr.is_ipv6()));
+    let connect_timeout = timeout.min(Duration::from_secs(10));
+    let mut socket = None;
+    let mut last_connect_err = None;
+    for address in &addresses {
+        match TcpStream::connect_timeout(address, connect_timeout) {
+            Ok(s) => {
+                socket = Some(s);
+                break;
+            }
+            Err(error) => last_connect_err = Some(error.to_string()),
+        }
+    }
+    let socket = socket.ok_or_else(|| last_connect_err.unwrap_or_else(|| format!("connect {host}: failed")))?;
     socket
         .set_read_timeout(Some(timeout))
         .map_err(|error| error.to_string())?;
@@ -175,7 +191,8 @@ fn request_once(
     stream.flush().map_err(|error| error.to_string())?;
 
     let mut raw = Vec::new();
-    let mut buffer = [0u8; 16384];
+    let mut buffer = [0u8; 32768];
+    let mut expected_total_len: Option<usize> = None;
     loop {
         match stream.read(&mut buffer) {
             Ok(0) => break,
@@ -184,9 +201,44 @@ fn request_once(
                 if raw.len() > max_bytes + 65536 {
                     return Err("too large".to_string());
                 }
+                if expected_total_len.is_none()
+                    && let Some(head_end) = raw.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let head_preview = String::from_utf8_lossy(&raw[..head_end]);
+                    let mut is_chunked = false;
+                    let mut content_len = None;
+                    for line in head_preview.lines().skip(1) {
+                        if let Some((name, value)) = line.split_once(':') {
+                            let name_lower = name.trim().to_ascii_lowercase();
+                            if name_lower == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+                                is_chunked = true;
+                            } else if name_lower == "content-length" {
+                                content_len = value.trim().parse::<usize>().ok();
+                            }
+                        }
+                    }
+                    if !is_chunked && let Some(cl) = content_len {
+                        expected_total_len = Some(head_end + 4 + cl);
+                    }
+                }
+                if let Some(total) = expected_total_len
+                    && raw.len() >= total
+                {
+                    break;
+                }
             }
-            // Servers that close without close_notify end the TLS stream with an error once everything arrived.
-            Err(_) if !raw.is_empty() => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            // Servers that close without close_notify end the TLS stream with UnexpectedEof once everything arrived.
+            Err(error)
+                if !raw.is_empty()
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+                    )
+                    && expected_total_len.is_none_or(|total| raw.len() >= total) =>
+            {
+                break;
+            }
             Err(error) => return Err(error.to_string()),
         }
     }
@@ -298,6 +350,11 @@ fn percent_decode(text: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn decode_base64_bytes(text: &str) -> Result<Vec<u8>, String> {
+    decode_base64(text)
 }
 
 fn decode_base64(text: &str) -> Result<Vec<u8>, String> {

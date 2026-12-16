@@ -236,54 +236,19 @@ fn apply_macos_vibrancy(_window: &Window, _material: MacOsVibrancyMaterial) -> B
 ///   Restore/Move/Size/Minimize/Maximize/Close system menu over Zendia's `Hold Alt+Space` shortcut.
 /// - When `suppress_decorations` is true (borderless window), strips `WS_SYSMENU` both immediately and in
 ///   `WM_STYLECHANGING` so Windows 11 DWM never paints ghost `- [] X` caption buttons over custom window controls.
+/// - Re-applies DWM frame extension & Acrylic/Mica backdrop on `WM_DWMCOMPOSITIONCHANGED`, `WM_THEMECHANGED`,
+///   `WM_STYLECHANGED`, and `WM_SIZE` state changes so system backdrops survive `set_visible(true)`, maximize,
+///   restore, and DWM resets without turning solid.
+/// - Tracks native size/move loops (`WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`) so direct Win32 window dragging and
+///   edge resizing never deadlock in winit's stuck `state.dragging` flag.
 #[cfg(target_os = "windows")]
 pub fn configure_windows_frameless(window: &Window, suppress_decorations: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetWindowLongW, SC_KEYMENU, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, WM_NCDESTROY,
-        WM_STYLECHANGING, WM_SYSCHAR, WM_SYSCOMMAND, WS_SYSMENU,
+        GWL_STYLE, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowLongW, SetWindowPos, WS_SYSMENU,
     };
-
-    const SUBCLASS_ID: usize = 0x5A45_4E44; // "ZEND"
-
-    unsafe extern "system" fn zendia_win_subclass(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-        subclass_id: usize,
-        ref_data: usize,
-    ) -> LRESULT {
-        let strip_sysmenu = ref_data != 0;
-        match msg {
-            WM_STYLECHANGING if strip_sysmenu && wparam == GWL_STYLE as usize && lparam != 0 => {
-                // SAFETY: `lparam` points to a valid `STYLESTRUCT` provided by Win32.
-                let ss = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
-                ss.styleNew &= !WS_SYSMENU;
-            }
-            WM_SYSCOMMAND if ((wparam as u32) & 0xFFF0) == SC_KEYMENU => {
-                // Block Alt+Space / Alt-mnemonic native system menu; keep Alt+F4 (`SC_CLOSE`),
-                // minimize/maximize/restore/move/size intact.
-                return 0;
-            }
-            WM_SYSCHAR if wparam == 0x20 => {
-                // Suppress Windows default system beep on Alt+Space.
-                return 0;
-            }
-            WM_NCDESTROY => {
-                // SAFETY: Removing our own installed subclass on window destruction.
-                unsafe {
-                    let _ = RemoveWindowSubclass(hwnd, Some(zendia_win_subclass), subclass_id);
-                }
-            }
-            _ => {}
-        }
-        // SAFETY: Forward all remaining messages to the next window procedure in the subclass chain.
-        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
-    }
 
     let Ok(handle) = window.window_handle() else {
         return;
@@ -295,12 +260,11 @@ pub fn configure_windows_frameless(window: &Window, suppress_decorations: bool) 
 
     // SAFETY: `hwnd` is a valid Win32 window handle owned by winit on the UI thread.
     unsafe {
-        let _ = SetWindowSubclass(
-            hwnd,
-            Some(zendia_win_subclass),
-            SUBCLASS_ID,
-            usize::from(suppress_decorations),
-        );
+        let state = ensure_windows_subclass(hwnd);
+        if !state.is_null() {
+            (*state).strip_sysmenu = suppress_decorations;
+        }
+
         if suppress_decorations {
             let style = GetWindowLongW(hwnd, GWL_STYLE);
             let updated = style & !(WS_SYSMENU as i32);
@@ -323,6 +287,310 @@ pub fn configure_windows_frameless(window: &Window, suppress_decorations: bool) 
 #[cfg(not(target_os = "windows"))]
 pub fn configure_windows_frameless(_window: &Window, _suppress_decorations: bool) {}
 
+/// Synchronizes Windows DWM dark-mode backdrop tinting when the OS theme changes.
+#[cfg(target_os = "windows")]
+pub fn sync_windows_theme_backdrop(window: &Window, theme: winit::window::Theme) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    let is_dark = matches!(theme, winit::window::Theme::Dark);
+
+    // SAFETY: `hwnd` is a valid Win32 window handle owned by winit on the UI thread.
+    unsafe {
+        if let Some(state) = get_windows_subclass_state(hwnd) {
+            if (*state).explicit_dark.is_none() {
+                (*state).dark_mode = Some(is_dark);
+                if (*state).backdrop_type != 0 {
+                    let _ = apply_windows_backdrop_raw(
+                        hwnd,
+                        (*state).backdrop_type,
+                        (*state).dark_mode,
+                        (*state).fallback_acrylic,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn sync_windows_theme_backdrop(_window: &Window, _theme: winit::window::Theme) {}
+
+/// Initiates an OS window drag (`HTCAPTION` move) reliably across platforms.
+///
+/// On Windows, bypasses `winit-0.30.13`'s `handle_os_dragging` which:
+/// 1. Permanently deadlocks `WindowState::dragging = true` if `WM_EXITSIZEMOVE` never fires (e.g. quick click/release).
+/// 2. Passes `&points as *const _ as LPARAM` (a stack pointer) instead of `MAKELPARAM(x, y)` to `PostMessageW`.
+pub fn start_windows_drag_window(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::HTCAPTION;
+        start_windows_nc_drag(window, HTCAPTION);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window.drag_window();
+    }
+}
+
+/// Initiates an OS window edge/corner resize reliably across platforms.
+pub fn start_windows_drag_resize(window: &Window, direction: winit::window::ResizeDirection) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        };
+        use winit::window::ResizeDirection;
+        let hit_test = match direction {
+            ResizeDirection::East => HTRIGHT,
+            ResizeDirection::North => HTTOP,
+            ResizeDirection::NorthEast => HTTOPRIGHT,
+            ResizeDirection::NorthWest => HTTOPLEFT,
+            ResizeDirection::South => HTBOTTOM,
+            ResizeDirection::SouthEast => HTBOTTOMRIGHT,
+            ResizeDirection::SouthWest => HTBOTTOMLEFT,
+            ResizeDirection::West => HTLEFT,
+        };
+        start_windows_nc_drag(window, hit_test);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window.drag_resize_window(direction);
+    }
+}
+
+#[cfg(target_os = "windows")]
+const ZENDIA_SUBCLASS_ID: usize = 0x5A45_4E44; // "ZEND"
+
+#[cfg(target_os = "windows")]
+struct WindowsSubclassState {
+    strip_sysmenu: bool,
+    transparent: bool,
+    backdrop_type: u32,
+    fallback_acrylic: bool,
+    explicit_dark: Option<bool>,
+    dark_mode: Option<bool>,
+    in_size_move: bool,
+    initiated_os_drag: bool,
+    reapplying_backdrop: bool,
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn primary_mouse_button_is_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+
+    let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON as i32
+    } else {
+        VK_LBUTTON as i32
+    };
+    (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
+}
+
+#[cfg(target_os = "windows")]
+fn start_windows_nc_drag(window: &Window, hit_test: u32) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_NCLBUTTONDOWN};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+
+    // SAFETY: Running on the UI thread with a valid HWND owned by winit.
+    unsafe {
+        if !primary_mouse_button_is_down() {
+            return;
+        }
+        let state = ensure_windows_subclass(hwnd);
+        if !state.is_null() {
+            if (*state).in_size_move {
+                return;
+            }
+            (*state).initiated_os_drag = true;
+        }
+
+        let mut pt = POINT { x: 0, y: 0 };
+        let _ = GetCursorPos(&mut pt);
+        // Pack screen coordinates as signed 16-bit values (MAKELPARAM) to support multi-monitor negative coords.
+        let lparam = (((pt.y as i16 as u16 as usize) << 16) | (pt.x as i16 as u16 as usize)) as LPARAM;
+
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(hwnd, WM_NCLBUTTONDOWN, hit_test as WPARAM, lparam);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_subclass_states() -> &'static std::sync::Mutex<std::collections::HashMap<isize, usize>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static STATES: OnceLock<Mutex<HashMap<isize, usize>>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn get_windows_subclass_state(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<*mut WindowsSubclassState> {
+    // Track state pointers locally instead of calling `GetWindowSubclass`: `comctl32.dll` v5.82
+    // (loaded when no ComCtl32 v6 manifest is embedded) does not export `GetWindowSubclass` by name.
+    let states = windows_subclass_states().lock().unwrap_or_else(|e| e.into_inner());
+    let ptr = *states.get(&(hwnd as isize))?;
+    if ptr != 0 {
+        Some(ptr as *mut WindowsSubclassState)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn ensure_windows_subclass(hwnd: windows_sys::Win32::Foundation::HWND) -> *mut WindowsSubclassState {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+
+    if let Some(existing) = unsafe { get_windows_subclass_state(hwnd) } {
+        return existing;
+    }
+    let state = Box::into_raw(Box::new(WindowsSubclassState {
+        strip_sysmenu: false,
+        transparent: false,
+        backdrop_type: 0,
+        fallback_acrylic: false,
+        explicit_dark: None,
+        dark_mode: None,
+        in_size_move: false,
+        initiated_os_drag: false,
+        reapplying_backdrop: false,
+    }));
+    let ok = unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(zendia_win_subclass),
+            ZENDIA_SUBCLASS_ID,
+            state as usize,
+        )
+    };
+    if ok == 0 {
+        // Subclass installation failed; drop immediately rather than leaking.
+        unsafe { drop(Box::from_raw(state)) };
+        return core::ptr::null_mut();
+    }
+    windows_subclass_states()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(hwnd as isize, state as usize);
+    state
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn zendia_win_subclass(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    subclass_id: usize,
+    ref_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, PostMessageW, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_RESTORED, STYLESTRUCT,
+        WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONUP,
+        WM_NCDESTROY, WM_SIZE, WM_STYLECHANGED, WM_STYLECHANGING, WM_SYSCOMMAND, WM_THEMECHANGED,
+        WS_SYSMENU,
+    };
+
+    let state = ref_data as *mut WindowsSubclassState;
+    match msg {
+        WM_STYLECHANGING if !state.is_null() && unsafe { (*state).strip_sysmenu } && wparam == GWL_STYLE as usize && lparam != 0 => {
+            // SAFETY: `lparam` points to a valid `STYLESTRUCT` provided by Win32.
+            let ss = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+            ss.styleNew &= !WS_SYSMENU;
+        }
+        WM_ERASEBKGND if !state.is_null() && unsafe { (*state).transparent } => {
+            // Prevent GDI from erasing the client area with an opaque brush over DWM Acrylic during resize/maximize.
+            return 1;
+        }
+        WM_ENTERSIZEMOVE if !state.is_null() => {
+            unsafe { (*state).in_size_move = true };
+        }
+        WM_EXITSIZEMOVE if !state.is_null() => {
+            let was_os_drag = unsafe {
+                (*state).in_size_move = false;
+                core::mem::replace(&mut (*state).initiated_os_drag, false)
+            };
+            if was_os_drag && !unsafe { primary_mouse_button_is_down() } {
+                // Windows' modal move/size loop consumes WM_LBUTTONUP; synthesize it so Freya clears pressed state.
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam);
+                }
+            }
+        }
+        WM_SYSCOMMAND if ((wparam as u32) & 0xFFF0) == SC_KEYMENU => {
+            // Block Alt+Space / Alt-mnemonic native system menu; keep Alt+F4 (`SC_CLOSE`),
+            // minimize/maximize/restore/move/size intact.
+            //
+            // IMPORTANT: Do NOT intercept `WM_SYSCHAR` here. Winit's Windows `KeyEventBuilder`
+            // buffers `WM_SYSKEYDOWN(VK_SPACE)` whenever `WM_SYSCHAR(0x20)` is queued next, and
+            // only finalizes & dispatches the `Alt+Space` `KeyEvent` (while returning `0` so
+            // `DefWindowProcW` never beeps) once `WM_SYSCHAR` reaches winit.
+            return 0;
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Remove our subclass and free its heap-allocated state on window destruction.
+            windows_subclass_states()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&(hwnd as isize));
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(zendia_win_subclass), subclass_id);
+                if !state.is_null() {
+                    drop(Box::from_raw(state));
+                }
+            }
+            return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        }
+        _ => {}
+    }
+
+    let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+
+    // Re-assert DWM frame extension & Acrylic/Mica after style, theme, DWM composition, or maximize/restore
+    // transitions so `set_visible(true)`, maximize/restore, or DWM resets never drop Acrylic to solid.
+    if !state.is_null()
+        && matches!(
+            msg,
+            WM_DWMCOMPOSITIONCHANGED | WM_THEMECHANGED | WM_STYLECHANGED
+                | WM_SIZE if msg != WM_SIZE || matches!(wparam as u32, SIZE_RESTORED | SIZE_MAXIMIZED)
+        )
+    {
+        unsafe {
+            if (*state).backdrop_type != 0 && !(*state).reapplying_backdrop {
+                (*state).reapplying_backdrop = true;
+                let _ = apply_windows_backdrop_raw(
+                    hwnd,
+                    (*state).backdrop_type,
+                    (*state).dark_mode,
+                    (*state).fallback_acrylic,
+                );
+                (*state).reapplying_backdrop = false;
+            }
+        }
+    }
+
+    res
+}
+
 #[cfg(target_os = "windows")]
 fn apply_windows_backdrop(
     window: &Window,
@@ -331,10 +599,7 @@ fn apply_windows_backdrop(
     fallback_acrylic: bool,
 ) -> BackdropOutcome {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-    };
-    use windows_sys::Win32::UI::Controls::MARGINS;
+    use windows_sys::Win32::Foundation::HWND;
 
     let Ok(handle) = window.window_handle() else {
         return BackdropOutcome::Failed("missing Win32 window handle".to_string());
@@ -342,7 +607,34 @@ fn apply_windows_backdrop(
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
         return BackdropOutcome::UnsupportedPlatform;
     };
-    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    let hwnd = win32.hwnd.get() as HWND;
+    let resolved_dark = dark.or_else(|| window.theme().map(|t| matches!(t, winit::window::Theme::Dark)));
+
+    // SAFETY: `hwnd` is a valid Win32 window handle owned by winit on the UI thread.
+    unsafe {
+        let state = ensure_windows_subclass(hwnd);
+        if !state.is_null() {
+            (*state).transparent = true;
+            (*state).backdrop_type = backdrop_type;
+            (*state).fallback_acrylic = fallback_acrylic;
+            (*state).explicit_dark = dark;
+            (*state).dark_mode = resolved_dark;
+        }
+        apply_windows_backdrop_raw(hwnd, backdrop_type, resolved_dark, fallback_acrylic)
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn apply_windows_backdrop_raw(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    backdrop_type: u32,
+    dark: Option<bool>,
+    fallback_acrylic: bool,
+) -> BackdropOutcome {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    };
+    use windows_sys::Win32::UI::Controls::MARGINS;
 
     // SAFETY: `hwnd` is a valid Win32 window handle owned by winit.
     unsafe {

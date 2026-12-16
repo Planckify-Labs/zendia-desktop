@@ -16,6 +16,8 @@
 #    include <AK/Windows.h>
 #else
 #    include <dlfcn.h>
+#    include <fcntl.h>
+#    include <unistd.h>
 #endif
 #include <openssl/evp.h>
 
@@ -25,10 +27,218 @@ namespace {
 
 static constexpr size_t MAX_CDM_FILE_BYTES = 16 * MiB;
 
+#if defined(AK_OS_WINDOWS)
+static ErrorOr<Vector<wchar_t>> utf8_to_wide_nul(StringView input)
+{
+    if (input.is_empty())
+        return Vector<wchar_t> { L'\0' };
+    int required = MultiByteToWideChar(CP_UTF8, 0, input.characters_without_null_termination(), static_cast<int>(input.length()), nullptr, 0);
+    if (required <= 0)
+        return Error::from_windows_error();
+    Vector<wchar_t> wide;
+    TRY(wide.try_resize(static_cast<size_t>(required) + 1));
+    int written = MultiByteToWideChar(CP_UTF8, 0, input.characters_without_null_termination(), static_cast<int>(input.length()), wide.data(), required);
+    if (written <= 0)
+        return Error::from_windows_error();
+    wide[static_cast<size_t>(written)] = L'\0';
+    return wide;
+}
+
+static Optional<ByteString> current_executable_path_utf8()
+{
+    Vector<wchar_t> buffer;
+    buffer.resize(MAX_PATH);
+    for (;;) {
+        DWORD written = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (written == 0)
+            return {};
+        if (written < buffer.size()) {
+            int utf8_len = WideCharToMultiByte(CP_UTF8, 0, buffer.data(), static_cast<int>(written), nullptr, 0, nullptr, nullptr);
+            if (utf8_len <= 0)
+                return {};
+            auto bytes = ByteBuffer::create_uninitialized(static_cast<size_t>(utf8_len));
+            if (bytes.is_error())
+                return {};
+            int converted = WideCharToMultiByte(CP_UTF8, 0, buffer.data(), static_cast<int>(written), reinterpret_cast<char*>(bytes.value().data()), utf8_len, nullptr, nullptr);
+            if (converted <= 0)
+                return {};
+            return ByteString { bytes.value().bytes() };
+        }
+        if (buffer.size() >= 32768)
+            return {};
+        buffer.resize(buffer.size() * 2);
+    }
+}
+#else
+static Optional<ByteString> current_executable_path_utf8()
+{
+    auto path = Core::System::current_executable_path();
+    if (path.is_error())
+        return {};
+    return path.release_value();
+}
+#endif
+
+static cdm::PlatformFile open_readonly_platform_file(ByteString const& path)
+{
+#if defined(AK_OS_WINDOWS)
+    auto wide = utf8_to_wide_nul(path);
+    if (wide.is_error())
+        return cdm::kInvalidPlatformFile;
+    HANDLE handle = CreateFileW(
+        wide.value().data(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    return handle == INVALID_HANDLE_VALUE ? cdm::kInvalidPlatformFile : static_cast<cdm::PlatformFile>(handle);
+#else
+    int fd = ::open(path.characters(), O_RDONLY | O_CLOEXEC);
+    return fd < 0 ? cdm::kInvalidPlatformFile : fd;
+#endif
+}
+
+static void close_platform_file(cdm::PlatformFile file)
+{
+    if (file == cdm::kInvalidPlatformFile)
+        return;
+#if defined(AK_OS_WINDOWS)
+    CloseHandle(static_cast<HANDLE>(file));
+#else
+    ::close(file);
+#endif
+}
+
+struct OwnedHostFile {
+    AK_MAKE_NONCOPYABLE(OwnedHostFile);
+
+public:
+    OwnedHostFile() = default;
+    OwnedHostFile(OwnedHostFile&& other)
+        : path_storage(move(other.path_storage))
+        , file(exchange(other.file, cdm::kInvalidPlatformFile))
+        , sig_file(exchange(other.sig_file, cdm::kInvalidPlatformFile))
+    {
+    }
+    OwnedHostFile& operator=(OwnedHostFile&& other)
+    {
+        if (this != &other) {
+            close();
+            path_storage = move(other.path_storage);
+            file = exchange(other.file, cdm::kInvalidPlatformFile);
+            sig_file = exchange(other.sig_file, cdm::kInvalidPlatformFile);
+        }
+        return *this;
+    }
+    ~OwnedHostFile() { close(); }
+
+    void close()
+    {
+        close_platform_file(exchange(file, cdm::kInvalidPlatformFile));
+        close_platform_file(exchange(sig_file, cdm::kInvalidPlatformFile));
+    }
+
+    cdm::HostFile take_host_file()
+    {
+        return cdm::HostFile {
+#if defined(AK_OS_WINDOWS)
+            .file_path = path_storage.data(),
+#else
+            .file_path = path_storage.characters(),
+#endif
+            .file = exchange(file, cdm::kInvalidPlatformFile),
+            .sig_file = exchange(sig_file, cdm::kInvalidPlatformFile),
+        };
+    }
+
+#if defined(AK_OS_WINDOWS)
+    Vector<wchar_t> path_storage;
+#else
+    ByteString path_storage;
+#endif
+    cdm::PlatformFile file { cdm::kInvalidPlatformFile };
+    cdm::PlatformFile sig_file { cdm::kInvalidPlatformFile };
+};
+
+static Optional<OwnedHostFile> open_host_file_pair(ByteString const& binary_path, bool require_sig)
+{
+    auto sig_path = ByteString::formatted("{}.sig", binary_path);
+    auto sig_handle = open_readonly_platform_file(sig_path);
+    if (require_sig && sig_handle == cdm::kInvalidPlatformFile)
+        return {};
+
+    auto file_handle = open_readonly_platform_file(binary_path);
+    if (file_handle == cdm::kInvalidPlatformFile) {
+        close_platform_file(sig_handle);
+        return {};
+    }
+
+    OwnedHostFile entry;
+#if defined(AK_OS_WINDOWS)
+    auto wide = utf8_to_wide_nul(binary_path);
+    if (wide.is_error()) {
+        close_platform_file(file_handle);
+        close_platform_file(sig_handle);
+        return {};
+    }
+    entry.path_storage = wide.release_value();
+#else
+    entry.path_storage = binary_path;
+#endif
+    entry.file = file_handle;
+    entry.sig_file = sig_handle;
+    return entry;
+}
+
+static bool run_verify_cdm_host(cdm::VerifyCdmHostFunc verify_fn, ByteString const& cdm_path)
+{
+    if (!verify_fn)
+        return false;
+
+    Vector<OwnedHostFile> owned_files;
+    if (auto cdm_entry = open_host_file_pair(cdm_path, /* require_sig */ false); cdm_entry.has_value())
+        owned_files.append(cdm_entry.release_value());
+
+    if (auto exe_path = current_executable_path_utf8(); exe_path.has_value() && *exe_path != cdm_path) {
+        if (auto exe_entry = open_host_file_pair(*exe_path, /* require_sig */ false); exe_entry.has_value())
+            owned_files.append(exe_entry.release_value());
+
+        auto bin_dir = LexicalPath::dirname(*exe_path);
+#if defined(AK_OS_WINDOWS)
+        constexpr Array sibling_hosts = { "zendia.exe"sv, "ladybird-hub.exe"sv };
+#else
+        constexpr Array sibling_hosts = { "zendia"sv, "ladybird-hub"sv };
+#endif
+        for (auto sibling_name : sibling_hosts) {
+            auto sibling_path = LexicalPath::join(bin_dir, sibling_name).string();
+            if (sibling_path == *exe_path || sibling_path == cdm_path)
+                continue;
+            if (auto sibling_entry = open_host_file_pair(sibling_path, /* require_sig */ true); sibling_entry.has_value())
+                owned_files.append(sibling_entry.release_value());
+        }
+    }
+
+    if (owned_files.is_empty())
+        return false;
+
+    // Ownership of all valid PlatformFile handles transfers to VerifyCdmHost_0 per content_decryption_module_ext.h.
+    Vector<cdm::HostFile> host_files;
+    host_files.ensure_capacity(owned_files.size());
+    for (auto& owned : owned_files)
+        host_files.unchecked_append(owned.take_host_file());
+
+    return verify_fn(host_files.data(), static_cast<u32>(host_files.size()));
+}
+
 static bool remove_file_if_exists(ByteString const& path)
 {
 #if defined(AK_OS_WINDOWS)
-    if (DeleteFileA(path.characters()))
+    auto wide = utf8_to_wide_nul(path);
+    if (wide.is_error())
+        return false;
+    if (DeleteFileW(wide.value().data()))
         return true;
     auto err = GetLastError();
     return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
@@ -41,7 +251,11 @@ static bool remove_file_if_exists(ByteString const& path)
 static bool replace_file(ByteString const& source, ByteString const& destination)
 {
 #if defined(AK_OS_WINDOWS)
-    return MoveFileExA(source.characters(), destination.characters(), MOVEFILE_REPLACE_EXISTING) != 0;
+    auto wide_src = utf8_to_wide_nul(source);
+    auto wide_dst = utf8_to_wide_nul(destination);
+    if (wide_src.is_error() || wide_dst.is_error())
+        return false;
+    return MoveFileExW(wide_src.value().data(), wide_dst.value().data(), MOVEFILE_REPLACE_EXISTING) != 0;
 #else
     return !Core::System::rename(source, destination).is_error();
 #endif
@@ -285,7 +499,10 @@ private:
 ErrorOr<NonnullOwnPtr<CdmLibrary>> CdmLibrary::load(ByteString const& path, bool initialize_now)
 {
 #if defined(AK_OS_WINDOWS)
-    HMODULE module = LoadLibraryA(path.characters());
+    auto wide_path = TRY(utf8_to_wide_nul(path));
+    HMODULE module = LoadLibraryExW(wide_path.data(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!module)
+        module = LoadLibraryW(wide_path.data());
     if (!module)
         return Error::from_windows_error();
     void* handle = reinterpret_cast<void*>(module);
@@ -311,11 +528,15 @@ ErrorOr<NonnullOwnPtr<CdmLibrary>> CdmLibrary::load(ByteString const& path, bool
     auto deinit_fn = reinterpret_cast<cdm::DeinitializeCdmModuleFunc>(resolve_symbol("DeinitializeCdmModule"));
     auto create_fn = reinterpret_cast<cdm::CreateCdmInstanceFunc>(resolve_symbol("CreateCdmInstance"));
     auto version_fn = reinterpret_cast<cdm::GetCdmVersionFunc>(resolve_symbol("GetCdmVersion"));
+    auto verify_fn = reinterpret_cast<cdm::VerifyCdmHostFunc>(resolve_symbol("VerifyCdmHost_0"));
 
     if (!init_fn || !create_fn) {
         close_library(handle);
         return Error::from_string_literal("CDM library is missing required entry points");
     }
+
+    // Per Chromium's content_decryption_module_ext.h, VerifyCdmHost_0 must run before InitializeCdmModule_4().
+    bool host_verified = run_verify_cdm_host(verify_fn, path);
 
     String version;
     if (version_fn) {
@@ -323,19 +544,20 @@ ErrorOr<NonnullOwnPtr<CdmLibrary>> CdmLibrary::load(ByteString const& path, bool
             version = MUST(String::from_utf8(StringView { raw, strlen(raw) }));
     }
 
-    auto library = adopt_own(*new CdmLibrary(handle, init_fn, deinit_fn, create_fn, move(version), false));
+    auto library = adopt_own(*new CdmLibrary(handle, init_fn, deinit_fn, create_fn, move(version), false, host_verified));
     if (initialize_now)
         library->initialize_module();
     return library;
 }
 
-CdmLibrary::CdmLibrary(void* handle, cdm::InitializeCdmModuleFunc init_fn, cdm::DeinitializeCdmModuleFunc deinit_fn, cdm::CreateCdmInstanceFunc create_fn, String version, bool initialized)
+CdmLibrary::CdmLibrary(void* handle, cdm::InitializeCdmModuleFunc init_fn, cdm::DeinitializeCdmModuleFunc deinit_fn, cdm::CreateCdmInstanceFunc create_fn, String version, bool initialized, bool host_verified)
     : m_handle(handle)
     , m_initialize(init_fn)
     , m_deinitialize(deinit_fn)
     , m_create_instance(create_fn)
     , m_version(move(version))
     , m_initialized(initialized)
+    , m_host_verified(host_verified)
 {
 }
 

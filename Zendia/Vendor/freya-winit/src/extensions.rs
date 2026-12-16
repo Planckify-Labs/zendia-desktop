@@ -211,6 +211,7 @@ impl WindowDragExt for Rect {
                 return;
             }
             if EventsCombos::<WindowDragGesture>::pressed(event.global_location()).is_double() {
+                EventsCombos::<WindowDragGesture>::released();
                 Platform::get().with_window(Platform::window_id(), |window| {
                     window.set_maximized(!window.is_maximized())
                 });
@@ -219,7 +220,7 @@ impl WindowDragExt for Rect {
         .on_global_pointer_move(|event: Event<PointerEventData>| {
             if EventsCombos::<WindowDragGesture>::moved(event.global_location()) {
                 Platform::get().with_window(Platform::window_id(), |window| {
-                    let _ = window.drag_window();
+                    crate::backdrop::start_windows_drag_window(window);
                 });
             }
         })

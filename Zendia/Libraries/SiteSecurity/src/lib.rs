@@ -213,8 +213,43 @@ pub(crate) fn root_store() -> Arc<rustls::RootCertStore> {
         for cert in rustls_native_certs::load_native_certs().certs {
             let _ = roots.add(cert);
         }
+        // On Windows, also ingest the bundled Mozilla CA store (`../share/Lagom/cacert.pem`) so
+        // newer roots not yet cached by WinHTTP CTL verify reliably for Widevine Omaha & CDN fetches.
+        #[cfg(target_os = "windows")]
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(prefix) = exe.parent().and_then(std::path::Path::parent)
+        {
+            let cacert = prefix.join("share").join("Lagom").join("cacert.pem");
+            if let Ok(pem) = std::fs::read_to_string(&cacert) {
+                for der in parse_pem_certificates(&pem) {
+                    let _ = roots.add(CertificateDer::from(der));
+                }
+            }
+        }
         Arc::new(roots)
     }))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_pem_certificates(pem: &str) -> Vec<Vec<u8>> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let mut certs = Vec::new();
+    let mut rest = pem;
+    while let Some(start) = rest.find(BEGIN) {
+        let after_begin = &rest[start + BEGIN.len()..];
+        let Some(end) = after_begin.find(END) else {
+            break;
+        };
+        let b64 = &after_begin[..end];
+        if let Ok(der) = fetch::decode_base64_bytes(b64)
+            && !der.is_empty()
+        {
+            certs.push(der);
+        }
+        rest = &after_begin[end + END.len()..];
+    }
+    certs
 }
 
 fn probe(host: &str, port: u16, timeout: Duration) -> Result<TlsDetails, String> {
@@ -440,5 +475,19 @@ mod tests {
         );
         assert_eq!(key_bits_of("TLS_AES_128_GCM_SHA256"), 128);
         assert_eq!(key_bits_of("TLS_CHACHA20_POLY1305_SHA256"), 256);
+    }
+
+    #[test]
+    fn parses_pem_certificate_bundle() {
+        let pem = concat!(
+            "# comment\n",
+            "-----BEGIN CERTIFICATE-----\n",
+            "AQID\n",
+            "-----END CERTIFICATE-----\n",
+            "-----BEGIN CERTIFICATE-----\n",
+            "BAUG\n",
+            "-----END CERTIFICATE-----\n",
+        );
+        assert_eq!(parse_pem_certificates(pem), vec![vec![1, 2, 3], vec![4, 5, 6]]);
     }
 }

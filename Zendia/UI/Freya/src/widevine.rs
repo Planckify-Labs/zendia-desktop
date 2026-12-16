@@ -223,6 +223,14 @@ pub fn on_widevine_access_request(
             is_private,
         });
 
+    // Re-check after queuing in case an in-flight install finished right before we pushed the waiter.
+    let wv_after = core.widevine_state();
+    if wv_after.is_ready() {
+        sync_cdm_to_hub(&core);
+        finish_waiters_success(&core, &wv_after);
+        return None;
+    }
+
     trigger_install_or_update(core, false);
     None
 }
@@ -323,12 +331,14 @@ fn run_install_or_update(core: &Arc<StubBackend>, user_initiated: bool) {
     let now = now_epoch_secs();
     state.last_checked_epoch_secs = Some(now);
 
+    let mut last_error: Option<String> = None;
     match result {
         Ok(InstallOutcome::Installed {
             version,
             cdm_path,
             capabilities,
         }) => {
+            log_widevine_diagnostic(&format!("installed Widevine CDM {version} at {}", cdm_path.display()));
             state.installed_version = Some(version.clone());
             state.cdm_path = Some(cdm_path.to_string_lossy().into_owned());
             state.capabilities = Some(capabilities);
@@ -357,7 +367,10 @@ fn run_install_or_update(core: &Arc<StubBackend>, user_initiated: bool) {
                 sync_cdm_to_hub(core);
                 finish_waiters_success(core, &state);
             } else {
-                finish_waiters_error(core, "Widevine CDM update server reported no package available");
+                let msg = "Widevine CDM update server reported no package available";
+                log_widevine_diagnostic(msg);
+                last_error = Some(msg.to_string());
+                finish_waiters_error(core, msg);
             }
             if user_initiated {
                 let _ = core.invoke(Command::ToastShow {
@@ -370,6 +383,7 @@ fn run_install_or_update(core: &Arc<StubBackend>, user_initiated: bool) {
         }
         Err(err) => {
             eprintln!("zendia: Widevine CDM update/install failed: {err}");
+            log_widevine_diagnostic(&format!("Widevine CDM update/install failed: {err}"));
             state.status = if had_cdm {
                 // Keep existing working CDM if a background update check failed.
                 WidevineInstallStatus::Installed
@@ -380,6 +394,7 @@ fn run_install_or_update(core: &Arc<StubBackend>, user_initiated: bool) {
             if had_cdm {
                 finish_waiters_success(core, &state);
             } else {
+                last_error = Some(err.clone());
                 finish_waiters_error(core, &err);
             }
             if user_initiated {
@@ -392,6 +407,32 @@ fn run_install_or_update(core: &Arc<StubBackend>, user_initiated: bool) {
             }
         }
     }
+
+    // Release in-flight guard and drain any waiters that raced in right before the guard was cleared.
+    drop(_guard);
+    if state.is_ready() {
+        finish_waiters_success(core, &state);
+    } else if let Some(err) = last_error {
+        finish_waiters_error(core, &err);
+    }
+}
+
+fn log_widevine_diagnostic(message: &str) {
+    #[cfg(target_os = "windows")]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        use std::io::Write;
+        let log_dir = PathBuf::from(local).join("Zendia");
+        let _ = std::fs::create_dir_all(&log_dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("widevine.log"))
+        {
+            let _ = writeln!(f, "[{}] {message}", now_epoch_secs());
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = message;
 }
 
 enum InstallOutcome {

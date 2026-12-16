@@ -271,8 +271,18 @@ impl AngleDriver {
         // Verify ANGLE is loadable before creating the no-redirection-bitmap window.
         let _ = AngleLibrary::load()?;
         let transparent = window_attributes.transparent;
+        let undecorated = !window_attributes.decorations;
         let attrs = if transparent {
-            window_attributes.with_no_redirection_bitmap(true)
+            let attrs = window_attributes.with_no_redirection_bitmap(true);
+            // For undecorated transparent windows we extend the DWM frame across the full client area
+            // (`DwmExtendFrameIntoClientArea(-1)` + `DWMWCP_ROUND`), which already provides the native
+            // Windows 11 drop shadow. Disabling winit's legacy 1px `WM_NCCALCSIZE` shadow offset avoids
+            // leaving a 1px non-client top strip that clashes with DWM Acrylic and caption layout.
+            if undecorated {
+                attrs.with_undecorated_shadow(false)
+            } else {
+                attrs
+            }
         } else {
             window_attributes
         };

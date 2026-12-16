@@ -16,7 +16,68 @@ from pathlib import Path
 
 from .app_icon import write_ico_from_pngs
 from .linux import PackagePaths
-from .windows import WindowsPackager
+from .windows import WindowsPackager, read_pe_file_version
+
+
+def _make_minimal_pe64_with_version(major: int, minor: int, build: int, rev: int) -> bytes:
+    """Builds a minimal PE32+ binary containing a single RT_VERSION resource with VS_FIXEDFILEINFO."""
+    pe_off = 0x80
+    rsrc_rva = 0x2000
+    rsrc_raw_off = 0x200
+    # 3 nested resource directory tables (16 + 8 = 24 bytes each) + 1 data entry (16 bytes) = 88 bytes.
+    dir1_off = 0
+    dir2_off = 24
+    dir3_off = 48
+    leaf_off = 72
+    blob_off = 88
+
+    vs_fixed = struct.pack(
+        "<13I",
+        0xFEEF04BD,
+        0x00010000,
+        (major << 16) | minor,
+        (build << 16) | rev,
+        (major << 16) | minor,
+        (build << 16) | rev,
+        0x3F,
+        0,
+        0x40004,
+        2,
+        0,
+        0,
+        0,
+    )
+    ver_blob = b"\x00" * 40 + vs_fixed
+
+    rsrc = bytearray()
+    # Level 1 (Type = RT_VERSION = 16)
+    rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1)
+    rsrc += struct.pack("<II", 16, 0x80000000 | dir2_off)
+    # Level 2 (Name = 1)
+    rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1)
+    rsrc += struct.pack("<II", 1, 0x80000000 | dir3_off)
+    # Level 3 (Language = 0x0409)
+    rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1)
+    rsrc += struct.pack("<II", 0x0409, leaf_off)
+    # DataEntry
+    rsrc += struct.pack("<IIII", rsrc_rva + blob_off, len(ver_blob), 0, 0)
+    rsrc += ver_blob
+
+    buf = bytearray(rsrc_raw_off + len(rsrc))
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, pe_off)
+    buf[pe_off : pe_off + 4] = b"PE\0\0"
+    opt_size = 240  # PE32+ standard optional header with 16 data directories
+    struct.pack_into("<HHIIIHH", buf, pe_off + 4, 0x8664, 1, 0, 0, 0, opt_size, 0x2022)
+    opt_off = pe_off + 24
+    struct.pack_into("<H", buf, opt_off, 0x20B)  # PE32+
+    struct.pack_into("<I", buf, opt_off + 108, 16)  # NumberOfRvaAndSizes
+    struct.pack_into("<II", buf, opt_off + 112 + 2 * 8, rsrc_rva, len(rsrc))  # Resource directory
+    sec_off = opt_off + opt_size
+    buf[sec_off : sec_off + 8] = b".rsrc\0\0\0"
+    struct.pack_into("<IIII", buf, sec_off + 8, len(rsrc), rsrc_rva, len(rsrc), rsrc_raw_off)
+    buf[rsrc_raw_off : rsrc_raw_off + len(rsrc)] = rsrc
+    return bytes(buf)
 
 
 class WindowsPackagingTests(unittest.TestCase):
@@ -38,9 +99,11 @@ class WindowsPackagingTests(unittest.TestCase):
         (engine / "bin" / "ladybird-driver.exe").write_bytes(b"MZ-driver")
         (engine / "bin" / "Hub.exe").write_bytes(b"MZ-legacy-hub")
 
-        # Fallback vcpkg DLLs (one overlapping, one unique).
+        # Fallback vcpkg DLLs (one overlapping, one unique with a real PE VS_VERSION_INFO resource).
         (engine / "vcpkg_installed" / "x64-windows" / "bin" / "liblagom-core.dll").write_bytes(b"OLD")
-        (engine / "vcpkg_installed" / "x64-windows" / "bin" / "libcurl.dll").write_bytes(b"MZ-curl")
+        (engine / "vcpkg_installed" / "x64-windows" / "bin" / "libcurl.dll").write_bytes(
+            _make_minimal_pe64_with_version(8, 23, 0, 0)
+        )
 
         (engine / "share" / "Lagom" / "themes" / "Default.ini").write_text("[Color]\n", encoding="utf-8")
 
@@ -88,7 +151,7 @@ class WindowsPackagingTests(unittest.TestCase):
             self.assertTrue((bin_dir / "ladybird-hub.exe").is_file())
             self.assertTrue((bin_dir / "ladybird-render.exe").is_file())
             self.assertEqual((bin_dir / "liblagom-core.dll").read_bytes(), b"MZ-core-dll")
-            self.assertEqual((bin_dir / "libcurl.dll").read_bytes(), b"MZ-curl")
+            self.assertEqual(read_pe_file_version(bin_dir / "libcurl.dll"), "8.23.0.0")
 
             # Test/CLI/legacy executables are excluded.
             self.assertFalse((bin_dir / "TestAK.exe").exists())
@@ -204,6 +267,15 @@ class WindowsPackagingTests(unittest.TestCase):
                 self.assertIn(r"\par\par 1. Redistributions", license_ctl)
                 self.assertIn(r"\par\par 2. Redistributions", license_ctl)
                 self.assertIn(r'\par\par THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"', license_ctl)
+
+                # Verify MajorUpgrade safety: versioned PE DLLs must carry their PE FileVersion in MSI `File.Version`,
+                # REINSTALLMODE must be `amus`, and AllowSameVersionUpgrades must be enabled so upgrades never drop DLLs.
+                file_rows = {row["FileName"].split("|", 1)[-1]: row for row in export_table("File")}
+                self.assertEqual(file_rows["libcurl.dll"]["Version"], "8.23.0.0")
+                props = {row["Property"]: row.get("Value", "") for row in export_table("Property")}
+                self.assertEqual(props.get("REINSTALLMODE"), "amus")
+                upgrade_props = {row.get("ActionProperty", "") for row in export_table("Upgrade")}
+                self.assertIn("WIX_SAME_VERSION_UPGRADE_DETECTED", upgrade_props)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@
 #include <CdmServer/CdmHost.h>
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/File.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
 
@@ -168,4 +169,40 @@ TEST_CASE(cdm_host_private_mode_disallows_disk_writes)
     EXPECT(!FileSystem::exists(LexicalPath::join(storage_dir, ".storage_salt"sv).string()));
 
     (void)FileSystem::remove(storage_dir, FileSystem::RecursionMode::Allowed);
+}
+
+TEST_CASE(cdm_host_verify_cdm_host_passes_binary_and_sig_files)
+{
+    auto temp_dir = ByteString::formatted("/tmp/zendia-cdm-verify-{}", getpid());
+    (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    MUST(Core::Directory::create(temp_dir, Core::Directory::CreateDirectories::Yes));
+
+    auto cdm_copy = LexicalPath::join(temp_dir, "libfake_cdm_verify.so"sv).string();
+    auto sig_path = ByteString::formatted("{}.sig", cdm_copy);
+    {
+        auto src = MUST(Core::File::open(ByteString { ZENDIA_FAKE_CDM_PATH }, Core::File::OpenMode::Read));
+        auto data = MUST(src->read_until_eof());
+        auto dst = MUST(Core::File::open(cdm_copy, Core::File::OpenMode::Write));
+        MUST(dst->write_until_depleted(data.bytes()));
+    }
+
+    // Without a .sig file, VerifyCdmHost_0 still runs cleanly (and returns false here) without failing load.
+    {
+        auto library = MUST(CdmServer::CdmLibrary::load(cdm_copy));
+        EXPECT_EQ(library->version(), "0.0.1-fake"_string);
+        EXPECT(!library->host_verified());
+    }
+
+    // With a matching .sig file alongside the CDM binary, VerifyCdmHost_0 receives both open handles before InitializeCdmModule_4().
+    {
+        auto sig_file = MUST(Core::File::open(sig_path, Core::File::OpenMode::Write));
+        MUST(sig_file->write_until_depleted("FAKE-SIG-VMP"sv.bytes()));
+    }
+    {
+        auto library = MUST(CdmServer::CdmLibrary::load(cdm_copy));
+        EXPECT_EQ(library->version(), "0.0.1-fake"_string);
+        EXPECT(library->host_verified());
+    }
+
+    (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
 }

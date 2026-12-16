@@ -474,6 +474,18 @@ impl AppWindow {
 
         window.set_visible(true);
 
+        // On Windows, `window.set_visible(true)` updates Win32 window styles and calls
+        // `SetWindowPos(..., SWP_FRAMECHANGED)`, which can reset DWM's extended frame margins and
+        // system backdrop applied while hidden. Re-apply immediately after showing.
+        #[cfg(target_os = "windows")]
+        {
+            let _ = crate::backdrop::apply_window_backdrop(
+                &window,
+                window_config.backdrop,
+                window_attributes.transparent,
+            );
+        }
+
         struct TreeHandle(EventLoopProxy<NativeEvent>, WindowId);
 
         impl ArcWake for TreeHandle {

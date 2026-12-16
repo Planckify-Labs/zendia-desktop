@@ -302,7 +302,7 @@ impl Component for PipPlayerSurface {
             last_click.set(Some(now));
             if live_window && !is_fullscreen {
                 Platform::get().with_window(Platform::window_id(), |window| {
-                    let _ = window.drag_window();
+                    freya_winit::backdrop::start_windows_drag_window(window);
                 });
             }
         };

@@ -9,6 +9,7 @@
 // Binary ABI definitions for the Chromium Content Decryption Module interface (module v4, CDM v10 and v11, Host v10
 // and v11). Struct layouts and virtual method tables match Chromium's published CDM ABI.
 
+#include <AK/Platform.h>
 #include <AK/Types.h>
 #include <type_traits>
 
@@ -374,11 +375,34 @@ protected:
     virtual ~ContentDecryptionModule_11() = default;
 };
 
+// CDM Host Verification extension (content_decryption_module_ext.h).
+#if defined(AK_OS_WINDOWS)
+using FilePathCharType = wchar_t;
+using PlatformFile = void*;
+inline PlatformFile const kInvalidPlatformFile = reinterpret_cast<void*>(static_cast<intptr_t>(-1));
+#else
+using FilePathCharType = char;
+using PlatformFile = int;
+constexpr PlatformFile kInvalidPlatformFile = -1;
+#endif
+
+struct HostFile {
+    FilePathCharType const* file_path;
+    PlatformFile file;
+    PlatformFile sig_file;
+};
+#if defined(AK_OS_WINDOWS)
+ZENDIA_CDM_CHECK_TYPE(HostFile, 12, 24);
+#else
+ZENDIA_CDM_CHECK_TYPE(HostFile, 12, 16);
+#endif
+
 using GetCdmHostFunc = void* (*)(int host_interface_version, void* user_data);
 using InitializeCdmModuleFunc = void (*)();
 using DeinitializeCdmModuleFunc = void (*)();
 using GetCdmVersionFunc = char const* (*)();
 using CreateCdmInstanceFunc = void* (*)(int cdm_interface_version, char const* key_system, u32 key_system_size, GetCdmHostFunc get_cdm_host_func, void* user_data);
+using VerifyCdmHostFunc = bool (*)(HostFile const* host_files, u32 num_files);
 
 }
 

@@ -632,24 +632,34 @@ pub fn parse_widevine_manifest(manifest_bytes: &[u8], fallback_version: &str) ->
     })
 }
 
-/// Locates `libwidevinecdm.so` (or platform equivalent) inside an unpacked Widevine version directory.
-pub fn find_cdm_library(version_dir: &Path) -> Option<PathBuf> {
-    let candidates: &[&str] = if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") {
-            &[
-                "_platform_specific/mac_arm64/libwidevinecdm.dylib",
-                "libwidevinecdm.dylib",
-            ]
-        } else {
-            &[
-                "_platform_specific/mac_x64/libwidevinecdm.dylib",
-                "libwidevinecdm.dylib",
-            ]
-        }
-    } else if cfg!(target_arch = "aarch64") {
-        &["_platform_specific/linux_arm64/libwidevinecdm.so", "libwidevinecdm.so"]
+/// Platform library filename for the Widevine CDM binary.
+pub fn platform_cdm_library_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "widevinecdm.dll"
+    } else if cfg!(target_os = "macos") {
+        "libwidevinecdm.dylib"
     } else {
-        &["_platform_specific/linux_x64/libwidevinecdm.so", "libwidevinecdm.so"]
+        "libwidevinecdm.so"
+    }
+}
+
+/// Locates the platform Widevine CDM library (`widevinecdm.dll` on Windows, `libwidevinecdm.dylib` on macOS,
+/// `libwidevinecdm.so` on Linux) inside an unpacked Widevine version directory for an explicit `(target_os, target_arch)`.
+pub fn find_cdm_library_for_platform(version_dir: &Path, target_os: &str, target_arch: &str) -> Option<PathBuf> {
+    let candidates: &[&str] = match (target_os, target_arch) {
+        ("windows", "aarch64") => &["_platform_specific/win_arm64/widevinecdm.dll", "widevinecdm.dll"],
+        ("windows", "x86") => &["_platform_specific/win_x86/widevinecdm.dll", "widevinecdm.dll"],
+        ("windows", _) => &["_platform_specific/win_x64/widevinecdm.dll", "widevinecdm.dll"],
+        ("macos", "aarch64") => &[
+            "_platform_specific/mac_arm64/libwidevinecdm.dylib",
+            "libwidevinecdm.dylib",
+        ],
+        ("macos", _) => &[
+            "_platform_specific/mac_x64/libwidevinecdm.dylib",
+            "libwidevinecdm.dylib",
+        ],
+        (_, "aarch64") => &["_platform_specific/linux_arm64/libwidevinecdm.so", "libwidevinecdm.so"],
+        _ => &["_platform_specific/linux_x64/libwidevinecdm.so", "libwidevinecdm.so"],
     };
 
     for rel in candidates {
@@ -659,6 +669,11 @@ pub fn find_cdm_library(version_dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Locates `libwidevinecdm.so` (or platform equivalent) inside an unpacked Widevine version directory.
+pub fn find_cdm_library(version_dir: &Path) -> Option<PathBuf> {
+    find_cdm_library_for_platform(version_dir, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// Result of verifying and unpacking a downloaded Widevine CDM archive into the profile.
@@ -721,7 +736,10 @@ pub fn install_cdm_archive_into_root(
         Some(path) => path,
         None => {
             let _ = std::fs::remove_dir_all(&staging_dir);
-            return Err("Unpacked Widevine package did not contain libwidevinecdm.so".to_string());
+            return Err(format!(
+                "Unpacked Widevine package did not contain {}",
+                platform_cdm_library_name()
+            ));
         }
     };
 
@@ -748,7 +766,7 @@ pub fn install_cdm_archive_into_root(
     // Compute final cdm_path relative to final_dir.
     let rel_cdm = cdm_in_staging
         .strip_prefix(&staging_dir)
-        .unwrap_or_else(|_| Path::new("libwidevinecdm.so"));
+        .unwrap_or_else(|_| Path::new(platform_cdm_library_name()));
     let final_cdm_path = final_dir.join(rel_cdm);
 
     // Best-effort cleanup of older unpacked version directories.
@@ -1141,6 +1159,33 @@ mod tests {
         let (found, _) = find_installed_cdm_in_root(&tmp).expect("shared cdm found");
         assert_eq!(found.version, "4.10.3112.0");
         assert!(found.cdm_path.is_file());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn locates_windows_widevine_cdm_dll_in_crx3_layout() {
+        let tmp = std::env::temp_dir().join(format!("zendia-drm-win-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let manifest = br#"{"version":"4.10.3112.0","x-cdm-codecs":"vp8,vp09,avc1,av01","x-cdm-supported-encryption-schemes":["cenc","cbcs"]}"#;
+        let zip_x64 = build_test_zip(&[
+            ("manifest.json", manifest, false),
+            ("_platform_specific/win_x64/widevinecdm.dll", b"MZ-fake-win64-cdm", false),
+        ]);
+        let dir_x64 = tmp.join("x64");
+        extract_zip_to_dir(&zip_x64, &dir_x64).unwrap();
+        let found_x64 = find_cdm_library_for_platform(&dir_x64, "windows", "x86_64").expect("win_x64 dll found");
+        assert!(found_x64.ends_with(Path::new("_platform_specific/win_x64/widevinecdm.dll")));
+
+        let zip_arm64 = build_test_zip(&[
+            ("manifest.json", manifest, false),
+            ("_platform_specific/win_arm64/widevinecdm.dll", b"MZ-fake-winarm64-cdm", false),
+        ]);
+        let dir_arm64 = tmp.join("arm64");
+        extract_zip_to_dir(&zip_arm64, &dir_arm64).unwrap();
+        let found_arm64 =
+            find_cdm_library_for_platform(&dir_arm64, "windows", "aarch64").expect("win_arm64 dll found");
+        assert!(found_arm64.ends_with(Path::new("_platform_specific/win_arm64/widevinecdm.dll")));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

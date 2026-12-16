@@ -60,10 +60,11 @@ public:
 
     void initialize_module();
     String version() const { return m_version; }
+    bool host_verified() const { return m_host_verified; }
     cdm::CreateCdmInstanceFunc create_instance_fn() const { return m_create_instance; }
 
 private:
-    CdmLibrary(void* handle, cdm::InitializeCdmModuleFunc init_fn, cdm::DeinitializeCdmModuleFunc deinit_fn, cdm::CreateCdmInstanceFunc create_fn, String version, bool initialized);
+    CdmLibrary(void* handle, cdm::InitializeCdmModuleFunc init_fn, cdm::DeinitializeCdmModuleFunc deinit_fn, cdm::CreateCdmInstanceFunc create_fn, String version, bool initialized, bool host_verified);
 
     void* m_handle { nullptr };
     cdm::InitializeCdmModuleFunc m_initialize { nullptr };
@@ -71,6 +72,7 @@ private:
     cdm::CreateCdmInstanceFunc m_create_instance { nullptr };
     String m_version;
     bool m_initialized { false };
+    bool m_host_verified { false };
 };
 
 class CdmInstance final : public Weakable<CdmInstance> {

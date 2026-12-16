@@ -1327,6 +1327,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             app.accessibility_adapter.process_event(&app.window, &event);
             match event {
                 WindowEvent::ThemeChanged(theme) => {
+                    crate::backdrop::sync_windows_theme_backdrop(&app.window, theme);
                     app.platform.preferred_theme.set(match theme {
                         Theme::Light => PreferredTheme::Light,
                         Theme::Dark => PreferredTheme::Dark,

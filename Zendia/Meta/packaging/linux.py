@@ -153,13 +153,16 @@ class PlatformPackager(abc.ABC):
 
 
 def read_zendia_version(zendia_root: Path) -> str:
-    cargo_toml = zendia_root / "UI" / "Freya" / "Cargo.toml"
-    if cargo_toml.is_file():
-        text = cargo_toml.read_text(encoding="utf-8")
-        m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-        if m:
-            return m.group(1)
-    return "0.1.0"
+    for cargo_toml in (
+        zendia_root / "UI" / "Freya" / "Cargo.toml",
+        zendia_root / "Cargo.toml",
+    ):
+        if cargo_toml.is_file():
+            text = cargo_toml.read_text(encoding="utf-8")
+            m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+            if m:
+                return m.group(1)
+    return "0.1.1"
 
 
 def normalize_arch() -> str:

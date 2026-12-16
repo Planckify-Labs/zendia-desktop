@@ -271,6 +271,7 @@ features = [
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import struct
 import subprocess
 import uuid
 import xml.etree.ElementTree as ET
@@ -66,6 +67,168 @@ def _msi_version(raw: str) -> str:
     return ".".join(parts[:3])
 
 
+def read_pe_file_version(path: Path) -> str | None:
+    """Extracts the dotted 4-part `VS_FIXEDFILEINFO` file version from a PE32/PE32+ binary, if present.
+
+    Windows Installer's `CostFinalize` compares each MSI `File.Version` entry against existing files on disk
+    *before* `RemoveExistingProducts` runs. Linux `wixl` leaves `File.Version` blank unless `DefaultVersion`
+    is set on `<File>`, which causes Windows Installer to disallow installing unversioned entries over
+    versioned DLLs (e.g. `icuuc78.dll`, `jpeg62.dll`, `sqlite3.dll`) right before `RemoveExistingProducts`
+    deletes them, leaving the upgraded installation missing those DLLs.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_off + 24 > len(data) or data[pe_off : pe_off + 4] != b"PE\0\0":
+        return None
+    num_sections = struct.unpack_from("<H", data, pe_off + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    if opt_off + 2 > len(data):
+        return None
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic == 0x10B:
+        rsrc_dir_off = opt_off + 96 + 2 * 8
+    elif magic == 0x20B:
+        rsrc_dir_off = opt_off + 112 + 2 * 8
+    else:
+        return None
+    if rsrc_dir_off + 8 > len(data):
+        return None
+    rsrc_rva, rsrc_size = struct.unpack_from("<II", data, rsrc_dir_off)
+    if rsrc_rva == 0 or rsrc_size == 0:
+        return None
+
+    sec_off = opt_off + opt_size
+    sections: list[tuple[int, int, int, int]] = []
+    for i in range(num_sections):
+        off = sec_off + i * 40
+        if off + 40 > len(data):
+            break
+        vsize, vrva, raw_size, raw_ptr = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((vrva, max(vsize, raw_size), raw_ptr, raw_size))
+
+    def rva_to_off(rva: int) -> int | None:
+        for vrva, span, raw_ptr, raw_size in sections:
+            if vrva <= rva < vrva + span:
+                delta = rva - vrva
+                if delta < raw_size:
+                    return raw_ptr + delta
+        return None
+
+    rsrc_base = rva_to_off(rsrc_rva)
+    if rsrc_base is None:
+        return None
+
+    def iter_dir(dir_off: int) -> list[tuple[int, int]]:
+        if dir_off + 16 > len(data):
+            return []
+        num_named, num_id = struct.unpack_from("<HH", data, dir_off + 12)
+        entries: list[tuple[int, int]] = []
+        pos = dir_off + 16
+        for _ in range(num_named + num_id):
+            if pos + 8 > len(data):
+                break
+            entries.append(struct.unpack_from("<II", data, pos))
+            pos += 8
+        return entries
+
+    # Resource directory tree: Type (RT_VERSION = 16) -> Name -> Language -> DataEntry.
+    for type_id, sub1 in iter_dir(rsrc_base):
+        if type_id != 16 or not (sub1 & 0x80000000):
+            continue
+        for _, sub2 in iter_dir(rsrc_base + (sub1 & 0x7FFFFFFF)):
+            if not (sub2 & 0x80000000):
+                continue
+            for _, leaf in iter_dir(rsrc_base + (sub2 & 0x7FFFFFFF)):
+                if leaf & 0x80000000:
+                    continue
+                leaf_off = rsrc_base + leaf
+                if leaf_off + 16 > len(data):
+                    continue
+                data_rva, data_len = struct.unpack_from("<II", data, leaf_off)
+                ver_off = rva_to_off(data_rva)
+                if ver_off is None or ver_off + data_len > len(data):
+                    continue
+                blob = data[ver_off : ver_off + data_len]
+                sig_pos = blob.find(b"\xbd\x04\xef\xfe")
+                if sig_pos != -1 and sig_pos + 16 <= len(blob):
+                    ms, ls = struct.unpack_from("<II", blob, sig_pos + 8)
+                    return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+    return None
+
+
+def annotate_wixl_file_versions(files_wxs_xml: str, stage_dir: Path) -> str:
+    """Stamps `DefaultVersion` onto `<File>` elements in `wixl-heat` output for every versioned PE binary."""
+    wix_ns = "http://schemas.microsoft.com/wix/2006/wi"
+    ET.register_namespace("", wix_ns)
+    root = ET.fromstring(files_wxs_xml)
+    prefix = "$(var.StageDir)/"
+    for elem in root.iter(f"{{{wix_ns}}}File"):
+        source = elem.get("Source", "")
+        if not source.startswith(prefix):
+            continue
+        rel = source[len(prefix) :].replace("\\", "/")
+        candidate = stage_dir / rel
+        if candidate.suffix.lower() not in (".dll", ".exe"):
+            continue
+        version = read_pe_file_version(candidate)
+        if version is not None:
+            elem.set("DefaultVersion", version)
+    return ET.tostring(root, encoding="unicode", xml_declaration=True)
+
+
+def verify_msi_upgrade_integrity(msi_path: Path, stage_dir: Path) -> None:
+    """Fails packaging if any staged PE binary lost its file version or was omitted from the MSI."""
+    msiinfo = shutil.which("msiinfo")
+    if not msiinfo:
+        return
+
+    def export_table(table: str) -> list[dict[str, str]]:
+        out = subprocess.check_output([msiinfo, "export", str(msi_path), table], text=True)
+        lines = out.splitlines()
+        headers = lines[0].split("\t")
+        return [dict(zip(headers, line.split("\t"))) for line in lines[3:] if line.strip()]
+
+    props = {row["Property"]: row.get("Value", "") for row in export_table("Property")}
+    if props.get("REINSTALLMODE") != "amus":
+        raise RuntimeError(f"Expected REINSTALLMODE=amus in {msi_path}, got {props.get('REINSTALLMODE')!r}")
+
+    msi_files: dict[str, str] = {}
+    for row in export_table("File"):
+        raw_name = row.get("FileName", "")
+        long_name = raw_name.split("|", 1)[-1]
+        msi_files[long_name.lower()] = row.get("Version", "")
+
+    bin_dir = stage_dir / "bin"
+    if not bin_dir.is_dir():
+        return
+    missing_files: list[str] = []
+    missing_versions: list[str] = []
+    for item in sorted(bin_dir.iterdir()):
+        if not item.is_file() or item.suffix.lower() not in (".dll", ".exe"):
+            continue
+        key = item.name.lower()
+        if key not in msi_files:
+            missing_files.append(item.name)
+            continue
+        expected_ver = read_pe_file_version(item)
+        if expected_ver is not None and msi_files[key] != expected_ver:
+            missing_versions.append(f"{item.name} (expected {expected_ver}, MSI has {msi_files[key]!r})")
+
+    if missing_files or missing_versions:
+        details = []
+        if missing_files:
+            details.append(f"missing from MSI File table: {', '.join(missing_files)}")
+        if missing_versions:
+            details.append(f"unversioned/mismatched in MSI File table: {', '.join(missing_versions)}")
+        raise RuntimeError(f"MSI upgrade integrity check failed for {msi_path}: {'; '.join(details)}")
+
+
 @dataclass
 class WindowsPackager:
     paths: PackagePaths
@@ -98,8 +261,10 @@ class WindowsPackager:
            Compressed="yes">
     <SummaryInformation Description="Zendia Web Browser ({wix_arch})" Manufacturer="Zendia" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Zendia is already installed."
+                  AllowSameVersionUpgrades="yes"
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="REINSTALLMODE" Value="amus" />
 {icon_block}
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Zendia" />
@@ -219,10 +384,12 @@ class WindowsPackager:
              InstallScope="perUser"
              Description="Zendia Web Browser ({wix_arch})"
              Manufacturer="Zendia" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Zendia is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Zendia is already installed."
+                  AllowSameVersionUpgrades="yes" />
     <Media Id="1" Cabinet="zendia.cab" EmbedCab="yes" />
 {icon_block}
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="REINSTALLMODE" Value="amus" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Zendia has been installed. You can launch it from the Start Menu or Desktop shortcut." />
 
@@ -497,7 +664,7 @@ class WindowsPackager:
                     capture_output=True,
                     check=True,
                 )
-                files_wxs.write_text(heat_proc.stdout, encoding="utf-8")
+                files_wxs.write_text(annotate_wixl_file_versions(heat_proc.stdout, stage_dir), encoding="utf-8")
                 subprocess.run(
                     [
                         wixl,
@@ -517,6 +684,7 @@ class WindowsPackager:
                     cwd=output_dir,
                     check=True,
                 )
+                verify_msi_upgrade_integrity(msi_path, stage_dir)
             else:
                 raise RuntimeError("Need either WiX Toolset v4 (`wix`) or Linux `msitools` (`wixl` + `wixl-heat`) for --build-msi")
             if sign_cert and msi_path.is_file():

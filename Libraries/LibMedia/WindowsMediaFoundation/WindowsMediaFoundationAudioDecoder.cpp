@@ -310,7 +310,9 @@ DecoderErrorOr<void> WindowsMediaFoundationAudioDecoder::copy_output_sample(Tran
         m_output_timeline_start = packet_start.release_value();
         m_frames_output_on_timeline = 0;
     } else if (!previous_output_end.has_value()) {
-        return DecoderError::with_description(DecoderErrorCategory::Corrupted, "Media Foundation decoder produced a sample that matches no packet"sv);
+        auto first_pending_us = transform.pending_coded_frame_timestamps.is_empty() ? NumericLimits<i64>::min() : transform.pending_coded_frame_timestamps.first().to_microseconds();
+        return DecoderError::format(DecoderErrorCategory::Corrupted, "Media Foundation decoder produced a sample that matches no packet (out_start_us={}, mid_us={}, frames={}, rate={}, pending={}, first_pending_us={})",
+            output_start->to_microseconds(), output_midpoint.to_microseconds(), frame_count, sample_specification.sample_rate(), transform.pending_coded_frame_timestamps.size(), first_pending_us);
     } else if (m_output_sample_specification.sample_rate() != sample_specification.sample_rate()) {
         m_output_timeline_start = previous_output_end;
         m_frames_output_on_timeline = 0;

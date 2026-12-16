@@ -527,7 +527,13 @@ ErrorOr<NonnullRefPtr<MediaClient::CdmClient>> launch_cdm_server_process(u64 own
     }
     if (is_private == IsPrivate::Yes)
         arguments.append("--private"sv);
-    return launch_server_process_for<MediaClient::CdmClient>(owner_child_id, is_private, "ladybird-cdm"sv, arguments, CdmServer::sandbox_policy());
+    auto cdm_dir = LexicalPath::dirname(cdm_path);
+    return launch_server_process_for<MediaClient::CdmClient>(
+        owner_child_id,
+        is_private,
+        "ladybird-cdm"sv,
+        arguments,
+        CdmServer::sandbox_policy(cdm_dir, storage_dir, is_private == IsPrivate::Yes));
 }
 
 static NeverDestroyed<Vector<WeakPtr<VideoDecoderServerControlClient>>> s_video_decoder_servers;
