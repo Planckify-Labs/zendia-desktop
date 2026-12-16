@@ -30,6 +30,7 @@ pub use state::{
     DictationState, DockHostState, slide_handle_rect_contains, try_use_dock_state, use_provide_dock_state,
 };
 
+use crate::ui::agent::{OrbPhase, WorkingOrb};
 use crate::ui::chrome::sidebar::{SidebarViewState, try_use_sidebar_state};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
@@ -526,7 +527,7 @@ impl Component for DockFrame {
         let resize_disabled = self.resolved.resize_disabled;
         let focused = self.resolved.focused;
         let open_target = !self.resolved.closing;
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
 
         // DF-01: 360ms spring entrance and 180ms ease-in exit.
         // Liquid glass motion (LiquidGlassMotion.md): the panel springs in with a little bounce (`MORPH_OPEN`) and
@@ -1409,8 +1410,8 @@ impl Component for GenericSidePanel {
     }
 }
 
-/// Stepped `2s` ticking indicator dot for [`DockClosedPill`], mounted only while an agent is actively working so idle
-/// pills incur zero redraws (`DF-14`).
+/// Stepped `2s` ticking attention dot for [`DockClosedPill`] while an agent needs the user, mounted only then so idle
+/// pills incur zero redraws (`DF-14`). A working agent shows its [`WorkingOrb`] instead.
 #[derive(Clone, PartialEq)]
 struct DockPillTickDot {
     color: Color,
@@ -1457,6 +1458,8 @@ struct ClosedPillSnapshot {
     text: String,
     dot_color: Color,
     is_working: bool,
+    /// The working orb's choreography while an agent works; `None` shows the dot.
+    orb: Option<OrbPhase>,
     target_panel: SidePanelId,
 }
 
@@ -1476,7 +1479,7 @@ impl Component for DockClosedPill {
 
         let agent_open = dock_state.is_some_and(|ds| ds.is_agent_open());
         let agents_open = dock_state.is_some_and(|ds| ds.is_agents_open());
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
         let stage_w = dock_state.map(|ds| *ds.stage_width.read()).unwrap_or(1120.0);
 
         let active_pill = {
@@ -1510,6 +1513,7 @@ impl Component for DockClosedPill {
                                         text: format!("{agent_name} is working{clock}"),
                                         dot_color: accent,
                                         is_working: true,
+                                        orb: Some(OrbPhase::for_conversation(&c.steps)),
                                         target_panel: SidePanelId::new(AGENT_PANEL_ID),
                                     })
                                 }
@@ -1517,12 +1521,14 @@ impl Component for DockClosedPill {
                                     text: format!("{agent_name} needs permission · open"),
                                     dot_color: theme.color(ThemeRole::Warning),
                                     is_working: true,
+                                    orb: None,
                                     target_panel: SidePanelId::new(AGENT_PANEL_ID),
                                 }),
                                 _ if c.unseen => Some(ClosedPillSnapshot {
                                     text: format!("{agent_name} finished · open"),
                                     dot_color: accent,
                                     is_working: false,
+                                    orb: None,
                                     target_panel: SidePanelId::new(AGENT_PANEL_ID),
                                 }),
                                 _ => None,
@@ -1551,6 +1557,7 @@ impl Component for DockClosedPill {
                             text,
                             dot_color: theme.color(ThemeRole::Warning),
                             is_working: true,
+                            orb: None,
                             target_panel: SidePanelId::new(AGENTS_PANEL_ID),
                         })
                     } else if !agent_open {
@@ -1592,6 +1599,7 @@ impl Component for DockClosedPill {
                                         text: format!("{agent_name} is working{clock}"),
                                         dot_color: accent,
                                         is_working: true,
+                                        orb: Some(OrbPhase::for_conversation(&c.steps)),
                                         target_panel,
                                     }
                                 } else {
@@ -1599,6 +1607,7 @@ impl Component for DockClosedPill {
                                         text: format!("{agent_name} finished · open"),
                                         dot_color: accent,
                                         is_working: false,
+                                        orb: None,
                                         target_panel,
                                     }
                                 }
@@ -1665,7 +1674,9 @@ impl Component for DockClosedPill {
             0.97 + 0.03 * opacity
         };
 
-        let dot: Element = if info.is_working {
+        let dot: Element = if let Some(phase) = info.orb {
+            WorkingOrb::new(phase, info.dot_color).size(16.0).into_element()
+        } else if info.is_working {
             DockPillTickDot {
                 color: info.dot_color,
                 static_snapshot,
@@ -1872,7 +1883,7 @@ impl Component for DockSlideHandleItem {
         });
 
         let expanded = *hovered.read() || self.entry.unseen;
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
 
         // DF-12: 4x56px (0.6) -> 4x88px (1.0) over 150ms ease-out on hover or unseen.
         let expand_anim = use_animation_with_dependencies(&expanded, move |conf, is_exp| {

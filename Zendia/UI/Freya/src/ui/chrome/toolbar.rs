@@ -312,7 +312,7 @@ impl Component for ToolbarItemView {
         let agent_open = dock_state.is_some_and(|ds| ds.is_agent_open());
         let agents_open = dock_state.is_some_and(|ds| ds.is_agents_open());
         let webchat_open = dock_state.is_some_and(|ds| ds.is_webchat_open());
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
 
         let (
             active_tab_id,

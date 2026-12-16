@@ -22,8 +22,8 @@ use crate::ui::agent::instructions::{AgentInstructionsPage, estimate_autogrow_he
 use crate::ui::agent::markdown::{MarkdownView, copy_to_clipboard};
 use crate::ui::agent::model_card::{AgentModelCard, short_model_name};
 use crate::ui::agent::motion::{
-    AgentAvatarOrbit, RollingText, StepCardLiveOverlay, StreamingCursorOrb, WorkingComposerAura, WorkingHeaderBeam,
-    WorkingRing, WorkingRow, user_bubble_fill,
+    AgentAvatarOrbit, OrbPhase, RollingText, StepCardLiveOverlay, StreamingCursorOrb, WorkingComposerAura,
+    WorkingHeaderBeam, WorkingOrb, WorkingRow, user_bubble_fill,
 };
 use crate::ui::agent::ui_view::{AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard};
 use crate::ui::agent::{
@@ -38,6 +38,9 @@ use crate::ui::kit::{
     classify_list_key, focus_ring_border, mix_color, use_interactive_feedback,
 };
 use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::appearance::use_glass_appearance;
+use crate::ui::liquid_glass::motion::tokens as glass_motion;
+use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::panels::{
     DictationState, DockLayoutControls, ResolvedDockPanel, active_agent_accent, try_use_dock_state,
 };
@@ -420,7 +423,7 @@ impl Component for AgentPanel {
 
         let model_card_open = dock_state.is_some_and(|ds| *ds.model_card_open.read());
         let instructions_open = dock_state.is_some_and(|ds| *ds.instructions_open.read());
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
 
         // AP-10: Auto-focus composer when panel gains focus and no sub-overlay owns focus.
         let focus_composer_dep = (
@@ -2372,22 +2375,47 @@ impl KeyExt for StepGroupView {
     }
 }
 
+/// Tallest the step list opens to before it scrolls, padding included.
+const STEP_BODY_MAX_H: f32 = 244.0;
+/// The step list's own padding, top plus bottom, inside [`STEP_BODY_MAX_H`].
+const STEP_BODY_PAD_H: f32 = 8.0;
+const STEP_HEAD_H: f32 = 28.0;
+const STEP_GROUP_RADIUS: f32 = 14.0;
+
+/// How far row `index` has appeared while the group is `open` of the way open: later rows start a little later and all
+/// finish with the group, so the list cascades in on open and folds away bottom first on close.
+pub(crate) fn step_row_reveal(open: f32, index: usize) -> f32 {
+    let delay = index.min(5) as f32 * 0.07;
+    ((open - delay) / (1.0 - delay)).clamp(0.0, 1.0)
+}
+
 impl Component for StepGroupView {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let instant = self.static_snapshot || reduce_motion;
         let mut chosen = use_state(|| None::<bool>);
         let mut was_live = use_state(|| self.live);
         let started_at = use_state(|| self.live.then(Instant::now));
         let mut ended_at = use_state(|| None::<Instant>);
-        let mut measured_body_h = use_state(|| (self.steps.len() as f32 * 24.0).clamp(24.0, 240.0));
+        let mut measured_body_h = use_state(|| (self.steps.len() as f32 * 24.0 + STEP_BODY_PAD_H).min(STEP_BODY_MAX_H));
+        let mut cluster_w = use_state(|| 150.0f32);
+        let mut avail_w = use_state(|| self.max_header_width);
         let head_fb = use_interactive_feedback(true);
         let head_a11y = use_a11y();
         let head_focus = use_focus(head_a11y);
 
+        // The finished badge pops in on a small spring when the group stops being live.
+        let mut badge_pop = use_spring_spec(1.0, glass_motion::MOVE);
+        badge_pop.spec(glass_motion::MOVE.motion(reduce_motion));
         if *was_live.peek() && !self.live {
             was_live.set(false);
             if ended_at.peek().is_none() {
                 ended_at.set(Some(Instant::now()));
+            }
+            if !instant {
+                badge_pop.set(0.55, true, None);
+                badge_pop.set(1.0, false, None);
             }
         } else if !*was_live.peek() && self.live {
             was_live.set(true);
@@ -2396,21 +2424,45 @@ impl Component for StepGroupView {
         // AP-07: User click overrides open/closed state EVEN while live (`group.chosen ?? group.live`).
         let is_open = chosen.read().unwrap_or(self.live);
 
-        let fold_anim = use_animation_with_dependencies(&(is_open, self.static_snapshot), |conf, (open, snap)| {
-            if *snap {
-                conf.on_creation(OnCreation::Finish);
-            } else {
-                conf.on_creation(OnCreation::Finish);
-                conf.on_change(OnChange::Rerun);
-            }
-            let (from, to) = if *open { (0.0, 1.0) } else { (1.0, 0.0) };
-            AnimNum::new(from, to)
-                .duration(motion::STEP_FOLD)
-                .ease(Ease::Out)
-                .function(motion::css_ease_step_fold_fn())
-        });
+        // One shape from pill to card: width, height, padding, corners and chevron all ride this spring. Geometry
+        // opens on MORPH_OPEN's small bounce and closes critically damped (LiquidGlassMotion.md section 7).
+        let open_target = if is_open { 1.0 } else { 0.0 };
+        let mut open = use_spring_spec(open_target, glass_motion::MORPH_OPEN);
+        if open.peek().target != open_target {
+            open.spec(
+                if is_open {
+                    glass_motion::MORPH_OPEN
+                } else {
+                    glass_motion::MORPH_CLOSE
+                }
+                .motion(reduce_motion),
+            );
+            open.set(open_target, instant, None);
+        }
+        // Steps arriving while open grow the card on the MOVE spring instead of snapping it taller.
+        let body_target = *measured_body_h.read();
+        let mut body_h = use_spring_spec(body_target, glass_motion::MOVE);
+        body_h.spec(glass_motion::MOVE.motion(reduce_motion));
+        if body_h.peek().target != body_target {
+            body_h.set(body_target, instant, None);
+        }
 
-        let live_shimmer_active = self.live && !self.static_snapshot;
+        let live_anim = use_animation_with_dependencies(&self.live, |conf, live| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(OnChange::Rerun);
+            let (from, to) = if *live { (0.0, 1.0) } else { (1.0, 0.0) };
+            AnimNum::new(from, to)
+                .duration(Duration::from_millis(320))
+                .ease(Ease::Out)
+                .function(motion::css_ease_out_fn())
+        });
+        let live_t = if instant {
+            if self.live { 1.0 } else { 0.0 }
+        } else {
+            live_anim.get().value().clamp(0.0, 1.0)
+        };
+
+        let live_shimmer_active = self.live && !instant;
         let shimmer_anim = use_animation_with_dependencies(&live_shimmer_active, |conf, active| {
             if *active {
                 conf.on_creation(OnCreation::Run);
@@ -2424,11 +2476,8 @@ impl Component for StepGroupView {
                 .ease(Ease::InOut)
         });
 
-        let fold_t = if self.static_snapshot {
-            if is_open { 1.0 } else { 0.0 }
-        } else {
-            fold_anim.get().value().clamp(0.0, 1.0)
-        };
+        let open_raw = open.value();
+        let open_t = open_raw.clamp(0.0, 1.0);
 
         let header_text = if self.live {
             self.steps
@@ -2469,49 +2518,49 @@ impl Component for StepGroupView {
             base_head_col
         };
         let is_dark = theme.scheme.is_dark();
+        let accent = self.agent_accent;
         let failed_count = self.steps.iter().filter(|s| s.status == StepStatus::Failed).count();
-        let head_border = focus_ring_border(matches!(head_focus(), Focus::Keyboard), &theme, Border::new());
-        let hairline_col = if self.live {
-            Color::from_argb(
-                if is_dark { 82 } else { 68 },
-                self.agent_accent.r(),
-                self.agent_accent.g(),
-                self.agent_accent.b(),
-            )
-        } else {
-            theme.rgba(ThemeRole::Text).with_alpha(0.12).to_color()
-        };
 
-        let body_visible = is_open || fold_t > 0.01;
-        let target_h = (*measured_body_h.read()).min(240.0);
-        let animated_h = (target_h * fold_t).max(0.0);
-        let chevron_rot = fold_t * 90.0;
+        // Surface: the same raised material closed and open, warmed toward the agent's accent while live.
+        let neutral_bg = theme
+            .rgba(ThemeRole::SurfaceRaised)
+            .with_alpha(if is_dark { 0.46 } else { 0.54 })
+            .to_color();
+        let live_bg = Color::from_argb(if is_dark { 34 } else { 26 }, accent.r(), accent.g(), accent.b());
+        let card_bg = mix_color(neutral_bg, live_bg, live_t);
+        let neutral_edge = theme.rgba(ThemeRole::Border).with_alpha(0.55).to_color();
+        let live_edge = Color::from_argb(if is_dark { 70 } else { 60 }, accent.r(), accent.g(), accent.b());
+        let card_edge = mix_color(neutral_edge, live_edge, live_t);
+        let hairline_col = mix_color(
+            theme.rgba(ThemeRole::Text).with_alpha(0.12).to_color(),
+            Color::from_argb(if is_dark { 82 } else { 68 }, accent.r(), accent.g(), accent.b()),
+            live_t,
+        );
 
-        let mut list = rect()
-            .width(Size::fill())
-            .spacing(4.0)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let h = e.area.height().clamp(20.0, 240.0);
-                if (*measured_body_h.peek() - h).abs() > 1.0 {
-                    measured_body_h.set(h);
-                }
-            });
-        for s in &self.steps {
-            list = list.child(StepRowView {
-                step: s.clone(),
-                live: self.live,
-                agent_accent: self.agent_accent,
-                static_snapshot: self.static_snapshot,
-                key: DiffKey::from(&format!("step-row-{}", s.id.0)),
-            });
-        }
+        let avail = (*avail_w.read()).max(120.0);
+        let collapsed_w = (*cluster_w.read() + 7.0 + 9.0 + 7.0 + 16.0).min(avail);
+        let card_w = collapsed_w + (avail - collapsed_w) * open_t;
+        let head_radius = STEP_GROUP_RADIUS - 4.0 * open_t;
+        let head_max_w = (avail.min(self.max_header_width.max(200.0)) - 56.0).max(96.0);
 
+        let body_visible = is_open || open_raw > 0.002;
         let fold_section = body_visible.then(|| {
-            let needs_scroll = *measured_body_h.read() >= 238.0;
+            let needs_scroll = *measured_body_h.read() >= STEP_BODY_MAX_H - 1.0;
+            let mut list = rect().width(Size::fill()).spacing(4.0);
+            for (index, s) in self.steps.iter().enumerate() {
+                list = list.child(StepRowView {
+                    step: s.clone(),
+                    live: self.live,
+                    agent_accent: accent,
+                    static_snapshot: self.static_snapshot,
+                    reveal: if instant { 1.0 } else { step_row_reveal(open_t, index) },
+                    key: DiffKey::from(&format!("step-row-{}", s.id.0)),
+                });
+            }
             let content_el: Element = if needs_scroll {
                 ScrollView::new()
                     .width(Size::fill())
-                    .height(Size::px(240.0))
+                    .height(Size::px(STEP_BODY_MAX_H - STEP_BODY_PAD_H))
                     .show_scrollbar(false)
                     .child(list)
                     .into_element()
@@ -2520,62 +2569,61 @@ impl Component for StepGroupView {
             };
             rect()
                 .width(Size::fill())
-                .height(if is_open && fold_t >= 0.99 {
-                    if needs_scroll { Size::px(240.0) } else { Size::Inner }
-                } else {
-                    Size::px(animated_h)
-                })
-                .max_height(Size::px(240.0))
+                .height(Size::px((body_h.value() * open_raw).max(0.0)))
                 .overflow(Overflow::Clip)
-                .opacity(fold_t)
-                .margin(Gaps::new(2.0, 0.0, 0.0, 7.0))
-                .padding(Gaps::new(2.0, 2.0, 4.0, 11.0))
                 .child(
                     rect()
-                        .position(Position::new_absolute().left(0.0).top(2.0).bottom(4.0))
-                        .width(Size::px(1.5))
-                        .corner_radius(CornerRadius::new_all(999.0))
-                        .background(hairline_col),
+                        .width(Size::fill())
+                        .margin(Gaps::new(0.0, 0.0, 0.0, 7.0))
+                        .padding(Gaps::new(4.0, 2.0, 4.0, 11.0))
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            let h = e.area.height().min(STEP_BODY_MAX_H);
+                            if (*measured_body_h.peek() - h).abs() > 1.0 {
+                                measured_body_h.set(h);
+                            }
+                        })
+                        .child(
+                            rect()
+                                .position(Position::new_absolute().left(0.0).top(4.0).bottom(4.0))
+                                .width(Size::px(1.5))
+                                .corner_radius(CornerRadius::new_all(999.0))
+                                .background(hairline_col),
+                        )
+                        .child(content_el),
                 )
-                .child(content_el)
         });
 
-        let mut group_w = use_state(|| self.max_header_width);
-        let head_max_w = ((*group_w.read()).min(self.max_header_width.max(200.0)) - 56.0).max(96.0);
-
-        // Leading status micro-badge for the step group header.
+        // Leading status badge: the dot orb dancing the latest step while live, a check (or cross) that pops in once
+        // done.
         let leading_badge: Element = if self.live {
-            WorkingRing::new(13.0)
-                .color(self.agent_accent)
-                .halo(false)
-                .into_element()
-        } else if failed_count > 0 {
-            rect()
-                .width(Size::px(15.0))
-                .height(Size::px(15.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(theme.rgba(ThemeRole::Danger).with_alpha(0.16).to_color())
-                .center()
-                .child(Icon::new("close").size(IconSize::fit(9.0)).role(ThemeRole::Danger))
-                .into_element()
+            let phase = self
+                .steps
+                .iter()
+                .rev()
+                .find(|s| s.status == StepStatus::Running)
+                .or(self.steps.last())
+                .map_or(OrbPhase::Thinking, |s| OrbPhase::for_step(&s.kind));
+            WorkingOrb::new(phase, accent).size(17.0).into_element()
         } else {
+            let (role, icon, icon_size) = if failed_count > 0 {
+                (ThemeRole::Danger, "close", 9.0)
+            } else {
+                (ThemeRole::Success, "check", 9.5)
+            };
             rect()
                 .width(Size::px(15.0))
                 .height(Size::px(15.0))
+                .scale(badge_pop.value())
                 .corner_radius(CornerRadius::new_all(999.0))
-                .background(theme.rgba(ThemeRole::Success).with_alpha(0.16).to_color())
+                .background(theme.rgba(role).with_alpha(0.16).to_color())
                 .center()
-                .child(Icon::new("check").size(IconSize::fit(9.5)).role(ThemeRole::Success))
+                .child(Icon::new(icon).size(IconSize::fit(icon_size)).role(role))
                 .into_element()
         };
 
-        let header_btn = crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
-            .height(Size::px(28.0))
-            .width(if body_visible || self.live {
-                Size::fill()
-            } else {
-                Size::auto()
-            })
+        let header_btn = crate::ui::kit::PressWrap::new(Corners::Fixed(head_radius))
+            .height(Size::px(STEP_HEAD_H))
+            .width(Size::fill())
             // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
                 rect()
@@ -2583,55 +2631,24 @@ impl Component for StepGroupView {
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt("Toggle agent steps")
-                    .width(if body_visible || self.live {
-                        Size::fill()
-                    } else {
-                        Size::auto()
-                    })
-                    .max_width(Size::percent(100.0))
+                    .width(Size::fill())
                     .height(Size::fill())
                     .overflow(Overflow::Clip)
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
-                    .main_align(if body_visible || self.live {
-                        Alignment::SpaceBetween
-                    } else {
-                        Alignment::start()
-                    })
-                    .spacing(7.0)
+                    .main_align(Alignment::SpaceBetween)
                     .padding(Gaps::new(0.0, 9.0, 0.0, 7.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .background(if body_visible || self.live {
-                        head_fb.background(
-                            Color::TRANSPARENT,
-                            theme.rgba(ThemeRole::Text).with_alpha(0.05).to_color(),
-                            theme.rgba(ThemeRole::Text).with_alpha(0.09).to_color(),
-                        )
-                    } else {
-                        head_fb.background(
-                            theme
-                                .rgba(ThemeRole::SurfaceRaised)
-                                .with_alpha(if is_dark { 0.48 } else { 0.56 })
-                                .to_color(),
-                            theme
-                                .rgba(ThemeRole::SurfaceRaised)
-                                .with_alpha(if is_dark { 0.72 } else { 0.80 })
-                                .to_color(),
-                            theme.rgba(ThemeRole::Text).with_alpha(0.12).to_color(),
-                        )
-                    })
-                    .border(if body_visible || self.live {
-                        head_border
-                    } else {
-                        focus_ring_border(
-                            matches!(head_focus(), Focus::Keyboard),
-                            &theme,
-                            Border::new()
-                                .width(0.5)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(theme.rgba(ThemeRole::Border).with_alpha(0.55).to_color()),
-                        )
-                    })
+                    .corner_radius(CornerRadius::new_all(head_radius))
+                    .background(head_fb.background(
+                        Color::TRANSPARENT,
+                        theme.rgba(ThemeRole::Text).with_alpha(0.05).to_color(),
+                        theme.rgba(ThemeRole::Text).with_alpha(0.09).to_color(),
+                    ))
+                    .border(focus_ring_border(
+                        matches!(head_focus(), Focus::Keyboard),
+                        &theme,
+                        Border::new(),
+                    ))
                     .cursor(CursorIcon::Pointer)
                     .on_pointer_over(head_fb.on_pointer_over())
                     .on_pointer_out(head_fb.on_pointer_out())
@@ -2644,7 +2661,12 @@ impl Component for StepGroupView {
                             .direction(Direction::Horizontal)
                             .cross_align(Alignment::center())
                             .spacing(7.0)
-                            .overflow(Overflow::Clip)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                let w = e.area.width();
+                                if (*cluster_w.peek() - w).abs() > 0.5 {
+                                    cluster_w.set(w);
+                                }
+                            })
                             .child(leading_badge)
                             .child(
                                 RollingText::new(header_text)
@@ -2657,69 +2679,38 @@ impl Component for StepGroupView {
                     .child(
                         rect()
                             .opacity(0.60)
-                            .rotate(chevron_rot)
+                            .rotate(open_t * 90.0)
                             .child(chevron_right_icon(IconSize::Small, head_col)),
                     ),
             );
 
-        if body_visible || self.live {
-            let card_bg = if self.live {
-                Color::from_argb(
-                    if is_dark { 22 } else { 14 },
-                    self.agent_accent.r(),
-                    self.agent_accent.g(),
-                    self.agent_accent.b(),
-                )
-            } else {
-                theme
-                    .rgba(ThemeRole::SurfaceRaised)
-                    .with_alpha(if is_dark { 0.36 } else { 0.44 })
-                    .to_color()
-            };
-            let card_border = if self.live {
-                Border::new()
-            } else {
-                Border::new()
-                    .width(0.5)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.rgba(ThemeRole::Border).with_alpha(0.55).to_color())
-            };
-
-            rect()
-                .width(Size::fill())
-                .corner_radius(CornerRadius::new_all(13.0))
-                .background(card_bg)
-                .border(card_border)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    let w = e.area.width();
-                    if w > 40.0 && (*group_w.peek() - w).abs() > 1.0 {
-                        group_w.set(w);
-                    }
-                })
-                .child(
-                    StepCardLiveOverlay::new(self.live, self.agent_accent, 13.0)
-                        .static_snapshot(self.static_snapshot),
-                )
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .padding(Gaps::new(4.0, 6.0, 5.0, 6.0))
-                        .spacing(2.0)
-                        .child(header_btn)
-                        .maybe_child(fold_section),
-                )
-        } else {
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    let w = e.area.width();
-                    if w > 40.0 && (*group_w.peek() - w).abs() > 1.0 {
-                        group_w.set(w);
-                    }
-                })
-                .child(header_btn)
-        }
+        rect()
+            .width(Size::fill())
+            .on_sized(move |e: Event<SizedEventData>| {
+                let w = e.area.width();
+                if w > 40.0 && (*avail_w.peek() - w).abs() > 1.0 {
+                    avail_w.set(w);
+                }
+            })
+            .child(
+                rect()
+                    .width(Size::px(card_w))
+                    .corner_radius(CornerRadius::new_all(STEP_GROUP_RADIUS))
+                    .overflow(Overflow::Clip)
+                    .background(card_bg)
+                    .border(Border::new().width(0.5).alignment(BorderAlignment::Inner).fill(card_edge))
+                    .child(
+                        StepCardLiveOverlay::new(self.live, accent, STEP_GROUP_RADIUS)
+                            .static_snapshot(self.static_snapshot),
+                    )
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .padding(Gaps::new(4.0 * open_t, 6.0 * open_t, 5.0 * open_t, 6.0 * open_t))
+                            .child(header_btn)
+                            .maybe_child(fold_section),
+                    ),
+            )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -2733,6 +2724,8 @@ struct StepRowView {
     live: bool,
     agent_accent: Color,
     static_snapshot: bool,
+    /// How far the row has cascaded in as its group opens (`step_row_reveal`).
+    reveal: f32,
     key: DiffKey,
 }
 
@@ -2766,14 +2759,28 @@ impl Component for StepRowView {
         let is_running = self.step.status == StepStatus::Running;
         let is_dark = theme.scheme.is_dark();
 
+        // A step that finishes in view pops its check (or cross) in on the same spring as its group's badge.
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let mut was_running = use_state(|| is_running);
+        let mut done_pop = use_spring_spec(1.0, glass_motion::MOVE);
+        done_pop.spec(glass_motion::MOVE.motion(reduce_motion));
+        if *was_running.peek() != is_running {
+            was_running.set(is_running);
+            if !is_running && !reduce_motion && !self.static_snapshot {
+                done_pop.set(0.55, true, None);
+                done_pop.set(1.0, false, None);
+            }
+        }
+        let pop = done_pop.value();
+
         let status_el: Element = match self.step.status {
-            StepStatus::Running => WorkingRing::new(13.0)
-                .color(self.agent_accent)
-                .halo(true)
+            StepStatus::Running => WorkingOrb::new(OrbPhase::for_step(&self.step.kind), self.agent_accent)
+                .size(16.0)
                 .into_element(),
             StepStatus::Completed => rect()
                 .width(Size::px(14.0))
                 .height(Size::px(14.0))
+                .scale(pop)
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(theme.rgba(ThemeRole::Success).with_alpha(0.15).to_color())
                 .center()
@@ -2782,6 +2789,7 @@ impl Component for StepRowView {
             StepStatus::Failed => rect()
                 .width(Size::px(14.0))
                 .height(Size::px(14.0))
+                .scale(pop)
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(theme.rgba(ThemeRole::Danger).with_alpha(0.16).to_color())
                 .center()
@@ -2851,8 +2859,8 @@ impl Component for StepRowView {
 
         rect()
             .width(Size::fill())
-            .offset_y((1.0 - t) * -6.0)
-            .opacity(t)
+            .offset_y((1.0 - t) * -6.0 + (1.0 - self.reveal) * -5.0)
+            .opacity(t * self.reveal)
             .direction(Direction::Horizontal)
             .content(Content::Flex)
             .cross_align(Alignment::start())
@@ -2864,7 +2872,7 @@ impl Component for StepRowView {
             } else {
                 Gaps::new(2.0, 4.0, 2.0, 2.0)
             })
-            .child(rect().padding(Gaps::new(1.5, 0.0, 0.0, 0.0)).child(status_el))
+            .child(rect().padding(Gaps::new(if is_running { 0.5 } else { 1.5 }, 0.0, 0.0, 0.0)).child(status_el))
             .child(text_col)
     }
 
@@ -5307,4 +5315,22 @@ pub fn parse_clipboard_file_attachments(raw: &str) -> Vec<InstructionAttachment>
     }
     let (staged, _) = stage_attachment_paths(&[], &paths);
     staged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_row_reveal;
+
+    #[test]
+    fn step_rows_cascade_in_and_all_finish_with_the_group() {
+        assert_eq!(step_row_reveal(0.0, 0), 0.0);
+        for index in 0..12 {
+            assert_eq!(step_row_reveal(1.0, index), 1.0);
+            assert!(step_row_reveal(1.2, index) <= 1.0);
+        }
+        // Halfway open, earlier rows are further in than later ones.
+        assert!(step_row_reveal(0.5, 0) > step_row_reveal(0.5, 3));
+        // Rows past the fifth share its timing instead of waiting longer and longer.
+        assert_eq!(step_row_reveal(0.5, 5), step_row_reveal(0.5, 40));
+    }
 }

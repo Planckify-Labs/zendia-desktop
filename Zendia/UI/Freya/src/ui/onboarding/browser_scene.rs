@@ -11,8 +11,9 @@
 
 use crate::ui::onboarding::logos::paint_brand_svg_on_canvas;
 use crate::ui::onboarding::mascot::{MascotPaintOptions, paint_onboarding_mascot};
-use crate::ui::onboarding::theme::{OnboardingPalette, clamp01, ring_dashes, sin_f32, sk_alpha, sk_color};
-use crate::ui::theme::Rgba;
+use crate::ui::agent::motion::{OrbPhase, harmonic_accent, orb_dots, paint_working_orb};
+use crate::ui::onboarding::theme::{OnboardingPalette, clamp01, sin_f32, sk_alpha, sk_color};
+use crate::ui::theme::{ResolvedScheme, Rgba};
 use freya::engine::prelude as sk;
 use std::f32::consts::PI;
 use zendia_browser_core::model::InputMode;
@@ -201,22 +202,15 @@ pub fn draw_circle_fill(canvas: &sk::Canvas, cx: f32, cy: f32, r: f32, color: sk
     canvas.draw_circle(sk::Point::new(cx, cy), r, &paint);
 }
 
-/// Paints Zendia's real 8-dash working ring as crisp rounded Skia arcs.
-pub fn paint_working_ring(canvas: &sk::Canvas, cx: f32, cy: f32, r: f32, color: Rgba, seconds: f32) {
-    let dashes = ring_dashes(seconds);
-    let mut paint = sk::Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(sk::PaintStyle::Stroke);
-    paint.set_stroke_cap(sk::PaintCap::Round);
-    paint.set_stroke_width(1.9);
-
-    let oval = sk::Rect::from_xywh(cx - r, cy - r, r * 2.0, r * 2.0);
-    for dash in dashes {
-        let start_deg = dash.centre - dash.half - 90.0;
-        let sweep_deg = dash.half * 2.0;
-        paint.set_color(sk_alpha(color, 0.45 + dash.glow * 0.55));
-        canvas.draw_arc(oval, start_deg, sweep_deg, false, &paint);
-    }
+/// Paints Zendia's working orb (the agent panel's real indicator) centred on `(cx, cy)`, `size` px across.
+pub fn paint_working_orb_at(canvas: &sk::Canvas, cx: f32, cy: f32, size: f32, color: Rgba, dark: bool, seconds: f32) {
+    let accent = color.with_alpha(1.0).to_color();
+    let scheme = if dark { ResolvedScheme::Dark } else { ResolvedScheme::Light };
+    let dots = orb_dots(OrbPhase::Thinking, seconds, seconds);
+    canvas.save();
+    canvas.translate((cx - size * 0.5, cy - size * 0.5));
+    paint_working_orb(canvas, size, size, &dots, seconds, accent, harmonic_accent(accent, scheme), dark);
+    canvas.restore();
 }
 
 fn paint_document_content(
@@ -629,7 +623,7 @@ pub fn paint_browser_2d<F>(
                 sk_alpha(agent_accent, 0.70 * dock_alpha),
             );
 
-            paint_working_ring(canvas, 19.0, 22.0, 6.5, agent_accent, params.agent_time);
+            paint_working_orb_at(canvas, 19.0, 22.0, 17.0, agent_accent, pal.dark, params.agent_time);
             let title_font = make_font(10.5, true, false);
             draw_text_left(
                 canvas,

@@ -350,7 +350,7 @@ impl Component for AgentsPanelSection {
                 ds.instructions_open.set(false);
                 ds.webchat_accounts_open.set(false);
                 ds.webchat_add_site_open.set(false);
-                ds.pinned_ring_phase.set(Some(0.32));
+                ds.freeze_motion.set(true);
             }
         }
 

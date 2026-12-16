@@ -26,7 +26,7 @@ Written on 24 November 2026, against the fork at `2e03e3785` and Freya 0.5.4.
 
 - Layout, sizes, spacing, corner radii, glass and shadows, light and dark themes.
 - Every visual state: empty, loading, hovered, selected, focused, disabled, error, waiting on the user.
-- Motion: slides, fades, springs, the mascot morph, the working ring, streaming text.
+- Motion: slides, fades, springs, the mascot morph, the working orb, streaming text.
 - Interactions that stay inside the UI, such as opening and closing panels, resizing, scrolling, switching a panel's
   layout, typing into a box, moving a cursor over a list, and drag previews.
 - A way to see every state on demand, with sample data. This is the gallery described below.

@@ -4,36 +4,35 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Native Skia agent motion primitives: [`WorkingRing`], [`RollingText`], [`WorkingRow`], [`WorkingHeaderBeam`],
-//! [`WorkingComposerAura`], [`AgentAvatarOrbit`], [`StreamingCursorOrb`], and [`StepCardLiveOverlay`].
+//! Native Skia agent motion primitives: [`WorkingOrb`], [`RollingText`], [`WorkingRow`], [`WorkingHeaderBeam`],
+//! [`WorkingComposerAura`], [`AgentAvatarOrbit`], [`StreamingCursorOrb`], [`StepCardLiveOverlay`], and
+//! [`AgentPageControlGlow`].
 //!
-//! - [`WorkingRing`] paints the 8-dash circular ring on a 24×24 grid (`radius = 10 * unit`, `stroke = 2 * unit`),
-//!   subtracts `cap_deg`, brightens stretched dashes up to 60% toward white/black by luminance (constant alpha), draws
-//!   smooth Skia arcs at ~60 fps while active, and sleeps during the `0.9 s` rest interval instead of redrawing while
-//!   still.
+//! - [`WorkingOrb`] is the agent's one working indicator: nine glowing dots dancing the [`OrbPhase`] choreography for
+//!   what the agent is doing, gliding dot by dot from one choreography into the next.
 //! - [`RollingText`] keeps shared prefix/suffix glyphs anchored while rolling changing middle glyphs per-glyph
 //!   (staggered across 30% of `550 ms` with arriving & leaving glyphs, `±0.35 em` Y, `0.6↔1.0` scale, `±2°` rotation,
 //!   and `200 ms` container width glide).
-//! - [`WorkingRow`] renders a living Skia aurora activity pill with an expanding wake-up ignition ripple on start,
-//!   drifting accent aurora orbs, a sweeping specular top edge, [`WorkingRing`] with breathing halo, [`RollingText`]
-//!   paired with harmonic kinetic pulse dots, and a frosted tabular elapsed-time badge.
+//! - [`WorkingRow`] is a card-less status row: a glowing dot orb whose choreography follows the status word
+//!   ([`OrbPhase`]) and morphs dot by dot between words, the [`RollingText`] word, and the elapsed time.
 //! - [`WorkingHeaderBeam`], [`WorkingComposerAura`], [`AgentAvatarOrbit`], [`StreamingCursorOrb`], and
 //!   [`StepCardLiveOverlay`] bring the surrounding panel chrome alive while the agent works and run zero timers while
 //!   idle or during deterministic gallery snapshots.
 
+use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::skia::{linear, radial};
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
-use freya::engine::prelude::{Canvas, Paint, PaintCap, PaintStyle, PathBuilder, Rect, SkColor};
+use freya::engine::prelude::{Canvas, Paint, PaintCap, PaintStyle, PathBuilder, SkColor, SkPathFillType};
 use freya::prelude::*;
 use skia_safe::{BlurStyle, ClipOp, Color4f, MaskFilter, Matrix, Point, RRect, Rect as SkRect, Shader, TileMode};
 use std::f32::consts::{PI, TAU};
 use std::time::{Duration, Instant};
-use zendia_browser_core::agent::{RING_REST_SECS, RING_RUN_SECS, format_duration_secs, ring_dashes, shared_ends};
+use zendia_browser_core::agent::{format_duration_secs, shared_ends};
+use zendia_browser_core::model::{ConversationStep, StepKind, StepStatus};
 
-const RING_CYCLE_SECS: f32 = RING_RUN_SECS + RING_REST_SECS;
-const RING_FRAME_MS: u64 = 16; // ~60fps while spinning; sleeps completely during rest
+const FRAME_MS: u64 = 16; // ~60fps for the orb and page glow while they move
 const AMBIENT_FRAME_MS: u64 = 24; // ~42fps for smooth aurora/beam shaders
 const ROLL_STAGGER: f32 = 0.3;
 
@@ -67,7 +66,7 @@ fn mix_rgb(a: Color, b: Color, t: f32) -> Color {
 }
 
 /// Computes a luminous harmonic companion color for multi-stop aurora and comet-rim shaders.
-fn harmonic_accent(accent: Color, scheme: ResolvedScheme) -> Color {
+pub(crate) fn harmonic_accent(accent: Color, scheme: ResolvedScheme) -> Color {
     let shifted = shift_hue_analogous(accent, 36.0, 250.0, scheme.is_dark());
     match scheme {
         ResolvedScheme::Dark => mix_rgb(shifted, Color::WHITE, 0.20),
@@ -79,25 +78,6 @@ fn harmonic_accent(accent: Color, scheme: ResolvedScheme) -> Color {
 pub(crate) fn wake_ripple_progress(elapsed_secs: f32) -> f32 {
     let dur = motion::AGENT_WAKE_RIPPLE.as_secs_f32().max(0.001);
     (elapsed_secs / dur).clamp(0.0, 1.0)
-}
-
-/// Smooth organic positions `(cx, cy, radius)` for 3 drifting aurora orbs inside a `(width, height)` box.
-pub(crate) fn aurora_orb_positions(time_secs: f32, width: f32, height: f32) -> [(f32, f32, f32); 3] {
-    let w = width.max(1.0);
-    let h = height.max(1.0);
-    let x0 = w * (0.18 + 0.16 * (time_secs * 0.95).sin());
-    let y0 = h * (0.50 + 0.24 * (time_secs * 0.65).cos());
-    let r0 = (w * 0.36).max(h * 1.45);
-
-    let x1 = w * (0.56 + 0.24 * (time_secs * 0.72 + 1.4).cos());
-    let y1 = h * (0.45 + 0.26 * (time_secs * 0.88 + 0.5).sin());
-    let r1 = (w * 0.42).max(h * 1.65);
-
-    let x2 = w * (0.84 + 0.12 * (time_secs * 1.15 + 2.8).sin());
-    let y2 = h * (0.55 + 0.22 * (time_secs * 0.78 + 1.9).cos());
-    let r2 = (w * 0.30).max(h * 1.35);
-
-    [(x0, y0, r0), (x1, y1, r1), (x2, y2, r2)]
 }
 
 /// Builds a rotated premultiplied sweep gradient shader centered at `center`.
@@ -181,190 +161,6 @@ pub fn user_bubble_fill(user_rgba: Rgba, scheme: ResolvedScheme, radii: (f32, f3
             }
         }
     }))
-}
-
-// ============================================================================
-// WorkingRing (`AM-01`)
-// ============================================================================
-
-/// Eight-dash animated working ring rendered natively on Skia (`AM-01`).
-#[derive(Clone, PartialEq)]
-pub struct WorkingRing {
-    pub size: f32,
-    pub color: Option<Color>,
-    /// Optional deterministic phase in `[0.0, 1.0)` (overrides live timer for gallery captures).
-    pub pinned_phase: Option<f32>,
-    /// Draws a soft breathing radial glow behind the ring when true.
-    pub halo: bool,
-    key: DiffKey,
-}
-
-impl KeyExt for WorkingRing {
-    fn key_mut(&mut self) -> &mut DiffKey {
-        &mut self.key
-    }
-}
-
-impl WorkingRing {
-    pub fn new(size: f32) -> Self {
-        Self {
-            size,
-            color: None,
-            pinned_phase: None,
-            halo: false,
-            key: DiffKey::None,
-        }
-    }
-
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self
-    }
-
-    pub fn pinned_phase(mut self, phase: Option<f32>) -> Self {
-        self.pinned_phase = phase;
-        self
-    }
-
-    pub fn halo(mut self, halo: bool) -> Self {
-        self.halo = halo;
-        self
-    }
-}
-
-impl Component for WorkingRing {
-    fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
-        let dock_state = try_use_dock_state();
-        let mut live_phase = use_state(|| 0.28f32);
-
-        let effective_pinned = self
-            .pinned_phase
-            .or_else(|| dock_state.and_then(|ds| *ds.pinned_ring_phase.read()));
-
-        use_side_effect(move || {
-            if effective_pinned.is_some() {
-                return;
-            }
-            let started = Instant::now();
-            spawn(async move {
-                loop {
-                    let phase_secs = started.elapsed().as_secs_f32() % RING_CYCLE_SECS;
-                    if phase_secs >= RING_RUN_SECS {
-                        // AM-01: Rest is a still picture; paint rest pose once and sleep until next run.
-                        live_phase.set(RING_RUN_SECS);
-                        let remain = (RING_CYCLE_SECS - phase_secs).max(0.02);
-                        timer(Duration::from_secs_f32(remain)).await;
-                    } else {
-                        live_phase.set(phase_secs);
-                        timer(Duration::from_millis(RING_FRAME_MS)).await;
-                    }
-                }
-            });
-        });
-
-        let phase_secs = effective_pinned
-            .map(|p| p * RING_RUN_SECS)
-            .unwrap_or_else(|| *live_phase.read());
-        let color = self.color.unwrap_or_else(|| theme.color(ThemeRole::Accent));
-        let sk_color = SkColor::from_argb(color.a(), color.r(), color.g(), color.b());
-        let draw_halo = self.halo;
-
-        let callback = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_working_ring(
-                    canvas,
-                    ctx.size.width,
-                    ctx.size.height,
-                    phase_secs,
-                    sk_color,
-                    color,
-                    draw_halo,
-                );
-            }
-        });
-
-        rect()
-            .width(Size::px(self.size))
-            .height(Size::px(self.size))
-            .background(Fill::Callback(callback))
-    }
-
-    fn render_key(&self) -> DiffKey {
-        self.key.clone().or(self.default_key())
-    }
-}
-
-/// Luminance-based RGB brightening up to 60% toward white (light ink) or black (dark ink) with constant alpha (`AM-01`).
-fn brightened_ring_color(base: SkColor, glow: f32) -> SkColor {
-    let r = base.r() as f32;
-    let g = base.g() as f32;
-    let b = base.b() as f32;
-    let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
-    let target = if lum > 0.5 { 255.0 } else { 0.0 };
-    let t = (0.6 * glow).clamp(0.0, 0.6);
-    let nr = (r + (target - r) * t).round().clamp(0.0, 255.0) as u8;
-    let ng = (g + (target - g) * t).round().clamp(0.0, 255.0) as u8;
-    let nb = (b + (target - b) * t).round().clamp(0.0, 255.0) as u8;
-    SkColor::from_argb(base.a(), nr, ng, nb)
-}
-
-fn paint_working_ring(
-    canvas: &Canvas,
-    width: f32,
-    height: f32,
-    phase_secs: f32,
-    color: SkColor,
-    raw_color: Color,
-    draw_halo: bool,
-) {
-    // 24-unit grid matching ZendiaAgentMotion.sys.mjs:617-639: radius 10, constant stroke 2, capDegrees subtracted.
-    let unit = width.min(height) / 24.0;
-    if unit <= 0.0 {
-        return;
-    }
-    let cx = width * 0.5;
-    let cy = height * 0.5;
-    let dashes = ring_dashes(phase_secs);
-
-    if draw_halo {
-        let peak_glow = dashes.iter().map(|d| d.glow).fold(0.0f32, f32::max);
-        let halo_r = (width.min(height) * 0.62).max(6.0);
-        let halo_alpha = 0.14 + 0.16 * peak_glow;
-        if let Some(sh) = radial(
-            (cx, cy),
-            halo_r,
-            &[color4f(raw_color, halo_alpha), color4f(raw_color, 0.0)],
-            &[0.0, 1.0],
-        ) {
-            let mut halo_paint = Paint::default();
-            halo_paint.set_anti_alias(true);
-            halo_paint.set_shader(sh);
-            canvas.draw_circle((cx, cy), halo_r, &halo_paint);
-        }
-    }
-
-    let radius = 10.0 * unit;
-    let cap_deg = (unit / radius) * (180.0 / PI);
-    let oval = Rect::from_xywh(cx - radius, cy - radius, radius * 2.0, radius * 2.0);
-
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Stroke);
-    paint.set_stroke_cap(PaintCap::Round);
-    paint.set_stroke_width((2.0 * unit).max(1.2));
-
-    for dash in dashes {
-        let half = (dash.half_deg - cap_deg).max(0.01);
-        let start_deg = dash.centre_deg - half - 90.0;
-        let sweep_deg = (half * 2.0).max(0.02);
-        paint.set_color(brightened_ring_color(color, dash.glow));
-
-        let mut pb = PathBuilder::new();
-        pb.arc_to(oval, start_deg, sweep_deg, true);
-        let path = pb.detach();
-        canvas.draw_path(&path, &paint);
-    }
 }
 
 // ============================================================================
@@ -602,13 +398,557 @@ impl Component for RollingText {
 }
 
 // ============================================================================
-// WorkingRow — Living Aurora Activity Pill (`AM-04`)
+// WorkingRow — Dot orb activity row (`AM-04`)
 // ============================================================================
 
-/// Live status pill shown at the bottom of the conversation trace while the agent is working (`AM-04`).
+/// Number of dots every [`OrbPhase`] choreography draws, so any two phases can morph dot by dot.
+pub(crate) const ORB_DOTS: usize = 9;
+
+/// One dot of the working orb in orb space: `x`/`y` in `[-1, 1]`, `r` in px on a 24 px orb, `a` alpha, `tone` the
+/// mix from the agent accent (`0`) to its harmonic companion (`1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct OrbDot {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    pub a: f32,
+    pub tone: f32,
+}
+
+fn orb_dot(x: f32, y: f32, r: f32, a: f32, tone: f32) -> OrbDot {
+    OrbDot {
+        x,
+        y,
+        r,
+        a: a.clamp(0.0, 1.0),
+        tone: tone.clamp(0.0, 1.0),
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The dot choreography for each working status word, so the orb tells you what the agent is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrbPhase {
+    /// Scattered dots gather into a ring.
+    Starting,
+    /// A ring of dots with a pulse running around it and a beating centre.
+    Thinking,
+    /// A 3×3 grid lit in reading order, line by line.
+    Reading,
+    /// Two dots in a slow binary orbit inside a faint ring of satellites.
+    Pondering,
+    /// Two meshed gears of dots turning against each other; a spark where they meet.
+    Tinkering,
+    /// A chain whose head is yanked and springs back, the rest trailing.
+    Yanking,
+    /// Dots falling through a sieve, shrinking as they pass.
+    Sifting,
+    /// Two strands interlacing like a helix.
+    Weaving,
+    /// A constellation lit star by star.
+    Plotting,
+    /// A melody line of bouncing note dots.
+    Composing,
+    /// Tangled dots straightening into a line and back.
+    Untangling,
+    /// A ring condensing into a drop that falls.
+    Distilling,
+    /// A pen dot tracing a figure eight with a fading trail.
+    Sketching,
+    /// The classic spinner ring with a fading tail.
+    Buffering,
+    /// Dots hopping across, lighting the ground where they land.
+    Hopping,
+    /// A needle dot passing through a turning ring.
+    Threading,
+    /// Bubbles drifting up.
+    Musing,
+}
+
+impl OrbPhase {
+    #[cfg(test)]
+    pub(crate) const ALL: [OrbPhase; 17] = [
+        OrbPhase::Starting,
+        OrbPhase::Thinking,
+        OrbPhase::Reading,
+        OrbPhase::Pondering,
+        OrbPhase::Tinkering,
+        OrbPhase::Yanking,
+        OrbPhase::Sifting,
+        OrbPhase::Weaving,
+        OrbPhase::Plotting,
+        OrbPhase::Composing,
+        OrbPhase::Untangling,
+        OrbPhase::Distilling,
+        OrbPhase::Sketching,
+        OrbPhase::Buffering,
+        OrbPhase::Hopping,
+        OrbPhase::Threading,
+        OrbPhase::Musing,
+    ];
+
+    /// Picks the choreography for a status word such as `"Distilling…"`; unknown words think.
+    pub(crate) fn from_status(word: &str) -> Self {
+        let word = word.trim().trim_end_matches('…').trim_end_matches('.').trim();
+        match word.to_ascii_lowercase().as_str() {
+            "starting" => OrbPhase::Starting,
+            "reading" => OrbPhase::Reading,
+            "pondering" => OrbPhase::Pondering,
+            "tinkering" => OrbPhase::Tinkering,
+            "yanking" => OrbPhase::Yanking,
+            "sifting" => OrbPhase::Sifting,
+            "weaving" => OrbPhase::Weaving,
+            "plotting" => OrbPhase::Plotting,
+            "composing" => OrbPhase::Composing,
+            "untangling" => OrbPhase::Untangling,
+            "distilling" => OrbPhase::Distilling,
+            "sketching" => OrbPhase::Sketching,
+            "buffering" => OrbPhase::Buffering,
+            "hopping" => OrbPhase::Hopping,
+            "threading" => OrbPhase::Threading,
+            "musing" => OrbPhase::Musing,
+            _ => OrbPhase::Thinking,
+        }
+    }
+
+    /// Picks the choreography for a tool call from what its name says it does (`page_observe` reads, `grep` sifts,
+    /// `page_navigate` hops); tools that say nothing think.
+    pub(crate) fn for_tool(tool: &str) -> Self {
+        let tool = tool.to_ascii_lowercase();
+        let says = |words: &[&str]| words.iter().any(|word| tool.contains(word));
+        if says(&["screenshot", "capture", "draw", "sketch", "image"]) {
+            OrbPhase::Sketching
+        } else if says(&["wait", "retry", "sleep", "poll"]) {
+            OrbPhase::Buffering
+        } else if says(&["search", "find", "grep", "glob", "query", "filter", "match"]) {
+            OrbPhase::Sifting
+        } else if says(&["read", "observe", "extract", "snapshot", "serialized", "state", "fetch", "get", "view", "list"]) {
+            OrbPhase::Reading
+        } else if says(&["navigate", "open", "goto", "tab", "back", "forward", "reload", "url", "visit"]) {
+            OrbPhase::Hopping
+        } else if says(&["plan", "todo", "task", "outline"]) {
+            OrbPhase::Plotting
+        } else if says(&[
+            "act", "click", "type", "fill", "press", "select", "set", "edit", "write", "bash", "exec", "run", "patch",
+        ]) {
+            OrbPhase::Tinkering
+        } else {
+            OrbPhase::Thinking
+        }
+    }
+
+    /// The choreography for what a conversation is doing now: its latest running step, or thinking between steps.
+    pub(crate) fn for_conversation(steps: &[ConversationStep]) -> Self {
+        steps
+            .iter()
+            .rev()
+            .find(|s| s.status == StepStatus::Running && matches!(s.kind, StepKind::ToolCall { .. } | StepKind::Thinking))
+            .map_or(OrbPhase::Thinking, |s| OrbPhase::for_step(&s.kind))
+    }
+
+    /// The choreography for a running conversation step: tool calls by their tool, thinking ponders.
+    pub(crate) fn for_step(kind: &StepKind) -> Self {
+        match kind {
+            StepKind::ToolCall { tool } => OrbPhase::for_tool(tool),
+            StepKind::Thinking => OrbPhase::Pondering,
+            _ => OrbPhase::Thinking,
+        }
+    }
+}
+
+/// The orb's dots for `phase` at `t` seconds of row time; `local` is the time since this phase began.
+pub(crate) fn orb_dots(phase: OrbPhase, t: f32, local: f32) -> [OrbDot; ORB_DOTS] {
+    let mut dots = [OrbDot::default(); ORB_DOTS];
+    let n = ORB_DOTS as f32;
+    match phase {
+        OrbPhase::Starting => {
+            let k = smoothstep(0.0, 0.9, local);
+            let ring = 0.62 + 0.08 * (t * 3.0).sin();
+            for (i, d) in dots.iter_mut().take(8).enumerate() {
+                let fi = i as f32;
+                let ang = fi * TAU / 8.0 + t * 0.9;
+                let scatter = fi * 2.399_963 + 0.7;
+                let x = 0.98 * scatter.cos() * (1.0 - k) + ring * ang.cos() * k;
+                let y = 0.98 * scatter.sin() * (1.0 - k) + ring * ang.sin() * k;
+                *d = orb_dot(x, y, 1.2 + 0.4 * k, 0.25 + 0.6 * k, fi / 7.0);
+            }
+            dots[8] = orb_dot(0.0, 0.0, 2.4 * k * (0.8 + 0.2 * (t * 4.0).sin()), k, 0.0);
+        }
+        OrbPhase::Thinking => {
+            for (i, d) in dots.iter_mut().take(8).enumerate() {
+                let fi = i as f32;
+                let ang = fi * TAU / 8.0 + t * 0.9;
+                let bump = (0.5 + 0.5 * (TAU * (fi / 8.0 - t * 0.8)).cos()).powi(4);
+                *d = orb_dot(0.74 * ang.cos(), 0.74 * ang.sin(), 1.2 + 1.1 * bump, 0.3 + 0.7 * bump, bump);
+            }
+            dots[8] = orb_dot(0.0, 0.0, 1.7 + 0.6 * (t * 3.0).sin(), 0.85, 0.0);
+        }
+        OrbPhase::Reading => {
+            // Nine grid slots plus one rest slot at the end of each pass.
+            let cursor = (t * 2.6).rem_euclid(10.0);
+            for (i, d) in dots.iter_mut().enumerate() {
+                let fi = i as f32;
+                let (row, col) = ((i / 3) as f32, (i % 3) as f32);
+                let lit = (1.0 - (fi - cursor).abs()).max(0.0);
+                let read = if fi < cursor { 0.15 } else { 0.0 };
+                *d = orb_dot(
+                    -0.62 + 0.62 * col + 0.08 * lit,
+                    -0.55 + 0.55 * row,
+                    1.1 + 1.0 * lit,
+                    0.25 + read + 0.65 * lit,
+                    row / 2.0,
+                );
+            }
+        }
+        OrbPhase::Pondering => {
+            let (cx, cy) = (0.18 * (t * 0.5).cos(), 0.18 * (t * 0.7).sin());
+            let ang = t * 1.6;
+            let (ox, oy) = (0.42 * ang.cos(), 0.42 * ang.sin());
+            dots[0] = orb_dot(cx + ox, cy + oy, 2.3, 0.95, 0.0);
+            dots[1] = orb_dot(cx - ox, cy - oy, 1.8, 0.8, 1.0);
+            for (i, d) in dots.iter_mut().skip(2).enumerate() {
+                let fi = i as f32;
+                let a = fi * TAU / 7.0 - t * 0.35;
+                *d = orb_dot(0.88 * a.cos(), 0.88 * a.sin(), 0.8, 0.18 + 0.12 * (t * 1.3 + fi).sin(), 0.5);
+            }
+        }
+        OrbPhase::Tinkering => {
+            for (i, d) in dots.iter_mut().take(8).enumerate() {
+                let fi = (i % 4) as f32;
+                let (cx, ang, tone) = if i < 4 {
+                    (-0.5, fi * TAU / 4.0 + t * 2.2, 0.0)
+                } else {
+                    (0.5, fi * TAU / 4.0 + PI / 4.0 - t * 2.2, 1.0)
+                };
+                *d = orb_dot(cx + 0.34 * ang.cos(), 0.34 * ang.sin(), 1.3, 0.8, tone);
+            }
+            let spark = (0.5 + 0.5 * (4.0 * t * 2.2).cos()).powi(6);
+            dots[8] = orb_dot(0.0, 0.0, 0.6 + 1.6 * spark, spark, 0.5);
+        }
+        OrbPhase::Yanking => {
+            for (i, d) in dots.iter_mut().enumerate() {
+                let fi = i as f32;
+                let v = (t - fi * 0.06).rem_euclid(1.5) / 1.5;
+                let pull = if v < 0.18 {
+                    motion::zendia_ease_out(v / 0.18, Ease::Out)
+                } else {
+                    let w = (v - 0.18) / 0.82;
+                    (-5.0 * w).exp() * (w * 14.0).cos()
+                };
+                let base = -0.85 + 0.175 * fi;
+                let lead = fi / (n - 1.0);
+                *d = orb_dot(
+                    base + (0.12 + 0.25 * lead) * pull,
+                    0.08 * (base * 3.0 + t * 2.0).sin(),
+                    1.1 + 0.6 * lead,
+                    0.35 + 0.6 * lead,
+                    lead,
+                );
+            }
+        }
+        OrbPhase::Sifting => {
+            for (i, d) in dots.iter_mut().enumerate() {
+                let fi = i as f32;
+                let col = (i % 3) as f32;
+                let f = (t * 0.55 + fi * 0.37 + col * 0.13).fract();
+                let y = -0.9 + 1.8 * f;
+                *d = orb_dot(
+                    -0.5 + 0.5 * col + 0.06 * (t * 2.0 + fi).sin(),
+                    y,
+                    1.0 + 0.7 * smoothstep(0.1, -0.1, y),
+                    (PI * f).sin() * 0.9,
+                    f,
+                );
+            }
+        }
+        OrbPhase::Weaving => {
+            for (i, d) in dots.iter_mut().enumerate() {
+                let strand = (i % 2) as f32;
+                let x = -0.85 + 1.7 * (i as f32 / (n - 1.0));
+                let ph = TAU * (x * 0.3 - t * 0.6) + strand * PI;
+                let z = 0.5 + 0.5 * ph.cos();
+                *d = orb_dot(x, 0.55 * ph.sin(), 1.0 + 0.8 * z, 0.3 + 0.65 * z, strand);
+            }
+        }
+        OrbPhase::Plotting => {
+            const STARS: [(f32, f32); ORB_DOTS] = [
+                (-0.70, -0.35),
+                (-0.30, -0.75),
+                (0.20, -0.50),
+                (0.68, -0.70),
+                (0.75, -0.05),
+                (0.35, 0.30),
+                (0.62, 0.75),
+                (-0.10, 0.65),
+                (-0.62, 0.45),
+            ];
+            let cursor = (t * 2.2).rem_euclid(n + 2.0);
+            for (i, (d, (sx, sy))) in dots.iter_mut().zip(STARS).enumerate() {
+                let fi = i as f32;
+                let age = cursor - fi;
+                let b = if age >= 0.0 { (-age * 0.55).exp() } else { 0.0 };
+                let drift = 0.03 * (t * 1.1 + fi * 1.9).sin();
+                *d = orb_dot(sx + drift, sy - drift, 0.9 + 1.4 * b, 0.18 + 0.8 * b, fi / (n - 1.0));
+            }
+        }
+        OrbPhase::Composing => {
+            for (i, d) in dots.iter_mut().enumerate() {
+                let fi = i as f32;
+                let ph = t * 3.0 + fi * 0.8;
+                let swell = 0.5 + 0.5 * (ph + PI / 2.0).sin();
+                *d = orb_dot(
+                    -0.85 + 0.2125 * fi,
+                    0.5 * ph.sin() * (0.6 + 0.4 * (t * 1.3 + fi * 0.35).sin()),
+                    1.3 + 0.6 * swell,
+                    0.5 + 0.45 * swell,
+                    fi / (n - 1.0),
+                );
+            }
+        }
+        OrbPhase::Untangling => {
+            let v = (t / 3.2).fract();
+            let s = smoothstep(0.05, 0.35, v) * (1.0 - smoothstep(0.65, 0.95, v));
+            for (i, d) in dots.iter_mut().enumerate() {
+                let fi = i as f32;
+                let tx = 0.72 * (t * 1.3 * (1.0 + fi * 0.17) + fi).sin();
+                let ty = 0.72 * (t * 1.7 * (1.0 + fi * 0.11) + fi * 2.0).cos();
+                let (lx, ly) = (-0.8 + 0.2 * fi, 0.0);
+                *d = orb_dot(tx + (lx - tx) * s, ty + (ly - ty) * s, 1.4, 0.45 + 0.45 * s, fi / (n - 1.0));
+            }
+        }
+        OrbPhase::Distilling => {
+            let v = (t / 1.8).fract();
+            let squeeze = motion::zendia_ease_out((v / 0.6).min(1.0), Ease::InOut);
+            let rad = 0.85 * (1.0 - 0.75 * squeeze);
+            let fade = smoothstep(0.0, 0.12, v) * (1.0 - smoothstep(0.62, 0.72, v));
+            for (i, d) in dots.iter_mut().take(8).enumerate() {
+                let ang = i as f32 * TAU / 8.0 + t * 0.6;
+                *d = orb_dot(
+                    rad * ang.cos(),
+                    rad * ang.sin(),
+                    1.1 + 0.6 * squeeze,
+                    (0.35 + 0.55 * squeeze) * fade,
+                    squeeze,
+                );
+            }
+            dots[8] = if v < 0.55 {
+                let g = v / 0.55;
+                orb_dot(0.0, 0.0, 0.6 + 1.6 * g, g, 0.0)
+            } else {
+                let w = (v - 0.55) / 0.45;
+                orb_dot(0.0, 0.75 * w * w, 2.2 * (1.0 - 0.4 * w), (1.0 - w).sqrt(), w)
+            };
+        }
+        OrbPhase::Sketching => {
+            for (i, d) in dots.iter_mut().enumerate() {
+                let fi = i as f32;
+                let tau = t * 2.0 - fi * 0.16;
+                *d = orb_dot(
+                    0.8 * tau.sin(),
+                    0.45 * (2.0 * tau).sin(),
+                    2.2 * (1.0 - fi / 10.0),
+                    (1.0 - fi / n).powf(1.4),
+                    fi / (n - 1.0),
+                );
+            }
+        }
+        OrbPhase::Buffering => {
+            let head = (t * 11.2).rem_euclid(8.0);
+            for (i, d) in dots.iter_mut().take(8).enumerate() {
+                let fi = i as f32;
+                let ang = fi * TAU / 8.0 - PI / 2.0;
+                let b = (1.0 - (head - fi).rem_euclid(8.0) / 8.0).powi(2);
+                *d = orb_dot(0.7 * ang.cos(), 0.7 * ang.sin(), 1.0 + 1.1 * b, 0.15 + 0.85 * b, b);
+            }
+            dots[8] = orb_dot(0.0, 0.0, 0.0, 0.0, 0.0);
+        }
+        OrbPhase::Hopping => {
+            let mut hoppers = [(0.0f32, 0.0f32); 3];
+            for (k, hop) in hoppers.iter_mut().enumerate() {
+                let f = (t * 0.5 + k as f32 / 3.0).fract();
+                let x = -0.85 + 1.7 * f;
+                let lift = (PI * f * 3.0).sin().abs();
+                *hop = (x, lift);
+                dots[k] = orb_dot(x, 0.42 - 0.75 * lift, 1.8, (PI * f).sin().sqrt() * 0.95, k as f32 / 2.0);
+            }
+            for j in 0..6 {
+                let x = -0.85 + 0.34 * j as f32;
+                let glow = hoppers
+                    .iter()
+                    .map(|&(hx, lift)| (-((x - hx) / 0.15).powi(2)).exp() * (1.0 - lift))
+                    .fold(0.0f32, f32::max);
+                dots[3 + j] = orb_dot(x, 0.62, 0.8 + 0.6 * glow, 0.2 + 0.6 * glow, 0.5);
+            }
+        }
+        OrbPhase::Threading => {
+            for (i, d) in dots.iter_mut().take(7).enumerate() {
+                let theta = i as f32 * TAU / 7.0 + t * 1.6;
+                let z = 0.5 + 0.5 * theta.cos();
+                *d = orb_dot(0.2 * theta.cos(), 0.72 * theta.sin(), 1.1 + 0.6 * z, 0.3 + 0.5 * z, 1.0 - z);
+            }
+            let f = (t * 0.6).fract();
+            let x = -0.95 + 1.9 * f;
+            let a = (PI * f).sin();
+            dots[7] = orb_dot(x, 0.0, 2.0, a, 0.0);
+            dots[8] = orb_dot((x - 0.22).max(-1.0), 0.0, 1.3, a * 0.5, 0.0);
+        }
+        OrbPhase::Musing => {
+            for (i, d) in dots.iter_mut().enumerate() {
+                let fi = i as f32;
+                let f = (t * 0.22 + fi / n).fract();
+                *d = orb_dot(
+                    0.55 * (t * 0.8 + fi * 1.7).sin() * (0.4 + 0.6 * f),
+                    0.9 - 1.8 * f,
+                    0.8 + 1.6 * f,
+                    (PI * f).sin() * 0.75,
+                    f,
+                );
+            }
+        }
+    }
+    dots
+}
+
+/// Blends two dot sets index by index for the morph between phases.
+pub(crate) fn lerp_orb_dots(from: &[OrbDot; ORB_DOTS], to: &[OrbDot; ORB_DOTS], k: f32) -> [OrbDot; ORB_DOTS] {
+    let k = k.clamp(0.0, 1.0);
+    let mix = |a: f32, b: f32| a + (b - a) * k;
+    let mut out = [OrbDot::default(); ORB_DOTS];
+    for (o, (a, b)) in out.iter_mut().zip(from.iter().zip(to)) {
+        *o = OrbDot {
+            x: mix(a.x, b.x),
+            y: mix(a.y, b.y),
+            r: mix(a.r, b.r),
+            a: mix(a.a, b.a),
+            tone: mix(a.tone, b.tone),
+        };
+    }
+    out
+}
+
+const ORB_MORPH_SECS: f32 = 0.5;
+
+/// A glowing orb of [`ORB_DOTS`] dots dancing the [`OrbPhase`] choreography for what the agent is doing; when the phase
+/// changes the dots glide into the new formation. It is the agent's one working indicator: the status row, a live step
+/// group and a running step all use it. Runs no timer when idle or in a pinned gallery snapshot; under Reduce Motion
+/// phases swap without the glide.
+#[derive(Clone, PartialEq)]
+pub struct WorkingOrb {
+    pub phase: OrbPhase,
+    pub accent: Color,
+    pub size: f32,
+    key: DiffKey,
+}
+
+impl KeyExt for WorkingOrb {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl WorkingOrb {
+    pub(crate) fn new(phase: OrbPhase, accent: Color) -> Self {
+        Self {
+            phase,
+            accent,
+            size: 26.0,
+            key: DiffKey::None,
+        }
+    }
+
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl Component for WorkingOrb {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let static_snapshot = try_use_dock_state().is_some_and(|ds| *ds.freeze_motion.read());
+
+        let mut anim_secs = use_state(|| 0.0f32);
+        let mut clock_gen = use_state(|| 0u64);
+        use_side_effect_with_deps(&static_snapshot, move |&snap| {
+            let epoch = clock_gen.peek().wrapping_add(1);
+            clock_gen.set(epoch);
+            if snap {
+                return;
+            }
+            let started = Instant::now();
+            spawn(async move {
+                loop {
+                    if *clock_gen.peek() != epoch {
+                        break;
+                    }
+                    anim_secs.set(started.elapsed().as_secs_f32());
+                    timer(Duration::from_millis(FRAME_MS)).await;
+                }
+            });
+        });
+        let time_s = if static_snapshot { 1.15 } else { *anim_secs.read() };
+
+        // `(from, to, switched_at, from_since)`: the phase the dots are leaving, the one they settle into, when the
+        // phase changed, and when the leaving phase began (for its local clock).
+        let phase = self.phase;
+        let mut morph = use_state(|| (phase, phase, -ORB_MORPH_SECS, 0.0f32));
+        let mut current = *morph.peek();
+        if current.1 != phase {
+            current = (current.1, phase, time_s, current.2.max(0.0));
+            morph.set(current);
+        }
+        let (from, to, switched_at, from_since) = current;
+        let morph_k = if static_snapshot || reduce_motion {
+            1.0
+        } else {
+            motion::zendia_ease_out(((time_s - switched_at) / ORB_MORPH_SECS).clamp(0.0, 1.0), Ease::InOut)
+        };
+        let target = orb_dots(to, time_s, (time_s - switched_at.max(0.0)).max(0.0));
+        let dots = if morph_k >= 1.0 {
+            target
+        } else {
+            lerp_orb_dots(&orb_dots(from, time_s, time_s - from_since), &target, morph_k)
+        };
+
+        let accent = self.accent;
+        let companion = harmonic_accent(accent, theme.scheme);
+        let is_dark = theme.scheme.is_dark();
+        let orb_cb = RenderCallback::new(move |ctx| {
+            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
+                paint_working_orb(
+                    canvas,
+                    ctx.size.width,
+                    ctx.size.height,
+                    &dots,
+                    time_s,
+                    accent,
+                    companion,
+                    is_dark,
+                );
+            }
+        });
+
+        rect()
+            .width(Size::px(self.size))
+            .height(Size::px(self.size))
+            .interactive(Interactive::No)
+            .background(Fill::Callback(orb_cb))
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+/// Live status row shown at the bottom of the conversation trace while the agent is working (`AM-04`).
 ///
-/// Features a spring entrance, an initial expanding wake-up ripple radiating from the [`WorkingRing`], organic
-/// drifting accent aurora orbs, a sweeping specular top edge, kinetic wave dots, and a frosted elapsed clock badge.
+/// No card: a small orb of glowing dots, the rolling status word and the elapsed time. Each status word has its own dot
+/// choreography ([`OrbPhase`]), and when the word changes the dots glide from one formation into the next.
 #[derive(Clone, PartialEq)]
 pub struct WorkingRow {
     pub status_word: String,
@@ -645,7 +985,7 @@ impl Component for WorkingRow {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let dock_state = try_use_dock_state();
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
 
         // Spring rise-in on creation/show, smooth 160ms fade-out on hide.
         let enter_anim = use_animation_with_dependencies(&(self.shown, static_snapshot), |conf, (shown, snap)| {
@@ -666,27 +1006,6 @@ impl Component for WorkingRow {
                     .ease(Ease::Out)
                     .function(motion::css_ease_out_fn())
             }
-        });
-
-        let mut anim_secs = use_state(|| 0.0f32);
-        let mut clock_gen = use_state(|| 0u64);
-        let run_live = self.shown && !static_snapshot;
-        use_side_effect_with_deps(&run_live, move |&active| {
-            let epoch = clock_gen.peek().wrapping_add(1);
-            clock_gen.set(epoch);
-            if !active {
-                return;
-            }
-            let started = Instant::now();
-            spawn(async move {
-                loop {
-                    if *clock_gen.peek() != epoch {
-                        break;
-                    }
-                    anim_secs.set(started.elapsed().as_secs_f32());
-                    timer(Duration::from_millis(AMBIENT_FRAME_MS)).await;
-                }
-            });
         });
 
         let has_clock = self.elapsed_secs > 0;
@@ -711,48 +1030,15 @@ impl Component for WorkingRow {
         };
         let opacity = enter_raw.clamp(0.0, 1.0);
         let rise_y = (1.0 - enter_raw.clamp(0.0, 1.04)) * 8.0;
-        let scale = 0.965 + 0.035 * enter_raw.clamp(0.0, 1.02);
 
-        let time_s = if static_snapshot { 1.15 } else { *anim_secs.read() };
         let accent = self.accent;
-        let companion = harmonic_accent(accent, theme.scheme);
         let is_dark = theme.scheme.is_dark();
-
-        let pill_bg_cb = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_working_pill_aurora(
-                    canvas,
-                    ctx.size.width,
-                    ctx.size.height,
-                    time_s,
-                    accent,
-                    companion,
-                    is_dark,
-                );
-            }
-        });
-
-        let wave_dots_cb = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_kinetic_wave_dots(canvas, ctx.size.width, ctx.size.height, time_s, accent, companion);
-            }
-        });
 
         let mut row_w = use_state(|| 280.0f32);
         let clock = has_clock.then(|| format_duration_secs(self.elapsed_secs));
-        let clock_reserve = clock.as_ref().map_or(68.0, |c| 82.0 + c.chars().count() as f32 * 7.2);
+        let clock_reserve = clock.as_ref().map_or(48.0, |c| 58.0 + c.chars().count() as f32 * 7.0);
         let max_status_w = (*row_w.read() - clock_reserve).max(68.0);
         let status_color = mix_rgb(theme.color(ThemeRole::Text), accent, if is_dark { 0.20 } else { 0.25 });
-        let clock_bg = if is_dark {
-            Color::from_argb(26, 255, 255, 255)
-        } else {
-            Color::from_argb(18, 20, 24, 38)
-        };
-        let clock_border = if is_dark {
-            Color::from_argb(30, 255, 255, 255)
-        } else {
-            Color::from_argb(24, 20, 24, 38)
-        };
         let clock_opacity = if static_snapshot {
             1.0
         } else {
@@ -762,76 +1048,40 @@ impl Component for WorkingRow {
         rect()
             .width(Size::fill())
             .offset_y(rise_y)
-            .scale(scale)
             .opacity(opacity)
-            .padding(Gaps::new(2.0, 0.0, 2.0, 0.0))
+            .padding(Gaps::new(2.0, 2.0, 2.0, 0.0))
             .child(
                 rect()
                     .width(Size::fill())
-                    .height(Size::px(38.0))
-                    .corner_radius(CornerRadius::new_all(14.0))
-                    .overflow(Overflow::Clip)
-                    .background(Fill::Callback(pill_bg_cb))
+                    .height(Size::px(30.0))
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
-                    .main_align(Alignment::SpaceBetween)
                     .spacing(8.0)
-                    .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
                     .on_sized(move |e: Event<SizedEventData>| {
                         let w = e.area.width();
                         if w > 40.0 && (*row_w.peek() - w).abs() > 1.0 {
                             row_w.set(w);
                         }
                     })
+                    .child(WorkingOrb::new(OrbPhase::from_status(&self.status_word), accent).size(26.0))
                     .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .overflow(Overflow::Clip)
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(8.0)
-                            .child(
-                                rect()
-                                    .width(Size::px(22.0))
-                                    .height(Size::px(22.0))
-                                    .center()
-                                    .child(WorkingRing::new(17.0).color(self.accent).halo(true)),
-                            )
-                            .child(
-                                RollingText::new(self.status_word.clone())
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .max_width(max_status_w)
-                                    .color(status_color),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::px(18.0))
-                                    .height(Size::px(12.0))
-                                    .background(Fill::Callback(wave_dots_cb)),
-                            ),
+                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                            RollingText::new(self.status_word.clone())
+                                .font_size(12.5)
+                                .font_weight(FontWeight::MEDIUM)
+                                .max_width(max_status_w)
+                                .color(status_color),
+                        ),
                     )
                     .maybe_child(clock.map(|c| {
-                        rect()
+                        label()
                             .opacity(clock_opacity)
-                            .padding(Gaps::new(2.0, 8.0, 2.0, 8.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(clock_bg)
-                            .border(
-                                Border::new()
-                                    .width(0.5)
-                                    .alignment(BorderAlignment::Inner)
-                                    .fill(clock_border),
-                            )
-                            .child(
-                                label()
-                                    .text(c)
-                                    .font_size(11.0)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(theme.color(ThemeRole::TextMuted))
-                                    .max_lines(1),
-                            )
+                            .text(c)
+                            .font_size(11.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .color(theme.color(ThemeRole::TextMuted))
+                            .max_lines(1)
                     })),
             )
     }
@@ -841,10 +1091,13 @@ impl Component for WorkingRow {
     }
 }
 
-fn paint_working_pill_aurora(
+/// Paints the working orb: a faint breathing accent glow, then each dot as a soft halo under a luminous core.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_working_orb(
     canvas: &Canvas,
     w: f32,
     h: f32,
+    dots: &[OrbDot; ORB_DOTS],
     time_s: f32,
     accent: Color,
     companion: Color,
@@ -853,142 +1106,58 @@ fn paint_working_pill_aurora(
     if w <= 1.0 || h <= 1.0 {
         return;
     }
-    let radius = 14.0f32.min(h * 0.5);
-    let bounds = SkRect::from_wh(w, h);
-    let rrect = RRect::new_rect_xy(bounds, radius, radius);
+    let (cx, cy) = (w * 0.5, h * 0.5);
+    let half = w.min(h) * 0.5;
+    let reach = half * 0.86;
+    // Dots shrink slower than the orb so a small orb in a step row still reads as dots, not specks.
+    let unit = (w.min(h) / 24.0).powf(0.6);
+    let halo_spread = 2.0 + 0.8 * (w.min(h) / 26.0).min(1.0);
 
-    let saved = canvas.save();
-    canvas.clip_rrect(rrect, ClipOp::Intersect, true);
-
-    // 1. Base translucent glass-tinted surface.
-    let mut base_paint = Paint::default();
-    base_paint.set_anti_alias(true);
-    let base_alpha = if is_dark { 0.13 } else { 0.08 };
-    base_paint.set_color(sk_color_with_alpha(accent, base_alpha));
-    canvas.draw_rect(bounds, &base_paint);
-
-    // 2. Three gently drifting organic radial aurora orbs.
-    let orbs = aurora_orb_positions(time_s, w, h);
-    let orb_specs = [
-        (orbs[0], accent, if is_dark { 0.22 } else { 0.14 }),
-        (orbs[1], companion, if is_dark { 0.16 } else { 0.11 }),
-        (
-            orbs[2],
-            mix_rgb(accent, Color::WHITE, 0.35),
-            if is_dark { 0.11 } else { 0.09 },
-        ),
-    ];
-    for ((cx, cy, r), col, alpha) in orb_specs {
-        if let Some(sh) = radial((cx, cy), r, &[color4f(col, alpha), color4f(col, 0.0)], &[0.0, 1.0]) {
-            let mut orb_paint = Paint::default();
-            orb_paint.set_anti_alias(true);
-            orb_paint.set_shader(sh);
-            canvas.draw_rect(bounds, &orb_paint);
-        }
-    }
-
-    // 3. Initial wake-up ignition ripple radiating from the WorkingRing center when work starts.
-    let ripple_t = wake_ripple_progress(time_s);
-    if ripple_t < 0.995 {
-        let ease = motion::zendia_ease_out(ripple_t, Ease::Out);
-        let origin = (21.0f32, h * 0.5);
-        let max_r = w * 0.72;
-        let r1 = 8.0 + max_r * ease;
-        let a1 = (1.0 - ripple_t).powi(2) * if is_dark { 0.55 } else { 0.42 };
-        let mut ring_paint = Paint::default();
-        ring_paint.set_anti_alias(true);
-        ring_paint.set_style(PaintStyle::Stroke);
-        ring_paint.set_stroke_width(2.0 * (1.0 - 0.5 * ease));
-        ring_paint.set_color(sk_color_with_alpha(mix_rgb(accent, Color::WHITE, 0.25), a1));
-        canvas.draw_circle(origin, r1, &ring_paint);
-
-        if ripple_t > 0.14 {
-            let t2 = ((ripple_t - 0.14) / 0.86).clamp(0.0, 1.0);
-            let e2 = motion::zendia_ease_out(t2, Ease::Out);
-            let r2 = 6.0 + max_r * 0.65 * e2;
-            let a2 = (1.0 - t2).powi(2) * if is_dark { 0.34 } else { 0.26 };
-            ring_paint.set_stroke_width(1.3);
-            ring_paint.set_color(sk_color_with_alpha(companion, a2));
-            canvas.draw_circle(origin, r2, &ring_paint);
-        }
-    }
-
-    // 4. Sweeping diagonal specular sheen every 2.8s.
-    let sweep_cycle = (time_s / 2.8).fract();
-    let sheen_x = -w * 0.35 + (w * 1.70) * sweep_cycle;
-    let sheen_w = (w * 0.32).max(56.0);
-    let sheen_alpha = if is_dark { 0.10 } else { 0.28 };
-    if let Some(sh) = linear(
-        (sheen_x - sheen_w, 0.0),
-        (sheen_x + sheen_w, h * 0.45),
-        &[
-            Color4f::new(1.0, 1.0, 1.0, 0.0),
-            Color4f::new(1.0, 1.0, 1.0, sheen_alpha),
-            Color4f::new(1.0, 1.0, 1.0, 0.0),
-        ],
-        &[0.0, 0.5, 1.0],
+    let breath = 0.5 + 0.5 * (time_s * 1.7).sin();
+    let glow_alpha = if is_dark { 0.12 + 0.06 * breath } else { 0.09 + 0.05 * breath };
+    if let Some(sh) = radial(
+        (cx, cy),
+        half * 1.05,
+        &[color4f(accent, glow_alpha), color4f(accent, 0.0)],
+        &[0.0, 1.0],
     ) {
-        let mut sheen_paint = Paint::default();
-        sheen_paint.set_anti_alias(true);
-        sheen_paint.set_shader(sh);
-        canvas.draw_rect(bounds, &sheen_paint);
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_shader(sh);
+        canvas.draw_circle((cx, cy), half * 1.05, &paint);
     }
 
-    canvas.restore_to_count(saved);
-
-    // 5. Crisp perimeter border with traveling luminous comet sweep.
-    let inset_rect = bounds.with_inset((0.5, 0.5));
-    let border_rrect = RRect::new_rect_xy(inset_rect, (radius - 0.5).max(0.0), (radius - 0.5).max(0.0));
-    let mut base_border = Paint::default();
-    base_border.set_anti_alias(true);
-    base_border.set_style(PaintStyle::Stroke);
-    base_border.set_stroke_width(1.0);
-    base_border.set_color(sk_color_with_alpha(accent, if is_dark { 0.26 } else { 0.22 }));
-    canvas.draw_rrect(border_rrect, &base_border);
-
-    let angle = (time_s * 96.0) % 360.0;
-    let bright = mix_rgb(accent, Color::WHITE, if is_dark { 0.42 } else { 0.22 });
-    if let Some(sh) = sweep_shader(
-        (w * 0.5, h * 0.5),
-        angle,
-        &[
-            color4f(accent, 0.0),
-            color4f(companion, if is_dark { 0.36 } else { 0.28 }),
-            color4f(bright, if is_dark { 0.78 } else { 0.62 }),
-            color4f(accent, 0.0),
-            color4f(accent, 0.0),
-        ],
-        &[0.0, 0.14, 0.24, 0.36, 1.0],
-    ) {
-        let mut comet = Paint::default();
-        comet.set_anti_alias(true);
-        comet.set_style(PaintStyle::Stroke);
-        comet.set_stroke_width(1.25);
-        comet.set_shader(sh);
-        canvas.draw_rrect(border_rrect, &comet);
-    }
-}
-
-/// Paints three tiny breathing harmonic dots that ripple left-to-right beside the status word.
-fn paint_kinetic_wave_dots(canvas: &Canvas, w: f32, h: f32, time_s: f32, accent: Color, companion: Color) {
-    if w <= 1.0 || h <= 1.0 {
-        return;
-    }
-    let cy = h * 0.5 + 1.0;
-    let spacing = 5.0;
-    let start_x = 3.0;
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Fill);
-
-    for i in 0..3 {
-        let phase = time_s * 4.6 - (i as f32) * 0.75;
-        let wave = 0.5 + 0.5 * phase.sin();
-        let lift = wave * 2.3;
-        let r = 1.25 + 0.45 * wave;
-        let col = mix_rgb(accent, companion, (i as f32) * 0.4);
-        paint.set_color(sk_color_with_alpha(col, 0.32 + 0.58 * wave));
-        canvas.draw_circle((start_x + i as f32 * spacing, cy - lift), r, &paint);
+    let core_lift = if is_dark { 0.28 } else { 0.0 };
+    let halo_alpha = if is_dark { 0.30 } else { 0.16 };
+    for dot in dots {
+        if dot.a <= 0.01 || dot.r <= 0.05 {
+            continue;
+        }
+        let (x, y) = (cx + dot.x * reach, cy + dot.y * reach);
+        let r = dot.r * unit;
+        let col = mix_rgb(accent, companion, dot.tone);
+        // On light surfaces pale dots vanish: deepen the tone and lift faint dots so the quiet ones still read.
+        let (col, core_a) = if is_dark {
+            (col, dot.a)
+        } else {
+            (mix_rgb(col, Color::BLACK, 0.14), dot.a.powf(0.6))
+        };
+        let halo_r = r * halo_spread;
+        if let Some(sh) = radial(
+            (x, y),
+            halo_r,
+            &[color4f(col, dot.a * halo_alpha), color4f(col, 0.0)],
+            &[0.0, 1.0],
+        ) {
+            let mut halo = Paint::default();
+            halo.set_anti_alias(true);
+            halo.set_shader(sh);
+            canvas.draw_circle((x, y), halo_r, &halo);
+        }
+        let mut core = Paint::default();
+        core.set_anti_alias(true);
+        core.set_color(sk_color_with_alpha(mix_rgb(col, Color::WHITE, core_lift * dot.a), core_a));
+        canvas.draw_circle((x, y), r, &core);
     }
 }
 
@@ -1872,11 +2041,10 @@ pub(crate) fn page_ignition_envelope(elapsed_secs: f32) -> f32 {
 /// Rich multi-layer Skia gradient animation surrounding a browser page card while an AI agent is actively controlling
 /// it (`DF-15`).
 ///
-/// Combines:
-/// 1. An unmistakable ignition wave when the agent first takes control.
-/// 2. Four organically drifting edge-hugging aurora light pools along all 4 sides.
-/// 3. A velvety rotating multi-stop blurred inner halo that reads clearly over both light and dark web pages.
-/// 4. A crisp liquid-light perimeter border with counter-gliding pearlescent specular filaments.
+/// Three soft aurora bands (deep swell, curtain, liquid rim) pour in from the page edge. Each band's inner edge
+/// undulates with interfering travelling waves and its colours slowly rotate, so the light moves like a tide instead
+/// of framing the page as a fixed-width box. The tide surges inward when the agent takes control and recedes into
+/// the edge as it fades out.
 ///
 /// Renders nothing and runs zero timers while dormant (`!active` after fade-out).
 #[derive(Clone, PartialEq)]
@@ -1974,7 +2142,7 @@ impl Component for AgentPageControlGlow {
                     }
                     let origin = *started_at.peek();
                     anim_secs.set(origin.elapsed().as_secs_f32());
-                    timer(Duration::from_millis(RING_FRAME_MS)).await;
+                    timer(Duration::from_millis(FRAME_MS)).await;
                 }
             });
         });
@@ -2017,6 +2185,87 @@ impl Component for AgentPageControlGlow {
     }
 }
 
+/// Point on the perimeter of a `w`×`h` rounded rect (corner radius `rad`) at arclength `s`, walked clockwise from the
+/// top-left end of the top edge. Returns `(x, y, inward_nx, inward_ny, max_inset)`: on a corner arc an inset deeper
+/// than `max_inset` would cross the arc's centre and fold the contour back on itself.
+pub(crate) fn rrect_perimeter_point(w: f32, h: f32, rad: f32, s: f32) -> (f32, f32, f32, f32, f32) {
+    let top = (w - 2.0 * rad).max(0.0);
+    let side = (h - 2.0 * rad).max(0.0);
+    let arc = 0.5 * PI * rad;
+    let total = 2.0 * (top + side) + 4.0 * arc;
+    let mut s = if total > 0.0 { s.rem_euclid(total) } else { 0.0 };
+    let corner = |cx: f32, cy: f32, a: f32| {
+        let (sin, cos) = a.sin_cos();
+        (cx + rad * cos, cy + rad * sin, -cos, -sin, rad)
+    };
+    if s < top {
+        return (rad + s, 0.0, 0.0, 1.0, f32::MAX);
+    }
+    s -= top;
+    if s < arc {
+        return corner(w - rad, rad, -0.5 * PI + s / rad);
+    }
+    s -= arc;
+    if s < side {
+        return (w, rad + s, -1.0, 0.0, f32::MAX);
+    }
+    s -= side;
+    if s < arc {
+        return corner(w - rad, h - rad, s / rad);
+    }
+    s -= arc;
+    if s < top {
+        return (w - rad - s, h, 0.0, -1.0, f32::MAX);
+    }
+    s -= top;
+    if s < arc {
+        return corner(rad, h - rad, 0.5 * PI + s / rad);
+    }
+    s -= arc;
+    if s < side {
+        return (0.0, h - rad - s, 1.0, 0.0, f32::MAX);
+    }
+    s -= side;
+    if s < arc {
+        return corner(rad, rad, PI + s / rad);
+    }
+    (rad, 0.0, 0.0, 1.0, f32::MAX)
+}
+
+/// One travelling wave running around the page perimeter: `wavelength` px, `speed` px/s (sign picks the direction).
+#[derive(Clone, Copy)]
+pub(crate) struct PerimeterWave {
+    pub wavelength: f32,
+    pub speed: f32,
+    pub weight: f32,
+    pub phase: f32,
+}
+
+/// One soft aurora band hugging the page edge; its inner edge undulates with the sum of `waves`.
+struct GlowBand {
+    depth: f32,
+    swing: f32,
+    blur: f32,
+    alpha: f32,
+    spin_deg_per_s: f32,
+    waves: [PerimeterWave; 3],
+}
+
+/// Normalised sum of travelling waves at arclength `s` in `[-1, 1]`. Every wave fits a whole number of cycles into the
+/// perimeter `total`, so the contour closes without a seam.
+pub(crate) fn perimeter_wave(s: f32, total: f32, time_s: f32, waves: &[PerimeterWave]) -> f32 {
+    let mut sum = 0.0;
+    let mut weight = 0.0;
+    for wave in waves {
+        let cycles = (total / wave.wavelength.max(1.0)).round().max(1.0);
+        sum += wave.weight * (TAU * cycles * (s - wave.speed * time_s) / total.max(1.0) + wave.phase).sin();
+        weight += wave.weight.abs();
+    }
+    if weight > 0.0 { sum / weight } else { 0.0 }
+}
+
+/// Living page-control glow: soft aurora bands whose inner edge ripples in travelling waves, so the light pours in from
+/// the page edge like a tide rather than framing it with a fixed-width box.
 #[allow(clippy::too_many_arguments)]
 fn paint_page_control_glow(
     canvas: &Canvas,
@@ -2036,192 +2285,125 @@ fn paint_page_control_glow(
     let outer_rrect = RRect::new_rect_xy(bounds, r, r);
     let [c_primary, c_warm, c_cool, c_pearl] = page_glow_palette(accent, is_dark);
 
-    let breath = 0.84 + 0.16 * (time_s * 1.95).sin();
+    let breath = 0.5 + 0.5 * (time_s * 1.1).sin();
     let ignition = page_ignition_envelope(time_s);
+    // The tide surges inward when control starts, and recedes into the edge as the glow fades out.
+    let reach = (0.35 + 0.65 * presence) * (1.0 + 0.7 * ignition);
+    let max_depth = w.min(h) * 0.22;
+    let light = if is_dark { 1.0 } else { 0.86 };
+
+    let wave = |wavelength: f32, speed: f32, weight: f32, phase: f32| PerimeterWave {
+        wavelength,
+        speed,
+        weight,
+        phase,
+    };
+    let bands = [
+        // Deep aurora: long, slow swells that drift one way while a shorter swell crosses them.
+        GlowBand {
+            depth: 24.0 + 6.0 * breath,
+            swing: 30.0,
+            blur: 14.0,
+            alpha: 0.56,
+            spin_deg_per_s: 21.0,
+            waves: [
+                wave(640.0, 58.0, 1.0, 0.0),
+                wave(330.0, -41.0, 0.6, 1.7),
+                wave(1500.0, 23.0, 0.8, 4.1),
+            ],
+        },
+        // Curtain: tighter ripples running against the swells, so the two interfere and never repeat visibly.
+        GlowBand {
+            depth: 12.0 + 3.0 * breath,
+            swing: 11.0,
+            blur: 6.0,
+            alpha: 0.58,
+            spin_deg_per_s: -33.0,
+            waves: [
+                wave(290.0, -96.0, 1.0, 0.9),
+                wave(170.0, 64.0, 0.5, 2.6),
+                wave(820.0, 37.0, 0.6, 5.3),
+            ],
+        },
+        // Liquid rim: a thin bright lip whose thickness ripples quickly; never fully gone, never uniform.
+        GlowBand {
+            depth: 3.6,
+            swing: 2.6,
+            blur: 1.8,
+            alpha: 0.92,
+            spin_deg_per_s: 47.0,
+            waves: [
+                wave(210.0, 132.0, 1.0, 0.4),
+                wave(120.0, -84.0, 0.45, 3.2),
+                wave(560.0, 51.0, 0.5, 1.1),
+            ],
+        },
+    ];
 
     let saved = canvas.save();
     canvas.clip_rrect(outer_rrect, ClipOp::Intersect, true);
 
-    // 1. Ignition wake-up wash: a dramatic soft luminous veil that flares inward when control starts.
-    if ignition > 0.005 {
-        let wash_inset = 3.0;
-        let wash_rrect = RRect::new_rect_xy(
-            bounds.with_inset((wash_inset, wash_inset)),
-            (r - wash_inset).max(0.0),
-            (r - wash_inset).max(0.0),
-        );
-        let wash_angle = (time_s * 140.0) % 360.0;
-        if let Some(sh) = sweep_shader(
-            (w * 0.5, h * 0.5),
-            wash_angle,
-            &[
-                color4f(c_primary, 0.52 * ignition * presence),
-                color4f(c_pearl, 0.65 * ignition * presence),
-                color4f(c_warm, 0.50 * ignition * presence),
-                color4f(c_cool, 0.55 * ignition * presence),
-                color4f(c_primary, 0.52 * ignition * presence),
-            ],
-            &[0.0, 0.24, 0.52, 0.78, 1.0],
-        ) {
-            let mut wp = Paint::default();
-            wp.set_anti_alias(true);
-            wp.set_style(PaintStyle::Stroke);
-            wp.set_stroke_width(34.0 * (0.65 + 0.55 * ignition));
-            wp.set_shader(sh);
-            if let Some(blur) = MaskFilter::blur(BlurStyle::Normal, 20.0, false) {
-                wp.set_mask_filter(blur);
-            }
-            canvas.draw_rrect(wash_rrect, &wp);
-        }
-    }
-
-    // 2. Four organically wandering edge-hugging aurora light pools (one per side, incommensurate frequencies).
-    // Clipped to an inner frame ring so center page content stays crystal clear.
-    let band = (28.0 + 6.0 * breath).min(w.min(h) * 0.16);
-    let inner_hole = RRect::new_rect_xy(
-        bounds.with_inset((band, band)),
-        (r - band * 0.5).max(0.0),
-        (r - band * 0.5).max(0.0),
-    );
-    let pools = [
-        // Top edge
-        (
-            w * (0.50 + 0.34 * (time_s * 0.61 + 0.3).sin()),
-            -6.0,
-            (w * 0.34).clamp(140.0, 420.0),
-            c_warm,
-            0.32 + 0.10 * (time_s * 1.13).sin(),
-        ),
-        // Right edge
-        (
-            w + 6.0,
-            h * (0.50 + 0.34 * (time_s * 0.83 + 1.9).cos()),
-            (h * 0.36).clamp(140.0, 380.0),
-            c_cool,
-            0.30 + 0.10 * (time_s * 0.97 + 1.1).sin(),
-        ),
-        // Bottom edge
-        (
-            w * (0.50 + 0.34 * (time_s * 0.71 + 3.4).cos()),
-            h + 6.0,
-            (w * 0.34).clamp(140.0, 420.0),
-            c_primary,
-            0.30 + 0.10 * (time_s * 1.27 + 2.2).sin(),
-        ),
-        // Left edge
-        (
-            -6.0,
-            h * (0.50 + 0.34 * (time_s * 0.91 + 4.7).sin()),
-            (h * 0.36).clamp(140.0, 380.0),
-            c_pearl,
-            0.26 + 0.10 * (time_s * 1.07 + 3.5).cos(),
-        ),
+    let rotations: [[Color; 4]; 3] = [
+        [c_primary, c_warm, c_cool, c_pearl],
+        [c_warm, c_cool, c_pearl, c_primary],
+        [c_pearl, c_primary, c_warm, c_cool],
     ];
+    for (band, cols) in bands.iter().zip(rotations) {
+        let deepest = ((band.depth + band.swing) * reach).min(max_depth);
+        // A corner radius at least as deep as the band keeps its inner edge a smooth curve around the corners.
+        let rad = r.max(deepest * 0.75).min(w.min(h) * 0.5);
+        let total = 2.0 * ((w - 2.0 * rad).max(0.0) + (h - 2.0 * rad).max(0.0)) + 2.0 * PI * rad;
+        let samples = ((total / 5.0).ceil() as usize).clamp(48, 1600);
 
-    let pool_saved = canvas.save();
-    canvas.clip_rrect(inner_hole, ClipOp::Difference, true);
-    let mist_boost = if is_dark { 1.05 } else { 0.92 };
-    for (px, py, pr, col, alpha) in pools {
-        let a = (alpha * mist_boost * presence).clamp(0.0, 0.65);
-        if let Some(sh) = radial(
-            (px, py),
-            pr,
-            &[color4f(col, a), color4f(col, a * 0.38), color4f(col, 0.0)],
-            &[0.0, 0.48, 1.0],
-        ) {
-            let mut pp = Paint::default();
-            pp.set_anti_alias(true);
-            pp.set_shader(sh);
-            canvas.draw_rect(bounds, &pp);
+        let pad = band.blur * 3.0 + 4.0;
+        let mut pb = PathBuilder::new();
+        pb.set_fill_type(SkPathFillType::EvenOdd);
+        pb.move_to((-pad, -pad));
+        pb.line_to((w + pad, -pad));
+        pb.line_to((w + pad, h + pad));
+        pb.line_to((-pad, h + pad));
+        pb.close();
+        for i in 0..samples {
+            let s = total * i as f32 / samples as f32;
+            let (x, y, nx, ny, limit) = rrect_perimeter_point(w, h, rad, s);
+            let ripple = perimeter_wave(s, total, time_s, &band.waves);
+            let depth = ((band.depth + band.swing * ripple) * reach).clamp(0.6, max_depth).min(limit);
+            let p = (x + nx * depth, y + ny * depth);
+            if i == 0 {
+                pb.move_to(p);
+            } else {
+                pb.line_to(p);
+            }
         }
-    }
-    canvas.restore_to_count(pool_saved);
+        pb.close();
+        let path = pb.detach();
 
-    // 3. Velvety continuous rotating multi-stop inner halo hugging all 4 edges & corners.
-    let halo_angle = (time_s * 48.0) % 360.0;
-    let halo_alpha = presence * breath * if is_dark { 0.72 } else { 0.62 };
-    let halo_rrect = RRect::new_rect_xy(bounds.with_inset((2.0, 2.0)), (r - 2.0).max(0.0), (r - 2.0).max(0.0));
-    if let Some(sh) = sweep_shader(
-        (w * 0.5, h * 0.5),
-        halo_angle,
-        &[
-            color4f(c_primary, halo_alpha),
-            color4f(c_warm, halo_alpha * 0.95),
-            color4f(c_pearl, (halo_alpha * 1.12).min(0.92)),
-            color4f(c_cool, halo_alpha * 0.95),
-            color4f(c_primary, halo_alpha * 0.85),
-            color4f(c_warm, halo_alpha * 0.95),
-            color4f(c_primary, halo_alpha),
-        ],
-        &[0.0, 0.16, 0.33, 0.52, 0.70, 0.86, 1.0],
-    ) {
-        let mut hp = Paint::default();
-        hp.set_anti_alias(true);
-        hp.set_style(PaintStyle::Stroke);
-        hp.set_stroke_width(10.0 + 3.0 * breath + 4.0 * ignition);
-        hp.set_shader(sh);
-        if let Some(blur) = MaskFilter::blur(BlurStyle::Normal, 8.5, false) {
-            hp.set_mask_filter(blur);
+        let a = (band.alpha * light * presence).clamp(0.0, 1.0);
+        let spin = (time_s * band.spin_deg_per_s).rem_euclid(360.0);
+        let [c0, c1, c2, c3] = cols;
+        let Some(shader) = sweep_shader(
+            (w * 0.5, h * 0.5),
+            spin,
+            &[
+                color4f(c0, a),
+                color4f(c1, a * 0.72),
+                color4f(c3, a),
+                color4f(c2, a * 0.62),
+                color4f(c1, a * 0.95),
+                color4f(c3, a * 0.70),
+                color4f(c0, a),
+            ],
+            &[0.0, 0.15, 0.31, 0.47, 0.64, 0.82, 1.0],
+        ) else {
+            continue;
+        };
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_shader(shader);
+        if let Some(blur) = MaskFilter::blur(BlurStyle::Normal, band.blur, false) {
+            paint.set_mask_filter(blur);
         }
-        canvas.draw_rrect(halo_rrect, &hp);
-    }
-
-    // 4. Crisp liquid-light perimeter frame (`2.8 px` smooth multi-color gradient border).
-    let rim_inset = 1.4f32;
-    let rim_rrect = RRect::new_rect_xy(
-        bounds.with_inset((rim_inset, rim_inset)),
-        (r - rim_inset).max(0.0),
-        (r - rim_inset).max(0.0),
-    );
-    let rim_angle = (time_s * 38.0) % 360.0;
-    let rim_alpha = presence * (0.86 + 0.14 * breath);
-    if let Some(sh) = sweep_shader(
-        (w * 0.5, h * 0.5),
-        rim_angle,
-        &[
-            color4f(c_primary, rim_alpha),
-            color4f(c_warm, rim_alpha),
-            color4f(c_pearl, rim_alpha),
-            color4f(c_cool, rim_alpha),
-            color4f(c_primary, rim_alpha * 0.88),
-            color4f(c_warm, rim_alpha),
-            color4f(c_primary, rim_alpha),
-        ],
-        &[0.0, 0.17, 0.34, 0.52, 0.69, 0.85, 1.0],
-    ) {
-        let mut rp = Paint::default();
-        rp.set_anti_alias(true);
-        rp.set_style(PaintStyle::Stroke);
-        rp.set_stroke_width(2.8);
-        rp.set_shader(sh);
-        canvas.draw_rrect(rim_rrect, &rp);
-    }
-
-    // 5. Counter-gliding pearlescent specular filaments racing around the rim in opposite direction.
-    let spec_angle = (360.0 - (time_s * 76.0) % 360.0) % 360.0;
-    let spec_peak = (presence * if is_dark { 0.96 } else { 0.88 }).clamp(0.0, 1.0);
-    if let Some(sh) = sweep_shader(
-        (w * 0.5, h * 0.5),
-        spec_angle,
-        &[
-            color4f(c_pearl, 0.0),
-            color4f(c_pearl, spec_peak * 0.45),
-            Color4f::new(1.0, 1.0, 1.0, spec_peak),
-            color4f(c_pearl, 0.0),
-            color4f(c_pearl, 0.0),
-            color4f(c_cool, spec_peak * 0.55),
-            Color4f::new(1.0, 1.0, 1.0, spec_peak * 0.85),
-            color4f(c_pearl, 0.0),
-            color4f(c_pearl, 0.0),
-        ],
-        &[0.0, 0.06, 0.12, 0.19, 0.48, 0.54, 0.60, 0.67, 1.0],
-    ) {
-        let mut sp = Paint::default();
-        sp.set_anti_alias(true);
-        sp.set_style(PaintStyle::Stroke);
-        sp.set_stroke_width(1.6);
-        sp.set_shader(sh);
-        canvas.draw_rrect(rim_rrect, &sp);
+        canvas.draw_path(&path, &paint);
     }
 
     canvas.restore_to_count(saved);
@@ -2241,17 +2423,62 @@ mod tests {
     }
 
     #[test]
-    fn aurora_orbs_stay_finite_and_bounded() {
-        for step in 0..20 {
-            let t = step as f32 * 0.37;
-            let orbs = aurora_orb_positions(t, 320.0, 38.0);
-            for (x, y, r) in orbs {
-                assert!(x.is_finite() && y.is_finite() && r.is_finite());
-                assert!(x >= 0.0 && x <= 320.0);
-                assert!(y >= 0.0 && y <= 38.0);
-                assert!(r >= 38.0);
+    fn every_orb_phase_stays_finite_and_inside_the_orb() {
+        for phase in OrbPhase::ALL {
+            for step in 0..240 {
+                let t = step as f32 * 0.071;
+                for dot in orb_dots(phase, t, t) {
+                    assert!(dot.x.is_finite() && dot.y.is_finite() && dot.r.is_finite(), "{phase:?} at {t}");
+                    assert!(dot.x.abs() <= 1.05 && dot.y.abs() <= 1.05, "{phase:?} dot {dot:?} at {t}");
+                    assert!((0.0..=3.0).contains(&dot.r), "{phase:?} radius {} at {t}", dot.r);
+                    assert!((0.0..=1.0).contains(&dot.a) && (0.0..=1.0).contains(&dot.tone));
+                }
             }
         }
+    }
+
+    #[test]
+    fn status_words_pick_their_own_orb_phase() {
+        assert_eq!(OrbPhase::from_status("Starting…"), OrbPhase::Starting);
+        assert_eq!(OrbPhase::from_status("Distilling…"), OrbPhase::Distilling);
+        assert_eq!(OrbPhase::from_status("Reading..."), OrbPhase::Reading);
+        assert_eq!(OrbPhase::from_status("Something new…"), OrbPhase::Thinking);
+        // Every phase except the fallback is reachable from its own word.
+        for phase in OrbPhase::ALL {
+            let word = format!("{phase:?}…");
+            assert_eq!(OrbPhase::from_status(&word), phase);
+        }
+    }
+
+    #[test]
+    fn tool_calls_pick_an_orb_phase_from_what_they_do() {
+        assert_eq!(OrbPhase::for_tool("page_observe"), OrbPhase::Reading);
+        assert_eq!(OrbPhase::for_tool("page.extract_links"), OrbPhase::Reading);
+        assert_eq!(OrbPhase::for_tool("Grep"), OrbPhase::Sifting);
+        assert_eq!(OrbPhase::for_tool("page.find_query"), OrbPhase::Sifting);
+        assert_eq!(OrbPhase::for_tool("page_navigate"), OrbPhase::Hopping);
+        assert_eq!(OrbPhase::for_tool("tab.activate"), OrbPhase::Hopping);
+        assert_eq!(OrbPhase::for_tool("page_act"), OrbPhase::Tinkering);
+        assert_eq!(OrbPhase::for_tool("Bash"), OrbPhase::Tinkering);
+        assert_eq!(OrbPhase::for_tool("page_screenshot"), OrbPhase::Sketching);
+        assert_eq!(OrbPhase::for_tool("page_wait"), OrbPhase::Buffering);
+        assert_eq!(OrbPhase::for_tool("browser_retry"), OrbPhase::Buffering);
+        assert_eq!(OrbPhase::for_tool("TodoWrite"), OrbPhase::Plotting);
+        assert_eq!(OrbPhase::for_tool("mystery"), OrbPhase::Thinking);
+        assert_eq!(OrbPhase::for_step(&StepKind::Thinking), OrbPhase::Pondering);
+    }
+
+    #[test]
+    fn orb_morph_hits_both_ends() {
+        let a = orb_dots(OrbPhase::Buffering, 0.4, 0.4);
+        let b = orb_dots(OrbPhase::Weaving, 0.4, 0.4);
+        let close = |x: &[OrbDot; ORB_DOTS], y: &[OrbDot; ORB_DOTS]| {
+            x.iter().zip(y).all(|(p, q)| {
+                [p.x - q.x, p.y - q.y, p.r - q.r, p.a - q.a, p.tone - q.tone].iter().all(|d| d.abs() < 1e-5)
+            })
+        };
+        assert!(close(&lerp_orb_dots(&a, &b, 0.0), &a));
+        assert!(close(&lerp_orb_dots(&a, &b, 1.0), &b));
     }
 
     #[test]
@@ -2263,6 +2490,42 @@ mod tests {
             assert_ne!(p, c);
             assert_ne!(w, c);
             assert_ne!(pearl, p);
+        }
+    }
+
+    #[test]
+    fn rrect_perimeter_walk_is_continuous_and_closes() {
+        let (w, h, rad) = (900.0f32, 600.0f32, 40.0f32);
+        let total = 2.0 * ((w - 2.0 * rad) + (h - 2.0 * rad)) + 2.0 * PI * rad;
+        let steps = 4000;
+        let mut prev = rrect_perimeter_point(w, h, rad, 0.0);
+        for i in 1..=steps {
+            let p = rrect_perimeter_point(w, h, rad, total * i as f32 / steps as f32);
+            let gap = ((p.0 - prev.0).powi(2) + (p.1 - prev.1).powi(2)).sqrt();
+            assert!(gap < total / steps as f32 * 1.5, "jump of {gap} at step {i}");
+            assert!((p.2.hypot(p.3) - 1.0).abs() < 1e-3);
+            // The inward normal points into the rect.
+            assert!(p.0 + p.2 * 5.0 >= 0.0 && p.0 + p.2 * 5.0 <= w);
+            assert!(p.1 + p.3 * 5.0 >= 0.0 && p.1 + p.3 * 5.0 <= h);
+            prev = p;
+        }
+    }
+
+    #[test]
+    fn perimeter_wave_is_seamless_and_bounded() {
+        let waves = [
+            PerimeterWave { wavelength: 290.0, speed: -96.0, weight: 1.0, phase: 0.9 },
+            PerimeterWave { wavelength: 170.0, speed: 64.0, weight: 0.5, phase: 2.6 },
+        ];
+        let total = 3137.0;
+        for t in [0.0, 0.7, 5.3] {
+            let start = perimeter_wave(0.0, total, t, &waves);
+            let end = perimeter_wave(total, total, t, &waves);
+            assert!((start - end).abs() < 1e-3);
+            for i in 0..200 {
+                let v = perimeter_wave(total * i as f32 / 200.0, total, t, &waves);
+                assert!((-1.0..=1.0).contains(&v));
+            }
         }
     }
 

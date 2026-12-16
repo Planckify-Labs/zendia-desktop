@@ -12,7 +12,7 @@
 //! stop, `3 px` segmented work-list progress bars, `1 px` hairline step peeks, `"New agent"` picker, auto-focus on
 //! open/click, scroll-into-view, and standard + existing keyboard navigation.
 
-use crate::ui::agent::{agent_logo_element, chevron_down_icon};
+use crate::ui::agent::{OrbPhase, WorkingOrb, agent_logo_element, chevron_down_icon};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
@@ -169,7 +169,7 @@ impl Component for AgentsPanel {
         let panel_a11y_id = use_a11y();
         let focus = use_focus(panel_a11y_id);
 
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
         let is_picker_open = *picker_open.read();
 
         use_hook(move || {
@@ -1288,6 +1288,7 @@ impl Component for RosterRow {
             agent_color: self.row.agent_color,
             group,
             kind,
+            orb_phase: OrbPhase::for_conversation(&self.row.conv.steps),
             static_snapshot: self.static_snapshot,
             key: DiffKey::from(&format!("avatar-{}", conv_id.0)),
         };
@@ -1648,14 +1649,16 @@ impl Component for RosterRow {
     }
 }
 
-/// `28×28` avatar (`22 px` logo) with rotating `1.1 s` agent-colored working ring, pulsing `1.4 s` `9 px` attention
-/// dot, solid red error dot, solid green done dot, or dimmed `0.7` idle logo with no dot (`AG-03`).
+/// `28×28` avatar (`22 px` logo) with a corner badge: the agent's working orb dancing what it is doing, a pulsing
+/// `1.4 s` `9 px` attention dot, a solid red error dot, a solid green done dot, or a dimmed `0.7` idle logo with no
+/// badge (`AG-03`).
 #[derive(Clone, PartialEq)]
 struct RosterAvatar {
     agent_id: String,
     agent_color: Color,
     group: RosterGroup,
     kind: RosterKind,
+    orb_phase: OrbPhase,
     static_snapshot: bool,
     key: DiffKey,
 }
@@ -1672,21 +1675,6 @@ impl Component for RosterAvatar {
         let is_working = self.group == RosterGroup::Working;
         let is_pulsing_attention =
             self.group == RosterGroup::NeedsYou && self.kind != RosterKind::Error && !self.static_snapshot;
-        let spin_active = is_working && !self.static_snapshot;
-
-        let spin = use_animation_with_dependencies(&spin_active, |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::restart());
-            } else {
-                conf.on_creation(OnCreation::Finish);
-            }
-            AnimNum::new(0.0, 360.0)
-                .duration(motion::AGENTS_RING_TURN)
-                .ease(Ease::InOut)
-                .function(Function::Linear)
-        });
 
         let pulse = use_animation_with_dependencies(&is_pulsing_attention, |conf, active| {
             if *active {
@@ -1702,15 +1690,17 @@ impl Component for RosterAvatar {
                 .function(Function::Sine)
         });
 
-        let ring_angle = if spin_active { spin.get().value() } else { 42.0 };
-        let agent_color = self.agent_color;
-        let working_ring = is_working.then(|| {
+        // Working shows the agent's orb in the badge corner, on a surface disc so it reads over the logo.
+        let working_orb = is_working.then(|| {
             rect()
-                .position(Position::new_absolute().top(0.0).left(0.0))
-                .width(Size::px(28.0))
-                .height(Size::px(28.0))
+                .position(Position::new_absolute().right(-4.0).bottom(-4.0))
+                .width(Size::px(15.0))
+                .height(Size::px(15.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(theme.color(ThemeRole::Surface))
                 .interactive(Interactive::No)
-                .background(conic_working_ring_fill(agent_color, ring_angle))
+                .center()
+                .child(WorkingOrb::new(self.orb_phase, self.agent_color).size(15.0))
         });
 
         let dot: Option<(Color, f32)> = match (self.group, self.kind) {
@@ -1741,7 +1731,7 @@ impl Component for RosterAvatar {
                     .center()
                     .child(agent_logo_element(&self.agent_id, 22.0, false)),
             )
-            .maybe_child(working_ring)
+            .maybe_child(working_orb)
             .maybe_child(dot.map(|(dot_col, alpha)| {
                 rect()
                     .position(Position::new_absolute().right(-1.0).bottom(-1.0))
@@ -1762,39 +1752,6 @@ impl Component for RosterAvatar {
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
     }
-}
-
-/// Paints a smooth `2 px` rotating conic-gradient ring (`transparent 0..30% -> color 100%`) matching `zendia.css:4748`.
-fn conic_working_ring_fill(color: Color, angle_deg: f32) -> Fill {
-    use freya::engine::prelude::{Paint, PaintStyle, PathBuilder, Rect, SkColor};
-    let (r, g, b) = (color.r(), color.g(), color.b());
-    Fill::Callback(RenderCallback::new(move |ctx| {
-        if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-            let size = ctx.size.width.min(ctx.size.height);
-            if size <= 4.0 {
-                return;
-            }
-            let inset = 1.0;
-            let oval = Rect::from_xywh(inset, inset, size - 2.0 * inset, size - 2.0 * inset);
-            let segments = 28usize;
-            let sweep_total = 252.0f32; // 70% of 360 deg (30% transparent gap)
-            let start_base = angle_deg - 90.0 + 108.0;
-            let step = sweep_total / segments as f32;
-            let mut paint = Paint::default();
-            paint.set_anti_alias(true);
-            paint.set_style(PaintStyle::Stroke);
-            paint.set_stroke_width(2.0);
-            for i in 0..segments {
-                let frac = (i + 1) as f32 / segments as f32;
-                let a = (frac * frac * 255.0).round().clamp(0.0, 255.0) as u8;
-                paint.set_color(SkColor::from_argb(a, r, g, b));
-                let mut pb = PathBuilder::new();
-                pb.arc_to(oval, start_base + i as f32 * step, step + 1.5, true);
-                let path = pb.detach();
-                canvas.draw_path(&path, &paint);
-            }
-        }
-    }))
 }
 
 /// `3 px` segmented work-list progress bar (`done` green + `other` muted, `300 ms` width transition, `AG-06`).

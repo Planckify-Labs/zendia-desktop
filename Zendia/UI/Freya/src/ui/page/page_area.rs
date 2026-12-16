@@ -1188,7 +1188,7 @@ impl Component for SplitPaneView {
                 pane_agent_accent,
             )
         };
-        let static_snapshot = try_use_dock_state().is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = try_use_dock_state().is_some_and(|ds| *ds.freeze_motion.read());
 
         let base_page: Element = match self.mode {
             PaneMode::Live => PageSurface::for_tab(tab_id)

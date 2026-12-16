@@ -921,7 +921,7 @@ impl Component for WindowShell {
                     card_radius,
                 )
                 .layer_z(37)
-                .static_snapshot(dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some())),
+                .static_snapshot(dock_state.is_some_and(|ds| *ds.freeze_motion.read())),
             )
             .child(page_border_overlay);
 

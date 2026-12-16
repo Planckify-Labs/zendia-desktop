@@ -347,7 +347,7 @@ impl Component for AgentPanelSection {
                     self.state_id.as_str(),
                     "instructions-empty" | "instructions-populated"
                 ));
-                ds.pinned_ring_phase.set(Some(0.32));
+                ds.freeze_motion.set(true);
                 ds.composer_text.set(String::new());
                 if self.state_id == "declared-page-and-media" {
                     ds.staged_attachments.set(vec![InstructionAttachment {

@@ -902,30 +902,6 @@ pub fn runway_height(view_height: f32, content_height: f32, lane_height: f32) ->
     lane_height.max(view_height - content_height + lane_height)
 }
 
-/// Active run duration of the working ring (`3.9 s`).
-pub const RING_RUN_SECS: f32 = 3.9;
-/// Rest interval between working ring runs (`0.9 s`).
-pub const RING_REST_SECS: f32 = 0.9;
-const RING_DASHES: usize = 8;
-const RING_HALF_DEG: f32 = 10.95;
-
-/// Geometry and highlight intensity for one dash of Zendia's 8-dash working ring.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RingDash {
-    pub centre_deg: f32,
-    pub half_deg: f32,
-    pub glow: f32,
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn wrap180(degrees: f32) -> f32 {
-    ((((degrees + 180.0) % 360.0) + 360.0) % 360.0) - 180.0
-}
-
 /// Pure-Rust deterministic sine (avoids platform-dependent libm `f32::sin`).
 pub fn sin_f32(x: f32) -> f32 {
     let two_pi = 2.0 * PI;
@@ -947,59 +923,6 @@ pub fn sin_f32(x: f32) -> f32 {
 /// Pure-Rust deterministic cosine (avoids platform-dependent libm `f32::cos`).
 pub fn cos_f32(x: f32) -> f32 {
     sin_f32(x + PI * 0.5)
-}
-
-/// Pure-Rust deterministic negative exponential `e^x` for `x <= 0.0` (used for smooth Gaussian glow).
-fn exp_neg_f32(x: f32) -> f32 {
-    if x >= 0.0 {
-        return 1.0;
-    }
-    if x < -16.0 {
-        return 0.0;
-    }
-    // Range reduction: e^x = (e^(x / 16))^16 with a 5-term Taylor series on |t| <= 1.
-    let t = x / 16.0;
-    let mut y = 1.0 + t * (1.0 + t * (0.5 + t * (1.0 / 6.0 + t * (1.0 / 24.0 + t / 120.0))));
-    y *= y; // ^2
-    y *= y; // ^4
-    y *= y; // ^8
-    y *= y; // ^16
-    y.clamp(0.0, 1.0)
-}
-
-/// Computes the 8 dashes of the working ring at `phase_secs` inside the `3.9 s` run + `0.9 s` rest cycle.
-pub fn ring_dashes(phase_secs: f32) -> [RingDash; RING_DASHES] {
-    let cycle = RING_RUN_SECS + RING_REST_SECS;
-    let ph = phase_secs.rem_euclid(cycle);
-    let running = ph > 0.0 && ph < RING_RUN_SECS;
-    let tau = if running { ph / RING_RUN_SECS } else { 0.0 };
-    let lead = 720.0 * (0.5 - 0.5 * cos_f32(PI * tau));
-    let speed = sin_f32(PI * tau);
-    let amp = if running {
-        smoothstep(0.0, 0.55, ph) * (1.0 - smoothstep(RING_RUN_SECS - 0.75, RING_RUN_SECS, ph))
-    } else {
-        0.0
-    };
-    let pull = lead - 14.0 * speed;
-
-    std::array::from_fn(|i| {
-        let centre = (360.0 / RING_DASHES as f32) * i as f32;
-        let dl = wrap180(pull - centre);
-        let sigma = if dl < 0.0 { 26.0 } else { 40.0 };
-        let glow = amp * exp_neg_f32(-(dl * dl) / (sigma * sigma));
-        let sign = if dl > 0.0 {
-            1.0
-        } else if dl < 0.0 {
-            -1.0
-        } else {
-            0.0
-        };
-        RingDash {
-            centre_deg: centre + sign * 9.0 * glow,
-            half_deg: RING_HALF_DEG * (1.0 + 1.3 * glow),
-            glow,
-        }
-    })
 }
 
 const WORKING_WORDS: &[&str] = &[
@@ -2038,12 +1961,7 @@ mod tests {
     }
 
     #[test]
-    fn motion_ring_follow_scroll_and_shared_ends_match_spec() {
-        let rest = ring_dashes(RING_RUN_SECS + 0.2);
-        assert!(rest.iter().all(|d| d.glow == 0.0));
-        let active = ring_dashes(1.2);
-        assert!(active.iter().any(|d| d.glow > 0.2));
-
+    fn motion_follow_scroll_and_shared_ends_match_spec() {
         let next = follow_step(
             FollowState {
                 position: 0.0,

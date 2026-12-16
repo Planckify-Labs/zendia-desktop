@@ -29,7 +29,7 @@ pub use markdown::MarkdownView;
 pub use model_card::AgentModelCard;
 pub use motion::{
     AgentAvatarOrbit, AgentPageControlGlow, RollingText, StepCardLiveOverlay, StreamingCursorOrb,
-    WorkingComposerAura, WorkingHeaderBeam, WorkingRing, WorkingRow, user_bubble_fill,
+    OrbPhase, WorkingComposerAura, WorkingHeaderBeam, WorkingOrb, WorkingRow, user_bubble_fill,
 };
 pub use panel::AgentPanel;
 pub use ui_view::{

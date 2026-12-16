@@ -78,8 +78,8 @@ pub struct DockHostState {
     pub stage_width: State<f32>,
     /// Measured global `(x, y, width, height)` of the model chip trigger for anchoring the model card.
     pub model_chip_anchor: State<Option<(f32, f32, f32, f32)>>,
-    /// Optional pinned phase `[0, 1)` for `WorkingRing` in deterministic gallery snapshots (`None` = live 30fps).
-    pub pinned_ring_phase: State<Option<f32>>,
+    /// Freezes agent motion on a fixed frame for deterministic gallery snapshots (`false` = live).
+    pub freeze_motion: State<bool>,
     /// Optional pre-populated composer text override (used by gallery fixtures and live editing).
     pub composer_text: State<String>,
     /// Optional sample attachments currently staged in the composer.
@@ -161,7 +161,7 @@ impl DockHostState {
         if was_open {
             self.open_panels.set(open);
             // Keep mounted briefly for the 180ms ease-in exit animation (DF-01), except in static gallery snapshots.
-            if self.pinned_ring_phase.peek().is_none() {
+            if !*self.freeze_motion.peek() {
                 let seq = self.closing_seq.peek().wrapping_add(1);
                 self.closing_seq.set(seq);
                 let mut closing = self.closing_panels.peek().clone();
@@ -441,7 +441,7 @@ pub fn use_provide_dock_state() -> DockHostState {
         slide_handle_rects: use_state(BTreeMap::new),
         stage_width: use_state(|| 1120.0f32),
         model_chip_anchor: use_state(|| None),
-        pinned_ring_phase: use_state(|| None),
+        freeze_motion: use_state(|| false),
         composer_text: use_state(String::new),
         staged_attachments: use_state(Vec::new),
         last_escape_handled: use_state(|| None),

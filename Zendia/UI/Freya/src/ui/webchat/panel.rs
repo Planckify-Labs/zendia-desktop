@@ -139,7 +139,7 @@ impl Component for WebChatPanel {
 
         let accounts_open = dock_state.is_some_and(|ds| *ds.webchat_accounts_open.read());
         let add_site_open = dock_state.is_some_and(|ds| *ds.webchat_add_site_open.read());
-        let static_snapshot = dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
+        let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
 
         let has_sites = !sites.is_empty();
         let active_site_id = active_site.as_ref().map(|s| s.id.clone());

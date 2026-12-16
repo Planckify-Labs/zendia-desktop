@@ -86,8 +86,6 @@ pub const CONFIRM_SHIELD_PULSE: Duration = Duration::from_millis(900);
 pub const MIC_PULSE: Duration = Duration::from_millis(1600);
 /// Dictation connecting mic breathing half-cycle (`1200 ms`, matching `zendia.css:1924`).
 pub const MIC_WAIT: Duration = Duration::from_millis(1200);
-/// Agents panel rotating working avatar ring full turn (`1100 ms`, matching `zendia.css:4750`).
-pub const AGENTS_RING_TURN: Duration = Duration::from_millis(1100);
 /// Agents panel attention dot & warning badge pulse half-cycle (`700 ms`, matching `1.4 s` full cycle in `zendia.css:4765`).
 pub const AGENTS_ATTENTION_PULSE: Duration = Duration::from_millis(700);
 /// Toolbar Chat / Web chat running status dot pulse half-cycle (`600 ms`, matching `1.2 s` full cycle in `zendia.css:200`).
@@ -156,10 +154,6 @@ pub const COMPACT_MODE_MARGIN: Duration = Duration::from_millis(100);
 pub const SIDEBAR_SPLITTER_DELAY: Duration = Duration::from_millis(200);
 /// Sidebar resize splitter fade-in duration (`200 ms`).
 pub const SIDEBAR_SPLITTER_FADE: Duration = Duration::from_millis(200);
-/// Agent working ring active run (`3900 ms`).
-pub const AGENT_RING_RUN: Duration = Duration::from_millis(3900);
-/// Agent working ring rest interval (`900 ms`).
-pub const AGENT_RING_REST: Duration = Duration::from_millis(900);
 /// Agent rolling word per-glyph duration (`550 ms`).
 pub const AGENT_ROLL: Duration = Duration::from_millis(550);
 /// Agent rolling word width glide (`200 ms`).
