@@ -13,7 +13,7 @@
 //! transition, unless pinned out (`layout.compact_reveal_sidebar`), flashing on tab switch (`800 ms`), or kept open by
 //! an active popup, rename, drag, or focused location bar.
 
-use crate::ui::agent::{AgentPanel, AgentsPanel};
+use crate::ui::agent::{AgentPageControlGlow, AgentPanel, AgentsPanel};
 use crate::ui::chrome::address_bar::try_use_address_bar_state;
 use crate::ui::chrome::layout::{
     BackdropEndpoints, ChromePalette, ELEMENT_SEPARATION, FLOATING_SIDEBAR_COLLAPSED_WIDTH,
@@ -914,10 +914,15 @@ impl Component for WindowShell {
                 Color::TRANSPARENT
             })
             .child(self.page.clone())
-            .maybe_child((!dom_fs && agent_driving_active).then_some(AgentDrivingPageGlow {
-                accent: agent_accent,
-                static_snapshot: dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some()),
-            }))
+            .child(
+                AgentPageControlGlow::new(
+                    !dom_fs && !active_in_split && agent_driving_active,
+                    agent_accent,
+                    card_radius,
+                )
+                .layer_z(37)
+                .static_snapshot(dock_state.is_some_and(|ds| ds.pinned_ring_phase.read().is_some())),
+            )
             .child(page_border_overlay);
 
         let stage_inner = if dom_fs {
@@ -1813,59 +1818,4 @@ pub fn window_glass_enabled() -> bool {
 pub fn page_shows_window_glass(url: &str) -> bool {
     window_glass_enabled()
         && (url.is_empty() || url == "about:blank" || url == "about:newtab" || url == "about:privatebrowsing")
-}
-
-/// Breathing accent glow overlay drawn around the page card while an AI agent is actively driving the tab (`DF-15`).
-///
-/// Only mounted while an agent conversation on the active tab has `status == Working`, so idle tabs incur zero redraws.
-#[derive(Clone, PartialEq)]
-struct AgentDrivingPageGlow {
-    accent: Color,
-    static_snapshot: bool,
-}
-
-impl Component for AgentDrivingPageGlow {
-    fn render(&self) -> impl IntoElement {
-        let static_snapshot = self.static_snapshot;
-        let cycle = use_animation(move |conf| {
-            if static_snapshot {
-                conf.on_creation(OnCreation::Finish);
-            } else {
-                conf.on_creation(OnCreation::Run);
-                conf.on_finish(OnFinish::restart());
-            }
-            AnimNum::new(0.0, 1.0)
-                .duration(Duration::from_millis(3200))
-                .function(Function::Linear)
-        });
-
-        let raw = if static_snapshot {
-            0.5
-        } else {
-            let p = cycle.get().value().clamp(0.0, 1.0);
-            let tri = 1.0 - (2.0 * p - 1.0).abs();
-            tri * tri * (3.0 - 2.0 * tri)
-        };
-        let pulse = raw;
-        let border_alpha = (130.0 + 115.0 * pulse).round() as u8;
-        let glow_alpha = (35.0 + 55.0 * pulse).round() as u8;
-        let accent = self.accent;
-        let border_color = Color::from_argb(border_alpha, accent.r(), accent.g(), accent.b());
-        let glow_color = Color::from_argb(glow_alpha, accent.r(), accent.g(), accent.b());
-
-        rect()
-            .layer(Layer::Relative(34))
-            .position(Position::new_absolute().left(0.0).top(0.0))
-            .width(Size::percent(100.0))
-            .height(Size::percent(100.0))
-            .corner_radius(CornerRadius::new_all(PAGE_CARD_RADIUS))
-            .interactive(Interactive::No)
-            .border(
-                Border::new()
-                    .width(2.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(border_color),
-            )
-            .shadow(Shadow::new().x(0.0).y(0.0).blur(14.0).spread(0.0).color(glow_color))
-    }
 }

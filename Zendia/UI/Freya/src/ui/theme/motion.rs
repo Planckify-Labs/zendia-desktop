@@ -167,6 +167,16 @@ pub const AGENT_ROLL_GLIDE: Duration = Duration::from_millis(200);
 /// Agent streaming veil duration bounds (`120..=400 ms`).
 pub const AGENT_VEIL_MIN: Duration = Duration::from_millis(120);
 pub const AGENT_VEIL_MAX: Duration = Duration::from_millis(400);
+/// Agent working pill entrance rise/scale duration (`260 ms`).
+pub const AGENT_WORK_ENTER: Duration = Duration::from_millis(260);
+/// Agent start-of-work wake-up ripple expansion duration (`680 ms`).
+pub const AGENT_WAKE_RIPPLE: Duration = Duration::from_millis(680);
+/// Agent working aura (composer rim & header beam) fade-in duration (`320 ms`).
+pub const AGENT_AURA_FADE_IN: Duration = Duration::from_millis(320);
+/// Agent working aura fade-out duration (`260 ms`).
+pub const AGENT_AURA_FADE_OUT: Duration = Duration::from_millis(260);
+/// Live chat message entrance rise duration (`220 ms`).
+pub const AGENT_MSG_IN: Duration = Duration::from_millis(220);
 
 /// The library icon playing forward under the pointer (`350 ms`) and back when it leaves (`300 ms`).
 pub const LIBRARY_SPRITE_PLAY: Duration = Duration::from_millis(350);

@@ -21,7 +21,10 @@ use crate::ui::agent::follow::{ConversationFollow, JumpToLatest, use_conversatio
 use crate::ui::agent::instructions::{AgentInstructionsPage, estimate_autogrow_height};
 use crate::ui::agent::markdown::{MarkdownView, copy_to_clipboard};
 use crate::ui::agent::model_card::{AgentModelCard, short_model_name};
-use crate::ui::agent::motion::{RollingText, WorkingRing, WorkingRow};
+use crate::ui::agent::motion::{
+    AgentAvatarOrbit, RollingText, StepCardLiveOverlay, StreamingCursorOrb, WorkingComposerAura, WorkingHeaderBeam,
+    WorkingRing, WorkingRow, user_bubble_fill,
+};
 use crate::ui::agent::ui_view::{AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard};
 use crate::ui::agent::{
     agent_badge_emblem, agent_badge_emblem_with_glow, agent_input_colors, agent_logo_element, chevron_down_icon,
@@ -433,7 +436,6 @@ impl Component for AgentPanel {
         });
 
         let theme_accent = theme.color(ThemeRole::Accent);
-        let border_col = theme.color(ThemeRole::BorderSubtle);
 
         let is_service_down = !matches!(agent_server_status, ServiceStatus::Running);
         let service_reason = match &agent_server_status {
@@ -596,6 +598,8 @@ impl Component for AgentPanel {
                         agent_id: active_agent_id.0.clone(),
                         agent_name: active_agent_name.clone(),
                         agent_accent,
+                        is_working,
+                        static_snapshot,
                         max_label_width: (self.resolved.width - if other_convs.is_empty() { 230.0 } else { 276.0 })
                             .clamp(56.0, 160.0),
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
@@ -871,8 +875,8 @@ impl Component for AgentPanel {
                 )
                 .into_element()
         } else if active_conv.as_ref().is_none_or(|c| c.steps.is_empty()) {
-            // AP-05: 44x44 circle with agent-accent drop shadow (35%), 15px SemiBold accent title, 13px 1.45 detail.
-            let glow = Color::from_argb(89, agent_accent.r(), agent_accent.g(), agent_accent.b());
+            // AP-05: 44x44 circle with slow breathing ambient aura & agent-accent drop shadow, 15px SemiBold title, 13px detail.
+            let glow = Color::from_argb(96, agent_accent.r(), agent_accent.g(), agent_accent.b());
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
@@ -881,14 +885,18 @@ impl Component for AgentPanel {
                 .spacing(6.0)
                 .child(
                     rect()
-                        .margin(Gaps::new(0.0, 0.0, 6.0, 0.0))
-                        .child(agent_badge_emblem_with_glow(&active_agent_id.0, 44.0, 28.0, 999.0, Some(glow))),
+                        .width(Size::px(74.0))
+                        .height(Size::px(74.0))
+                        .center()
+                        .margin(Gaps::new(0.0, 0.0, 4.0, 0.0))
+                        .child(AgentAvatarOrbit::ambient(agent_accent, 74.0).static_snapshot(static_snapshot))
+                        .child(agent_badge_emblem_with_glow(&active_agent_id.0, 46.0, 28.0, 999.0, Some(glow))),
                 )
                 .child(
                     label()
                         .width(Size::fill())
                         .text(format!("Ask {active_agent_name} about this tab"))
-                        .font_size(15.0)
+                        .font_size(15.5)
                         .font_weight(FontWeight::SEMI_BOLD)
                         .text_align(TextAlign::Center)
                         .color(theme_accent),
@@ -899,7 +907,7 @@ impl Component for AgentPanel {
                             .width(Size::fill())
                             .text("It reads the page, clicks, types and moves between pages for you, and asks before anything you have to allow.")
                             .font_size(13.0)
-                            .line_height(1.45)
+                            .line_height(1.48)
                             .text_align(TextAlign::Center)
                             .color(theme.color(ThemeRole::TextMuted)),
                     ),
@@ -1670,13 +1678,32 @@ impl Component for AgentPanel {
         let core_instr = core.clone();
         let instructions_active = enabled_instruction_count > 0;
         let composer_is_focused = composer_focus().is_focused();
-        let composer_bg = theme.rgba(ThemeRole::SurfaceRaised).with_alpha(0.55).to_color();
+        let composer_bg = theme
+            .rgba(ThemeRole::SurfaceRaised)
+            .with_alpha(if theme.scheme.is_dark() { 0.58 } else { 0.64 })
+            .to_color();
+        let composer_shadow = Shadow::new()
+            .y(4.0)
+            .blur(16.0)
+            .spread(-4.0)
+            .color(if is_working {
+                Color::from_argb(
+                    if theme.scheme.is_dark() { 54 } else { 36 },
+                    agent_accent.r(),
+                    agent_accent.g(),
+                    agent_accent.b(),
+                )
+            } else {
+                Color::from_argb(if theme.scheme.is_dark() { 64 } else { 22 }, 0, 0, 0)
+            });
         let (composer_border_w, composer_border_col) = if *drag_over.read() {
             (1.5, theme.color(ThemeRole::Accent))
+        } else if is_working {
+            (0.5, Color::from_argb(56, agent_accent.r(), agent_accent.g(), agent_accent.b()))
         } else if composer_is_focused {
-            (1.0, theme.rgba(ThemeRole::Accent).with_alpha(0.70).to_color())
+            (1.0, theme.rgba(ThemeRole::Accent).with_alpha(0.68).to_color())
         } else {
-            (0.5, theme.rgba(ThemeRole::Border).with_alpha(0.80).to_color())
+            (0.5, theme.rgba(ThemeRole::Border).with_alpha(0.75).to_color())
         };
 
         let model_chip_label = if explicit_model_id.is_some() {
@@ -1691,16 +1718,17 @@ impl Component for AgentPanel {
         let mut finish_for_hold = finish_dictation;
 
         // AP-09 & AP-12: Composer card (`radius: 22px`, `padding: 12 10 8 14`, `margin: 0 10 10`, `32x32` buttons, `gap: 8`).
+        // The animated `WorkingComposerAura` sits inside the zero-padding outer card so its sweeping rim aligns
+        // pixel-for-pixel with the 22px rounded card border.
         let composer_card = rect()
             .width(Size::fill())
             .padding(Gaps::new(0.0, 10.0, 10.0, 10.0))
             .child(
                 rect()
                     .width(Size::fill())
-                    .padding(Gaps::new(12.0, 10.0, 8.0, 14.0))
-                    .spacing(6.0)
                     .corner_radius(CornerRadius::new_all(22.0))
                     .background(composer_bg)
+                    .shadow(composer_shadow)
                     .border(
                         Border::new()
                             .width(composer_border_w)
@@ -1708,18 +1736,43 @@ impl Component for AgentPanel {
                             .fill(composer_border_col),
                     )
                     .child(
-                        label()
-                            .width(Size::fill())
-                            .padding(Gaps::new(0.0, 6.0, 0.0, 0.0))
-                            .text(active_tab_title)
-                            .font_size(11.0)
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
+                        WorkingComposerAura::new(is_working, agent_accent, 22.0)
+                            .static_snapshot(static_snapshot),
                     )
-                    .maybe_child(attachments_row)
-                    .maybe_child(media_warning_banner)
-                    .child(composer_input)
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .padding(Gaps::new(11.0, 10.0, 8.0, 14.0))
+                            .spacing(6.0)
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::center())
+                                    .spacing(5.0)
+                                    .padding(Gaps::new(0.0, 6.0, 0.0, 0.0))
+                                    .child(
+                                        rect()
+                                            .opacity(0.65)
+                                            .child(Icon::new("globe").size(IconSize::Small).role(ThemeRole::TextMuted)),
+                                    )
+                                    .child(
+                                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                                            label()
+                                                .width(Size::fill())
+                                                .text(active_tab_title)
+                                                .font_size(11.0)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .color(theme.color(ThemeRole::TextMuted))
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis),
+                                        ),
+                                    ),
+                            )
+                            .maybe_child(attachments_row)
+                            .maybe_child(media_warning_banner)
+                            .child(composer_input)
                     .child(
                         // Bottom controls row: attach left; model + instructions + mic + send/stop grouped right.
                         rect()
@@ -1868,6 +1921,8 @@ impl Component for AgentPanel {
                                         is_dictating: dictating_sendable,
                                         send_after_dictation: effective_send_after_dictation,
                                         enabled: send_enabled,
+                                        agent_accent,
+                                        static_snapshot,
                                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
                                             e.stop_propagation();
                                             if is_stop_mode {
@@ -1890,6 +1945,7 @@ impl Component for AgentPanel {
                                 .max_lines(1)
                                 .text_overflow(TextOverflow::Ellipsis),
                         ),
+                    ),
                     ),
             );
 
@@ -2106,7 +2162,7 @@ impl Component for AgentPanel {
                 }
             })
             .child(header)
-            .child(rect().width(Size::fill()).height(Size::px(1.0)).background(border_col))
+            .child(WorkingHeaderBeam::new(is_working, agent_accent).static_snapshot(static_snapshot))
             .maybe_child(service_banner)
             .child(body)
             .child(composer_card)
@@ -2142,6 +2198,12 @@ fn render_conversation_steps(
         .rev()
         .find(|step| step.kind == StepKind::UserPrompt)
         .map(|step| step.id);
+    let latest_answer = steps
+        .iter()
+        .rev()
+        .find(|step| step.kind == StepKind::Response && !step.summary.trim().is_empty())
+        .map(|step| step.id);
+    let is_conv_working = conv.status == ConversationStatus::Working;
     let mut i = 0;
 
     while i < steps.len() {
@@ -2191,9 +2253,11 @@ fn render_conversation_steps(
             }
             StepKind::UserPrompt => {
                 let is_latest_prompt = latest_prompt == Some(step.id);
+                let top_gap = if i > 0 { 6.0 } else { 0.0 };
                 elements.push(
                     rect()
                         .width(Size::fill())
+                        .margin(Gaps::new(top_gap, 0.0, 0.0, 0.0))
                         .on_sized(move |e: Event<SizedEventData>| {
                             if is_latest_prompt {
                                 follow.prompt_sized(e.area.min_y());
@@ -2204,6 +2268,7 @@ fn render_conversation_steps(
                             files: step.files.clone(),
                             steer: step.steer,
                             max_files_width: max_bubble_files_w,
+                            animate_in: is_latest_prompt && is_conv_working && !static_snapshot,
                             key: DiffKey::from(&format!("user-{}", step.id.0)),
                         })
                         .into_element(),
@@ -2211,10 +2276,14 @@ fn render_conversation_steps(
                 i += 1;
             }
             StepKind::Response => {
+                let is_latest_answer = latest_answer == Some(step.id);
                 elements.push(
                     AnswerMessageView {
                         text: step.summary.clone(),
                         streaming: step.streaming,
+                        is_latest: is_latest_answer,
+                        agent_accent,
+                        static_snapshot,
                         key: DiffKey::from(&format!("answer-{}", step.id.0)),
                     }
                     .into_element(),
@@ -2395,12 +2464,23 @@ impl Component for StepGroupView {
         );
         let head_col = if live_shimmer_active {
             let s = shimmer_anim.get().value().clamp(0.0, 1.0);
-            mix_color(base_head_col, theme.color(ThemeRole::Text), s * 0.65)
+            mix_color(base_head_col, theme.color(ThemeRole::Text), 0.35 + s * 0.55)
         } else {
             base_head_col
         };
+        let is_dark = theme.scheme.is_dark();
+        let failed_count = self.steps.iter().filter(|s| s.status == StepStatus::Failed).count();
         let head_border = focus_ring_border(matches!(head_focus(), Focus::Keyboard), &theme, Border::new());
-        let hairline_col = theme.rgba(ThemeRole::Text).with_alpha(0.12).to_color();
+        let hairline_col = if self.live {
+            Color::from_argb(
+                if is_dark { 82 } else { 68 },
+                self.agent_accent.r(),
+                self.agent_accent.g(),
+                self.agent_accent.b(),
+            )
+        } else {
+            theme.rgba(ThemeRole::Text).with_alpha(0.12).to_color()
+        };
 
         let body_visible = is_open || fold_t > 0.01;
         let target_h = (*measured_body_h.read()).min(240.0);
@@ -2448,72 +2528,198 @@ impl Component for StepGroupView {
                 .max_height(Size::px(240.0))
                 .overflow(Overflow::Clip)
                 .opacity(fold_t)
-                .margin(Gaps::new(0.0, 0.0, 0.0, 5.0))
-                .padding(Gaps::new(2.0, 0.0, 2.0, 11.0))
+                .margin(Gaps::new(2.0, 0.0, 0.0, 7.0))
+                .padding(Gaps::new(2.0, 2.0, 4.0, 11.0))
                 .child(
                     rect()
-                        .position(Position::new_absolute().left(0.0).top(0.0))
-                        .width(Size::px(1.0))
-                        .height(Size::percent(100.0))
+                        .position(Position::new_absolute().left(0.0).top(2.0).bottom(4.0))
+                        .width(Size::px(1.5))
+                        .corner_radius(CornerRadius::new_all(999.0))
                         .background(hairline_col),
                 )
                 .child(content_el)
         });
 
         let mut group_w = use_state(|| self.max_header_width);
-        let head_max_w = ((*group_w.read()).min(self.max_header_width.max(200.0)) - 20.0).max(96.0);
+        let head_max_w = ((*group_w.read()).min(self.max_header_width.max(200.0)) - 56.0).max(96.0);
 
-        rect()
-            .width(Size::fill())
-            .spacing(2.0)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let w = e.area.width();
-                if w > 40.0 && (*group_w.peek() - w).abs() > 1.0 {
-                    group_w.set(w);
-                }
+        // Leading status micro-badge for the step group header.
+        let leading_badge: Element = if self.live {
+            WorkingRing::new(13.0)
+                .color(self.agent_accent)
+                .halo(false)
+                .into_element()
+        } else if failed_count > 0 {
+            rect()
+                .width(Size::px(15.0))
+                .height(Size::px(15.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(theme.rgba(ThemeRole::Danger).with_alpha(0.16).to_color())
+                .center()
+                .child(Icon::new("close").size(IconSize::fit(9.0)).role(ThemeRole::Danger))
+                .into_element()
+        } else {
+            rect()
+                .width(Size::px(15.0))
+                .height(Size::px(15.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(theme.rgba(ThemeRole::Success).with_alpha(0.16).to_color())
+                .center()
+                .child(Icon::new("check").size(IconSize::fit(9.5)).role(ThemeRole::Success))
+                .into_element()
+        };
+
+        let header_btn = crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
+            .height(Size::px(28.0))
+            .width(if body_visible || self.live {
+                Size::fill()
+            } else {
+                Size::auto()
             })
+            // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
             .child(
-                crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
-                    .height(Size::px(26.0))
-                    .width(Size::auto())
-                    // Lifts into glass while pressed, sized to the control (LiquidGlassEverywhere.md).
+                rect()
+                    .a11y_id(head_a11y)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt("Toggle agent steps")
+                    .width(if body_visible || self.live {
+                        Size::fill()
+                    } else {
+                        Size::auto()
+                    })
+                    .max_width(Size::percent(100.0))
+                    .height(Size::fill())
+                    .overflow(Overflow::Clip)
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .main_align(if body_visible || self.live {
+                        Alignment::SpaceBetween
+                    } else {
+                        Alignment::start()
+                    })
+                    .spacing(7.0)
+                    .padding(Gaps::new(0.0, 9.0, 0.0, 7.0))
+                    .corner_radius(CornerRadius::new_all(10.0))
+                    .background(if body_visible || self.live {
+                        head_fb.background(
+                            Color::TRANSPARENT,
+                            theme.rgba(ThemeRole::Text).with_alpha(0.05).to_color(),
+                            theme.rgba(ThemeRole::Text).with_alpha(0.09).to_color(),
+                        )
+                    } else {
+                        head_fb.background(
+                            theme
+                                .rgba(ThemeRole::SurfaceRaised)
+                                .with_alpha(if is_dark { 0.48 } else { 0.56 })
+                                .to_color(),
+                            theme
+                                .rgba(ThemeRole::SurfaceRaised)
+                                .with_alpha(if is_dark { 0.72 } else { 0.80 })
+                                .to_color(),
+                            theme.rgba(ThemeRole::Text).with_alpha(0.12).to_color(),
+                        )
+                    })
+                    .border(if body_visible || self.live {
+                        head_border
+                    } else {
+                        focus_ring_border(
+                            matches!(head_focus(), Focus::Keyboard),
+                            &theme,
+                            Border::new()
+                                .width(0.5)
+                                .alignment(BorderAlignment::Inner)
+                                .fill(theme.rgba(ThemeRole::Border).with_alpha(0.55).to_color()),
+                        )
+                    })
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(head_fb.on_pointer_over())
+                    .on_pointer_out(head_fb.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        chosen.set(Some(!is_open));
+                    })
                     .child(
                         rect()
-                            .a11y_id(head_a11y)
-                            .a11y_focusable(true)
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt("Toggle agent steps")
-                            .max_width(Size::percent(100.0))
-                            .height(Size::fill())
-                            .overflow(Overflow::Clip)
                             .direction(Direction::Horizontal)
                             .cross_align(Alignment::center())
-                            .spacing(6.0)
-                            .corner_radius(CornerRadius::new_all(6.0))
-                            .border(head_border)
-                            .cursor(CursorIcon::Pointer)
-                            .on_pointer_over(head_fb.on_pointer_over())
-                            .on_pointer_out(head_fb.on_pointer_out())
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                chosen.set(Some(!is_open));
-                            })
+                            .spacing(7.0)
+                            .overflow(Overflow::Clip)
+                            .child(leading_badge)
                             .child(
                                 RollingText::new(header_text)
                                     .font_size(12.0)
                                     .font_weight(FontWeight::MEDIUM)
                                     .max_width(head_max_w)
                                     .color(head_col),
-                            )
-                            .child(
-                                rect()
-                                    .opacity(0.55)
-                                    .rotate(chevron_rot)
-                                    .child(chevron_right_icon(IconSize::Small, head_col)),
                             ),
+                    )
+                    .child(
+                        rect()
+                            .opacity(0.60)
+                            .rotate(chevron_rot)
+                            .child(chevron_right_icon(IconSize::Small, head_col)),
                     ),
-            )
-            .maybe_child(fold_section)
+            );
+
+        if body_visible || self.live {
+            let card_bg = if self.live {
+                Color::from_argb(
+                    if is_dark { 22 } else { 14 },
+                    self.agent_accent.r(),
+                    self.agent_accent.g(),
+                    self.agent_accent.b(),
+                )
+            } else {
+                theme
+                    .rgba(ThemeRole::SurfaceRaised)
+                    .with_alpha(if is_dark { 0.36 } else { 0.44 })
+                    .to_color()
+            };
+            let card_border = if self.live {
+                Border::new()
+            } else {
+                Border::new()
+                    .width(0.5)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(theme.rgba(ThemeRole::Border).with_alpha(0.55).to_color())
+            };
+
+            rect()
+                .width(Size::fill())
+                .corner_radius(CornerRadius::new_all(13.0))
+                .background(card_bg)
+                .border(card_border)
+                .on_sized(move |e: Event<SizedEventData>| {
+                    let w = e.area.width();
+                    if w > 40.0 && (*group_w.peek() - w).abs() > 1.0 {
+                        group_w.set(w);
+                    }
+                })
+                .child(
+                    StepCardLiveOverlay::new(self.live, self.agent_accent, 13.0)
+                        .static_snapshot(self.static_snapshot),
+                )
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(4.0, 6.0, 5.0, 6.0))
+                        .spacing(2.0)
+                        .child(header_btn)
+                        .maybe_child(fold_section),
+                )
+        } else {
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .on_sized(move |e: Event<SizedEventData>| {
+                    let w = e.area.width();
+                    if w > 40.0 && (*group_w.peek() - w).abs() > 1.0 {
+                        group_w.set(w);
+                    }
+                })
+                .child(header_btn)
+        }
     }
 
     fn render_key(&self) -> DiffKey {
@@ -2557,35 +2763,64 @@ impl Component for StepRowView {
             1.0
         };
 
+        let is_running = self.step.status == StepStatus::Running;
+        let is_dark = theme.scheme.is_dark();
+
         let status_el: Element = match self.step.status {
-            StepStatus::Running => WorkingRing::new(12.0).color(self.agent_accent).into_element(),
-            StepStatus::Completed => label()
-                .text("\u{2713}")
-                .font_size(11.0)
-                .color(theme.color(ThemeRole::Success))
+            StepStatus::Running => WorkingRing::new(13.0)
+                .color(self.agent_accent)
+                .halo(true)
                 .into_element(),
-            StepStatus::Failed => label()
-                .text("\u{2715}")
-                .font_size(11.0)
-                .color(theme.color(ThemeRole::Danger))
+            StepStatus::Completed => rect()
+                .width(Size::px(14.0))
+                .height(Size::px(14.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(theme.rgba(ThemeRole::Success).with_alpha(0.15).to_color())
+                .center()
+                .child(Icon::new("check").size(IconSize::fit(9.0)).role(ThemeRole::Success))
                 .into_element(),
-            StepStatus::Pending | StepStatus::WaitingForUser => label()
-                .text("\u{00b7}")
-                .font_size(12.0)
-                .color(theme.color(ThemeRole::TextMuted))
+            StepStatus::Failed => rect()
+                .width(Size::px(14.0))
+                .height(Size::px(14.0))
+                .corner_radius(CornerRadius::new_all(999.0))
+                .background(theme.rgba(ThemeRole::Danger).with_alpha(0.16).to_color())
+                .center()
+                .child(Icon::new("close").size(IconSize::fit(9.0)).role(ThemeRole::Danger))
+                .into_element(),
+            StepStatus::Pending | StepStatus::WaitingForUser => rect()
+                .width(Size::px(14.0))
+                .height(Size::px(14.0))
+                .center()
+                .child(
+                    rect()
+                        .width(Size::px(5.0))
+                        .height(Size::px(5.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .background(theme.faded(ThemeRole::TextMuted, 0.65)),
+                )
                 .into_element(),
         };
 
         let mut text_col = rect()
             .width(Size::flex(1.0))
             .overflow(Overflow::Clip)
-            .spacing(1.0)
+            .spacing(1.5)
             .child(
                 label()
                     .width(Size::fill())
                     .text(self.step.summary.clone())
                     .font_size(12.0)
-                    .color(theme.color(ThemeRole::TextMuted))
+                    .line_height(1.38)
+                    .font_weight(if is_running {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .color(if is_running {
+                        theme.color(ThemeRole::Text)
+                    } else {
+                        theme.color(ThemeRole::TextMuted)
+                    })
                     .max_lines(2)
                     .text_overflow(TextOverflow::Ellipsis),
             );
@@ -2603,6 +2838,17 @@ impl Component for StepRowView {
             );
         }
 
+        let row_bg = if is_running {
+            Color::from_argb(
+                if is_dark { 30 } else { 20 },
+                self.agent_accent.r(),
+                self.agent_accent.g(),
+                self.agent_accent.b(),
+            )
+        } else {
+            Color::TRANSPARENT
+        };
+
         rect()
             .width(Size::fill())
             .offset_y((1.0 - t) * -6.0)
@@ -2611,8 +2857,14 @@ impl Component for StepRowView {
             .content(Content::Flex)
             .cross_align(Alignment::start())
             .spacing(8.0)
-            .padding(Gaps::new(1.0, 0.0, 1.0, 0.0))
-            .child(rect().padding(Gaps::new(2.0, 0.0, 0.0, 0.0)).child(status_el))
+            .corner_radius(CornerRadius::new_all(8.0))
+            .background(row_bg)
+            .padding(if is_running {
+                Gaps::new(4.0, 7.0, 4.0, 5.0)
+            } else {
+                Gaps::new(2.0, 4.0, 2.0, 2.0)
+            })
+            .child(rect().padding(Gaps::new(1.5, 0.0, 0.0, 0.0)).child(status_el))
             .child(text_col)
     }
 
@@ -2631,6 +2883,7 @@ struct UserMessageBubble {
     files: Vec<String>,
     steer: Option<SteerStatus>,
     max_files_width: f32,
+    animate_in: bool,
     key: DiffKey,
 }
 
@@ -2647,6 +2900,23 @@ impl Component for UserMessageBubble {
         let mut copied = use_state(|| false);
         let copy_fb = use_interactive_feedback(true);
 
+        let enter_anim = use_animation_with_dependencies(&self.animate_in, |conf, live| {
+            if *live {
+                conf.on_creation(OnCreation::Run);
+            } else {
+                conf.on_creation(OnCreation::Finish);
+            }
+            AnimNum::new(0.0, 1.0)
+                .duration(motion::AGENT_MSG_IN)
+                .ease(Ease::Out)
+                .function(motion::ease_rise_fn())
+        });
+        let enter_t = if self.animate_in {
+            enter_anim.get().value().clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
         let show_copy = *hovered.read() || *copied.read() || copy_fb.is_hovered();
         let copy_fade = use_animation_with_dependencies(&show_copy, |conf, show| {
             conf.on_creation(OnCreation::Finish);
@@ -2659,8 +2929,15 @@ impl Component for UserMessageBubble {
         });
 
         let user_rgba = theme.rgba(ThemeRole::AgentUser);
-        let bubble_bg = user_rgba.with_alpha(0.20).to_color();
-        let bubble_border = user_rgba.with_alpha(0.40).to_color();
+        let is_dark = theme.scheme.is_dark();
+        let bubble_radii = (16.0, 16.0, 5.0, 16.0);
+        let bubble_fill = user_bubble_fill(user_rgba, theme.scheme, bubble_radii);
+        let bubble_border = user_rgba.with_alpha(if is_dark { 0.38 } else { 0.34 }).to_color();
+        let bubble_shadow = Shadow::new()
+            .y(2.0)
+            .blur(10.0)
+            .spread(-2.0)
+            .color(Color::from_argb(if is_dark { 48 } else { 18 }, 0, 0, 0));
         let chip_bg = user_rgba.with_alpha(0.22).to_color();
 
         // AP-06: Dim ONLY while Queued or Steering (`0.55`), never when Delivered.
@@ -2746,31 +3023,94 @@ impl Component for UserMessageBubble {
         let is_copied = *copied.read();
         let copy_text = self.text.clone();
         let copy_bg = copy_fb.background(
-            theme.rgba(ThemeRole::Surface).with_alpha(0.80).to_color(),
-            theme.rgba(ThemeRole::Text).with_alpha(0.10).to_color(),
-            theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(),
+            theme
+                .rgba(ThemeRole::SurfaceRaised)
+                .with_alpha(if is_dark { 0.72 } else { 0.85 })
+                .to_color(),
+            theme.rgba(ThemeRole::Text).with_alpha(0.12).to_color(),
+            theme.rgba(ThemeRole::Text).with_alpha(0.18).to_color(),
         );
+        let copy_border = theme.rgba(ThemeRole::Border).with_alpha(0.50).to_color();
+
+        let copy_btn = (copy_opacity > 0.01).then(|| {
+            rect()
+                .opacity(copy_opacity)
+                .child(
+                    KitTooltip::new(if is_copied { "Copied" } else { "Copy" }).child(
+                        crate::ui::kit::PressWrap::new(Corners::Capsule)
+                            .width(Size::px(24.0))
+                            .height(Size::px(24.0))
+                            // Lifts into glass while pressed, sized to the button (LiquidGlassEverywhere.md).
+                            .child(
+                                rect()
+                                    .a11y_role(AccessibilityRole::Button)
+                                    .a11y_alt("Copy")
+                                    .width(Size::fill())
+                                    .height(Size::fill())
+                                    .corner_radius(CornerRadius::new_all(999.0))
+                                    .background(copy_bg)
+                                    .border(
+                                        Border::new()
+                                            .width(0.5)
+                                            .alignment(BorderAlignment::Inner)
+                                            .fill(copy_border),
+                                    )
+                                    .center()
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_pointer_over(copy_fb.on_pointer_over())
+                                    .on_pointer_out(copy_fb.on_pointer_out())
+                                    .on_press(move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        copy_to_clipboard(&copy_text);
+                                        copied.set(true);
+                                        spawn(async move {
+                                            timer(Duration::from_millis(1400)).await;
+                                            copied.set(false);
+                                        });
+                                    })
+                                    .child(
+                                        Icon::new(if is_copied { "check" } else { "copy" })
+                                            .size(IconSize::Small)
+                                            .role(if is_copied {
+                                                ThemeRole::Success
+                                            } else if copy_fb.is_hovered() {
+                                                ThemeRole::Text
+                                            } else {
+                                                ThemeRole::TextMuted
+                                            }),
+                                    ),
+                            ),
+                    ),
+                )
+        });
+
+        let base_opacity = if is_pending_steer { 0.55 } else { 1.0 };
 
         rect()
             .width(Size::fill())
+            .offset_y((1.0 - enter_t) * 6.0)
+            .opacity(base_opacity * enter_t)
             .direction(Direction::Horizontal)
             .main_align(Alignment::end())
-            .opacity(if is_pending_steer { 0.55 } else { 1.0 })
+            .cross_align(Alignment::center())
+            .spacing(6.0)
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
+            .maybe_child(copy_btn)
             .child(
                 rect()
-                    .max_width(Size::percent(85.0))
+                    .max_width(Size::percent(84.0))
                     .spacing(3.0)
                     .cross_align(Alignment::end())
-                    .on_pointer_over(move |_| hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| hovered.set_if_modified(false))
                     .child(
                         rect()
-                            .padding(Gaps::new(7.0, 12.0, 7.0, 12.0))
-                            .corner_radius((14.0, 14.0, 4.0, 14.0))
-                            .background(bubble_bg)
+                            .padding(Gaps::new(8.0, 13.0, 8.0, 13.0))
+                            .corner_radius(bubble_radii)
+                            .background(bubble_fill)
+                            .shadow(bubble_shadow)
                             .border(
                                 Border::new()
-                                    .width(0.5)
+                                    .width(0.75)
                                     .alignment(BorderAlignment::Inner)
                                     .fill(bubble_border),
                             )
@@ -2778,54 +3118,10 @@ impl Component for UserMessageBubble {
                                 label()
                                     .text(self.text.clone())
                                     .font_size(13.0)
-                                    .line_height(1.5)
+                                    .line_height(1.48)
                                     .color(theme.color(ThemeRole::Text)),
                             )
-                            .maybe_child(files_el)
-                            .maybe_child((copy_opacity > 0.01).then(|| {
-                                rect()
-                                    .layer(Layer::Relative(3))
-                                    .position(Position::new_absolute().top(-9.0).right(8.0))
-                                    .opacity(copy_opacity)
-                                    .child(
-                                        KitTooltip::new(if is_copied { "Copied" } else { "Copy" }).child(
-                                            crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
-                                                .width(Size::auto())
-                                                // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
-                                                .child(
-                                                    rect()
-                                                        .a11y_role(AccessibilityRole::Button)
-                                                        .a11y_alt("Copy")
-                                                        .padding(Gaps::new_all(3.0))
-                                                        .corner_radius(CornerRadius::new_all(6.0))
-                                                        .background(copy_bg)
-                                                        .cursor(CursorIcon::Pointer)
-                                                        .on_pointer_over(copy_fb.on_pointer_over())
-                                                        .on_pointer_out(copy_fb.on_pointer_out())
-                                                        .on_press(move |e: Event<PressEventData>| {
-                                                            e.stop_propagation();
-                                                            copy_to_clipboard(&copy_text);
-                                                            copied.set(true);
-                                                            spawn(async move {
-                                                                timer(Duration::from_millis(1400)).await;
-                                                                copied.set(false);
-                                                            });
-                                                        })
-                                                        .child(
-                                                            Icon::new(if is_copied { "check" } else { "copy" })
-                                                                .size(IconSize::Regular)
-                                                                .role(if is_copied {
-                                                                    ThemeRole::Success
-                                                                } else if copy_fb.is_hovered() {
-                                                                    ThemeRole::Text
-                                                                } else {
-                                                                    ThemeRole::TextMuted
-                                                                }),
-                                                        ),
-                                                ),
-                                        ),
-                                    )
-                            })),
+                            .maybe_child(files_el),
                     )
                     .maybe_child(
                         steer_label.map(|s| label().text(s).font_size(10.0).color(theme.color(ThemeRole::TextMuted))),
@@ -2842,6 +3138,9 @@ impl Component for UserMessageBubble {
 struct AnswerMessageView {
     text: String,
     streaming: bool,
+    is_latest: bool,
+    agent_accent: Color,
+    static_snapshot: bool,
     key: DiffKey,
 }
 
@@ -2861,10 +3160,12 @@ impl Component for AnswerMessageView {
         let btn_focus = use_focus(btn_a11y);
 
         let emphasized = *msg_hovered.read() || *copied.read() || btn_fb.is_hovered() || btn_focus().is_focused();
-        let opacity_anim = use_animation_with_dependencies(&emphasized, |conf, active| {
+        let rest_opacity = if self.is_latest { 0.42 } else { 0.0 };
+        let opacity_anim = use_animation_with_dependencies(&(emphasized, self.is_latest), move |conf, (active, latest)| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
-            let (from, to) = if *active { (0.55, 1.0) } else { (1.0, 0.55) };
+            let rest = if *latest { 0.42 } else { 0.0 };
+            let (from, to) = if *active { (rest, 1.0) } else { (1.0, rest) };
             AnimNum::new(from, to)
                 .duration(motion::HOVER)
                 .ease(Ease::Out)
@@ -2876,8 +3177,8 @@ impl Component for AnswerMessageView {
         let copy_text = self.text.clone();
         let btn_bg = btn_fb.background(
             Color::TRANSPARENT,
-            theme.rgba(ThemeRole::Text).with_alpha(0.10).to_color(),
-            theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(),
+            theme.rgba(ThemeRole::Text).with_alpha(0.08).to_color(),
+            theme.rgba(ThemeRole::Text).with_alpha(0.14).to_color(),
         );
         let btn_role = if is_copied {
             ThemeRole::Success
@@ -2886,7 +3187,16 @@ impl Component for AnswerMessageView {
         } else {
             ThemeRole::TextMuted
         };
-        let btn_border = focus_ring_border(matches!(btn_focus(), Focus::Keyboard), &theme, Border::new());
+        let btn_base_border = if btn_fb.is_hovered() || is_copied {
+            Border::new()
+                .width(0.5)
+                .alignment(BorderAlignment::Inner)
+                .fill(theme.rgba(ThemeRole::Border).with_alpha(0.50).to_color())
+        } else {
+            Border::new()
+        };
+        let btn_border = focus_ring_border(matches!(btn_focus(), Focus::Keyboard), &theme, btn_base_border);
+        let copy_opacity = opacity_anim.get().value().clamp(rest_opacity, 1.0);
 
         rect()
             .width(Size::fill())
@@ -2894,17 +3204,27 @@ impl Component for AnswerMessageView {
             .on_pointer_over(move |_| msg_hovered.set_if_modified(true))
             .on_pointer_out(move |_| msg_hovered.set_if_modified(false))
             .child(MarkdownView::new(self.text.clone()).streaming(self.streaming))
-            .maybe_child(show_copy.then(|| {
+            .maybe_child(self.streaming.then(|| {
                 rect()
                     .width(Size::fill())
                     .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .padding(Gaps::new(2.0, 0.0, 0.0, 0.0))
+                    .child(StreamingCursorOrb::new(self.agent_accent).static_snapshot(self.static_snapshot))
+            }))
+            .maybe_child(show_copy.then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(22.0))
+                    .direction(Direction::Horizontal)
                     .main_align(Alignment::start())
+                    .cross_align(Alignment::center())
                     .margin(Gaps::new(0.0, 0.0, 0.0, -5.0))
-                    .opacity(opacity_anim.get().value().clamp(0.55, 1.0))
+                    .opacity(copy_opacity)
                     .child(
-                        crate::ui::kit::PressWrap::new(Corners::Fixed(6.0))
+                        crate::ui::kit::PressWrap::new(Corners::Capsule)
                             .width(Size::auto())
-                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+                            // Lifts into glass while pressed, sized to the pill (LiquidGlassEverywhere.md).
                             .child(
                                 rect()
                                     .a11y_id(btn_a11y)
@@ -2913,9 +3233,9 @@ impl Component for AnswerMessageView {
                                     .a11y_alt("Copy answer")
                                     .direction(Direction::Horizontal)
                                     .cross_align(Alignment::center())
-                                    .spacing(5.0)
-                                    .padding(Gaps::new(2.0, 7.0, 2.0, 5.0))
-                                    .corner_radius(CornerRadius::new_all(6.0))
+                                    .spacing(4.0)
+                                    .padding(Gaps::new(2.0, 8.0, 2.0, 6.0))
+                                    .corner_radius(CornerRadius::new_all(999.0))
                                     .background(btn_bg)
                                     .border(btn_border)
                                     .cursor(CursorIcon::Pointer)
@@ -2932,13 +3252,14 @@ impl Component for AnswerMessageView {
                                     })
                                     .child(
                                         Icon::new(if is_copied { "check" } else { "copy" })
-                                            .size(IconSize::Regular)
+                                            .size(IconSize::Small)
                                             .role(btn_role),
                                     )
                                     .child(
                                         label()
                                             .text(if is_copied { "Copied" } else { "Copy" })
                                             .font_size(11.0)
+                                            .font_weight(FontWeight::MEDIUM)
                                             .color(theme.color(btn_role)),
                                     ),
                             ),
@@ -2960,6 +3281,8 @@ struct AgentChipButton {
     agent_id: String,
     agent_name: String,
     agent_accent: Color,
+    is_working: bool,
+    static_snapshot: bool,
     max_label_width: f32,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
@@ -2979,17 +3302,43 @@ impl Component for AgentChipButton {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
-        let rest_bg = Color::from_argb(46, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
-        let hover_bg = Color::from_argb(71, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
-        let press_bg = Color::from_argb(90, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
-        let border_col = Color::from_argb(97, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
+        let rest_alpha = if self.is_working { 58 } else { 46 };
+        let rest_bg = Color::from_argb(
+            rest_alpha,
+            self.agent_accent.r(),
+            self.agent_accent.g(),
+            self.agent_accent.b(),
+        );
+        let hover_bg = Color::from_argb(76, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
+        let press_bg = Color::from_argb(96, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
+        let border_col = Color::from_argb(
+            if self.is_working { 140 } else { 97 },
+            self.agent_accent.r(),
+            self.agent_accent.g(),
+            self.agent_accent.b(),
+        );
 
         let base_border = Border::new()
-            .width(0.5)
+            .width(if self.is_working { 0.85 } else { 0.5 })
             .alignment(BorderAlignment::Inner)
             .fill(border_col);
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, base_border);
         let on_press = self.on_press.clone();
+
+        let badge_el: Element = if self.is_working {
+            rect()
+                .width(Size::px(24.0))
+                .height(Size::px(24.0))
+                .center()
+                .child(
+                    AgentAvatarOrbit::working(true, self.agent_accent, 24.0)
+                        .static_snapshot(self.static_snapshot),
+                )
+                .child(agent_badge_emblem(&self.agent_id, 18.0, 11.5, 999.0, false))
+                .into_element()
+        } else {
+            agent_badge_emblem(&self.agent_id, 20.0, 13.0, 999.0, false)
+        };
 
         KitTooltip::new("Switch agent").child(
             fb_liquid.attach(
@@ -3000,18 +3349,23 @@ impl Component for AgentChipButton {
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
                     .a11y_alt("Switch agent")
-                    .padding(Gaps::new(3.0, 9.0, 3.0, 5.0))
+                    .padding(Gaps::new(
+                        if self.is_working { 2.0 } else { 3.0 },
+                        9.0,
+                        if self.is_working { 2.0 } else { 3.0 },
+                        if self.is_working { 4.0 } else { 5.0 },
+                    ))
                     .corner_radius(CornerRadius::new_all(999.0))
                     .background(fb.background(rest_bg, hover_bg, press_bg))
                     .border(border)
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
-                    .spacing(7.0)
+                    .spacing(6.0)
                     .cursor(CursorIcon::Pointer)
                     .on_pointer_over(fb.on_pointer_over())
                     .on_pointer_out(fb.on_pointer_out())
                     .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                    .child(agent_badge_emblem(&self.agent_id, 20.0, 13.0, 999.0, false))
+                    .child(badge_el)
                     .child(
                         label()
                             .text(self.agent_name.clone())
@@ -4769,6 +5123,8 @@ struct ComposerSendButton {
     is_dictating: bool,
     send_after_dictation: bool,
     enabled: bool,
+    agent_accent: Color,
+    static_snapshot: bool,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
@@ -4787,7 +5143,25 @@ impl Component for ComposerSendButton {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
-        let accent = theme.color(ThemeRole::Accent);
+        let pulse_live = self.is_stop && !self.static_snapshot;
+        let stop_pulse = use_animation_with_dependencies(&pulse_live, |conf, active| {
+            if *active {
+                conf.on_creation(OnCreation::Run);
+                conf.on_change(OnChange::Rerun);
+                conf.on_finish(OnFinish::restart());
+            } else {
+                conf.on_creation(OnCreation::Finish);
+            }
+            AnimNum::new(0.0, 1.0)
+                .duration(Duration::from_millis(1800))
+                .ease(Ease::Out)
+        });
+
+        let accent = if self.is_stop {
+            self.agent_accent
+        } else {
+            theme.color(ThemeRole::Accent)
+        };
         let on_accent = match theme.scheme {
             ResolvedScheme::Light => Color::WHITE,
             ResolvedScheme::Dark => theme.color(ThemeRole::Ink),
@@ -4817,12 +5191,21 @@ impl Component for ComposerSendButton {
 
         let on_press = self.on_press.clone();
         let enabled = self.enabled;
+        let stop_square_col = {
+            let lum = 0.2126 * accent.r() as f32 + 0.7152 * accent.g() as f32 + 0.0722 * accent.b() as f32;
+            if lum > 168.0 {
+                theme.color(ThemeRole::Ink)
+            } else {
+                Color::WHITE
+            }
+        };
+        let _ = on_accent;
         let inner: Element = if self.is_stop {
             rect()
                 .width(Size::px(11.0))
                 .height(Size::px(11.0))
-                .corner_radius(CornerRadius::new_all(2.0))
-                .background(on_accent)
+                .corner_radius(CornerRadius::new_all(2.5))
+                .background(stop_square_col)
                 .into_element()
         } else {
             Icon::new("arrow-up")
@@ -4835,38 +5218,70 @@ impl Component for ComposerSendButton {
                 .into_element()
         };
 
+        // Soft expanding ripple ring around the Stop button while the agent is working.
+        let stop_ring = pulse_live.then(|| {
+            let p = stop_pulse.get().value().clamp(0.0, 1.0);
+            let spread = 7.0 * p;
+            let alpha = ((0.38 * (1.0 - p).powi(2)) * 255.0).round() as u8;
+            let sk_col = SkColor::from_argb(alpha, accent.r(), accent.g(), accent.b());
+            let ring_cb = RenderCallback::new(move |ctx| {
+                if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
+                    let cx = ctx.size.width * 0.5;
+                    let cy = ctx.size.height * 0.5;
+                    let mut paint = Paint::default();
+                    paint.set_anti_alias(true);
+                    paint.set_style(PaintStyle::Stroke);
+                    paint.set_stroke_width(1.6 * (1.0 - 0.35 * p));
+                    paint.set_color(sk_col);
+                    canvas.draw_circle((cx, cy), 16.0 + spread, &paint);
+                }
+            });
+            rect()
+                .interactive(false)
+                .position(Position::new_absolute().top(-8.0).left(-8.0))
+                .width(Size::px(48.0))
+                .height(Size::px(48.0))
+                .background(Fill::Callback(ring_cb))
+        });
+
         KitTooltip::new(tip).maybe_shortcut(shortcut.map(str::to_string)).child(
-            fb_liquid.attach(
-                rect()
-                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                    .child(fb_liquid.lift(Corners::Capsule))
-                    .a11y_id(a11y_id)
-                    .a11y_enabled(enabled)
-                    .a11y_focusable(enabled)
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt(tip)
-                    .width(Size::px(32.0))
-                    .height(Size::px(32.0))
-                    .corner_radius(CornerRadius::new_all(999.0))
-                    .background(bg)
-                    .border(border)
-                    .opacity(opacity)
-                    .center()
-                    .cursor(if enabled {
-                        CursorIcon::Pointer
-                    } else {
-                        CursorIcon::Default
-                    })
-                    .on_pointer_over(fb.on_pointer_over())
-                    .on_pointer_out(fb.on_pointer_out())
-                    .on_press(move |e: Event<PressEventData>| {
-                        if enabled {
-                            on_press.call(e);
-                        }
-                    })
-                    .child(inner),
-                Some(fb),
-            ),
+            rect()
+                .width(Size::px(32.0))
+                .height(Size::px(32.0))
+                .maybe_child(stop_ring)
+                .child(
+                    fb_liquid.attach(
+                        rect()
+                            // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                            .child(fb_liquid.lift(Corners::Capsule))
+                            .a11y_id(a11y_id)
+                            .a11y_enabled(enabled)
+                            .a11y_focusable(enabled)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(tip)
+                            .width(Size::px(32.0))
+                            .height(Size::px(32.0))
+                            .corner_radius(CornerRadius::new_all(999.0))
+                            .background(bg)
+                            .border(border)
+                            .opacity(opacity)
+                            .center()
+                            .cursor(if enabled {
+                                CursorIcon::Pointer
+                            } else {
+                                CursorIcon::Default
+                            })
+                            .on_pointer_over(fb.on_pointer_over())
+                            .on_pointer_out(fb.on_pointer_out())
+                            .on_press(move |e: Event<PressEventData>| {
+                                if enabled {
+                                    on_press.call(e);
+                                }
+                            })
+                            .child(inner),
+                        Some(fb),
+                    ),
+                ),
         )
     }
 

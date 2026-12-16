@@ -27,7 +27,10 @@ pub use dictation_ui::{
 pub use instructions::AgentInstructionsPage;
 pub use markdown::MarkdownView;
 pub use model_card::AgentModelCard;
-pub use motion::{RollingText, WorkingRing, WorkingRow};
+pub use motion::{
+    AgentAvatarOrbit, AgentPageControlGlow, RollingText, StepCardLiveOverlay, StreamingCursorOrb,
+    WorkingComposerAura, WorkingHeaderBeam, WorkingRing, WorkingRow, user_bubble_fill,
+};
 pub use panel::AgentPanel;
 pub use ui_view::{
     AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard, AgentUiViewRegistry, try_use_agent_ui_views,

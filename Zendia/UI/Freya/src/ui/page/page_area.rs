@@ -10,6 +10,7 @@
 //! Pane geometry comes from [`zendia_browser_core::split`]; this view adds gaps, rings and motion. Resizing, focusing
 //! a pane and dropping a tab are commands. Only drag progress, zoom-in-view, and animation stay here.
 
+use crate::ui::agent::AgentPageControlGlow;
 use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::{PageDrop, try_use_sidebar_state};
@@ -25,7 +26,7 @@ use crate::ui::page::load_bar::{LoadBarGap, PageLoadBar};
 use crate::ui::page::reader_view::ReaderView;
 use crate::ui::page::surface::PageSurface;
 use crate::ui::page::surface_store::PageSurfaceContext;
-use crate::ui::panels::try_use_dock_state;
+use crate::ui::panels::{active_agent_accent, try_use_dock_state};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use crate::ui::vim::RegionPickerOverlay;
 use crate::ui::vim::window_mode::{WindowModeOverlay, active_pane_ring_role};
@@ -33,7 +34,7 @@ use freya::animation::*;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::model::{SpaceId, SplitGroup, SplitGroupId, TabId};
+use zendia_browser_core::model::{ConversationStatus, SpaceId, SplitGroup, SplitGroupId, TabId};
 use zendia_browser_core::split::{self, DropZone, Glance, GlanceTransition, HandleAxis, PaneRect, SplitNode};
 use zendia_browser_core::split_actions::SplitAction;
 
@@ -1133,7 +1134,16 @@ impl Component for SplitPaneView {
         let cur_width = from_g.2 + (target_geom.2 - from_g.2) * lt;
         let cur_height = from_g.3 + (target_geom.3 - from_g.3) * lt;
 
-        let (title, url, favicon, favicon_image, active_ring_role, reader_status) = {
+        let (
+            title,
+            url,
+            favicon,
+            favicon_image,
+            active_ring_role,
+            reader_status,
+            pane_agent_driving,
+            pane_agent_accent,
+        ) = {
             let model = core.model().read();
             let (title, url, favicon, favicon_image) = model
                 .tab(tab_id)
@@ -1147,6 +1157,26 @@ impl Component for SplitPaneView {
                 })
                 .unwrap_or_default();
             let reader_status = model.reader_sessions.get(&tab_id).map(|s| s.status.clone());
+            let working_conv_agent = model
+                .conversations
+                .iter()
+                .find(|conv| conv.tab_id == Some(tab_id) && conv.status == ConversationStatus::Working)
+                .map(|conv| conv.agent_id.0.as_str());
+            let driving_agent = model
+                .driving_tabs
+                .get(&tab_id)
+                .map(|id| id.0.as_str())
+                .or(working_conv_agent);
+            let pane_agent_driving = driving_agent.is_some();
+            let pane_agent_accent = driving_agent
+                .and_then(|aid| {
+                    let key = match aid {
+                        "claude-code" | "claude" => "claude",
+                        other => other,
+                    };
+                    theme.agents.get(key).map(|c| c.to_color())
+                })
+                .unwrap_or_else(|| active_agent_accent(&model, &theme));
             (
                 title,
                 url,
@@ -1154,8 +1184,11 @@ impl Component for SplitPaneView {
                 favicon_image,
                 active_pane_ring_role(&model),
                 reader_status,
+                pane_agent_driving,
+                pane_agent_accent,
             )
         };
+        let static_snapshot = try_use_dock_state().is_some_and(|ds| ds.pinned_ring_phase.read().is_some());
 
         let base_page: Element = match self.mode {
             PaneMode::Live => PageSurface::for_tab(tab_id)
@@ -1222,12 +1255,18 @@ impl Component for SplitPaneView {
         // In a split, clip the page to the inner rounded radius inside the 2px ring padding so live web views never
         // paint over the straight edges or rounded corners of the active pane ring.
         let clipped_page: Element = if self.in_split {
+            let inner_radius = (PANE_RADIUS - ACTIVE_RING_WIDTH).max(0.0);
             rect()
                 .width(Size::fill())
                 .height(Size::fill())
-                .corner_radius(CornerRadius::new_all((PANE_RADIUS - ACTIVE_RING_WIDTH).max(0.0)))
+                .corner_radius(CornerRadius::new_all(inner_radius))
                 .overflow(Overflow::Clip)
                 .child(page)
+                .child(
+                    AgentPageControlGlow::new(pane_agent_driving, pane_agent_accent, inner_radius)
+                        .layer_z(15)
+                        .static_snapshot(static_snapshot),
+                )
                 .into_element()
         } else {
             page
