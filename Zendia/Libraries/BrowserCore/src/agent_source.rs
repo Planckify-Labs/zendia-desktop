@@ -26,11 +26,11 @@ pub trait AgentSource: Send + Sync {
     /// Stops an active agent turn.
     fn stop(&self, conversation_id: Option<ConversationId>, tab_id: Option<TabId>) -> CommandResult;
 
-    /// Starts a fresh idle conversation scoped to `tab_id`.
-    fn new_conversation(&self, tab_id: Option<TabId>) -> CommandResult;
+    /// Starts a fresh idle conversation scoped to `tab_id` (optionally choosing `agent_id` without mutating prior chats).
+    fn new_conversation(&self, tab_id: Option<TabId>, agent_id: Option<AgentId>) -> CommandResult;
 
-    /// Sets the default agent (and switches the active idle conversation's agent when applicable).
-    fn select_agent(&self, agent_id: &AgentId) -> CommandResult;
+    /// Sets the default agent (and switches the active idle conversation's agent on `tab_id` when applicable).
+    fn select_agent(&self, agent_id: &AgentId, tab_id: Option<TabId>) -> CommandResult;
 
     /// Ensures the chosen agent's CLI/runtime connector is ready in the background (e.g., Antigravity connection).
     fn ensure_connected(&self, _agent_id: &AgentId) -> CommandResult {

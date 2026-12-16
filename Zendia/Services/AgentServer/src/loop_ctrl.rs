@@ -78,13 +78,19 @@ pub fn decide_next(work: Option<&mut WorkList>, turn: &TurnOutcome) -> LoopDecis
             };
         }
     }
-    let final_count = work.final_count() as isize;
-    if final_count > work.last_final {
+    if turn.captcha_holds {
+        return LoopDecision {
+            action: LoopAction::Wait,
+            reason: "a CAPTCHA holds the tab up".to_string(),
+        };
+    }
+    let progress_count = (work.final_count() + work.blocked().len()) as isize;
+    if progress_count > work.last_final {
         work.stalls = 0;
     } else {
         work.stalls += 1;
     }
-    work.last_final = final_count;
+    work.last_final = progress_count;
     work.rounds += 1;
     if work.complete() {
         return LoopDecision {
@@ -96,12 +102,6 @@ pub fn decide_next(work: Option<&mut WorkList>, turn: &TurnOutcome) -> LoopDecis
         return LoopDecision {
             action: LoopAction::Wait,
             reason: "the rest waits on the user".to_string(),
-        };
-    }
-    if turn.captcha_holds {
-        return LoopDecision {
-            action: LoopAction::Wait,
-            reason: "a CAPTCHA holds the tab up".to_string(),
         };
     }
     let max_stalls = turn.max_stalls.max(1);
@@ -153,12 +153,21 @@ mod tests {
         assert_eq!(decide_next(Some(&mut work), &cont).action, LoopAction::Continue);
         assert_eq!(decide_next(Some(&mut work), &cont).action, LoopAction::Stop);
 
-        // CAPTCHA holds -> Wait.
+        // CAPTCHA holds -> Wait without consuming stalls or round budget.
         work.stalls = 0;
+        let rounds_before = work.rounds;
         let cap = TurnOutcome {
             captcha_holds: true,
-            ..cont
+            ..cont.clone()
         };
         assert_eq!(decide_next(Some(&mut work), &cap).action, LoopAction::Wait);
+        assert_eq!(work.stalls, 0);
+        assert_eq!(work.rounds, rounds_before);
+
+        // Marking an item blocked counts as progress and resets stall count.
+        work.stalls = 2;
+        work.update("w1", "blocked", "needs sign-in").unwrap();
+        assert_eq!(decide_next(Some(&mut work), &cont).action, LoopAction::Continue);
+        assert_eq!(work.stalls, 0);
     }
 }

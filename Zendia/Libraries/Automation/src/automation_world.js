@@ -6609,6 +6609,9 @@
         case "agent_media_check":
           response = { kind: "agent_result", data: await agentMediaCheck(request) };
           break;
+        case "agent_media_snapshot":
+          response = { kind: "agent_result", data: await agentMediaSnapshotTree(request) };
+          break;
         case "install_agent_ui_bridge":
           installAgentUiBridge(request.conversation_id || 0, request.page_id || "");
           response = { kind: "ok" };
@@ -7409,6 +7412,7 @@
   ];
   const AGENT_SELECTOR = [
     "a[href]",
+    "a",
     "button",
     "input",
     "textarea",
@@ -7416,10 +7420,13 @@
     "summary",
     '[contenteditable="true"]',
     '[contenteditable=""]',
+    '[contenteditable="plaintext-only"]',
+    "[onclick]",
+    '[tabindex]:not([tabindex="-1"])',
     ...AGENT_ROLES.map(role => '[role="' + role + '"]'),
   ].join(",");
   const AGENT_UNSAFE_TYPES = new Set(["password", "file", "hidden"]);
-  const AGENT_EDITABLE_ROLES = new Set(["textbox", "searchbox", "spinbutton"]);
+  const AGENT_EDITABLE_ROLES = new Set(["textbox", "searchbox", "spinbutton", "slider"]);
   const AGENT_MAX_ELEMENTS = 250;
   const AGENT_MAX_TEXT = 6000;
   const AGENT_MAX_OPTIONS = 30;
@@ -7495,6 +7502,19 @@
     End: { code: "End", keyCode: 35 },
     PageUp: { code: "PageUp", keyCode: 33 },
     PageDown: { code: "PageDown", keyCode: 34 },
+    Insert: { code: "Insert", keyCode: 45 },
+    F1: { code: "F1", keyCode: 112 },
+    F2: { code: "F2", keyCode: 113 },
+    F3: { code: "F3", keyCode: 114 },
+    F4: { code: "F4", keyCode: 115 },
+    F5: { code: "F5", keyCode: 116 },
+    F6: { code: "F6", keyCode: 117 },
+    F7: { code: "F7", keyCode: 118 },
+    F8: { code: "F8", keyCode: 119 },
+    F9: { code: "F9", keyCode: 120 },
+    F10: { code: "F10", keyCode: 121 },
+    F11: { code: "F11", keyCode: 122 },
+    F12: { code: "F12", keyCode: 123 },
     " ": { code: "Space", keyCode: 32 },
   };
   const AGENT_KEY_ALIASES = {
@@ -7578,6 +7598,10 @@
     );
   }
 
+  function agentIsFxNode(node) {
+    return !!(node && node.nodeType === 1 && node.getAttribute && node.getAttribute("data-zendia-agent-fx") === "1");
+  }
+
   function agentWatch() {
     if (agentPageState.watching) return;
     agentPageState.watching = true;
@@ -7585,7 +7609,22 @@
       agentPageState.version++;
     };
     try {
-      new MutationObserver(bump).observe(document, {
+      new MutationObserver(records => {
+        for (const rec of records) {
+          if (agentIsFxNode(rec.target)) continue;
+          if (rec.type === "childList") {
+            const added = rec.addedNodes || [];
+            const removed = rec.removedNodes || [];
+            const allFx =
+              (added.length > 0 || removed.length > 0) &&
+              [...added].every(agentIsFxNode) &&
+              [...removed].every(agentIsFxNode);
+            if (allFx) continue;
+          }
+          agentPageState.version++;
+          break;
+        }
+      }).observe(document, {
         subtree: true,
         childList: true,
         attributes: true,
@@ -7649,16 +7688,22 @@
       .filter(Boolean)
       .join(" ");
     const type = element.getAttribute("type");
-    const ownText = () =>
-      [...element.childNodes]
-        .map(node => {
-          if (node.nodeType === 3) return node.textContent || "";
-          if (node.nodeType === 1 && node.getAttribute("aria-hidden") !== "true") {
-            return agentAccessibleName(node, seen);
-          }
-          return "";
-        })
-        .join(" ");
+    const ownText = () => {
+      const collect = nodes =>
+        [...nodes]
+          .map(node => {
+            if (node.nodeType === 3) return node.textContent || "";
+            if (node.nodeType === 1 && node.getAttribute("aria-hidden") !== "true") {
+              return agentAccessibleName(node, seen);
+            }
+            return "";
+          })
+          .join(" ");
+      const light = collect(element.childNodes);
+      if (light.trim()) return light;
+      const shadow = shadowRootOf(element);
+      return shadow ? collect(shadow.childNodes) : "";
+    };
     const labelsText = [...(element.labels || [])]
       .map(lbl => agentAccessibleName(lbl, seen))
       .filter(Boolean)
@@ -7699,12 +7744,21 @@
         return "textbox";
       }
     }
-    return element.isContentEditable ? "textbox" : null;
+    if (element.isContentEditable) return "textbox";
+    if (element.hasAttribute && (element.hasAttribute("onclick") || element.hasAttribute("tabindex"))) {
+      return "button";
+    }
+    try {
+      const style = getComputedStyle(element);
+      if (style && style.cursor === "pointer") return "button";
+    } catch (_) {}
+    return null;
   }
 
   function agentIsEditable(element, role) {
     if (element.readOnly || element.getAttribute("aria-readonly") === "true") return false;
     return (
+      element.isContentEditable ||
       AGENT_EDITABLE_ROLES.has(role) ||
       (role === "combobox" && (element.localName === "input" || element.localName === "textarea"))
     );
@@ -7738,30 +7792,98 @@
   }
 
   function agentGuardOf(element) {
-    const scope = agentGuardScopeOf(element);
-    const scopeText = scope ? String(scope.innerText || scope.textContent || "").slice(0, 2000) : "";
     return JSON.stringify([
       agentRoleOf(element),
       agentAccessibleName(element),
-      element.value !== undefined ? element.value : null,
-      element.checked !== undefined ? element.checked : null,
-      element.selectedIndex !== undefined ? element.selectedIndex : null,
       agentDisabled(element),
-      element.getAttribute("aria-expanded"),
-      element.getAttribute("aria-checked"),
-      element.getAttribute("aria-selected"),
       element.getAttribute("href"),
-      agentStableText(scopeText),
     ]);
+  }
+
+  const AGENT_SKIP_POINTER_TAGS = new Set([
+    "html",
+    "body",
+    "main",
+    "header",
+    "footer",
+    "nav",
+    "section",
+    "article",
+    "aside",
+    "form",
+    "ul",
+    "ol",
+    "table",
+    "tbody",
+    "thead",
+    "tfoot",
+    "script",
+    "style",
+    "noscript",
+    "template",
+    "svg",
+    "path",
+    "g",
+  ]);
+
+  function agentIsClickablePointer(element) {
+    if (!element || element.nodeType !== 1) return false;
+    const tag = element.localName || "";
+    if (AGENT_SKIP_POINTER_TAGS.has(tag)) return false;
+    try {
+      const style = getComputedStyle(element);
+      if (!style || style.cursor !== "pointer") return false;
+      const parent = composedParent(element);
+      if (parent && parent.nodeType === 1) {
+        const pstyle = getComputedStyle(parent);
+        if (pstyle && pstyle.cursor === "pointer") return false;
+      }
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 8 || rect.height < 8 || rect.width > window.innerWidth * 0.92 && rect.height > window.innerHeight * 0.85) {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function* agentControls(root) {
     if (!root || !root.querySelectorAll) return;
-    yield* root.querySelectorAll(AGENT_SELECTOR);
-    for (const element of root.querySelectorAll("*")) {
-      const shadow = shadowRootOf(element);
-      if (shadow) yield* agentControls(shadow);
-    }
+    const yielded = new Set();
+    let pointerChecked = 0;
+    const POINTER_SCAN_CAP = 600;
+    const walk = node => {
+      const out = [];
+      if (!node || !node.querySelectorAll) return out;
+      const semantic = new Set(node.querySelectorAll(AGENT_SELECTOR));
+      for (const element of node.querySelectorAll("*")) {
+        if (semantic.has(element)) {
+          if (!yielded.has(element)) {
+            yielded.add(element);
+            out.push(element);
+          }
+        } else if (pointerChecked < POINTER_SCAN_CAP && element.localName !== "iframe" && element.localName !== "frame") {
+          pointerChecked++;
+          if (
+            agentIsClickablePointer(element) &&
+            !(element.closest && element.closest(AGENT_SELECTOR)) &&
+            !element.querySelector(AGENT_SELECTOR)
+          ) {
+            if (!yielded.has(element)) {
+              yielded.add(element);
+              out.push(element);
+            }
+          }
+        }
+        const shadow = shadowRootOf(element);
+        if (shadow) {
+          for (const child of walk(shadow)) out.push(child);
+        }
+      }
+      return out;
+    };
+    yield* walk(root);
   }
 
   function* agentIframes(root) {
@@ -7777,7 +7899,8 @@
     let num = agentFrameNumByEl.get(frameEl);
     if (!num) {
       const info = frameInfoOf(frameEl);
-      num = info && typeof info.frameId === "number" && info.frameId > 0 ? info.frameId : agentNextFrameNum++;
+      const engineId = info && (typeof info.id === "number" ? info.id : info.frameId);
+      num = typeof engineId === "number" && engineId > 0 ? engineId : agentNextFrameNum++;
       agentFrameNumByEl.set(frameEl, num);
     }
     agentFrameElByNum.set(num, typeof WeakRef === "function" ? new WeakRef(frameEl) : frameEl);
@@ -7800,11 +7923,13 @@
         continue;
       }
       const id = agentFrameNum(element);
+      const info = frameInfoOf(element);
+      const frameUrl = (info && info.url) || element.src || "";
       frames.push({
         id,
         element,
         title: String(element.title || element.name || "").slice(0, 80),
-        src: String(element.src || "").slice(0, 200),
+        src: String(frameUrl).slice(0, 200),
         rect: {
           x: Math.round(rect.x),
           y: Math.round(rect.y),
@@ -7817,9 +7942,14 @@
   }
 
   function agentInViewport(rect) {
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + rect.height / 2;
-    return rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight;
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.bottom > 0 &&
+      rect.right > 0 &&
+      rect.top < window.innerHeight &&
+      rect.left < window.innerWidth
+    );
   }
 
   function agentPressTarget(element) {
@@ -7904,19 +8034,72 @@
     return false;
   }
 
-  function agentCoverOf(element, rect) {
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + rect.height / 2;
-    let hit = document.elementFromPoint(x, y);
-    while (hit && shadowRootOf(hit)) {
-      const inner = shadowRootOf(hit).elementFromPoint ? shadowRootOf(hit).elementFromPoint(x, y) : null;
-      if (!inner || inner === hit) break;
-      hit = inner;
+  function agentHitBelongsTo(hit, element) {
+    if (!hit) return false;
+    if (agentIsWithin(hit, element)) return true;
+    try {
+      const lbl = hit.closest && hit.closest("label");
+      if (lbl && lbl.control === element) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function agentProbePoint(element) {
+    const rects = [];
+    try {
+      const clientRects = element.getClientRects ? [...element.getClientRects()] : [];
+      for (const r of clientRects) {
+        if (r.width >= 2 && r.height >= 2 && agentInViewport(r)) rects.push(r);
+        if (rects.length >= 4) break;
+      }
+    } catch (_) {}
+    const bound = element.getBoundingClientRect();
+    if (!rects.length && agentInViewport(bound)) rects.push(bound);
+    let firstCover = null;
+    for (const r of rects) {
+      const left = Math.max(0, r.left);
+      const top = Math.max(0, r.top);
+      const right = Math.min(window.innerWidth - 1, r.right);
+      const bottom = Math.min(window.innerHeight - 1, r.bottom);
+      const w = right - left;
+      const h = bottom - top;
+      if (w < 1 || h < 1) continue;
+      for (const [fx, fy] of SPOTS) {
+        const x = left + w * fx;
+        const y = top + h * fy;
+        const hit = deepElementFromPoint(x, y);
+        if (agentHitBelongsTo(hit, element)) {
+          return { x, y, cover: null };
+        }
+        if (!firstCover && hit) firstCover = hit;
+      }
     }
-    if (hit && (agentIsWithin(hit, element) || (hit.contains && hit.contains(element)))) {
-      return null;
-    }
-    return hit || document.documentElement;
+    return {
+      x: Math.max(0, Math.min(window.innerWidth - 1, bound.left + bound.width / 2)),
+      y: Math.max(0, Math.min(window.innerHeight - 1, bound.top + bound.height / 2)),
+      cover: firstCover || document.documentElement,
+    };
+  }
+
+  function agentCoverOf(element, _rect) {
+    return agentProbePoint(element).cover;
+  }
+
+  function agentDescriptionOf(element) {
+    const direct = element.getAttribute && element.getAttribute("aria-description");
+    if (direct && direct.trim()) return direct.replace(/\s+/g, " ").trim().slice(0, 140);
+    const ids = (element.getAttribute && element.getAttribute("aria-describedby")) || "";
+    if (!ids.trim()) return "";
+    const root = element.getRootNode ? element.getRootNode() : document;
+    const parts = ids
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(id => {
+        const ref = (root.getElementById && root.getElementById(id)) || document.getElementById(id);
+        return ref ? String(ref.textContent || "").replace(/\s+/g, " ").trim() : "";
+      })
+      .filter(Boolean);
+    return parts.join(" ").slice(0, 140);
   }
 
   function agentControlItem(element, info) {
@@ -7925,6 +8108,32 @@
       role: info.role,
       label: agentAccessibleName(element) || agentNearbyLabel(element) || info.role,
     };
+    const desc = agentDescriptionOf(element);
+    if (desc && desc !== item.label) {
+      item.description = desc;
+    }
+    if (element.localName === "a") {
+      const rawHref = element.getAttribute("href");
+      if (rawHref && !rawHref.startsWith("javascript:")) {
+        try {
+          const abs = new URL(rawHref, document.baseURI).href;
+          const origin = window.location.origin;
+          item.href = (abs.startsWith(origin) ? abs.slice(origin.length) || "/" : abs).slice(0, 140);
+        } catch (_) {
+          item.href = rawHref.slice(0, 140);
+        }
+      }
+    }
+    if (element.localName === "input") {
+      const itype = (element.getAttribute("type") || "text").toLowerCase();
+      if (itype && itype !== "text" && itype !== "checkbox" && itype !== "radio" && itype !== "submit" && itype !== "button") {
+        item.inputType = itype;
+      }
+    }
+    const placeholder = element.getAttribute && element.getAttribute("placeholder");
+    if (placeholder && placeholder.trim() && placeholder.trim() !== item.label) {
+      item.placeholder = placeholder.trim().slice(0, 80);
+    }
     if (document.activeElement === element || deepActiveElement() === element) {
       item.focused = true;
     }
@@ -7973,12 +8182,11 @@
   function agentVisibleText(root, everywhere) {
     const words = [];
     let length = 0;
-    const walker = document.createTreeWalker(root || document.body, AGENT_SHOW_TEXT);
     const range = document.createRange();
-    let node;
-    while ((node = walker.nextNode()) && length < AGENT_MAX_TEXT) {
+    for (const node of deepTextNodes(root || document.body)) {
+      if (length >= AGENT_MAX_TEXT) break;
       const value = String(node.textContent || "").replace(/\s+/g, " ").trim();
-      const parent = node.parentElement;
+      const parent = node.parentElement || composedParent(node);
       if (
         !value ||
         !parent ||
@@ -7987,20 +8195,22 @@
       ) {
         continue;
       }
-      range.selectNodeContents(node);
-      const rect = range.getBoundingClientRect();
-      if (
-        rect.width > 0 &&
-        rect.height > 0 &&
-        (everywhere ||
-          (rect.bottom > 0 &&
-            rect.top < window.innerHeight &&
-            rect.right > 0 &&
-            rect.left < window.innerWidth))
-      ) {
-        words.push(value);
-        length += value.length + 1;
-      }
+      try {
+        range.selectNodeContents(node);
+        const rect = range.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          (everywhere ||
+            (rect.bottom > 0 &&
+              rect.top < window.innerHeight &&
+              rect.right > 0 &&
+              rect.left < window.innerWidth))
+        ) {
+          words.push(value);
+          length += value.length + 1;
+        }
+      } catch (_) {}
     }
     const text = words.join("\n");
     return { text: text.slice(0, AGENT_MAX_TEXT), cut: text.length > AGENT_MAX_TEXT };
@@ -8068,7 +8278,7 @@
       id: "e" + id,
       role,
       label: label || rel,
-      where: rect.top >= window.innerHeight ? "below" : "above",
+      where: rect.top >= window.innerHeight ? "below" : rect.bottom <= 0 ? "above" : "offscreen",
     };
   }
 
@@ -8172,23 +8382,30 @@
       if (cols < 2 && !(container.matches && container.matches(AGENT_TABLES))) return;
       candidates.push({ container, rows, cols });
     };
-    for (const table of document.querySelectorAll(AGENT_TABLES)) consider(table);
-    const parents = new Set();
-    if (document.body) {
-      for (const fifth of document.body.querySelectorAll(":nth-child(" + AGENT_MIN_ROWS + ")")) {
+    const visitDataRoot = root => {
+      if (!root || !root.querySelectorAll) return;
+      for (const table of root.querySelectorAll(AGENT_TABLES)) consider(table);
+      const parents = new Set();
+      for (const fifth of root.querySelectorAll(":nth-child(" + AGENT_MIN_ROWS + ")")) {
         if (fifth.parentElement) parents.add(fifth.parentElement);
       }
-    }
-    for (const parent of parents) {
-      if (Date.now() > deadline) break;
-      if (
-        parent &&
-        !(parent.closest && parent.closest(AGENT_TABLES)) &&
-        !(parent.matches && parent.matches("select,datalist,nav,head"))
-      ) {
-        consider(parent);
+      for (const parent of parents) {
+        if (Date.now() > deadline) break;
+        if (
+          parent &&
+          !(parent.closest && parent.closest(AGENT_TABLES)) &&
+          !(parent.matches && parent.matches("select,datalist,nav,head"))
+        ) {
+          consider(parent);
+        }
       }
-    }
+      for (const el of root.querySelectorAll("*")) {
+        if (Date.now() > deadline) break;
+        const shadow = shadowRootOf(el);
+        if (shadow) visitDataRoot(shadow);
+      }
+    };
+    visitDataRoot(document.body || document);
     candidates.sort((a, b) => b.rows.length * b.cols - a.rows.length * a.cols);
     const regions = [];
     for (const candidate of candidates) {
@@ -8226,29 +8443,75 @@
     });
   }
 
-  function agentScrollState() {
-    const target = document.body ? scrollTarget(true) : null;
-    if (!target || target === document.scrollingElement) {
+  function agentMainScroller() {
+    const root = document.scrollingElement || document.documentElement;
+    if (root && root.scrollHeight > (window.innerHeight || root.clientHeight || 0) + 4) {
+      return root;
+    }
+    // Find the largest visible vertical scrollable container (for SPA app-shell layouts where body is overflow:hidden).
+    let best = null;
+    let bestArea = 0;
+    const scanRoot = document.body || document.documentElement;
+    if (scanRoot) {
+      let checked = 0;
+      for (const el of deepElements(scanRoot)) {
+        if (++checked > 400) break;
+        if (el.localName === "textarea" || el.localName === "select") continue;
+        if (el.scrollHeight <= el.clientHeight + 8 || el.clientHeight < 120 || el.clientWidth < 120) continue;
+        const st = getComputedStyle(el);
+        if (!st || !/auto|scroll|overlay/.test(st.overflowY || "")) continue;
+        const rect = el.getBoundingClientRect();
+        if (!agentInViewport(rect)) continue;
+        const area = rect.width * rect.height;
+        if (area > bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      }
+    }
+    return best || root;
+  }
+
+  function agentScrollState(container) {
+    const root = document.scrollingElement || document.documentElement;
+    const target = container || agentMainScroller();
+    if (!target || target === root) {
       return {
-        y: Math.round(window.scrollY || 0),
-        height: (document.documentElement && document.documentElement.scrollHeight) || 0,
+        y: Math.round(window.scrollY || (root && root.scrollTop) || 0),
+        x: Math.round(window.scrollX || (root && root.scrollLeft) || 0),
+        height: (root && root.scrollHeight) || 0,
+        width: (root && root.scrollWidth) || 0,
         viewport: window.innerHeight || 0,
+        viewportW: window.innerWidth || 0,
       };
     }
     return {
       y: Math.round(target.scrollTop || 0),
+      x: Math.round(target.scrollLeft || 0),
       height: target.scrollHeight || 0,
+      width: target.scrollWidth || 0,
       viewport: target.clientHeight || 0,
+      viewportW: target.clientWidth || 0,
     };
   }
 
+  function agentNormalizeId(raw) {
+    let s = String(raw == null ? "" : raw).trim();
+    if (s.startsWith("[") && s.endsWith("]") && s.length > 2) {
+      s = s.slice(1, -1).trim();
+    }
+    return s;
+  }
+
   function agentParseFrameElementId(id) {
-    const match = /^f(\d+)\.(e\d+)$/.exec(String(id || ""));
+    const clean = agentNormalizeId(id);
+    const match = /^f(\d+)\.(.+)$/.exec(clean);
     return match ? { frame: Number(match[1]), local: match[2] } : null;
   }
 
   function agentResolveRegion(elementId) {
-    const match = /^e(\d+)$/.exec(String(elementId || ""));
+    const clean = agentNormalizeId(elementId);
+    const match = /^e(\d+)$/.exec(clean);
     const id = match && Number(match[1]);
     const element = id && agentDeref(agentPageState.nodes.get(id));
     if (!element || !element.isConnected || !agentPageState.regions.has(id)) {
@@ -8501,7 +8764,8 @@
   }
 
   function agentResolveElement(elementId) {
-    const match = /^e(\d+)$/.exec(String(elementId == null ? "" : elementId));
+    const clean = agentNormalizeId(elementId);
+    const match = /^e(\d+)$/.exec(clean);
     if (!match) {
       const err = new Error(
         elementId == null
@@ -8622,21 +8886,30 @@
       element.scrollIntoView({ block: "center", inline: "center" });
       rect = element.getBoundingClientRect();
     }
-    const cover = agentCoverOf(element, rect);
-    if (cover) {
+    let probe = agentProbePoint(element);
+    if (probe.cover) {
+      // Sticky headers/footers often cover elements near the top/bottom edge; center-scrolling clears them.
+      element.scrollIntoView({ block: "center", inline: "center" });
+      probe = agentProbePoint(element);
+    }
+    if (probe.cover) {
       const err = new Error(
-        agentDescribe(element) + " is covered by " + agentDescribe(cover) + ". Close what covers it or observe again."
+        agentDescribe(element) +
+          " is covered by " +
+          agentDescribe(probe.cover) +
+          ". Close what covers it or observe again."
       );
       err.stale = true;
       throw err;
     }
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    return { x: probe.x, y: probe.y };
   }
 
   function agentFlashPointer(x, y, color) {
     if (!color || !document.documentElement) return;
     try {
       const dot = document.createElement("div");
+      dot.setAttribute("data-zendia-agent-fx", "1");
       dot.style.cssText =
         "position:fixed;left:" +
         Math.round(x - 10) +
@@ -8657,32 +8930,41 @@
     } catch (_) {}
   }
 
-  function agentClick(element, color, quiet) {
-    const target = agentPressTarget(element) || element;
-    const { x, y } = agentHitPoint(target);
-    agentSynthesizing = true;
+  function agentDispatchInputEvents(element, text) {
+    const inputType = text ? "insertText" : "deleteContentBackward";
     try {
-      const opts = { clientX: x, clientY: y, button: 0, bubbles: true, cancelable: true, view: window };
-      target.dispatchEvent(new MouseEvent("mousemove", opts));
-      target.dispatchEvent(new MouseEvent("mousedown", Object.assign({ buttons: 1, detail: 1 }, opts)));
-      target.dispatchEvent(new MouseEvent("mouseup", Object.assign({ buttons: 0, detail: 1 }, opts)));
-      if (typeof target.click === "function") {
-        target.click();
+      if (typeof InputEvent === "function") {
+        element.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            inputType,
+            data: text || null,
+          })
+        );
       } else {
-        target.dispatchEvent(new MouseEvent("click", Object.assign({ detail: 1 }, opts)));
+        element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
       }
-      if (quiet && target.blur && document.activeElement === target) {
-        try {
-          target.blur();
-        } catch (_) {}
-      }
-    } finally {
-      agentSynthesizing = false;
+    } catch (_) {
+      element.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    if (color) agentFlashPointer(x, y, color);
+    element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   function agentSetNativeValue(element, text) {
+    try {
+      if (typeof InputEvent === "function") {
+        element.dispatchEvent(
+          new InputEvent("beforeinput", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            inputType: text ? "insertReplacementText" : "deleteContentBackward",
+            data: text || null,
+          })
+        );
+      }
+    } catch (_) {}
     const proto =
       element.localName === "textarea"
         ? window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype
@@ -8693,19 +8975,43 @@
     } else {
       element.value = text;
     }
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
+    agentDispatchInputEvents(element, text);
   }
 
+  const AGENT_PICKER_INPUT_TYPES = new Set(["date", "datetime-local", "month", "week", "time", "color", "range"]);
+
   function agentFill(element, text, color, quiet) {
-    if (!agentIsEditable(element, agentRoleOf(element))) {
+    const role = agentRoleOf(element);
+    if (!agentIsEditable(element, role)) {
       throw new Error(agentDescribe(element) + " cannot be typed into");
     }
-    agentClick(element, color, quiet);
     const plain = element.localName === "input" || element.localName === "textarea";
+    const inputType = plain ? (element.getAttribute("type") || "text").toLowerCase() : "";
+    const rect = element.getBoundingClientRect();
+    if (!agentInViewport(rect)) {
+      element.scrollIntoView({ block: "center", inline: "center" });
+    }
+    const at = element.getBoundingClientRect();
+    const cx = at.left + at.width / 2;
+    const cy = at.top + at.height / 2;
     agentSynthesizing = true;
     try {
-      if (!(quiet && plain) && typeof element.focus === "function") {
+      if (!AGENT_PICKER_INPUT_TYPES.has(inputType)) {
+        const opts = { clientX: cx, clientY: cy, button: 0, bubbles: true, cancelable: true, view: window };
+        try {
+          if (typeof PointerEvent === "function") {
+            element.dispatchEvent(new PointerEvent("pointerdown", Object.assign({ pointerId: 1, buttons: 1 }, opts)));
+          }
+        } catch (_) {}
+        element.dispatchEvent(new MouseEvent("mousedown", Object.assign({ buttons: 1, detail: 1 }, opts)));
+        element.dispatchEvent(new MouseEvent("mouseup", Object.assign({ buttons: 0, detail: 1 }, opts)));
+        try {
+          if (typeof PointerEvent === "function") {
+            element.dispatchEvent(new PointerEvent("pointerup", Object.assign({ pointerId: 1, buttons: 0 }, opts)));
+          }
+        } catch (_) {}
+      }
+      if (typeof element.focus === "function") {
         element.focus();
       }
       if (plain) {
@@ -8715,18 +9021,44 @@
         if (sel) {
           sel.selectAllChildren(element);
         }
-        let inserted = false;
+        let updated = false;
         try {
-          inserted = document.execCommand("insertText", false, text);
+          if (text === "") {
+            updated = document.execCommand("delete", false);
+          } else {
+            updated = document.execCommand("insertText", false, text);
+          }
         } catch (_) {}
-        if (!inserted) {
-          element.textContent = text;
-          element.dispatchEvent(new Event("input", { bubbles: true }));
+        const currentText = String(element.innerText || element.textContent || "").trim();
+        if (!updated || (text !== "" && !currentText.includes(text.trim()))) {
+          let beforeHandled = false;
+          try {
+            if (typeof InputEvent === "function") {
+              const ev = new InputEvent("beforeinput", {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                inputType: text ? "insertReplacementText" : "deleteContentBackward",
+                data: text || null,
+              });
+              beforeHandled = !element.dispatchEvent(ev);
+            }
+          } catch (_) {}
+          if (!beforeHandled) {
+            element.textContent = text;
+            agentDispatchInputEvents(element, text);
+          }
         }
+      }
+      if (quiet && plain && typeof element.blur === "function" && document.activeElement === element) {
+        try {
+          element.blur();
+        } catch (_) {}
       }
     } finally {
       agentSynthesizing = false;
     }
+    if (color) agentFlashPointer(cx, cy, color);
   }
 
   function agentOptionFor(element, choice) {
@@ -8752,17 +9084,26 @@
     if (!option) {
       throw new Error(agentDescribe(element) + ' has no option "' + choice + '"');
     }
-    const at = agentHitPoint(element);
+    const rect = element.getBoundingClientRect();
+    if (!agentInViewport(rect)) {
+      element.scrollIntoView({ block: "center", inline: "center" });
+    }
+    const at = element.getBoundingClientRect();
     agentSynthesizing = true;
     try {
       if (!quiet && typeof element.focus === "function") element.focus();
-      element.value = option.value;
+      if (element.multiple) {
+        option.selected = true;
+      } else {
+        element.selectedIndex = option.index;
+        option.selected = true;
+      }
       element.dispatchEvent(new Event("input", { bubbles: true }));
       element.dispatchEvent(new Event("change", { bubbles: true }));
     } finally {
       agentSynthesizing = false;
     }
-    if (color) agentFlashPointer(at.x, at.y, color);
+    if (color) agentFlashPointer(at.left + at.width / 2, at.top + at.height / 2, color);
   }
 
   function agentParseKey(text) {
@@ -8787,55 +9128,9 @@
     return { key, info: { code: "", keyCode }, modifiers };
   }
 
-  function agentPress(text, element, quiet) {
-    const parsed = agentParseKey(text);
-    if (!parsed) {
-      throw new Error(
-        'Unknown key "' +
-          text +
-          '". Use a key such as Enter, Escape, Tab, Space, ArrowDown or a character, with modifiers like Shift+Tab or Control+a.'
-      );
-    }
-    const { key, info, modifiers } = parsed;
-    const target = element || document.activeElement || document.body || document.documentElement;
-    const init = {
-      key,
-      code: info.code,
-      keyCode: info.keyCode,
-      which: info.keyCode,
-      bubbles: true,
-      cancelable: true,
-    };
-    for (const mod of modifiers) init[mod.flag] = true;
-    agentSynthesizing = true;
-    try {
-      if (!quiet && element && typeof element.focus === "function") element.focus();
-      const down = new KeyboardEvent("keydown", init);
-      const proceed = target.dispatchEvent(down);
-      if (proceed && ([...key].length === 1 || key === "Enter")) {
-        target.dispatchEvent(new KeyboardEvent("keypress", init));
-      }
-      target.dispatchEvent(new KeyboardEvent("keyup", init));
-      if (
-        proceed &&
-        key === "Enter" &&
-        !modifiers.length &&
-        target.form &&
-        target.localName === "input"
-      ) {
-        if (typeof target.form.requestSubmit === "function") {
-          target.form.requestSubmit();
-        } else {
-          target.form.submit();
-        }
-      }
-    } finally {
-      agentSynthesizing = false;
-    }
-  }
-
   function agentRegard(elementId) {
-    const match = /^e(\d+)$/.exec(String(elementId || ""));
+    const clean = agentNormalizeId(elementId);
+    const match = /^e(\d+)$/.exec(clean);
     const id = match && Number(match[1]);
     const acted = id && agentDeref(agentPageState.nodes.get(id));
     if (!acted || !acted.isConnected || !agentPageState.guards.has(id)) return;
@@ -8848,6 +9143,19 @@
     }
   }
 
+  async function agentRegardDeep(elementId) {
+    if (!elementId) return;
+    const inFrame = agentParseFrameElementId(elementId);
+    if (inFrame) {
+      const frameEl = agentDeref(agentFrameElByNum.get(inFrame.frame));
+      if (frameEl && frameEl.isConnected) {
+        await evalInFrame(frameEl, { op: "agent_version", regard_element: inFrame.local, _depth: AGENT_MAX_FRAME_DEPTH });
+      }
+      return;
+    }
+    agentRegard(elementId);
+  }
+
   async function agentAct(request) {
     const inFrame = agentParseFrameElementId(request.element);
     if (inFrame) {
@@ -8855,25 +9163,69 @@
       if (!frameEl || !frameEl.isConnected) {
         return { ok: false, stale: true, error: request.element + " is no longer on the page. Observe again." };
       }
+      if (document.body) agentWatch();
+      const topBeforeVersion = agentPageState.version;
+      const topBeforeHref = location.href;
       const sub = await evalInFrame(frameEl, {
         op: "agent_act",
         action: request.action,
         element: inFrame.local,
         text: request.text,
+        x: request.x,
+        y: request.y,
         agent_color: request.agent_color,
         quiet: request.quiet,
       });
       const res =
         (sub && sub.data) || { ok: false, stale: true, error: request.element + " is no longer on the page. Observe again." };
-      if (res && res.ok && res.trusted_click) {
-        const box = frameBox(frameEl);
-        res.trusted_click = {
-          x: box.left + Number(res.trusted_click.x || 0),
-          y: box.top + Number(res.trusted_click.y || 0),
-        };
-        agentSynthesizingUntil = Date.now() + 700;
-      } else if (res && res.ok && res.trusted_key) {
-        agentSynthesizingUntil = Date.now() + 700;
+      if (res && res.ok) {
+        const ptrKey = res.trusted_click
+          ? "trusted_click"
+          : res.trusted_double_click
+            ? "trusted_double_click"
+            : res.trusted_right_click
+              ? "trusted_right_click"
+              : res.trusted_hover
+                ? "trusted_hover"
+                : null;
+        if (ptrKey) {
+          let box = frameBox(frameEl);
+          let mappedX = box.left + Number(res[ptrKey].x || 0) * box.scaleX;
+          let mappedY = box.top + Number(res[ptrKey].y || 0) * box.scaleY;
+          if (mappedX < 0 || mappedY < 0 || mappedX >= window.innerWidth || mappedY >= window.innerHeight) {
+            frameEl.scrollIntoView({ block: "center", inline: "center" });
+            box = frameBox(frameEl);
+            mappedX = box.left + Number(res[ptrKey].x || 0) * box.scaleX;
+            mappedY = box.top + Number(res[ptrKey].y || 0) * box.scaleY;
+          }
+          if (!frameShowsAt(frameEl, mappedX, mappedY)) {
+            const cover = deepElementFromPoint(mappedX, mappedY);
+            return {
+              ok: false,
+              stale: true,
+              error:
+                "Frame f" +
+                inFrame.frame +
+                " is covered by " +
+                agentDescribe(cover) +
+                ". Close what covers it or observe again.",
+            };
+          }
+          res[ptrKey] = { x: mappedX, y: mappedY };
+          res.frame_id = String(inFrame.frame);
+          res.frame_before_version = res.before_version;
+          res.before_version = topBeforeVersion;
+          res.before_href = topBeforeHref;
+          res.regard_element = agentNormalizeId(request.element);
+          agentSynthesizingUntil = Date.now() + 700;
+        } else if (res.trusted_key || res.trusted_type) {
+          res.frame_id = String(inFrame.frame);
+          res.frame_before_version = res.before_version;
+          res.before_version = topBeforeVersion;
+          res.before_href = topBeforeHref;
+          res.regard_element = agentNormalizeId(request.element);
+          agentSynthesizingUntil = Date.now() + 700;
+        }
       }
       return res;
     }
@@ -8894,27 +9246,74 @@
     window.addEventListener("pagehide", onUnload);
     try {
       const action = request.action;
-      const elementId = request.element || null;
+      const elementId = request.element ? agentNormalizeId(request.element) : null;
       const text = request.text;
+      const coordX = typeof request.x === "number" && Number.isFinite(request.x) ? request.x : null;
+      const coordY = typeof request.y === "number" && Number.isFinite(request.y) ? request.y : null;
       const color = request.agent_color || null;
       const quiet = !!request.quiet;
       let done;
       switch (action) {
         case "scroll": {
-          if (elementId) {
-            const element = agentResolveElement(elementId);
-            element.scrollIntoView({ block: "center" });
+          const dir = String(text || "").trim().toLowerCase();
+          if (elementId && !dir) {
+            let element;
+            try {
+              element = agentResolveElement(elementId);
+            } catch (_) {
+              element = agentResolveRegion(elementId);
+            }
+            element.scrollIntoView({ block: "center", inline: "center" });
             await agentSettle(element, false);
             done = "Scrolled " + agentDescribe(element) + " into view";
           } else {
-            const up = text === "up";
-            const from = agentScrollState().y;
-            await scroll({ motion: up ? "page_up" : "page_down", count: 1, smooth: false });
-            await agentSettle(null, false);
-            if (agentScrollState().y === from) {
-              done = "Did not scroll: already at the " + (up ? "top" : "bottom");
+            let target = null;
+            if (elementId) {
+              try {
+                target = agentResolveElement(elementId);
+              } catch (_) {
+                target = agentResolveRegion(elementId);
+              }
             } else {
-              done = "Scrolled " + (up ? "up" : "down");
+              target = agentMainScroller();
+            }
+            const root = document.scrollingElement || document.documentElement;
+            const isWin = !target || target === root || target === document.body;
+            const before = agentScrollState(isWin ? null : target);
+            const stepY = Math.max(120, Math.round((before.viewport || window.innerHeight || 600) * 0.85));
+            const stepX = Math.max(120, Math.round((before.viewportW || window.innerWidth || 800) * 0.75));
+            const doScroll = (dx, dy) => {
+              if (isWin) window.scrollBy(dx, dy);
+              else target.scrollBy(dx, dy);
+            };
+            const doScrollTo = (x, y) => {
+              if (isWin) window.scrollTo(x, y);
+              else target.scrollTo(x, y);
+            };
+            let labelDir = dir || "down";
+            if (labelDir === "up") doScroll(0, -stepY);
+            else if (labelDir === "left") doScroll(-stepX, 0);
+            else if (labelDir === "right") doScroll(stepX, 0);
+            else if (labelDir === "top") doScrollTo(before.x, 0);
+            else if (labelDir === "bottom") doScrollTo(before.x, before.height);
+            else {
+              labelDir = "down";
+              doScroll(0, stepY);
+            }
+            await agentSettle(isWin ? null : target, false);
+            const after = agentScrollState(isWin ? null : target);
+            if (after.y === before.y && after.x === before.x) {
+              const edge =
+                labelDir === "up" || labelDir === "top"
+                  ? "top"
+                  : labelDir === "left"
+                    ? "left edge"
+                    : labelDir === "right"
+                      ? "right edge"
+                      : "bottom";
+              done = "Did not scroll: already at the " + edge;
+            } else {
+              done = "Scrolled " + labelDir + (elementId ? " in " + agentDescribe(target) : "");
             }
           }
           break;
@@ -8927,7 +9326,7 @@
             throw new Error(
               'Unknown key "' +
                 keyText +
-                '". Use a key such as Enter, Escape, Tab, Space, ArrowDown or a character, with modifiers like Shift+Tab or Control+a.'
+                '". Use a key such as Enter, Escape, Tab, Space, ArrowDown, F5 or a character, with modifiers like Shift+Tab or Control+a.'
             );
           }
           if (element) {
@@ -8957,6 +9356,7 @@
             changed: true,
             before_version: beforeVersion,
             before_href: beforeHref,
+            regard_element: elementId,
             trusted_key: {
               key: parsed.key,
               shift: parsed.modifiers.some(m => m.flag === "shiftKey"),
@@ -8966,41 +9366,115 @@
             },
           };
         }
-        case "click": {
-          const element = await agentRevealElement(elementId);
-          const what = agentDescribe(element);
-          const target = agentPressTarget(element) || element;
-          const { x, y } = agentHitPoint(target);
-          if (color) agentFlashPointer(x, y, color);
-          agentRegard(elementId);
-          agentSynthesizingUntil = Date.now() + 700;
+        case "type": {
+          const element = elementId ? await agentRevealElement(elementId) : null;
+          const typed = text != null ? String(text) : "";
+          if (!typed) {
+            throw new Error('type needs "text" to type');
+          }
+          if (element) {
+            const rect = element.getBoundingClientRect();
+            if (!agentInViewport(rect)) {
+              element.scrollIntoView({ block: "center", inline: "center" });
+            }
+            agentSynthesizing = true;
+            try {
+              if (typeof element.focus === "function") element.focus();
+            } finally {
+              agentSynthesizing = false;
+            }
+            if (color) {
+              const r = element.getBoundingClientRect();
+              agentFlashPointer(r.x + r.width / 2, r.y + r.height / 2, color);
+            }
+          }
+          agentSynthesizingUntil = Date.now() + Math.max(800, typed.length * 40);
+          done = "Typed into " + (element ? agentDescribe(element) : "focused element");
           return {
             ok: true,
-            done: "Clicked " + what,
+            done,
             navigated: null,
             changed: true,
             before_version: beforeVersion,
             before_href: beforeHref,
-            trusted_click: { x, y },
+            regard_element: elementId,
+            trusted_type: { text: typed },
           };
         }
+        case "click":
+        case "double_click":
+        case "right_click":
+        case "hover": {
+          let x, y, what;
+          if (elementId) {
+            const element = await agentRevealElement(elementId);
+            what = agentDescribe(element);
+            const target = agentPressTarget(element) || element;
+            const pt = agentHitPoint(target);
+            x = pt.x;
+            y = pt.y;
+          } else if (coordX !== null && coordY !== null) {
+            x = Math.max(0, Math.min(window.innerWidth - 1, coordX));
+            y = Math.max(0, Math.min(window.innerHeight - 1, coordY));
+            what = "(" + Math.round(x) + ", " + Math.round(y) + ")";
+          } else {
+            throw new Error('This needs "element" (an id such as e12) or viewport coordinates x and y');
+          }
+          if (color) agentFlashPointer(x, y, color);
+          agentSynthesizingUntil = Date.now() + 700;
+          const verb =
+            action === "double_click"
+              ? "Double-clicked "
+              : action === "right_click"
+                ? "Right-clicked "
+                : action === "hover"
+                  ? "Hovered "
+                  : "Clicked ";
+          const field =
+            action === "double_click"
+              ? "trusted_double_click"
+              : action === "right_click"
+                ? "trusted_right_click"
+                : action === "hover"
+                  ? "trusted_hover"
+                  : "trusted_click";
+          const out = {
+            ok: true,
+            done: verb + what,
+            navigated: null,
+            changed: true,
+            before_version: beforeVersion,
+            before_href: beforeHref,
+            regard_element: elementId,
+          };
+          out[field] = { x, y };
+          return out;
+        }
+        case "clear":
         case "fill":
         case "select": {
           const element = await agentRevealElement(elementId);
           const what = agentDescribe(element);
-          if (action === "fill") {
+          if (action === "clear") {
+            agentFill(element, "", color, quiet);
+          } else if (action === "fill") {
             agentFill(element, text != null ? String(text) : "", color, quiet);
           } else {
             agentSelect(element, text != null ? String(text) : "", color, quiet);
           }
           const autocomplete = action === "fill" && element.getAttribute("role") === "combobox";
           await agentSettle(element, autocomplete);
-          if (action === "fill") done = "Typed into " + what;
+          if (action === "clear") done = "Cleared " + what;
+          else if (action === "fill") done = "Typed into " + what;
           else done = 'Selected "' + String(text != null ? text : "") + '" in ' + what;
           break;
         }
         default:
-          throw new Error('Unknown action "' + action + '". Use click, fill, select, press or scroll.');
+          throw new Error(
+            'Unknown action "' +
+              action +
+              '". Use click, double_click, right_click, hover, fill, clear, type, select, press or scroll.'
+          );
       }
       if (!navigated && location.href !== beforeHref) {
         navigated = "same-document";
@@ -9029,14 +9503,21 @@
   async function agentFetch(request) {
     const url = String(request.url || "");
     const method = String(request.method || "GET").toUpperCase();
-    const headers = request.headers && typeof request.headers === "object" ? request.headers : {};
+    const rawHeaders = request.headers && typeof request.headers === "object" ? request.headers : {};
+    const headers = {};
+    let hasAccept = false;
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (String(k).toLowerCase() === "accept") hasAccept = true;
+      headers[k] = v;
+    }
+    if (!hasAccept) headers.Accept = "application/json, text/plain, */*";
     const body = request.body !== undefined && request.body !== null ? String(request.body) : null;
     const started = Date.now();
     const send = credentials => {
       const init = {
         method,
         credentials,
-        headers: Object.assign({ Accept: "application/json, text/plain, */*" }, headers),
+        headers,
       };
       if (body !== null && method !== "GET" && method !== "HEAD") {
         init.body = body;
@@ -9044,11 +9525,7 @@
       return fetch(url, init);
     };
     try {
-      const safe = method === "GET" || method === "HEAD";
-      const response = await send("include").catch(e => {
-        if (!safe) throw e;
-        return send("same-origin");
-      });
+      const response = await send("include").catch(() => send("same-origin"));
       const length = Number(response.headers.get("content-length")) || 0;
       if (length > AGENT_FETCH_MAX_BYTES) {
         if (response.body && response.body.cancel) response.body.cancel();
@@ -9056,15 +9533,44 @@
           error: "That response is " + length + " bytes, more than the " + AGENT_FETCH_MAX_BYTES + " that can be read.",
         };
       }
-      const text = await response.text();
+      const MAX_BODY_CHARS = 1024 * 1024;
+      let text = "";
+      let truncated = false;
+      if (response.body && typeof response.body.getReader === "function") {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let bytesRead = 0;
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          if (chunk.value) {
+            bytesRead += chunk.value.byteLength;
+            text += decoder.decode(chunk.value, { stream: true });
+            if (text.length > MAX_BODY_CHARS || bytesRead > AGENT_FETCH_MAX_BYTES) {
+              truncated = true;
+              text = text.slice(0, MAX_BODY_CHARS);
+              try {
+                await reader.cancel();
+              } catch (_) {}
+              break;
+            }
+          }
+        }
+        if (!truncated) text += decoder.decode();
+      } else {
+        text = await response.text();
+        if (text.length > MAX_BODY_CHARS) {
+          truncated = true;
+          text = text.slice(0, MAX_BODY_CHARS);
+        }
+      }
       const mime = String(response.headers.get("content-type") || "").split(";")[0].trim();
-      const truncated = text.length > 1024 * 1024;
       return {
         status: response.status,
         mime,
         ms: Date.now() - started,
         size: text.length,
-        body: truncated ? text.slice(0, 1024 * 1024) : text,
+        body: text,
         truncated,
         url: response.url || url,
         method,
@@ -9084,6 +9590,9 @@
   async function agentVersion(request) {
     const depth = (request && request._depth) || 0;
     if (document.body) agentWatch();
+    if (request && request.regard_element) {
+      await agentRegardDeep(request.regard_element);
+    }
     const rawFrames = document.body ? agentVisibleFrames() : [];
     const childVersions = {};
     if (depth < AGENT_MAX_FRAME_DEPTH) {
@@ -9092,18 +9601,21 @@
         childVersions[String(frame.id)] = sub && sub.data ? sub.data.version : "error";
       }
     }
+    const age = agentLastUserInputAt ? Math.max(0, Date.now() - agentLastUserInputAt) : 999999999;
     return {
       version: document.body ? agentPageState.version : 0,
       loading: document.readyState === "loading",
       url: document.URL,
       frames: rawFrames.map(f => f.id),
       child_versions: childVersions,
-      user_input_age_ms: agentLastUserInputAt ? Math.max(0, Date.now() - agentLastUserInputAt) : 999999999,
+      userInputAgeMs: age,
+      user_input_age_ms: age,
     };
   }
 
   // Page-side network recording for network_list / network_read / network_fetch without touching upstream C++.
   let agentNetworkInstalled = false;
+  let agentNetworkMainHookActive = false;
   const agentNetworkBuffer = [];
   const agentSeenResources = new Set();
 
@@ -9134,7 +9646,11 @@
       }
     } catch (_) {}
 
+    window.addEventListener("__zendia_net_ready", () => {
+      agentNetworkMainHookActive = true;
+    });
     window.addEventListener("__zendia_net_entry", ev => {
+      agentNetworkMainHookActive = true;
       try {
         const entry = typeof ev.detail === "string" ? JSON.parse(ev.detail) : ev.detail;
         if (entry && entry.url) {
@@ -9148,7 +9664,7 @@
     try {
       const script = document.createElement("script");
       script.textContent =
-        "(function(){if(window.__zendiaNetHooked)return;window.__zendiaNetHooked=true;" +
+        "(function(){if(window.__zendiaNetHooked){try{window.dispatchEvent(new Event('__zendia_net_ready'));}catch(_){}return;}window.__zendiaNetHooked=true;try{window.dispatchEvent(new Event('__zendia_net_ready'));}catch(_){}" +
         "var TEXT=/json|xml|^text\\/|graphql|csv|javascript|x-www-form/i;" +
         "function emit(e){try{window.dispatchEvent(new CustomEvent('__zendia_net_entry',{detail:JSON.stringify(e)}));}catch(_){}}" +
         "var origFetch=window.fetch;" +
@@ -9183,7 +9699,7 @@
 
   function agentNetworkDrain() {
     agentNetworkStart();
-    // Also harvest PerformanceResourceTiming for non-XHR/fetch assets (scripts, styles, images, fonts, media).
+    // Also harvest PerformanceResourceTiming for non-XHR/fetch assets (and for fetch/XHR if CSP blocked inline hook).
     try {
       const resources = performance.getEntriesByType("resource") || [];
       for (const r of resources) {
@@ -9191,8 +9707,10 @@
         if (agentSeenResources.has(key)) continue;
         agentSeenResources.add(key);
         const init = String(r.initiatorType || "").toLowerCase();
-        if (init === "fetch" || init === "xmlhttprequest") continue;
+        if (agentNetworkMainHookActive && (init === "fetch" || init === "xmlhttprequest")) continue;
         const typeMap = {
+          fetch: "fetch",
+          xmlhttprequest: "xhr",
           script: "script",
           link: "style",
           css: "style",
@@ -9424,6 +9942,55 @@
     };
   }
 
+  async function agentMediaSnapshotTree(request) {
+    const depth = (request && request._depth) || 0;
+    const snap = agentMediaSnapshot();
+    const frames = [];
+    if (depth < AGENT_MAX_FRAME_DEPTH && document.body) {
+      const rawFrames = agentVisibleFrames();
+      const subs = await Promise.all(
+        rawFrames.slice(0, AGENT_MAX_FRAMES).map(async frame => {
+          if (agentCaptchaOfUrl(frame.src)) return null;
+          const sub = await evalInFrame(frame.element, { op: "agent_media_snapshot", _depth: depth + 1 });
+          return {
+            id: "f" + frame.id,
+            src: frame.src,
+            media: sub && sub.data ? sub.data : null,
+          };
+        })
+      );
+      for (const s of subs) {
+        if (s && s.media && ((s.media.items && s.media.items.length) || s.media.session || (s.media.frames && s.media.frames.length))) {
+          frames.push(s);
+        }
+      }
+    }
+    snap.frames = frames;
+    return snap;
+  }
+
+  function agentDiffMediaTree(before, after) {
+    if (!after) return null;
+    const beforeItems = (before && before.items) || [];
+    const items = (after.items || []).map((item, idx) => {
+      const prev = beforeItems[idx];
+      const delta = prev && typeof prev.currentTime === "number" ? Math.round((item.currentTime - prev.currentTime) * 100) / 100 : 0;
+      const advancing = !item.paused && !item.ended && delta >= 0.15;
+      let state = item.state;
+      if (state === "playing" && !advancing) state = "stalled";
+      return Object.assign({}, item, { deltaTime: delta, advancing, state });
+    });
+    const beforeFrames = new Map(((before && before.frames) || []).map(f => [f.id, f.media]));
+    const frames = (after.frames || [])
+      .map(f => ({
+        id: f.id,
+        src: f.src,
+        media: agentDiffMediaTree(beforeFrames.get(f.id), f.media),
+      }))
+      .filter(f => f.media && ((f.media.items && f.media.items.length) || f.media.session || (f.media.frames && f.media.frames.length)));
+    return Object.assign({}, after, { items, frames });
+  }
+
   async function agentMediaCheck(request) {
     const sampleMs = Math.max(300, Math.min(5000, Number(request && request.sample_ms) || 1000));
     const depth = (request && request._depth) || 0;
@@ -9446,19 +10013,17 @@
       }
     }
 
-    const framePromises = [];
-    if (depth < AGENT_MAX_FRAME_DEPTH) {
-      const rawFrames = document.body ? agentVisibleFrames() : [];
-      for (const frame of rawFrames.slice(0, AGENT_MAX_FRAMES)) {
-        if (agentCaptchaOfUrl(frame.src)) continue;
-        framePromises.push(
-          evalInFrame(frame.element, { op: "agent_media_check", sample_ms: sampleMs, _depth: depth + 1 }).then(sub => ({
-            id: "f" + frame.id,
-            src: frame.src,
-            media: sub && sub.data ? sub.data : null,
-          }))
-        );
-      }
+    // Take an instant pre-sample snapshot of visible child frames (stays well under Ladybird's 1s cross-process frame eval timeout).
+    const beforeFrames = new Map();
+    if (depth < AGENT_MAX_FRAME_DEPTH && document.body) {
+      const rawFrames = agentVisibleFrames();
+      await Promise.all(
+        rawFrames.slice(0, AGENT_MAX_FRAMES).map(async frame => {
+          if (agentCaptchaOfUrl(frame.src)) return;
+          const sub = await evalInFrame(frame.element, { op: "agent_media_snapshot", _depth: depth + 1 });
+          if (sub && sub.data) beforeFrames.set("f" + frame.id, sub.data);
+        })
+      );
     }
 
     const tStart = Date.now();
@@ -9484,9 +10049,28 @@
       return desc;
     });
 
-    const frames = (await Promise.all(framePromises)).filter(
-      f => f.media && ((f.media.items && f.media.items.length) || f.media.session)
-    );
+    const frames = [];
+    if (depth < AGENT_MAX_FRAME_DEPTH && document.body) {
+      const rawFrames = agentVisibleFrames();
+      const subs = await Promise.all(
+        rawFrames.slice(0, AGENT_MAX_FRAMES).map(async frame => {
+          if (agentCaptchaOfUrl(frame.src)) return null;
+          const sub = await evalInFrame(frame.element, { op: "agent_media_snapshot", _depth: depth + 1 });
+          if (!sub || !sub.data) return null;
+          const fid = "f" + frame.id;
+          return {
+            id: fid,
+            src: frame.src,
+            media: agentDiffMediaTree(beforeFrames.get(fid), sub.data),
+          };
+        })
+      );
+      for (const f of subs) {
+        if (f && f.media && ((f.media.items && f.media.items.length) || f.media.session || (f.media.frames && f.media.frames.length))) {
+          frames.push(f);
+        }
+      }
+    }
 
     return {
       pageTitle: String(document.title || "").slice(0, 200),

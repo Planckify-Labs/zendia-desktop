@@ -193,21 +193,23 @@ pub struct AgentLog {
     start: Instant,
     stdout_enabled: bool,
     secrets: Mutex<BTreeSet<String>>,
-    write_lock: Mutex<()>,
+    file: Mutex<Option<fs::File>>,
 }
 
 impl AgentLog {
     pub fn new(logs_dir: &Path, agent: &str, enabled: bool, stdout_enabled: bool) -> Self {
         let mut path = None;
+        let mut handle = None;
         if enabled && fs::create_dir_all(logs_dir).is_ok() {
             #[cfg(unix)]
             let _ = fs::set_permissions(logs_dir, fs::Permissions::from_mode(0o700));
             let file_path = logs_dir.join(format!("{}-{}-{}.jsonl", utc_stamp(), agent, rand_suffix()));
-            if fs::write(&file_path, "").is_ok() {
+            if let Ok(f) = OpenOptions::new().create(true).append(true).open(&file_path) {
                 #[cfg(unix)]
                 let _ = fs::set_permissions(&file_path, fs::Permissions::from_mode(0o600));
                 prune_logs(logs_dir);
                 path = Some(file_path);
+                handle = Some(f);
             }
         }
         Self {
@@ -216,7 +218,7 @@ impl AgentLog {
             start: Instant::now(),
             stdout_enabled,
             secrets: Mutex::new(BTreeSet::new()),
-            write_lock: Mutex::new(()),
+            file: Mutex::new(handle),
         }
     }
 
@@ -266,8 +268,11 @@ impl AgentLog {
         }
 
         if let Some(ref path) = self.path {
-            let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                *guard = OpenOptions::new().create(true).append(true).open(path).ok();
+            }
+            if let Some(ref mut file) = *guard {
                 let _ = writeln!(file, "{line}");
             }
         }

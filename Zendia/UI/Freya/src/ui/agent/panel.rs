@@ -47,7 +47,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zendia_browser_core::agent::{
     AGENT_PANEL_ID, AttachmentKind, InstructionAttachment, MediaCompatibilityIssue, SteerStatus,
-    check_media_compatibility, format_duration_secs, format_file_size, seed_of, working_word,
+    check_media_compatibility, format_duration_secs, format_file_size, same_agent_id, seed_of, working_word,
 };
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout};
@@ -310,24 +310,9 @@ impl Component for AgentPanel {
             )
         };
 
-        // Restore undelivered steer text into the composer when a run stops with queued messages.
-        let mut last_restored_unsent = use_state(|| None::<(ConversationId, String)>);
-        let unsent_pair = active_conv
-            .as_ref()
-            .and_then(|c| active_unsent.as_ref().map(|t| (c.id, t.clone())));
-        if let Some((cid, text)) = unsent_pair.clone() {
-            if *last_restored_unsent.peek() != Some((cid, text.clone())) {
-                last_restored_unsent.set(Some((cid, text.clone())));
-                let mut ct = composer_text;
-                if ct.peek().trim().is_empty() {
-                    ct.set(text);
-                }
-            }
-        } else if last_restored_unsent.peek().is_some() {
-            last_restored_unsent.set(None);
-        }
-
         // AP-14: Save and restore per-conversation composer drafts & staged attachments when switching tabs or chats.
+        // Run this BEFORE restoring `active_unsent` so switching chats never overwrites restored unsent text or leaks
+        // it into the previous conversation's draft.
         let current_conv_id = active_conv.as_ref().map(|c| c.id);
         let current_draft_key = (active_tab_id, current_conv_id);
         if *last_draft_conv.peek() != Some(current_draft_key) {
@@ -376,6 +361,23 @@ impl Component for AgentPanel {
             last_draft_conv.set(Some(current_draft_key));
         }
 
+        // Restore undelivered steer text into the composer when a run stops with queued messages.
+        let mut last_restored_unsent = use_state(|| None::<(ConversationId, String)>);
+        let unsent_pair = active_conv
+            .as_ref()
+            .and_then(|c| active_unsent.as_ref().map(|t| (c.id, t.clone())));
+        if let Some((cid, text)) = unsent_pair.clone() {
+            if *last_restored_unsent.peek() != Some((cid, text.clone())) {
+                last_restored_unsent.set(Some((cid, text.clone())));
+                let mut ct = composer_text;
+                if ct.peek().trim().is_empty() {
+                    ct.set(text);
+                }
+            }
+        } else if last_restored_unsent.peek().is_some() {
+            last_restored_unsent.set(None);
+        }
+
         // A reply finished while the panel was closed is seen once the panel shows it.
         let unseen_conversation = active_conv.as_ref().filter(|conv| conv.unseen).map(|conv| conv.id);
         use_side_effect_with_deps(&unseen_conversation, {
@@ -388,7 +390,7 @@ impl Component for AgentPanel {
         });
 
         // Another conversation (or replaced fixture) snaps immediately to its end (`AP-15`); a newly sent request in
-        // the same conversation glides to the top.
+        // the same conversation smoothly scrolls to reveal the latest message when content overflows the viewport.
         let shown = (
             active_conv.as_ref().map(|conv| conv.id),
             active_conv.as_ref().and_then(|conv| conv.steps.first().map(|s| s.id)),
@@ -452,6 +454,7 @@ impl Component for AgentPanel {
         let is_working = active_conv
             .as_ref()
             .is_some_and(|c| c.status == ConversationStatus::Working);
+        let is_stoppable = is_working || pending_confirm.is_some();
 
         // Compute 4-state dictation phase (`DC-01`).
         let hold_key_spec = core.model().read().settings.dictation_hold_key.clone();
@@ -632,7 +635,10 @@ impl Component for AgentPanel {
                             .icon_size(IconSize::Regular)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
-                                core_new.invoke_or_log(Command::AgentNew { tab_id: active_tab_id });
+                                core_new.invoke_or_log(Command::AgentNew {
+                                    tab_id: active_tab_id,
+                                    agent_id: None,
+                                });
                             }),
                     )
                     .maybe_child(captcha_finding.as_ref().map(|_| {
@@ -726,7 +732,7 @@ impl Component for AgentPanel {
                                 .child(
                                     label()
                                         .width(Size::fill())
-                                        .text(service_reason)
+                                        .text(service_reason.clone())
                                         .font_size(11.0)
                                         .color(theme.color(ThemeRole::TextMuted))
                                         .max_lines(2)
@@ -925,6 +931,8 @@ impl Component for AgentPanel {
                         .on_wheel(move |e: Event<WheelEventData>| {
                             if e.delta_y > 0.0 {
                                 follow.release();
+                            } else if e.delta_y < 0.0 {
+                                follow.restick_if_near_end();
                             }
                         })
                         .on_sized(move |e: Event<SizedEventData>| {
@@ -1104,6 +1112,9 @@ impl Component for AgentPanel {
             let conv_id_opt = active_conv.as_ref().map(|c| c.id);
             let draft_key_send = (active_tab_id, conv_id_opt);
             let aid_send = active_agent_id.clone();
+            let service_down_send = is_service_down;
+            let service_reason_send = service_reason.clone();
+            let has_available_agents_send = !available_agents.is_empty();
             move || {
                 let text = composer_text.peek().trim().to_string();
                 let files = dock_state
@@ -1112,36 +1123,52 @@ impl Component for AgentPanel {
                 if text.is_empty() && files.is_empty() {
                     return;
                 }
-                let mut ct = composer_text;
-                ct.set(String::new());
-                let mut map = drafts.peek().clone();
-                map.remove(&draft_key_send);
-                drafts.set(map);
-                let mut att_map = staged_drafts.peek().clone();
-                att_map.remove(&draft_key_send);
-                staged_drafts.set(att_map);
-                media_ack.set_if_modified(None);
-                notice_text.set_if_modified(None);
-                if let Some(mut ds) = dock_state {
-                    ds.staged_attachments.set(Vec::new());
+                if service_down_send {
+                    notice_text.set(Some(service_reason_send.clone()));
+                    return;
                 }
-                if files.is_empty() {
-                    core_send.invoke_or_log(Command::AgentSend {
+                if !has_available_agents_send {
+                    notice_text.set(Some("No agent available to handle this request.".to_string()));
+                    return;
+                }
+                let result = if files.is_empty() {
+                    core_send.invoke(Command::AgentSend {
                         conversation_id: conv_id_opt,
                         agent_id: Some(aid_send.clone()),
                         prompt: text,
-                    });
+                    })
                 } else {
                     let file_paths = files
                         .into_iter()
                         .map(|f| if f.path.is_empty() { f.name } else { f.path })
                         .collect();
-                    core_send.invoke_or_log(Command::AgentSendWithFiles {
+                    core_send.invoke(Command::AgentSendWithFiles {
                         conversation_id: conv_id_opt,
                         agent_id: Some(aid_send.clone()),
                         prompt: text,
                         files: file_paths,
-                    });
+                    })
+                };
+                match result {
+                    Ok(()) => {
+                        let mut ct = composer_text;
+                        ct.set(String::new());
+                        let mut map = drafts.peek().clone();
+                        map.remove(&draft_key_send);
+                        drafts.set(map);
+                        let mut att_map = staged_drafts.peek().clone();
+                        att_map.remove(&draft_key_send);
+                        staged_drafts.set(att_map);
+                        media_ack.set_if_modified(None);
+                        notice_text.set_if_modified(None);
+                        if let Some(mut ds) = dock_state {
+                            ds.staged_attachments.set(Vec::new());
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("zendia: agent send failed: {err}");
+                        notice_text.set(Some(err.to_string()));
+                    }
                 }
             }
         };
@@ -1314,11 +1341,17 @@ impl Component for AgentPanel {
             let core_stop = core.clone();
             let conv_id = active_conv.as_ref().map(|c| c.id);
             let unsent_steer = active_conv.as_ref().and_then(|c| {
-                c.steps.iter().rev().find_map(|s| {
-                    (s.kind == StepKind::UserPrompt
-                        && matches!(s.steer, Some(SteerStatus::Queued | SteerStatus::Steering)))
-                    .then(|| s.summary.clone())
-                })
+                let queued: Vec<String> = c
+                    .steps
+                    .iter()
+                    .filter(|s| {
+                        s.kind == StepKind::UserPrompt
+                            && matches!(s.steer, Some(SteerStatus::Queued | SteerStatus::Steering))
+                            && !s.summary.trim().is_empty()
+                    })
+                    .map(|s| s.summary.clone())
+                    .collect();
+                (!queued.is_empty()).then(|| queued.join("\n"))
             });
             move || {
                 if let Some(ref text) = unsent_steer
@@ -1415,7 +1448,7 @@ impl Component for AgentPanel {
                                 send_for_key();
                                 false
                             }
-                            Key::Named(NamedKey::Tab) if plain && !is_working => {
+                            Key::Named(NamedKey::Tab) if plain && !is_stoppable => {
                                 e.stop_propagation();
                                 e.prevent_default();
                                 let direction = if shift { -1 } else { 1 };
@@ -1440,7 +1473,7 @@ impl Component for AgentPanel {
                                 }
                             }
                             Key::Character(ch)
-                                if ctrl && !alt && !meta && ch.eq_ignore_ascii_case("c") && is_working =>
+                                if ctrl && !alt && !meta && ch.eq_ignore_ascii_case("c") && is_stoppable =>
                             {
                                 e.stop_propagation();
                                 e.prevent_default();
@@ -1488,6 +1521,9 @@ impl Component for AgentPanel {
                                 true
                             }
                             Key::Named(NamedKey::Escape) => {
+                                if dock_state.is_some_and(|ds| ds.escape_recently_handled()) {
+                                    return false;
+                                }
                                 e.stop_propagation();
                                 e.prevent_default();
                                 if let Some(d) = dictation_ui
@@ -1509,16 +1545,25 @@ impl Component for AgentPanel {
                                                 prompt.answer_id,
                                                 hub_protocol::Web_Permissions_PromptOutcome::Dismissed,
                                             );
+                                            if let Some(mut ds) = dock_state {
+                                                ds.mark_escape_handled();
+                                            }
                                             return false;
                                         }
                                     }
                                 }
                                 if *agent_picker_open.peek() {
                                     agent_picker_open.set(false);
+                                    if let Some(mut ds) = dock_state {
+                                        ds.mark_escape_handled();
+                                    }
                                     return false;
                                 }
                                 if *others_picker_open.peek() {
                                     others_picker_open.set(false);
+                                    if let Some(mut ds) = dock_state {
+                                        ds.mark_escape_handled();
+                                    }
                                     return false;
                                 }
                                 if let Some(mut ds) = dock_state {
@@ -1528,15 +1573,18 @@ impl Component for AgentPanel {
                                     }
                                     if *ds.instructions_open.peek() {
                                         ds.instructions_open.set(false);
+                                        ds.mark_escape_handled();
                                         return false;
                                     }
                                     if eff_layout == SidePanelLayout::Split {
                                         ds.set_focus(None);
+                                        ds.mark_escape_handled();
                                         if let Some(ctx) = &page_ctx {
                                             ctx.request_focus_active_surface();
                                         }
                                         return false;
                                     }
+                                    ds.mark_escape_handled();
                                 }
                                 core_key.invoke_or_log(Command::PanelClose {
                                     panel_id: SidePanelId::new(AGENT_PANEL_ID),
@@ -1559,7 +1607,9 @@ impl Component for AgentPanel {
             dictation_phase,
             AgentDictationPhase::Listening | AgentDictationPhase::Finishing
         );
-        let send_enabled = is_working || has_sendable || dictating_sendable;
+        let can_send = !is_service_down && !available_agents.is_empty();
+        let is_stop_mode = is_stoppable && !has_sendable;
+        let send_enabled = is_stop_mode || (can_send && (has_sendable || dictating_sendable));
 
         // AP-13 & DC-01: Layout-aware Esc hint + dictation status + warning notice.
         let esc_label = if eff_layout == SidePanelLayout::Split {
@@ -1568,7 +1618,7 @@ impl Component for AgentPanel {
             "close"
         };
         let default_hint = if pending_confirm.is_some() {
-            "y allow \u{00b7} n deny \u{00b7} Esc hide".to_string()
+            "y allow \u{00b7} n deny \u{00b7} Ctrl+C stop \u{00b7} Esc hide".to_string()
         } else if is_working {
             "Enter steer \u{00b7} Ctrl+C stop \u{00b7} Esc hide, it keeps working".to_string()
         } else {
@@ -1639,7 +1689,6 @@ impl Component for AgentPanel {
 
         let mut finish_for_mic = finish_dictation.clone();
         let mut finish_for_hold = finish_dictation;
-        let is_stop_mode = is_working && !has_sendable;
 
         // AP-09 & AP-12: Composer card (`radius: 22px`, `padding: 12 10 8 14`, `margin: 0 10 10`, `32x32` buttons, `gap: 8`).
         let composer_card = rect()
@@ -1878,6 +1927,9 @@ impl Component for AgentPanel {
                 let core_keep = core.clone();
                 move |_| {
                     agent_picker_open.set(false);
+                    if let Some(mut ds) = dock_state {
+                        ds.mark_escape_handled();
+                    }
                     core_keep.invoke_or_log(Command::PanelOpen {
                         panel_id: SidePanelId::new(AGENT_PANEL_ID),
                         focus: true,
@@ -1917,6 +1969,9 @@ impl Component for AgentPanel {
                 let core_keep = core.clone();
                 move |_| {
                     others_picker_open.set(false);
+                    if let Some(mut ds) = dock_state {
+                        ds.mark_escape_handled();
+                    }
                     core_keep.invoke_or_log(Command::PanelOpen {
                         panel_id: SidePanelId::new(AGENT_PANEL_ID),
                         focus: true,
@@ -3008,6 +3063,12 @@ impl Component for OtherChatsButton {
             let name = self
                 .agent_names
                 .get(&conv.agent_id.0)
+                .or_else(|| {
+                    self.agent_names
+                        .iter()
+                        .find(|(k, _)| same_agent_id(k, &conv.agent_id.0))
+                        .map(|(_, v)| v)
+                })
                 .map(|s| s.as_str())
                 .unwrap_or("Agent");
             let working = if conv.status == ConversationStatus::Working {
@@ -3145,7 +3206,7 @@ impl Component for AgentSwitcherPopover {
             let active_idx = self
                 .agents
                 .iter()
-                .position(|a| a.id == self.active_agent_id && a.available)
+                .position(|a| same_agent_id(&a.id.0, &self.active_agent_id.0) && a.available)
                 .or_else(|| self.agents.iter().position(|a| a.available))
                 .unwrap_or(0);
             cursor.set(active_idx);
@@ -3162,7 +3223,7 @@ impl Component for AgentSwitcherPopover {
 
         let mut rows = rect().width(Size::fill()).spacing(2.0);
         for (idx, ag) in self.agents.iter().enumerate() {
-            let is_cur = ag.id == self.active_agent_id;
+            let is_cur = same_agent_id(&ag.id.0, &self.active_agent_id.0);
             let is_highlighted = idx == active_cursor && ag.available;
             let aid = ag.id.clone();
             let on_sel = self.on_select.clone();
@@ -3466,7 +3527,7 @@ impl Component for OtherChatsPopover {
             let agent_name = self
                 .agents
                 .iter()
-                .find(|a| a.id == conv.agent_id)
+                .find(|a| same_agent_id(&a.id.0, &conv.agent_id.0))
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| conv.agent_id.0.clone());
             let turns = conv.steps.iter().filter(|s| s.kind == StepKind::UserPrompt).count();

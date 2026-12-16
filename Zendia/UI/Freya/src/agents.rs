@@ -696,7 +696,13 @@ impl AgentAdapter {
                     pairs.push(("tab_id".to_string(), tid.to_string()));
                 }
                 let cmd = Command::from_name_and_args(command_name, &pairs).map_err(|e| e.to_string())?;
-                self.core.invoke(cmd).map_err(|e| e.to_string())?;
+                if let Some(tid) = args.get("tabId").and_then(Value::as_u64)
+                    && let Some(wid) = self.core.model().window_for_tab(TabId(tid))
+                {
+                    self.core.invoke_in(wid, cmd).map_err(|e| e.to_string())?;
+                } else {
+                    self.core.invoke(cmd).map_err(|e| e.to_string())?;
+                }
                 Ok(json!({ "ok": true }))
             }
             "agent_observe" => {
@@ -705,6 +711,9 @@ impl AgentAdapter {
                         .and_then(Value::as_u64)
                         .ok_or_else(|| "missing tabId".to_string())?,
                 );
+                if let Some(dialog_obs) = self.blocking_dialog_observation(tab_id) {
+                    return Ok(dialog_obs);
+                }
                 let outline = args.get("outline").and_then(Value::as_bool).unwrap_or(false);
                 let scope = args.get("scope").and_then(Value::as_str).map(str::to_string);
                 self.eval_agent_result(tab_id, AutomationRequest::AgentObserve { outline, scope })
@@ -718,22 +727,40 @@ impl AgentAdapter {
                 let action = args.get("action").and_then(Value::as_str).unwrap_or("").to_string();
                 let element = args.get("element").and_then(Value::as_str).map(str::to_string);
                 let text = args.get("text").and_then(Value::as_str).map(str::to_string);
+                let x = args.get("x").and_then(Value::as_f64);
+                let y = args.get("y").and_then(Value::as_f64);
                 let agent_color = args.get("agentColor").and_then(Value::as_str).map(str::to_string);
                 let quiet = args.get("quiet").and_then(Value::as_bool).unwrap_or(false);
-                let mut res = self.eval_agent_result(
+
+                if action == "dialog" {
+                    return self.answer_page_dialog(tab_id, text.as_deref());
+                }
+                if let Some(dialog_err) = self.blocking_dialog_error(tab_id) {
+                    return Ok(json!({ "ok": false, "error": dialog_err }));
+                }
+
+                let mut res = self.eval_agent_result_in_world(
                     tab_id,
                     AutomationRequest::AgentAct {
                         action,
                         element,
                         text,
+                        x,
+                        y,
                         agent_color,
                         quiet,
                     },
+                    zendia_automation::AUTOMATION_ACTIVATION_WORLD_NAME,
                 )?;
-                let trusted_click = res
-                    .get("trusted_click")
-                    .and_then(Value::as_object)
-                    .and_then(|o| Some((o.get("x")?.as_f64()?, o.get("y")?.as_f64()?)));
+                let extract_pt = |key: &str| {
+                    res.get(key)
+                        .and_then(Value::as_object)
+                        .and_then(|o| Some((o.get("x")?.as_f64()?, o.get("y")?.as_f64()?)))
+                };
+                let trusted_click = extract_pt("trusted_click");
+                let trusted_double_click = extract_pt("trusted_double_click");
+                let trusted_right_click = extract_pt("trusted_right_click");
+                let trusted_hover = extract_pt("trusted_hover");
                 let trusted_key = res.get("trusted_key").and_then(Value::as_object).and_then(|o| {
                     Some((
                         o.get("key")?.as_str()?.to_string(),
@@ -743,71 +770,115 @@ impl AgentAdapter {
                         o.get("meta").and_then(Value::as_bool).unwrap_or(false),
                     ))
                 });
-                if let Some((x, y)) = trusted_click {
-                    let before_ver = res.get("before_version").and_then(Value::as_u64).unwrap_or(0);
-                    let before_href = res.get("before_href").and_then(Value::as_str).unwrap_or("").to_string();
+                let trusted_type = res
+                    .get("trusted_type")
+                    .and_then(Value::as_object)
+                    .and_then(|o| o.get("text").and_then(Value::as_str).map(str::to_string));
+
+                let mut dispatched_trusted = false;
+                let mut settle_ms = 160u64;
+                if let Some((px, py)) = trusted_click {
                     self.hub_adapter.set_tab_keep_awake(tab_id, true);
-                    self.hub_adapter.click_at(tab_id, x, y).map_err(|e| e.to_string())?;
-                    thread::sleep(Duration::from_millis(160));
-                    let (navigated, changed) = match self.hub_adapter.eval_automation_sync(
-                        tab_id,
-                        AutomationRequest::AgentVersion,
-                        Duration::from_secs(3),
-                    ) {
-                        Ok(AutomationResponse::AgentResult { data }) => {
-                            let after_ver = data.get("version").and_then(Value::as_u64).unwrap_or(before_ver);
-                            let after_href = data.get("url").and_then(Value::as_str).unwrap_or("");
-                            let loading = data.get("loading").and_then(Value::as_bool).unwrap_or(false);
-                            let nav = if loading {
-                                Some("document")
-                            } else if !after_href.is_empty() && after_href != before_href {
-                                Some("same-document")
-                            } else {
-                                None
-                            };
-                            (nav, nav.is_some() || after_ver != before_ver)
-                        }
-                        _ => (Some("document"), true),
-                    };
-                    if let Some(obj) = res.as_object_mut() {
-                        obj.remove("trusted_click");
-                        obj.remove("before_version");
-                        obj.remove("before_href");
-                        obj.insert("navigated".to_string(), json!(navigated));
-                        obj.insert("changed".to_string(), json!(changed));
-                    }
+                    self.hub_adapter.click_at(tab_id, px, py).map_err(|e| e.to_string())?;
+                    dispatched_trusted = true;
+                } else if let Some((px, py)) = trusted_double_click {
+                    self.hub_adapter.set_tab_keep_awake(tab_id, true);
+                    self.hub_adapter
+                        .double_click_at(tab_id, px, py)
+                        .map_err(|e| e.to_string())?;
+                    dispatched_trusted = true;
+                } else if let Some((px, py)) = trusted_right_click {
+                    self.hub_adapter.set_tab_keep_awake(tab_id, true);
+                    self.hub_adapter
+                        .right_click_at(tab_id, px, py)
+                        .map_err(|e| e.to_string())?;
+                    dispatched_trusted = true;
+                } else if let Some((px, py)) = trusted_hover {
+                    self.hub_adapter.set_tab_keep_awake(tab_id, true);
+                    self.hub_adapter.hover_at(tab_id, px, py).map_err(|e| e.to_string())?;
+                    settle_ms = 140;
+                    dispatched_trusted = true;
                 } else if let Some((key, shift, ctrl, alt, meta)) = trusted_key {
-                    let before_ver = res.get("before_version").and_then(Value::as_u64).unwrap_or(0);
-                    let before_href = res.get("before_href").and_then(Value::as_str).unwrap_or("").to_string();
                     self.hub_adapter.set_tab_keep_awake(tab_id, true);
                     self.hub_adapter
                         .send_trusted_key(tab_id, &key, shift, ctrl, alt, meta)
                         .map_err(|e| e.to_string())?;
-                    thread::sleep(Duration::from_millis(140));
-                    let (navigated, changed) = match self.hub_adapter.eval_automation_sync(
-                        tab_id,
-                        AutomationRequest::AgentVersion,
-                        Duration::from_secs(3),
-                    ) {
-                        Ok(AutomationResponse::AgentResult { data }) => {
-                            let after_ver = data.get("version").and_then(Value::as_u64).unwrap_or(before_ver);
-                            let after_href = data.get("url").and_then(Value::as_str).unwrap_or("");
-                            let loading = data.get("loading").and_then(Value::as_bool).unwrap_or(false);
-                            let nav = if loading {
-                                Some("document")
-                            } else if !after_href.is_empty() && after_href != before_href {
-                                Some("same-document")
-                            } else {
-                                None
-                            };
-                            (nav, nav.is_some() || after_ver != before_ver)
+                    settle_ms = 140;
+                    dispatched_trusted = true;
+                } else if let Some(typed) = trusted_type {
+                    self.hub_adapter.set_tab_keep_awake(tab_id, true);
+                    self.hub_adapter
+                        .type_trusted_text(tab_id, &typed)
+                        .map_err(|e| e.to_string())?;
+                    settle_ms = 140;
+                    dispatched_trusted = true;
+                }
+
+                if dispatched_trusted {
+                    let before_ver = res.get("before_version").and_then(Value::as_u64).unwrap_or(0);
+                    let before_href = res.get("before_href").and_then(Value::as_str).unwrap_or("").to_string();
+                    let frame_id = res.get("frame_id").and_then(Value::as_str).map(str::to_string);
+                    let frame_before_ver = res.get("frame_before_version").and_then(Value::as_u64);
+                    let regard_element = res.get("regard_element").and_then(Value::as_str).map(str::to_string);
+                    thread::sleep(Duration::from_millis(settle_ms));
+
+                    let (navigated, changed) = if self.blocking_dialog_observation(tab_id).is_some() {
+                        (None, true)
+                    } else if self.core.model().tab(tab_id).is_some_and(|t| t.is_loading) {
+                        (Some("document"), true)
+                    } else {
+                        match self.hub_adapter.eval_automation_sync(
+                            tab_id,
+                            AutomationRequest::AgentVersion { regard_element },
+                            Duration::from_secs(3),
+                        ) {
+                            Ok(AutomationResponse::AgentResult { data }) => {
+                                let after_ver = data.get("version").and_then(Value::as_u64).unwrap_or(before_ver);
+                                let after_href = data.get("url").and_then(Value::as_str).unwrap_or("");
+                                let loading = data.get("loading").and_then(Value::as_bool).unwrap_or(false)
+                                    || self.core.model().tab(tab_id).is_some_and(|t| t.is_loading);
+                                let nav = if loading {
+                                    Some("document")
+                                } else if !after_href.is_empty() && after_href != before_href {
+                                    Some("same-document")
+                                } else {
+                                    None
+                                };
+                                let frame_changed = match (&frame_id, frame_before_ver) {
+                                    (Some(fid), Some(fprev)) => data
+                                        .get("child_versions")
+                                        .and_then(|cv| cv.get(fid))
+                                        .and_then(Value::as_u64)
+                                        .is_none_or(|fcur| fcur != fprev),
+                                    _ => false,
+                                };
+                                (nav, nav.is_some() || after_ver != before_ver || frame_changed)
+                            }
+                            _ => {
+                                let tab = self.core.model().tab(tab_id).cloned();
+                                let looks_nav = tab
+                                    .as_ref()
+                                    .is_some_and(|t| t.is_loading || (!before_href.is_empty() && t.url != before_href));
+                                if looks_nav {
+                                    (Some("document"), true)
+                                } else {
+                                    (None, true)
+                                }
+                            }
                         }
-                        _ => (Some("document"), true),
                     };
                     if let Some(obj) = res.as_object_mut() {
+                        obj.remove("trusted_click");
+                        obj.remove("trusted_double_click");
+                        obj.remove("trusted_right_click");
+                        obj.remove("trusted_hover");
                         obj.remove("trusted_key");
+                        obj.remove("trusted_type");
                         obj.remove("before_version");
                         obj.remove("before_href");
+                        obj.remove("frame_id");
+                        obj.remove("frame_before_version");
+                        obj.remove("regard_element");
                         obj.insert("navigated".to_string(), json!(navigated));
                         obj.insert("changed".to_string(), json!(changed));
                     }
@@ -858,7 +929,18 @@ impl AgentAdapter {
                         .and_then(Value::as_u64)
                         .ok_or_else(|| "missing tabId".to_string())?,
                 );
-                self.eval_agent_result(tab_id, AutomationRequest::AgentVersion)
+                if self.blocking_dialog_observation(tab_id).is_some() {
+                    let url = self.core.model().tab(tab_id).map(|t| t.url.clone()).unwrap_or_default();
+                    return Ok(json!({
+                        "version": 0,
+                        "loading": false,
+                        "url": url,
+                        "frames": [],
+                        "child_versions": {},
+                        "userInputAgeMs": 999999999u64,
+                    }));
+                }
+                self.eval_agent_result(tab_id, AutomationRequest::AgentVersion { regard_element: None })
             }
             "agent_network_start" => {
                 let tab_id = TabId(
@@ -871,7 +953,11 @@ impl AgentAdapter {
                     self.devtools_network.watch_tab(tab_id, view_id, clear);
                 }
                 // Also arm Automation World fallback so fetch/XHR still capture if external DevTools claims the slot.
-                let _ = self.eval_agent_result(tab_id, AutomationRequest::AgentNetworkStart);
+                let _ = self.hub_adapter.eval_automation_sync(
+                    tab_id,
+                    AutomationRequest::AgentNetworkStart,
+                    AUTOMATION_TIMEOUT,
+                );
                 Ok(json!({ "ok": true }))
             }
             "agent_network_drain" => {
@@ -923,10 +1009,107 @@ impl AgentAdapter {
         }
     }
 
+    fn blocking_dialog_observation(&self, tab_id: TabId) -> Option<Value> {
+        use zendia_browser_core::page_dialog::PageDialogKind;
+        let model = self.core.model();
+        let dialog = model.page_dialogs.get(&tab_id)?;
+        if !dialog.kind.is_modal() {
+            return None;
+        }
+        let kind_str = match &dialog.kind {
+            PageDialogKind::Alert { .. } => "alert",
+            PageDialogKind::Confirm { .. } => "confirm",
+            PageDialogKind::Prompt { .. } => "prompt",
+            PageDialogKind::BeforeUnload => "beforeunload",
+            PageDialogKind::ExternalUrl { .. } => "external_url",
+            PageDialogKind::Color { .. } | PageDialogKind::Date { .. } => return None,
+        };
+        let tab = model.tab(tab_id);
+        Some(json!({
+            "title": tab.map(|t| t.display_title()).unwrap_or_default(),
+            "url": tab.map(|t| t.url.clone()).unwrap_or_default(),
+            "loading": tab.is_some_and(|t| t.is_loading),
+            "scroll": { "y": 0, "height": 0, "viewport": 0 },
+            "elements": [],
+            "omitted": 0,
+            "frames": [],
+            "text": "",
+            "textCut": false,
+            "dialog": {
+                "kind": kind_str,
+                "heading": dialog.heading(),
+                "message": dialog.message(),
+            }
+        }))
+    }
+
+    fn blocking_dialog_error(&self, tab_id: TabId) -> Option<String> {
+        let model = self.core.model();
+        let dialog = model.page_dialogs.get(&tab_id)?;
+        if !dialog.kind.is_modal() {
+            return None;
+        }
+        Some(format!(
+            "A browser dialog is blocking this page ({}: {}). Answer it first with page_act({{ action: \"dialog\", text: \"accept\" | \"dismiss\" | \"<prompt reply>\" }}).",
+            dialog.heading(),
+            dialog.message()
+        ))
+    }
+
+    fn answer_page_dialog(&self, tab_id: TabId, raw: Option<&str>) -> Result<Value, String> {
+        use zendia_browser_core::page_dialog::PageDialogKind;
+        let dialog = self.core.model().page_dialogs.get(&tab_id).cloned();
+        let Some(dialog) = dialog else {
+            return Ok(json!({ "ok": false, "error": "There is no open browser dialog on this tab." }));
+        };
+        let answer_str = raw.unwrap_or("accept").trim();
+        let lower = answer_str.to_ascii_lowercase();
+        let (accepted, prompt_text) = match &dialog.kind {
+            PageDialogKind::Prompt { .. } => {
+                if matches!(lower.as_str(), "dismiss" | "cancel" | "false") {
+                    (false, None)
+                } else if matches!(lower.as_str(), "accept" | "ok" | "true") {
+                    (true, Some(String::new()))
+                } else {
+                    (true, Some(answer_str.to_string()))
+                }
+            }
+            _ => {
+                let acc = !matches!(lower.as_str(), "dismiss" | "cancel" | "no" | "false");
+                (acc, None)
+            }
+        };
+        self.core
+            .invoke(Command::PageDialogAnswer {
+                tab_id: Some(tab_id),
+                accepted,
+                text: prompt_text,
+                color: None,
+                checked: false,
+            })
+            .map_err(|e| e.to_string())?;
+        thread::sleep(Duration::from_millis(120));
+        let done = if accepted {
+            "Accepted browser dialog".to_string()
+        } else {
+            "Dismissed browser dialog".to_string()
+        };
+        Ok(json!({ "ok": true, "done": done, "navigated": null, "changed": true }))
+    }
+
     fn eval_agent_result(&self, tab_id: TabId, request: AutomationRequest) -> Result<Value, String> {
+        self.eval_agent_result_in_world(tab_id, request, zendia_automation::AUTOMATION_WORLD_NAME)
+    }
+
+    fn eval_agent_result_in_world(
+        &self,
+        tab_id: TabId,
+        request: AutomationRequest,
+        world: &'static str,
+    ) -> Result<Value, String> {
         let resp = self
             .hub_adapter
-            .eval_automation_sync(tab_id, request, AUTOMATION_TIMEOUT)?;
+            .eval_automation_sync_in_world(tab_id, request, world, AUTOMATION_TIMEOUT)?;
         match resp {
             AutomationResponse::AgentResult { data } => Ok(data),
             other => Err(format!("unexpected automation response: {other:?}")),
@@ -961,22 +1144,23 @@ impl AgentSource for AgentAdapter {
         }))
     }
 
-    fn new_conversation(&self, tab_id: Option<TabId>) -> CommandResult {
+    fn new_conversation(&self, tab_id: Option<TabId>, agent_id: Option<AgentId>) -> CommandResult {
         if !self.core.model().agents.iter().any(|a| a.available) {
             let _ = self.refresh_agents();
         }
         self.send_op(json!({
             "op": "agent_new",
             "tabId": tab_id.map(|t| t.0),
+            "agentId": agent_id.map(|a| a.0),
         }))
     }
 
-    fn select_agent(&self, agent_id: &AgentId) -> CommandResult {
-        let tab_id = self.core.model().active_tab.map(|t| t.0);
+    fn select_agent(&self, agent_id: &AgentId, tab_id: Option<TabId>) -> CommandResult {
+        let resolved_tab = tab_id.or_else(|| self.core.model().active_tab).map(|t| t.0);
         self.send_op(json!({
             "op": "agent_select",
             "agentId": agent_id.0,
-            "tabId": tab_id,
+            "tabId": resolved_tab,
         }))
     }
 
@@ -1148,6 +1332,52 @@ impl AgentSource for AgentAdapter {
     }
 }
 
+/// Scales raw RGBA screenshot pixels (from `HubTabAdapter::request_screenshot`, e.g. for background tabs) to at most
+/// [`MAX_SCREENSHOT_WIDTH`] pixels wide and encodes them as a base64 JPEG (quality 80).
+pub fn encode_rgba_screenshot_jpeg(width: u32, height: u32, rgba: &[u8]) -> Result<(String, u32, u32), String> {
+    let sw = i32::try_from(width).map_err(|_| "invalid screenshot width".to_string())?;
+    let sh = i32::try_from(height).map_err(|_| "invalid screenshot height".to_string())?;
+    if sw <= 0 || sh <= 0 || rgba.len() < (sw as usize) * (sh as usize) * 4 {
+        return Err("Hub screenshot returned empty pixel buffer".to_string());
+    }
+    let info = skia_safe::ImageInfo::new(
+        (sw, sh),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Unpremul,
+        None,
+    );
+    let data = skia_safe::Data::new_copy(rgba);
+    let src = skia_safe::images::raster_from_data(&info, data, (sw as usize) * 4)
+        .ok_or_else(|| "failed to build Skia image from Hub screenshot".to_string())?;
+    let (dw, dh) = if sw > MAX_SCREENSHOT_WIDTH {
+        let scale = f64::from(MAX_SCREENSHOT_WIDTH) / f64::from(sw);
+        (MAX_SCREENSHOT_WIDTH, ((f64::from(sh) * scale).round() as i32).max(1))
+    } else {
+        (sw, sh)
+    };
+    let img = if dw != sw || dh != sh {
+        let mut surface =
+            raster_n32_premul((dw, dh)).ok_or_else(|| "failed to allocate screenshot raster surface".to_string())?;
+        let dst_rect = SkRect::from_wh(dw as f32, dh as f32);
+        let paint = Paint::default();
+        surface.canvas().draw_image_rect_with_sampling_options(
+            &src,
+            None,
+            dst_rect,
+            SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear),
+            &paint,
+        );
+        surface.image_snapshot()
+    } else {
+        src
+    };
+    let encoded = img
+        .encode(None, EncodedImageFormat::JPEG, Some(80))
+        .ok_or_else(|| "failed to encode Hub screenshot as JPEG".to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(encoded.as_bytes());
+    Ok((b64, dw as u32, dh as u32))
+}
+
 /// Scales a painted Skia page frame to at most [`MAX_SCREENSHOT_WIDTH`] pixels wide and encodes it as a base64 JPEG
 /// (quality 80), returning `(base64_jpeg, width, height)`.
 pub fn encode_screenshot_jpeg(frame: &ImageHandle) -> Result<(String, u32, u32), String> {
@@ -1300,6 +1530,7 @@ fn parse_model_info(val: &Value) -> Option<ModelInfo> {
         .unwrap_or_default();
     let default_effort = val
         .get("defaultEffort")
+        .or_else(|| val.get("default_effort"))
         .and_then(Value::as_str)
         .and_then(ModelEffort::parse)
         .or_else(|| efforts.first().copied())
@@ -1330,6 +1561,7 @@ fn parse_model_info(val: &Value) -> Option<ModelInfo> {
         .find(|c| c.is_default)
         .or_else(|| context_choices.first())
         .map(|c| c.tokens)
+        .or_else(|| val.get("context").and_then(Value::as_u64).map(|n| n as u32))
         .unwrap_or(200_000);
     let inputs: Vec<&str> = val
         .get("input")

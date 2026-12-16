@@ -1587,7 +1587,7 @@ impl StubBackend {
             .active_tab;
         let prev_effective = self.effective_keyed_tab();
         let mut glance_transition = None;
-        let (unloaded_changed, unzoomed_group, resolved_tab, windows_event) = {
+        let (unloaded_changed, unzoomed_group, switched_space, resolved_tab, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             // A Glance page is never the active tab: its parent is, with the Glance shown over it (Zen selects the
             // Glance instead of its parent, `getTabOrGlanceChild`, which comes to the same).
@@ -1625,6 +1625,7 @@ impl StubBackend {
             }
             let mut unloaded_changed = None;
             let mut unzoomed_group = None;
+            let mut switched_space = None;
             if let Some(id) = tab_id {
                 if state.model.unloaded_tabs.remove(&id) {
                     state.model.discarded_tabs.remove(&id);
@@ -1632,11 +1633,27 @@ impl StubBackend {
                 }
                 state.vim.tab_recency.retain(|existing| *existing != id);
                 state.vim.tab_recency.push(id);
+                let tab_space = state
+                    .model
+                    .tab(id)
+                    .filter(|tab| tab.kind != crate::model::TabKind::Essential)
+                    .and_then(|tab| tab.space_id);
                 if let Some(space_id) = state.model.tab(id).and_then(|tab| tab.space_id) {
                     state.model.window_space_last_active.insert((target_wid, space_id), id);
                     if let Some(space) = state.model.spaces.iter_mut().find(|s| s.id == space_id) {
                         space.last_active_tab = Some(id);
                     }
+                }
+                if let Some(space_id) = tab_space
+                    && state.model.window(target_wid).and_then(|w| w.active_space) != Some(space_id)
+                {
+                    if let Some(window) = state.model.window_mut(target_wid) {
+                        window.active_space = Some(space_id);
+                    }
+                    if is_focused {
+                        state.model.active_space = Some(space_id);
+                    }
+                    switched_space = Some(space_id);
                 }
                 // Picking another pane of a zoomed split ends the zoom (`ZenViewSplitter.mjs:206-214`, `WIN-14`).
                 if let Some(group) = state.model.split_groups.iter_mut().find(|g| g.tab_ids.contains(&id))
@@ -1648,7 +1665,7 @@ impl StubBackend {
                 }
             }
             let windows_event = state.model.windows_changed_event();
-            (unloaded_changed, unzoomed_group, tab_id, windows_event)
+            (unloaded_changed, unzoomed_group, switched_space, tab_id, windows_event)
         };
         if let Some((unloaded_tabs, discarded_tabs)) = unloaded_changed {
             self.bus.publish(Event::TabUnloadedChanged {
@@ -1658,6 +1675,9 @@ impl StubBackend {
         }
         if let Some(group) = unzoomed_group {
             self.bus.publish(Event::SplitGroupUpdated { group });
+        }
+        if let Some(space_id) = switched_space {
+            self.bus.publish(Event::SpaceSwitched { space_id });
         }
         if let Some(transition) = glance_transition {
             self.publish_glances(transition);

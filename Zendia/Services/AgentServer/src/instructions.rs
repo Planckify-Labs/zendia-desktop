@@ -42,7 +42,7 @@ struct InstructionsDisk {
 fn valid_file(file: Option<SavedInstructionFile>, files_dir: &Path) -> Option<SavedInstructionFile> {
     let f = file?;
     let p = Path::new(&f.path);
-    if p.parent().and_then(Path::parent) != Some(files_dir) {
+    if p.parent().and_then(Path::parent) != Some(files_dir) || !p.is_file() {
         return None;
     }
     Some(f)
@@ -95,7 +95,12 @@ impl InstructionStore {
             instructions: self.items.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&disk) {
-            let _ = fs::write(self.json_path(), json);
+            let path = self.json_path();
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &path).is_err() {
+                let _ = fs::write(&path, &json);
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
 
@@ -163,9 +168,15 @@ impl InstructionStore {
         }
         let safe_raw: String = name
             .chars()
-            .map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c })
+            .map(|c| {
+                if matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '_'
+                } else {
+                    c
+                }
+            })
             .collect();
-        let safe: String = safe_raw
+        let safe_trimmed: String = safe_raw
             .chars()
             .rev()
             .take(120)
@@ -173,7 +184,12 @@ impl InstructionStore {
             .into_iter()
             .rev()
             .collect();
-        let safe = if safe.is_empty() { "file".to_string() } else { safe };
+        let safe_trimmed = safe_trimmed.trim_matches([' ', '.']).to_string();
+        let safe = if safe_trimmed.is_empty() || safe_trimmed == "." || safe_trimmed == ".." {
+            "file".to_string()
+        } else {
+            safe_trimmed
+        };
         let _ = fs::remove_dir_all(&dest_dir);
         fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
         let copy = dest_dir.join(&safe);
@@ -203,7 +219,7 @@ impl InstructionStore {
                 let text = item
                     .text
                     .trim()
-                    .split('\n')
+                    .lines()
                     .filter(|l| !l.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n  ");

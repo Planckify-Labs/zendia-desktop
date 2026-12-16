@@ -13,7 +13,7 @@
 //! open/click, scroll-into-view, and standard + existing keyboard navigation.
 
 use crate::ui::agent::{agent_logo_element, chevron_down_icon};
-use crate::ui::core_view::use_core;
+use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
@@ -42,6 +42,44 @@ use zendia_browser_core::model::{
 /// Estimated height of one roster row for scroll-into-view calculations (`AG-08`).
 const ROSTER_ROW_EST_HEIGHT: f32 = 76.0;
 const ROSTER_GROUP_HEAD_HEIGHT: f32 = 22.0;
+
+/// Opens a conversation's tab and Agent panel inside the OS window that owns `tab_id` (falling back to the current
+/// window when `tab_id` is absent or closed).
+fn open_conversation_in_owning_window(core: &CoreView, conv_id: ConversationId, tab_id: Option<TabId>) {
+    let target_window = tab_id.and_then(|tid| core.backend().model().window_for_tab(tid));
+    let other_window = target_window.filter(|&wid| Some(wid) != core.window_id());
+    if let Some(target_wid) = other_window {
+        let backend = core.backend();
+        let _ = backend.invoke(Command::WindowFocus { window_id: target_wid });
+        if let Some(tid) = tab_id {
+            let _ = backend.invoke_in(target_wid, Command::TabActivate { tab_id: tid });
+        }
+        let _ = backend.invoke_in(
+            target_wid,
+            Command::AgentSwitchConversation {
+                conversation_id: conv_id,
+            },
+        );
+        let _ = backend.invoke_in(
+            target_wid,
+            Command::PanelOpen {
+                panel_id: SidePanelId::new(AGENT_PANEL_ID),
+                focus: true,
+            },
+        );
+        return;
+    }
+    if let Some(tid) = tab_id {
+        core.invoke_or_log(Command::TabActivate { tab_id: tid });
+    }
+    core.invoke_or_log(Command::AgentSwitchConversation {
+        conversation_id: conv_id,
+    });
+    core.invoke_or_log(Command::PanelOpen {
+        panel_id: SidePanelId::new(AGENT_PANEL_ID),
+        focus: true,
+    });
+}
 
 /// Cross-window Agents roster panel rendered inside [`crate::ui::panels::DockFrame`].
 #[derive(Clone, PartialEq)]
@@ -157,6 +195,9 @@ impl Component for AgentsPanel {
 
         let (rows, active_tab_id, active_tab_busy, service_status, all_agents) = {
             let model = core.model().read();
+            // Use the unprojected global model when looking up cross-window tabs so live runs in
+            // other OS windows show their real tab title/favicon/count instead of "Tab closed".
+            let full_model = core.backend().model();
             let active_tab_id = model.active_tab;
             let active_tab_busy = active_tab_id.is_some_and(|tid| {
                 model
@@ -220,7 +261,7 @@ impl Component for AgentsPanel {
                     let agent_color = agent_rec
                         .map(|a| Color::from_rgb(a.accent_rgb.0, a.accent_rgb.1, a.accent_rgb.2))
                         .unwrap_or_else(|| theme.color(ThemeRole::Accent));
-                    let tab = conv.tab_id.and_then(|tid| model.tab(tid));
+                    let tab = conv.tab_id.and_then(|tid| full_model.tab(tid));
                     let (tab_title, tab_favicon, tab_closed) = match tab {
                         Some(t) => (t.display_title().to_string(), t.favicon.clone(), false),
                         None => ("Tab closed".to_string(), None, true),
@@ -230,7 +271,7 @@ impl Component for AgentsPanel {
                         .get(&conv.id)
                         .map(|tabs| {
                             tabs.iter()
-                                .filter(|&&t| Some(t) != conv.tab_id && model.tab(t).is_some())
+                                .filter(|&&t| Some(t) != conv.tab_id && full_model.tab(t).is_some())
                                 .count()
                         })
                         .unwrap_or(0);
@@ -550,7 +591,13 @@ impl Component for AgentsPanel {
         let on_key_down = move |e: Event<KeyboardEventData>| {
             if *picker_open.peek() {
                 if e.key == Key::Named(NamedKey::Escape) {
+                    if dock_state.is_some_and(|ds| ds.escape_recently_handled()) {
+                        return;
+                    }
                     picker_open.set(false);
+                    if let Some(mut ds) = dock_state {
+                        ds.mark_escape_handled();
+                    }
                     panel_a11y_id.request_focus();
                     e.stop_propagation();
                 }
@@ -614,31 +661,13 @@ impl Component for AgentsPanel {
                 }
                 Key::Named(NamedKey::Enter) => {
                     if let Some((conv_id, tab_id, _, _)) = key_rows.get((*cursor.peek()).min(count.saturating_sub(1))) {
-                        if let Some(tid) = tab_id {
-                            core_keys.invoke_or_log(Command::TabActivate { tab_id: *tid });
-                        }
-                        core_keys.invoke_or_log(Command::AgentSwitchConversation {
-                            conversation_id: *conv_id,
-                        });
-                        core_keys.invoke_or_log(Command::PanelOpen {
-                            panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                            focus: true,
-                        });
+                        open_conversation_in_owning_window(&core_keys, *conv_id, *tab_id);
                     }
                     e.stop_propagation();
                 }
                 Key::Character(ch) if ch == "o" => {
                     if let Some((conv_id, tab_id, _, _)) = key_rows.get((*cursor.peek()).min(count.saturating_sub(1))) {
-                        if let Some(tid) = tab_id {
-                            core_keys.invoke_or_log(Command::TabActivate { tab_id: *tid });
-                        }
-                        core_keys.invoke_or_log(Command::AgentSwitchConversation {
-                            conversation_id: *conv_id,
-                        });
-                        core_keys.invoke_or_log(Command::PanelOpen {
-                            panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                            focus: true,
-                        });
+                        open_conversation_in_owning_window(&core_keys, *conv_id, *tab_id);
                     }
                     e.stop_propagation();
                 }
@@ -689,8 +718,9 @@ impl Component for AgentsPanel {
                     e.stop_propagation();
                 }
                 Key::Character(ch) if ch == "x" => {
-                    if let Some((conv_id, _, ConversationStatus::Working, _)) =
+                    if let Some((conv_id, _, status, pending_confirm)) =
                         key_rows.get((*cursor.peek()).min(count.saturating_sub(1)))
+                        && (*status == ConversationStatus::Working || pending_confirm.is_some())
                     {
                         core_keys.invoke_or_log(Command::AgentStop {
                             conversation_id: Some(*conv_id),
@@ -698,10 +728,12 @@ impl Component for AgentsPanel {
                         e.stop_propagation();
                     }
                 }
-                // AG-05: Refuse to dismiss a working agent until stopped first.
+                // AG-05: Refuse to dismiss an active/confirming agent until stopped first.
                 Key::Character(ch) if ch == "d" => {
-                    if let Some((conv_id, _, status, _)) = key_rows.get((*cursor.peek()).min(count.saturating_sub(1))) {
-                        if *status != ConversationStatus::Working {
+                    if let Some((conv_id, _, status, pending_confirm)) =
+                        key_rows.get((*cursor.peek()).min(count.saturating_sub(1)))
+                    {
+                        if *status != ConversationStatus::Working && pending_confirm.is_none() {
                             core_keys.invoke_or_log(Command::AgentDismiss {
                                 conversation_id: *conv_id,
                             });
@@ -726,6 +758,12 @@ impl Component for AgentsPanel {
                     }
                 }
                 Key::Named(NamedKey::Escape) => {
+                    if dock_state.is_some_and(|ds| ds.escape_recently_handled()) {
+                        return;
+                    }
+                    if let Some(mut ds) = dock_state {
+                        ds.mark_escape_handled();
+                    }
                     core_keys.invoke_or_log(Command::PanelClose {
                         panel_id: SidePanelId::new(AGENTS_PANEL_ID),
                     });
@@ -784,11 +822,9 @@ impl Component for AgentsPanel {
                         activate: true,
                     });
                 }
-                core_pick.invoke_or_log(Command::AgentSelect {
-                    agent_id: Some(agent_id),
-                });
                 core_pick.invoke_or_log(Command::AgentNew {
                     tab_id: if active_tab_busy { None } else { active_tab_id },
+                    agent_id: Some(agent_id),
                 });
                 core_pick.invoke_or_log(Command::PanelOpen {
                     panel_id: SidePanelId::new(AGENT_PANEL_ID),
@@ -797,6 +833,9 @@ impl Component for AgentsPanel {
             }),
             on_close: EventHandler::new(move |()| {
                 picker_open.set(false);
+                if let Some(mut ds) = dock_state {
+                    ds.mark_escape_handled();
+                }
                 panel_a11y_id.request_focus();
                 // Keep AgentsPanel open if DockFrame also processed Escape.
                 core.invoke_or_log(Command::PanelOpen {
@@ -1189,7 +1228,7 @@ impl Component for RosterRow {
         let kind = self.row.state.kind;
         let is_needs_you = group == RosterGroup::NeedsYou;
         let is_working = group == RosterGroup::Working;
-        let is_running = self.row.conv.status == ConversationStatus::Working;
+        let is_running = self.row.conv.status == ConversationStatus::Working || self.row.pending_confirm.is_some();
         let hovered = fb.is_hovered();
         let show_actions = hovered || self.is_selected;
 
@@ -1487,16 +1526,7 @@ impl Component for RosterRow {
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         cursor.set(index);
-                        if let Some(tid) = tab_id {
-                            core_open.invoke_or_log(Command::TabActivate { tab_id: tid });
-                        }
-                        core_open.invoke_or_log(Command::AgentSwitchConversation {
-                            conversation_id: conv_id,
-                        });
-                        core_open.invoke_or_log(Command::PanelOpen {
-                            panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                            focus: true,
-                        });
+                        open_conversation_in_owning_window(&core_open, conv_id, tab_id);
                     })
                     .child(
                         rect()

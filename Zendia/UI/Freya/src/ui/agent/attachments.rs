@@ -216,10 +216,21 @@ pub fn pick_files_async(
     dock_state: Option<DockHostState>,
     on_picked: impl FnOnce(Vec<PathBuf>) + 'static,
 ) {
+    struct PickerDepthGuard(Option<DockHostState>);
+    impl Drop for PickerDepthGuard {
+        fn drop(&mut self) {
+            if let Some(mut ds) = self.0 {
+                let cur = *ds.file_picker_depth.peek();
+                ds.file_picker_depth.set(cur.saturating_sub(1));
+            }
+        }
+    }
+
     if let Some(mut ds) = dock_state {
         let cur = *ds.file_picker_depth.peek();
         ds.file_picker_depth.set(cur.saturating_add(1));
     }
+    let guard = PickerDepthGuard(dock_state);
     let (tx, rx) = async_channel::bounded::<Vec<PathBuf>>(1);
     let _ = std::thread::Builder::new()
         .name("zendia-file-picker".to_string())
@@ -233,11 +244,9 @@ pub fn pick_files_async(
             let _ = tx.send_blocking(picked);
         });
     spawn(async move {
+        let _guard = guard;
         let picked = rx.recv().await.unwrap_or_default();
-        if let Some(mut ds) = dock_state {
-            let cur = *ds.file_picker_depth.peek();
-            ds.file_picker_depth.set(cur.saturating_sub(1));
-        }
+        drop(_guard);
         if !picked.is_empty() {
             on_picked(picked);
         }

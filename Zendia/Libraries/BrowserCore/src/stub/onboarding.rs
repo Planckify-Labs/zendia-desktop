@@ -262,7 +262,7 @@ impl StubBackend {
         };
         if let Some(source) = self.current_agent_source() {
             // Forward the onboarding choice to AgentServer as default and ensure its CLI/connector is ready.
-            let _ = source.select_agent(&target_id);
+            let _ = source.select_agent(&target_id, None);
             let _ = source.ensure_connected(&target_id);
             return Ok(());
         }
@@ -967,10 +967,10 @@ mod tests {
             fn stop(&self, _: Option<ConversationId>, _: Option<TabId>) -> CommandResult {
                 Ok(())
             }
-            fn new_conversation(&self, _: Option<TabId>) -> CommandResult {
+            fn new_conversation(&self, _: Option<TabId>, _: Option<AgentId>) -> CommandResult {
                 Ok(())
             }
-            fn select_agent(&self, agent_id: &AgentId) -> CommandResult {
+            fn select_agent(&self, agent_id: &AgentId, _: Option<TabId>) -> CommandResult {
                 self.selected.lock().unwrap().push(agent_id.clone());
                 Ok(())
             }

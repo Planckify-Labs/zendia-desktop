@@ -606,7 +606,9 @@ impl StubBackend {
                 }
                 "open" | "openLink" => {
                     if let Some(u) = url
-                        && (u.starts_with("https://") || u.starts_with("http://"))
+                        && (u.len() >= 7
+                            && (u[..7].eq_ignore_ascii_case("http://")
+                                || u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))))
                     {
                         let _ = self.invoke(Command::TabNew {
                             url: Some(u),

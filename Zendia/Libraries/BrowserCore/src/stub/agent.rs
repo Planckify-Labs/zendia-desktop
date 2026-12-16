@@ -27,6 +27,11 @@ pub const AGENT_PANEL_ID: &str = "zendia.agent";
 pub const AGENTS_PANEL_ID: &str = "zendia.agents";
 
 impl StubBackend {
+    fn active_tab_for_invoking_window_locked(model: &crate::model::BrowserModel) -> Option<TabId> {
+        let wid = Self::resolve_window_locked(model);
+        model.window(wid).and_then(|w| w.active_tab).or(model.active_tab)
+    }
+
     pub(super) fn handle_panel_or_agent_command(&self, command: Command) -> CommandResult {
         match command {
             Command::PanelOpen { panel_id, focus } => self.handle_panel_open(panel_id, focus),
@@ -44,7 +49,7 @@ impl StubBackend {
                 files,
             } => self.handle_agent_send_with_files(conversation_id, agent_id, prompt, files),
             Command::AgentStop { conversation_id } => self.handle_agent_stop(conversation_id),
-            Command::AgentNew { tab_id } => self.handle_agent_new(tab_id),
+            Command::AgentNew { tab_id, agent_id } => self.handle_agent_new(tab_id, agent_id),
             Command::AgentSelect { agent_id } => self.handle_agent_select(agent_id),
             Command::AgentSelectAndOpen { agent_id } => {
                 self.handle_agent_select(Some(agent_id))?;
@@ -124,9 +129,7 @@ impl StubBackend {
         if panel_id.as_str() == AGENT_PANEL_ID {
             let (updated_conv, seen_id) = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let active_conv_id = state
-                    .model
-                    .active_tab
+                let active_conv_id = Self::active_tab_for_invoking_window_locked(&state.model)
                     .and_then(|tab_id| state.model.active_conversations.get(&tab_id).copied());
                 let conv = active_conv_id.and_then(|conv_id| {
                     let conv = state.model.conversations.iter_mut().find(|c| c.id == conv_id)?;
@@ -234,19 +237,11 @@ impl StubBackend {
         }
 
         if let Some(source) = self.current_agent_source() {
-            let tab_id = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab;
-            match source.send(conversation_id, tab_id, agent_id, prompt, files) {
-                Ok(()) => return Ok(()),
-                Err(err) => {
-                    let msg = err.to_string();
-                    if msg.contains("AgentServer") || msg.contains("not running") {
-                        self.feed_agent_service_status(ServiceStatus::Stopped {
-                            reason: Some("AgentServer is not running.".to_string()),
-                        });
-                    }
-                    return Err(err);
-                }
-            }
+            let tab_id = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                Self::active_tab_for_invoking_window_locked(&state.model)
+            };
+            return self.send_via_source(&source, conversation_id, tab_id, agent_id, prompt, files);
         }
 
         let display_files: Vec<String> = files
@@ -282,9 +277,7 @@ impl StubBackend {
 
             // Check if appending to an existing running conversation (steer).
             let target_conv_id = conversation_id.or_else(|| {
-                state
-                    .model
-                    .active_tab
+                Self::active_tab_for_invoking_window_locked(&state.model)
                     .and_then(|tab_id| state.model.active_conversation_for_tab(tab_id).map(|c| c.id))
             });
 
@@ -420,7 +413,7 @@ impl StubBackend {
                     )
                 };
 
-                let tab_id = state.model.active_tab;
+                let tab_id = Self::active_tab_for_invoking_window_locked(&state.model);
                 let conversation = Conversation {
                     id: conv_id,
                     agent_id: chosen_agent,
@@ -455,17 +448,41 @@ impl StubBackend {
         Ok(())
     }
 
+    fn send_via_source(
+        &self,
+        source: &std::sync::Arc<dyn crate::agent_source::AgentSource>,
+        conversation_id: Option<ConversationId>,
+        tab_id: Option<TabId>,
+        agent_id: Option<AgentId>,
+        prompt: String,
+        files: Vec<String>,
+    ) -> CommandResult {
+        match source.send(conversation_id, tab_id, agent_id, prompt, files) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.contains("AgentServer") || msg.contains("not running") {
+                    self.feed_agent_service_status(ServiceStatus::Stopped {
+                        reason: Some("AgentServer is not running.".to_string()),
+                    });
+                }
+                Err(err)
+            }
+        }
+    }
+
     fn handle_agent_stop(&self, conversation_id: Option<ConversationId>) -> CommandResult {
         if let Some(source) = self.current_agent_source() {
-            let tab_id = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab;
+            let tab_id = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                Self::active_tab_for_invoking_window_locked(&state.model)
+            };
             return source.stop(conversation_id, tab_id);
         }
         let updated = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let target_id = conversation_id.or_else(|| {
-                state
-                    .model
-                    .active_tab
+                Self::active_tab_for_invoking_window_locked(&state.model)
                     .and_then(|tab_id| state.model.active_conversation_for_tab(tab_id).map(|c| c.id))
             });
             let Some(conv_id) = target_id else {
@@ -495,14 +512,17 @@ impl StubBackend {
         Ok(())
     }
 
-    fn handle_agent_new(&self, tab_id: Option<TabId>) -> CommandResult {
+    fn handle_agent_new(&self, tab_id: Option<TabId>, agent_id: Option<AgentId>) -> CommandResult {
         if let Some(source) = self.current_agent_source() {
-            let target_tab = tab_id.or_else(|| self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab);
-            return source.new_conversation(target_tab);
+            let target_tab = tab_id.or_else(|| {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                Self::active_tab_for_invoking_window_locked(&state.model)
+            });
+            return source.new_conversation(target_tab, agent_id);
         }
         let (conv, active_tab, removed_ids, reused) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let target_tab = tab_id.or(state.model.active_tab);
+            let target_tab = tab_id.or_else(|| Self::active_tab_for_invoking_window_locked(&state.model));
             let is_empty_idle = |c: &Conversation| -> bool {
                 c.status != ConversationStatus::Working && c.steps.iter().all(|s| s.kind == StepKind::Note)
             };
@@ -510,6 +530,14 @@ impl StubBackend {
                 && let Some(cur) = state.model.active_conversation_for_tab(tid).cloned()
                 && is_empty_idle(&cur)
             {
+                let mut cur = cur;
+                if let Some(aid) = agent_id.clone()
+                    && cur.agent_id != aid
+                    && let Some(c) = state.model.conversations.iter_mut().find(|c| c.id == cur.id)
+                {
+                    c.agent_id = aid.clone();
+                    cur.agent_id = aid;
+                }
                 let mut removed = Vec::new();
                 state.model.conversations.retain(|c| {
                     let drop_it = c.id != cur.id && c.tab_id == Some(tid) && is_empty_idle(c);
@@ -530,22 +558,20 @@ impl StubBackend {
                         !drop_it
                     });
                 }
-                let agent_id = state
-                    .model
-                    .default_agent()
-                    .map(|a| a.id.clone())
+                let chosen_agent = agent_id
+                    .or_else(|| state.model.default_agent().map(|a| a.id.clone()))
                     .or_else(|| state.model.agents.first().map(|a| a.id.clone()))
                     .unwrap_or_else(|| AgentId::new("claude-code"));
                 let model_id = state
                     .model
-                    .effective_model_for_agent(&agent_id)
+                    .effective_model_for_agent(&chosen_agent)
                     .map(|m| m.id.clone())
                     .unwrap_or_else(|| ModelId::new("claude-sonnet-4"));
                 let conv_id = ConversationId(state.next_conversation_id);
                 state.next_conversation_id += 1;
                 let conv = Conversation {
                     id: conv_id,
-                    agent_id,
+                    agent_id: chosen_agent,
                     tab_id: target_tab,
                     title: String::new(),
                     model_id,
@@ -587,7 +613,11 @@ impl StubBackend {
             });
         };
         if let Some(source) = self.current_agent_source() {
-            return source.select_agent(&agent_id);
+            let tab_id = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                Self::active_tab_for_invoking_window_locked(&state.model)
+            };
+            return source.select_agent(&agent_id, tab_id);
         }
         let (default_agent_id, selections, updated_conv) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -604,7 +634,7 @@ impl StubBackend {
                 });
             }
             state.model.default_agent_id = Some(agent_id.clone());
-            let updated_conv = if let Some(tab_id) = state.model.active_tab
+            let updated_conv = if let Some(tab_id) = Self::active_tab_for_invoking_window_locked(&state.model)
                 && let Some(conv_id) = state.model.active_conversation_for_tab(tab_id).map(|c| c.id)
                 && let Some(conv) = state.model.conversations.iter_mut().find(|c| c.id == conv_id)
                 && conv.status != ConversationStatus::Working
@@ -643,9 +673,7 @@ impl StubBackend {
             if available.is_empty() {
                 return Ok(());
             }
-            let current = state
-                .model
-                .active_tab
+            let current = Self::active_tab_for_invoking_window_locked(&state.model)
                 .and_then(|tid| state.model.active_conversation_for_tab(tid))
                 .map(|c| &c.agent_id)
                 .or(state.model.default_agent_id.as_ref());
@@ -664,9 +692,7 @@ impl StubBackend {
             return id;
         }
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state
-            .model
-            .active_tab
+        Self::active_tab_for_invoking_window_locked(&state.model)
             .and_then(|tid| state.model.active_conversation_for_tab(tid))
             .map(|c| c.agent_id.clone())
             .or_else(|| state.model.default_agent().map(|a| a.id.clone()))
@@ -702,7 +728,7 @@ impl StubBackend {
             let effective_model = model_id
                 .or_else(|| state.model.models.first().map(|m| m.id.clone()))
                 .unwrap_or_else(|| ModelId::new("claude-sonnet-4"));
-            let updated_conv = if let Some(tab_id) = state.model.active_tab
+            let updated_conv = if let Some(tab_id) = Self::active_tab_for_invoking_window_locked(&state.model)
                 && let Some(conv_id) = state.model.active_conversation_for_tab(tab_id).map(|c| c.id)
                 && let Some(conv) = state.model.conversations.iter_mut().find(|c| c.id == conv_id)
                 && conv.agent_id == target_agent
@@ -758,7 +784,7 @@ impl StubBackend {
         let (default_agent_id, selections) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let entry = state.model.agent_selections.entry(target_agent).or_default();
-            entry.context_id = Some(context_id);
+            entry.context_id = if context_id.is_empty() { None } else { Some(context_id) };
             (
                 state.model.default_agent_id.clone(),
                 state.model.agent_selections.clone(),
@@ -817,12 +843,15 @@ impl StubBackend {
 
     fn handle_agent_switch_conversation(&self, conversation_id: ConversationId) -> CommandResult {
         if let Some(source) = self.current_agent_source() {
-            let tab_id = self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab;
+            let tab_id = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                Self::active_tab_for_invoking_window_locked(&state.model)
+            };
             return source.switch_conversation(conversation_id, tab_id);
         }
         let (tab_id, updated) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let fallback_tab = state.model.active_tab;
+            let fallback_tab = Self::active_tab_for_invoking_window_locked(&state.model);
             let Some(conv) = state.model.conversations.iter_mut().find(|c| c.id == conversation_id) else {
                 return Err(CommandError::TargetNotFound {
                     command: "agent.switch_conversation".to_string(),
@@ -966,19 +995,30 @@ impl StubBackend {
     }
 
     fn handle_summarize_captcha(&self, tab_id: Option<TabId>) -> CommandResult {
-        let target_tab = tab_id.or_else(|| self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab);
+        let target_tab = tab_id.or_else(|| {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            Self::active_tab_for_invoking_window_locked(&state.model)
+        });
         let summary = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             target_tab
                 .and_then(|tid| state.model.tab_captcha_findings.get(&tid).cloned())
                 .unwrap_or_else(|| "No CAPTCHA detected on this tab.".to_string())
         };
-        self.handle_agent_send_with_files(None, None, format!("Summarize CAPTCHA: {summary}"), Vec::new())
+        let _ = self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true);
+        let prompt = format!("Summarize CAPTCHA: {summary}");
+        if let Some(source) = self.current_agent_source() {
+            return self.send_via_source(&source, None, target_tab, None, prompt, Vec::new());
+        }
+        self.handle_agent_send_with_files(None, None, prompt, Vec::new())
     }
 
     fn handle_agent_log(&self, tab_id: Option<TabId>) -> CommandResult {
         if let Some(source) = self.current_agent_source() {
-            let target_tab = tab_id.or_else(|| self.state.lock().unwrap_or_else(|e| e.into_inner()).model.active_tab);
+            let target_tab = tab_id.or_else(|| {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                Self::active_tab_for_invoking_window_locked(&state.model)
+            });
             return source.open_log(target_tab);
         }
         let toast = crate::toasts::Toast {

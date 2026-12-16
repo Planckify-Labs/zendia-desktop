@@ -712,6 +712,7 @@ pub enum Command {
     },
     AgentNew {
         tab_id: Option<TabId>,
+        agent_id: Option<AgentId>,
     },
     AgentSelect {
         agent_id: Option<AgentId>,
@@ -3938,6 +3939,7 @@ impl Command {
             }),
             "agent.new" => Ok(Self::AgentNew {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                agent_id: find_arg(args, "agent_id").map(AgentId::new),
             }),
             "agent.select" => Ok(Self::AgentSelect {
                 agent_id: find_arg(args, "agent_id").map(AgentId::new),

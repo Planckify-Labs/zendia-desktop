@@ -682,7 +682,12 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
 
     use_drop({
         let rt = Arc::clone(&rt);
+        let mut agent_ui_views = agent_ui_views;
+        let page_ctx = page_ctx.clone();
         move || {
+            for view_id in agent_ui_views.destroy_all() {
+                page_ctx.remove_closed_view(view_id);
+            }
             crate::ui::page::gestures::unregister_window_pinch_handler(window_id);
             rt.unregister_window(window_id);
         }
@@ -701,7 +706,8 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         move |event| match event {
             CoreEvent::TabClosed { tab_id } => {
                 keymap.remove_page(*tab_id);
-                page_ctx.remove_closed_view(tab_id.0);
+                let view_id = hub_adapter.closed_view_id_for_tab(*tab_id).unwrap_or(tab_id.0);
+                page_ctx.remove_closed_view(view_id);
             }
             CoreEvent::DownloadStarted { .. } => {
                 if stub_core.model().focused_window() == Some(window_id) {

@@ -449,13 +449,17 @@ pub enum AutomationRequest {
         #[serde(default)]
         outline: bool,
     },
-    /// Performs one agent action (`click`, `fill`, `select`, `press`, `scroll`) on the page or a child frame.
+    /// Performs one agent action (`click`, `double_click`, `right_click`, `hover`, `fill`, `clear`, `type`, `select`, `press`, `scroll`) on the page or a child frame.
     AgentAct {
         action: String,
         #[serde(default)]
         element: Option<String>,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
         #[serde(default)]
         agent_color: Option<String>,
         #[serde(default)]
@@ -480,7 +484,11 @@ pub enum AutomationRequest {
         body: Option<String>,
     },
     /// Queries the page's DOM mutation version counter, child-frame versions, and last user input age.
-    AgentVersion,
+    /// Optionally refreshes element guards after a trusted click/key via `regard_element`.
+    AgentVersion {
+        #[serde(default)]
+        regard_element: Option<String>,
+    },
     /// Enables page-side fetch/XHR/resource recording for `network_list` / `network_read`.
     AgentNetworkStart,
     /// Drains newly recorded page-side network entries since the last drain.
@@ -1417,6 +1425,8 @@ mod tests {
             action: "fill".to_string(),
             element: Some("e5".to_string()),
             text: Some("hello".to_string()),
+            x: None,
+            y: None,
             agent_color: Some("#d97757".to_string()),
             quiet: false,
         };

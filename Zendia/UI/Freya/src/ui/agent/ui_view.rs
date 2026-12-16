@@ -29,8 +29,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use zendia_browser_core::agent::{
-    AgentDeclaredPage, AgentHtmlPage, AgentTable, AgentTableRow, TableSort, filter_and_sort_rows, is_empty_cell,
-    is_number_column, table_to_csv,
+    AgentDeclaredPage, AgentHtmlPage, AgentTable, AgentTableRow, TableSort, filter_and_sort_indexed_rows,
+    filter_and_sort_rows, is_empty_cell, is_number_column, table_to_csv,
 };
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{Conversation, ConversationId, StepId, StepKind, TabId};
@@ -102,7 +102,7 @@ impl Component for AgentTableCard {
 
         let query = filter_query.read().clone();
         let sort = *sort_state.read();
-        let visible_rows = filter_and_sort_rows(&self.table, &query, sort);
+        let visible_rows = filter_and_sort_indexed_rows(&self.table, &query, sort);
         let shown_count = visible_rows.len();
         // UV-01: Keep filter input visible while query is non-empty even if rows drop below 6.
         let show_filter = total_count >= 6 || !query.is_empty();
@@ -253,8 +253,8 @@ impl Component for AgentTableCard {
             );
         } else {
             let fresh_threshold = *fresh_from.read();
-            for (vis_idx, row) in visible_rows.into_iter().enumerate() {
-                let is_fresh = vis_idx >= fresh_threshold;
+            for (orig_idx, row) in visible_rows {
+                let is_fresh = orig_idx >= fresh_threshold;
                 let tab_id_opt = row.tab_id;
                 let safe_url = row.url.as_ref().filter(|u| is_safe_http_url(u)).cloned();
                 let core_act = core.clone();
@@ -269,7 +269,7 @@ impl Component for AgentTableCard {
                             EventHandler::new(move |_| activate_table_row(&core_act, tab_id_opt, safe_url.as_deref()))
                         }),
                         key: DiffKey::from(&format!(
-                            "ui-row-{vis_idx}-{}",
+                            "ui-row-{orig_idx}-{}",
                             row.cells.first().map(String::as_str).unwrap_or("")
                         )),
                     });
@@ -1206,6 +1206,24 @@ impl AgentUiViewRegistry {
         if !destroyed.is_empty() {
             self.views.set(next);
         }
+        destroyed
+    }
+
+    /// Destroys every auxiliary Hub view tracked by this window (called when the OS window closes).
+    pub fn destroy_all(&mut self) -> Vec<u64> {
+        let current = self.views.peek().clone();
+        if current.is_empty() {
+            return Vec::new();
+        }
+        let adapter_opt = self.adapter.peek().clone();
+        let mut destroyed = Vec::with_capacity(current.len());
+        for (_, entry) in current {
+            if let Some(ref adapter) = adapter_opt {
+                adapter.destroy_auxiliary_view(entry.view_id);
+            }
+            destroyed.push(entry.view_id);
+        }
+        self.views.set(HashMap::new());
         destroyed
     }
 }

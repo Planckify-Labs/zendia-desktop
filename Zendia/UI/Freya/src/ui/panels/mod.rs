@@ -892,7 +892,11 @@ impl Component for DockFrame {
                 if ds.focused_panel.peek().as_ref() != Some(&pid_esc) {
                     return;
                 }
+                if ds.escape_recently_handled() {
+                    return;
+                }
                 e.stop_propagation();
+                ds.mark_escape_handled();
                 if pid_esc.0 == AGENT_PANEL_ID {
                     if *ds.model_card_open.peek() {
                         if *ds.model_card_submenu_open.peek() {
@@ -1550,16 +1554,34 @@ impl Component for DockClosedPill {
                             target_panel: SidePanelId::new(AGENTS_PANEL_ID),
                         })
                     } else if !agent_open {
+                        let active_tab_id = model.active_tab;
                         model
                             .conversations
                             .iter()
-                            .find(|c| c.status == ConversationStatus::Working || c.unseen)
+                            .find(|c| {
+                                c.tab_id == active_tab_id && (c.status == ConversationStatus::Working || c.unseen)
+                            })
+                            .or_else(|| {
+                                model
+                                    .conversations
+                                    .iter()
+                                    .find(|c| c.status == ConversationStatus::Working || c.unseen)
+                            })
                             .map(|c| {
                                 let agent_name = model
                                     .agent(&c.agent_id)
                                     .map(|a| a.name.clone())
                                     .unwrap_or_else(|| "Agent".to_string());
-                                let accent = active_agent_accent(&model, &theme);
+                                let accent = model
+                                    .agent(&c.agent_id)
+                                    .map(|a| Color::from_rgb(a.accent_rgb.0, a.accent_rgb.1, a.accent_rgb.2))
+                                    .unwrap_or_else(|| active_agent_accent(&model, &theme));
+                                let on_active_tab = c.tab_id.is_some() && c.tab_id == active_tab_id;
+                                let target_panel = if on_active_tab {
+                                    SidePanelId::new(AGENT_PANEL_ID)
+                                } else {
+                                    SidePanelId::new(AGENTS_PANEL_ID)
+                                };
                                 if c.status == ConversationStatus::Working {
                                     let clock = if c.elapsed_secs > 0 {
                                         format!(" · {}", format_elapsed_clock(c.elapsed_secs))
@@ -1570,14 +1592,14 @@ impl Component for DockClosedPill {
                                         text: format!("{agent_name} is working{clock}"),
                                         dot_color: accent,
                                         is_working: true,
-                                        target_panel: SidePanelId::new(AGENT_PANEL_ID),
+                                        target_panel,
                                     }
                                 } else {
                                     ClosedPillSnapshot {
                                         text: format!("{agent_name} finished · open"),
                                         dot_color: accent,
                                         is_working: false,
-                                        target_panel: SidePanelId::new(AGENT_PANEL_ID),
+                                        target_panel,
                                     }
                                 }
                             })

@@ -300,18 +300,37 @@ pub fn partial_fields(json_text: &str) -> (Map<String, Value>, Option<String>) {
             if *idx + 1 >= bytes.len() {
                 break;
             }
-            let next = bytes[*idx + 1] as char;
+            let Some(next) = json_text[*idx + 1..].chars().next() else {
+                break;
+            };
             if next == 'u' {
-                if *idx + 6 > bytes.len() {
+                if *idx + 6 > bytes.len() || !json_text.is_char_boundary(*idx + 6) {
                     break;
                 }
                 let hex = &json_text[*idx + 2..*idx + 6];
-                if let Ok(code) = u32::from_str_radix(hex, 16)
-                    && let Some(c) = char::from_u32(code)
-                {
-                    value.push(c);
-                    *idx += 6;
-                    continue;
+                if let Ok(unit) = u16::from_str_radix(hex, 16) {
+                    if (0xD800..=0xDBFF).contains(&unit) {
+                        // UTF-16 high surrogate: expect a following \uXXXX low surrogate.
+                        if *idx + 12 > bytes.len()
+                            || !json_text.is_char_boundary(*idx + 12)
+                            || &bytes[*idx + 6..*idx + 8] != b"\\u"
+                        {
+                            break;
+                        }
+                        if let Ok(low) = u16::from_str_radix(&json_text[*idx + 8..*idx + 12], 16)
+                            && let Some(Ok(c)) = char::decode_utf16([unit, low]).next()
+                        {
+                            value.push(c);
+                            *idx += 12;
+                            continue;
+                        }
+                        break;
+                    }
+                    if let Some(c) = char::from_u32(u32::from(unit)) {
+                        value.push(c);
+                        *idx += 6;
+                        continue;
+                    }
                 }
                 break;
             }
@@ -324,7 +343,7 @@ pub fn partial_fields(json_text: &str) -> (Map<String, Value>, Option<String>) {
                 other => other,
             };
             value.push(mapped);
-            *idx += 2;
+            *idx += 1 + next.len_utf8();
         }
         (value, false)
     };
@@ -375,7 +394,6 @@ pub fn partial_fields(json_text: &str) -> (Map<String, Value>, Option<String>) {
 }
 
 /// Strips incomplete tags, `<style>`/`<script>`/`<head>` blocks, and trailing half-entities from streamed HTML.
-#[cfg(test)]
 pub fn partial_html(html: &str) -> String {
     static TRAILING_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*$").unwrap());
     static BLOCK_TAGS: LazyLock<Regex> =
@@ -516,6 +534,15 @@ mod tests {
         assert_eq!(fields.get("height").and_then(Value::as_i64), Some(320));
         assert_eq!(open.as_deref(), Some("html"));
         assert_eq!(partial_html("<div>Hi<script>alert(1)</script><sp"), "<div>Hi");
+    }
+
+    #[test]
+    fn partial_fields_decodes_utf16_surrogate_pairs_and_multibyte_utf8() {
+        let raw = r#"{"title":"Rocket \uD83D\uDE80 café","html":"<p>🚀 café"#;
+        let (fields, open) = partial_fields(raw);
+        assert_eq!(fields.get("title").and_then(Value::as_str), Some("Rocket 🚀 café"));
+        assert_eq!(fields.get("html").and_then(Value::as_str), Some("<p>🚀 café"));
+        assert_eq!(open.as_deref(), Some("html"));
     }
 
     #[test]

@@ -50,11 +50,7 @@ pub struct AgentSpec {
 impl AgentSpec {
     /// Returns the platform-appropriate install command for the current OS.
     pub const fn install_for_os(&self) -> &'static str {
-        if cfg!(windows) {
-            self.install_win
-        } else {
-            self.install
-        }
+        if cfg!(windows) { self.install_win } else { self.install }
     }
 }
 
@@ -294,9 +290,6 @@ pub fn normalize_agent_id(id: &str) -> &str {
 }
 
 fn home_dir() -> PathBuf {
-    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home);
-    }
     #[cfg(windows)]
     {
         if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
@@ -309,6 +302,9 @@ fn home_dir() -> PathBuf {
                 return PathBuf::from(combined);
             }
         }
+    }
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home);
     }
     PathBuf::from("/")
 }
@@ -480,7 +476,7 @@ fn shim_program(text: &str) -> String {
 }
 
 /// Picks the newest Cursor version directory (`YYYY.M.D-commit` or `YYYY.M.D-HH-MM-SS-commit`).
-pub fn newest_cursor_version<'a>(names: &'a [String]) -> Option<&'a str> {
+pub fn newest_cursor_version(names: &[String]) -> Option<&str> {
     static VER_RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})(-\d{2}-\d{2}-\d{2})?-[a-f0-9]+$").unwrap());
     let mut dated: Vec<(u32, &str)> = names
@@ -731,16 +727,18 @@ pub fn run_capture(
     }
 
     let mut stdout_pipe = child.stdout.take();
-    let reader = std::thread::spawn(move || {
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let _reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut pipe) = stdout_pipe.take() {
             let _ = pipe.read_to_end(&mut buf);
         }
-        String::from_utf8_lossy(&buf).into_owned()
+        let _ = out_tx.send(String::from_utf8_lossy(&buf).into_owned());
     });
 
     let deadline = Instant::now() + timeout;
     let mut exit_code = None;
+    let mut timed_out = false;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -749,6 +747,7 @@ pub fn run_capture(
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    timed_out = true;
                     let _ = child.kill();
                     let _ = child.wait();
                     break;
@@ -759,7 +758,12 @@ pub fn run_capture(
         }
     }
 
-    let stdout = reader.join().unwrap_or_default();
+    let drain_wait = if timed_out {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(2)
+    };
+    let stdout = out_rx.recv_timeout(drain_wait).unwrap_or_default();
     (stdout, exit_code)
 }
 
@@ -772,8 +776,13 @@ fn resolve_login_shell_path() -> Option<String> {
     if !Path::new(&shell).is_absolute() || !is_executable_file(Path::new(&shell)) {
         return None;
     }
-    let script = format!("printf '%s\\n%s\\n%s\\n' '{BEGIN_MARKER}' \"$PATH\" '{END_MARKER}'");
-    let args = vec!["-l".to_string(), "-i".to_string(), "-c".to_string(), script];
+    let base = Path::new(&shell).file_name().and_then(|s| s.to_str()).unwrap_or("sh");
+    // `printenv PATH` prints the colon-separated env var identically in bash, zsh, fish, sh, csh, and nushell.
+    let script = format!("echo '{BEGIN_MARKER}'; printenv PATH; echo '{END_MARKER}'");
+    let args = match base {
+        "fish" | "bash" | "zsh" => vec!["-l".to_string(), "-i".to_string(), "-c".to_string(), script],
+        _ => vec!["-l".to_string(), "-c".to_string(), script],
+    };
     let (stdout, _) = run_capture(
         &shell,
         &args,
@@ -907,10 +916,27 @@ fn version_sub_dirs(root: &str, sub: Option<&str>) -> Vec<String> {
             target.is_dir().then_some((name, target))
         })
         .collect();
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    sort_version_dirs_desc(&mut dirs);
     dirs.into_iter()
         .map(|(_, p)| p.to_string_lossy().into_owned())
         .collect()
+}
+
+fn semver_sort_key(name: &str) -> (u64, u64, u64, String) {
+    let trimmed = name.trim_start_matches(['v', 'V']);
+    let mut parts = trimmed.split('.');
+    let major = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|s| s.split('-').next())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    (major, minor, patch, name.to_string())
+}
+
+fn sort_version_dirs_desc(dirs: &mut [(String, PathBuf)]) {
+    dirs.sort_by_key(|a| std::cmp::Reverse(semver_sort_key(&a.0)));
 }
 
 fn nvm_node_bins() -> Vec<String> {
@@ -931,7 +957,7 @@ fn nvm_node_bins() -> Vec<String> {
             bin.is_dir().then_some((name, bin))
         })
         .collect();
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    sort_version_dirs_desc(&mut dirs);
     dirs.into_iter()
         .map(|(_, p)| p.to_string_lossy().into_owned())
         .collect()
@@ -1138,7 +1164,11 @@ fn save_cache(cache_path: &Path, cache: &DetectCache) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(cache) {
-        let _ = fs::write(cache_path, json);
+        let tmp = cache_path.with_extension("json.tmp");
+        if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, cache_path).is_err() {
+            let _ = fs::write(cache_path, &json);
+            let _ = fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -1175,9 +1205,13 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
         let extra = discover_package_manager_dirs(&dirs, &path_str);
         if !extra.is_empty() {
             for d in extra {
-                let exists = dirs
-                    .iter()
-                    .any(|existing| if cfg!(windows) { existing.eq_ignore_ascii_case(&d) } else { existing == &d });
+                let exists = dirs.iter().any(|existing| {
+                    if cfg!(windows) {
+                        existing.eq_ignore_ascii_case(&d)
+                    } else {
+                        existing == &d
+                    }
+                });
                 if !exists {
                     dirs.push(d);
                 }
@@ -1230,7 +1264,7 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
             {
                 version = entry.version.clone();
             } else if probe_versions {
-                let (stdout, _) = run_capture(
+                let (stdout, code) = run_capture(
                     exe,
                     &["--version".to_string()],
                     Some(&path_str),
@@ -1238,16 +1272,20 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
                     None,
                     VERSION_TIMEOUT,
                 );
-                version = parse_version(&stdout);
-                cache.entries.insert(
-                    spec.id.to_string(),
-                    DetectCacheEntry {
-                        executable: exe.clone(),
-                        stamp,
-                        version: version.clone(),
-                    },
-                );
-                cache_dirty = true;
+                if code == Some(0) {
+                    version = parse_version(&stdout);
+                }
+                if version.is_some() {
+                    cache.entries.insert(
+                        spec.id.to_string(),
+                        DetectCacheEntry {
+                            executable: exe.clone(),
+                            stamp,
+                            version: version.clone(),
+                        },
+                    );
+                    cache_dirty = true;
+                }
             }
         }
         agents.push(DetectedAgent {

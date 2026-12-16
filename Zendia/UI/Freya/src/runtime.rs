@@ -1302,12 +1302,39 @@ impl BrowserRuntime {
                 while let Ok(event) = rx.recv().await {
                     match event {
                         AgentUiEvent::ScreenshotRequest { tab_id, reply } => {
-                            let view_id = rt.core.model().tab(tab_id).and_then(|t| t.view_id).unwrap_or(tab_id.0);
-                            let res = match frames::latest_image_handle(view_id) {
-                                Some((frame, _, _)) => encode_screenshot_jpeg(&frame),
-                                None => Err("no painted frame available for this tab yet".to_string()),
+                            let view_id = rt.core.model().tab(tab_id).and_then(|t| t.view_id);
+                            let Some(view_id) = view_id else {
+                                let _ = reply.send(Err("tab is unloaded or has no active view".to_string()));
+                                continue;
                             };
-                            let _ = reply.send(res);
+                            if let Some((frame, _, _)) = frames::latest_image_handle(view_id) {
+                                let _ = reply.send(encode_screenshot_jpeg(&frame));
+                            } else {
+                                // Background tab has no mounted Freya surface frame yet: ask Hub to render it directly.
+                                let hub = Arc::clone(&rt.hub_adapter);
+                                std::thread::spawn(move || {
+                                    hub.set_tab_keep_awake(tab_id, true);
+                                    let req_id = hub.request_screenshot(view_id, false);
+                                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                                    let res = loop {
+                                        if let Some(captured) = hub.take_screenshot_result(req_id) {
+                                            break match captured {
+                                                Some((w, h, rgba)) => {
+                                                    crate::agents::encode_rgba_screenshot_jpeg(w, h, &rgba)
+                                                }
+                                                None => {
+                                                    Err("Hub could not capture screenshot for this tab".to_string())
+                                                }
+                                            };
+                                        }
+                                        if std::time::Instant::now() >= deadline {
+                                            break Err("background tab screenshot timed out".to_string());
+                                        }
+                                        std::thread::sleep(std::time::Duration::from_millis(30));
+                                    };
+                                    let _ = reply.send(res);
+                                });
+                            }
                         }
                         AgentUiEvent::OpenLogFile { path } => {
                             let url = if path.starts_with("file://") {
@@ -1669,14 +1696,19 @@ impl BrowserRuntime {
                 ViewRequest::PanelOpen { panel_id, .. } => {
                     if panel_id.as_str() == zendia_browser_core::webchat::WEBCHAT_PANEL_ID {
                         self.webchat_controller.on_panel_visibility(true);
-                    } else if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID
-                        && let Some(tab_id) = self.core.model().active_tab
-                        && let Some(view_id) = self.hub_adapter.view_id_for_tab_opt(tab_id)
-                    {
-                        let feed = Arc::clone(self.agent_adapter.devtools_network());
-                        std::thread::spawn(move || {
-                            let _ = feed.watch_tab(tab_id, view_id, false);
-                        });
+                    } else if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID {
+                        let model = self.core.model();
+                        let tab_id = window
+                            .and_then(|wid| model.window(wid).and_then(|w| w.active_tab))
+                            .or(model.active_tab);
+                        if let Some(tab_id) = tab_id
+                            && let Some(view_id) = self.hub_adapter.view_id_for_tab_opt(tab_id)
+                        {
+                            let feed = Arc::clone(self.agent_adapter.devtools_network());
+                            std::thread::spawn(move || {
+                                let _ = feed.watch_tab(tab_id, view_id, false);
+                            });
+                        }
                     }
                 }
                 ViewRequest::PanelClose { panel_id } => {

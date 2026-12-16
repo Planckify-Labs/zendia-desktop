@@ -84,6 +84,9 @@ pub struct DockHostState {
     pub composer_text: State<String>,
     /// Optional sample attachments currently staged in the composer.
     pub staged_attachments: State<Vec<InstructionAttachment>>,
+    /// Timestamp of the last Escape key consumed by a side-panel overlay or dock frame, preventing
+    /// multiple Escape handlers from dismissing two layers in a single keypress.
+    pub last_escape_handled: State<Option<std::time::Instant>>,
 }
 
 impl DockHostState {
@@ -216,6 +219,18 @@ impl DockHostState {
     /// Focuses `panel_id` (or clears focus when `None`).
     pub fn set_focus(&mut self, panel_id: Option<SidePanelId>) {
         self.focused_panel.set_if_modified(panel_id);
+    }
+
+    /// Marks the current Escape keypress as already handled by a side-panel overlay or frame.
+    pub fn mark_escape_handled(&mut self) {
+        self.last_escape_handled.set(Some(std::time::Instant::now()));
+    }
+
+    /// Returns whether an Escape keypress was already consumed within the current event dispatch.
+    pub fn escape_recently_handled(&self) -> bool {
+        self.last_escape_handled
+            .peek()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(30))
     }
 
     /// Records whether the pointer is inside slide-mode `panel_id`.
@@ -429,6 +444,7 @@ pub fn use_provide_dock_state() -> DockHostState {
         pinned_ring_phase: use_state(|| None),
         composer_text: use_state(String::new),
         staged_attachments: use_state(Vec::new),
+        last_escape_handled: use_state(|| None),
     };
     use_provide_context(move || state);
     state

@@ -156,10 +156,11 @@ impl NetworkLog {
             }
             let headers = settable_headers_from_map(&raw_headers);
 
+            let raw_req_cut = raw.get("requestBodyCut").and_then(Value::as_bool).unwrap_or(false);
             let (request_body, request_body_cut) = match raw.get("requestBody").and_then(Value::as_str) {
                 Some(rb) if !rb.is_empty() => {
-                    let cut = rb.len() > REQUEST_BODY_LIMIT;
-                    let sliced: String = if cut {
+                    let cut = raw_req_cut || rb.len() > REQUEST_BODY_LIMIT;
+                    let sliced: String = if rb.len() > REQUEST_BODY_LIMIT {
                         let boundary = rb.floor_char_boundary(REQUEST_BODY_LIMIT);
                         rb[..boundary].to_string()
                     } else {
@@ -167,7 +168,7 @@ impl NetworkLog {
                     };
                     (Some(sliced), cut)
                 }
-                _ => (None, false),
+                _ => (None, raw_req_cut),
             };
 
             let mut entry = NetworkEntry {
@@ -217,6 +218,8 @@ impl NetworkLog {
                 if let Some(b) = dropped.body {
                     self.body_bytes = self.body_bytes.saturating_sub(b.len());
                 }
+                self.body_order
+                    .retain(|(tid, eid)| !(*tid == tab_id && *eid == dropped.id));
             }
             self.evict_bodies_if_needed();
         }
@@ -297,12 +300,14 @@ fn type_matches(entry: &NetworkEntry, kind: Option<&str>) -> bool {
 }
 
 fn status_matches(entry: &NetworkEntry, status: &str) -> bool {
+    let status = status.trim();
     let failed = entry.blocked.is_some() || entry.status >= 400 || (entry.done && entry.status == 0);
-    if status == "failed" {
+    if status.eq_ignore_ascii_case("failed") {
         return failed;
     }
     if status.len() == 3 && status.as_bytes()[0].is_ascii_digit() && status[1..].eq_ignore_ascii_case("xx") {
-        return entry.status.to_string().starts_with(status.as_bytes()[0] as char);
+        let class = u16::from(status.as_bytes()[0] - b'0');
+        return entry.status >= 100 && entry.status / 100 == class;
     }
     entry.status.to_string() == status
 }

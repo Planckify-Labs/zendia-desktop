@@ -161,12 +161,15 @@ pub trait BrowserHost: Send + Sync {
     fn tab_reload(&self, tab_id: u64) -> Result<(), String>;
     fn browser_action(&self, tab_id: u64, command: &str, args: &Value) -> Result<Value, String>;
     fn page_observe(&self, tab_id: u64, outline: bool, scope: Option<&str>) -> Result<Value, String>;
+    #[allow(clippy::too_many_arguments)]
     fn page_act(
         &self,
         tab_id: u64,
         action: &str,
         element: Option<&str>,
         text: Option<&str>,
+        x: Option<f64>,
+        y: Option<f64>,
         agent_color: Option<&str>,
         quiet: bool,
     ) -> Result<Value, String>;
@@ -354,6 +357,15 @@ fn element_lines(page: &Value, prefix: &str) -> Vec<String> {
         let role = el.get("role").and_then(Value::as_str).unwrap_or("");
         let label = el.get("label").and_then(Value::as_str).unwrap_or("");
         let mut line = format!("[{prefix}{id}] {role} {}", quote(label));
+        if let Some(itype) = el.get("inputType").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            line.push_str(&format!(" type={itype}"));
+        }
+        if let Some(href) = el.get("href").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            line.push_str(&format!(" href={}", quote(href)));
+        }
+        if let Some(ph) = el.get("placeholder").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            line.push_str(&format!(" placeholder={}", quote(ph)));
+        }
         if let Some(desc) = el.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             line.push_str(&format!(" description={}", quote(desc)));
         }
@@ -778,7 +790,7 @@ pub fn format_media_check_result(
     lines.join("\n")
 }
 
-fn frame_lines(page: &Value) -> Vec<String> {
+fn frame_lines(page: &Value, parent_prefix: &str) -> Vec<String> {
     let Some(frames) = page.get("frames").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -789,6 +801,7 @@ fn frame_lines(page: &Value) -> Vec<String> {
             .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
             .unwrap_or_default();
         let id = if fid.starts_with('f') { fid } else { format!("f{fid}") };
+        let full_id = format!("{parent_prefix}{id}");
         let frame_page = frame.get("page");
         let url = frame_page
             .and_then(|p| p.get("url"))
@@ -818,7 +831,7 @@ fn frame_lines(page: &Value) -> Vec<String> {
         } else {
             format!(": {url}")
         };
-        lines.push(format!("Frame {id}{name_part} at {x},{y} {w}x{h}{url_part}"));
+        lines.push(format!("Frame {full_id}{name_part} at {x},{y} {w}x{h}{url_part}"));
         if let Some(captcha) = captcha_name_of(url) {
             lines.push(format!(
                 "This is a {captcha} challenge, a check made for the user. Do not click in it or try to solve it. Tell the user to complete it and end your turn: you are told to carry on once it is cleared."
@@ -826,9 +839,10 @@ fn frame_lines(page: &Value) -> Vec<String> {
         } else if frame.get("skipped").and_then(Value::as_bool) == Some(true) {
             lines.push("(not read: too many frames)".to_string());
         } else if let Some(fp) = frame_page.filter(|p| p.is_object()) {
+            let next_prefix = format!("{full_id}.");
             lines.extend(media_lines(fp));
-            lines.extend(element_lines(fp, &format!("{id}.")));
-            lines.extend(frame_lines(fp));
+            lines.extend(element_lines(fp, &next_prefix));
+            lines.extend(frame_lines(fp, &next_prefix));
         } else {
             lines.push("(could not be read)".to_string());
         }
@@ -882,10 +896,20 @@ pub fn format_observation(page: &Value, tab_label: Option<&str>) -> String {
     if let Some(sel) = page.get("selection").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         lines.push(format!("Selected text: {}", quote(sel)));
     }
+    if let Some(dialog) = page.get("dialog").and_then(Value::as_object) {
+        let kind = dialog.get("kind").and_then(Value::as_str).unwrap_or("dialog");
+        let heading = dialog.get("heading").and_then(Value::as_str).unwrap_or("");
+        let message = dialog.get("message").and_then(Value::as_str).unwrap_or("");
+        lines.push(format!(
+            "OPEN BROWSER DIALOG ({kind}): {} — {}. The page is paused until this dialog is answered with page_act({{ action: \"dialog\", text: \"accept\" | \"dismiss\" | \"<prompt reply>\" }}).",
+            quote(heading),
+            quote(message)
+        ));
+    }
     lines.push(String::new());
     lines.extend(media_lines(page));
     lines.extend(element_lines(page, prefix));
-    lines.extend(frame_lines(page));
+    lines.extend(frame_lines(page, prefix));
     lines.join("\n")
 }
 
@@ -956,7 +980,7 @@ pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
     });
     let act_action = json!({
         "type": "string",
-        "enum": ["click", "fill", "select", "press", "scroll"]
+        "enum": ["click", "double_click", "right_click", "hover", "fill", "clear", "type", "select", "press", "scroll", "dialog"]
     });
     let act_element = json!({
         "type": "string",
@@ -964,7 +988,15 @@ pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
     });
     let act_text = json!({
         "type": "string",
-        "description": "fill: the text. select: the option. press: the key. scroll: up or down."
+        "description": "fill/type: the text. select: the option. press: the key (e.g. Enter, Escape, Tab, ArrowDown, Control+a). scroll: up, down, left, right, top, or bottom. dialog: accept, dismiss, or prompt answer text."
+    });
+    let act_x = json!({
+        "type": "number",
+        "description": "Optional viewport CSS X coordinate fallback for click/double_click/right_click/hover when no element id exists (e.g. canvas, map, video scrub bar)"
+    });
+    let act_y = json!({
+        "type": "number",
+        "description": "Optional viewport CSS Y coordinate fallback for click/double_click/right_click/hover"
     });
 
     let action_list_desc = actions
@@ -999,11 +1031,13 @@ pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
         }),
         json!({
             "name": "page_wait",
-            "description": "Wait for the page to change, then return it. Use after something that loads or opens content (a click that starts a request, a menu, a dialog) instead of guessing a delay. Returns early when the page changes, or says it did not change.",
+            "description": "Wait for the page to change (or for specific text or URL substring to appear), then return it. Use after something that loads or opens content (a click that starts a request, a menu, a dialog) instead of guessing a delay. Returns early when the condition is met, or says it did not change.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "timeout_ms": { "type": "number", "description": format!("How long to wait at most, up to {WAIT_MAX_MS}; {WAIT_DEFAULT_MS} if left out") },
+                    "text": { "type": "string", "description": "Optional text to wait for on the page (case-insensitive)" },
+                    "url": { "type": "string", "description": "Optional URL substring to wait for" },
                     "tab": tab_prop
                 },
                 "additionalProperties": false
@@ -1102,22 +1136,26 @@ pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
         }),
         json!({
             "name": "page_act",
-            "description": "Act on a tab and return it afterwards, once the page has settled: a page it opened has loaded and a page that changed in place has finished changing, so there is no need to page_wait after it. click, fill (replace a field's text), select (an option of a native list), press (a key such as Enter, Escape, Tab, ArrowDown) or scroll (up or down, or an element into view). element is an id from the tab's latest observation. actions does several in one call, in order, such as filling every field of a form and then clicking its button: they stop at the first that fails or that opens another page, and say which ran. tab acts on any tab without switching to it, so several tabs can be worked side by side. A tab another agent is working on, or one the user is typing in this moment, says so instead of acting.",
+            "description": "Act on a tab and return it afterwards, once the page has settled: a page it opened has loaded and a page that changed in place has finished changing, so there is no need to page_wait after it. Actions: click, double_click, right_click, hover (open hover menus/tooltips), fill (replace a field's text), clear (empty a field), type (send real trusted keystrokes for complex editors/masked inputs), select (an option of a native list), press (a key such as Enter, Escape, Tab, ArrowDown, F5, Control+a), scroll (up, down, left, right, top, bottom, or an element/container), or dialog (answer an open browser alert/confirm/prompt/beforeunload with accept, dismiss, or prompt text). element is an id from the tab's latest observation; x and y give a viewport coordinate fallback for canvases/maps. actions does several in one call, in order: they stop at the first that fails or that opens another page, and say which ran.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": act_action,
                     "element": act_element,
                     "text": act_text,
+                    "x": act_x,
+                    "y": act_y,
                     "actions": {
                         "type": "array",
-                        "description": "Several actions to do in order, each {action, element, text}, instead of action, element and text.",
+                        "description": "Several actions to do in order, each {action, element, text, x, y}, instead of single action fields.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "action": act_action,
                                 "element": act_element,
-                                "text": act_text
+                                "text": act_text,
+                                "x": act_x,
+                                "y": act_y
                             },
                             "required": ["action"],
                             "additionalProperties": false
@@ -1220,11 +1258,19 @@ fn normalize_act_map(params: &Map<String, Value>) -> Map<String, Value> {
     let raw_action = params.get("action").and_then(Value::as_str).unwrap_or("");
     let (mapped_action, mapped_text): (Option<&str>, Option<&str>) = match raw_action {
         "key" | "keypress" | "press_key" => (Some("press"), None),
-        "type" | "input" | "type_text" | "enter_text" | "set_value" => (Some("fill"), None),
+        "input" | "enter_text" | "set_value" => (Some("fill"), None),
+        "type_text" => (Some("type"), None),
         "select_option" => (Some("select"), None),
         "tap" => (Some("click"), None),
+        "dblclick" | "doubleclick" => (Some("double_click"), None),
+        "context_click" | "contextmenu" | "rightclick" => (Some("right_click"), None),
+        "mouseover" | "move" => (Some("hover"), None),
         "scroll_down" => (Some("scroll"), Some("down")),
         "scroll_up" => (Some("scroll"), Some("up")),
+        "scroll_left" => (Some("scroll"), Some("left")),
+        "scroll_right" => (Some("scroll"), Some("right")),
+        "scroll_top" => (Some("scroll"), Some("top")),
+        "scroll_bottom" => (Some("scroll"), Some("bottom")),
         _ => (None, None),
     };
     if let Some(a) = mapped_action {
@@ -1425,9 +1471,10 @@ impl AgentToolbox {
     }
 
     fn parse_tab_id(&self, raw: &str) -> Result<u64, String> {
-        let trimmed = raw.trim();
+        let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']').trim();
         let num = trimmed
             .strip_prefix('t')
+            .or_else(|| trimmed.strip_prefix('T'))
             .unwrap_or(trimmed)
             .parse::<u64>()
             .map_err(|_| format!("There is no tab {}. tabs_list shows the open tabs.", quote(raw)))?;
@@ -1455,7 +1502,12 @@ impl AgentToolbox {
         }
         let working = self.hooks.working_tab();
         let tabs = self.host.tabs_list()?;
-        if tabs.iter().any(|t| t.id == working) {
+        if let Some(t) = tabs.iter().find(|t| t.id == working) {
+            if t.unloaded {
+                return Err(format!(
+                    "t{working} is unloaded. tab_switch to it with show true to load it, or open another tab."
+                ));
+            }
             return Ok(working);
         }
         if let Some(active) = tabs.iter().find(|t| t.active).or_else(|| tabs.first()) {
@@ -1518,7 +1570,11 @@ impl AgentToolbox {
                 .host
                 .page_version(tab_id)
                 .ok()
-                .and_then(|v| v.get("userInputAgeMs").and_then(Value::as_u64))
+                .and_then(|v| {
+                    v.get("userInputAgeMs")
+                        .or_else(|| v.get("user_input_age_ms"))
+                        .and_then(Value::as_u64)
+                })
                 .unwrap_or(u64::MAX);
             if age_ms >= USER_QUIET_MS {
                 break;
@@ -1539,14 +1595,14 @@ impl AgentToolbox {
     }
 
     fn wait_for_address_change(&self, tab_id: u64, before: &str) {
-        let deadline = Instant::now() + Duration::from_millis(LOAD_TIMEOUT_MS);
+        let deadline = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < deadline {
             if let Some(info) = self.tab_info(tab_id)
-                && info.url != before
+                && (info.url != before || info.loading)
             {
                 return;
             }
-            thread::sleep(Duration::from_millis(RETRY_MS));
+            thread::sleep(Duration::from_millis(NAVIGATION_POLL_MS));
         }
     }
 
@@ -1699,23 +1755,74 @@ impl AgentToolbox {
                     .and_then(Value::as_u64)
                     .unwrap_or(WAIT_DEFAULT_MS)
                     .clamp(100, WAIT_MAX_MS);
-                let before = self.version_key(tab_id);
+                let want_text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase());
+                let want_url = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase());
                 let deadline = Instant::now() + Duration::from_millis(limit);
-                let mut current = before.clone();
-                while current == before && Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(WAIT_POLL_MS));
-                    current = self.version_key(tab_id);
-                }
-                let changed = current != before;
-                let mut quiet = 0u32;
-                let settle_end = Instant::now() + Duration::from_millis(WAIT_SETTLE_MAX_MS);
-                while changed && quiet < 2 && Instant::now() < settle_end {
-                    thread::sleep(Duration::from_millis(WAIT_POLL_MS));
-                    let next = self.version_key(tab_id);
-                    quiet = if next == current { quiet + 1 } else { 0 };
-                    current = next;
-                }
-                let obs = self.observe_text(tab_id, false, None)?;
+                let (changed, obs) = if want_text.is_some() || want_url.is_some() {
+                    let mut matched = false;
+                    let mut last_obs = String::new();
+                    loop {
+                        let url_ok = match &want_url {
+                            Some(needle) => self
+                                .tab_info(tab_id)
+                                .is_some_and(|t| t.url.to_ascii_lowercase().contains(needle)),
+                            None => true,
+                        };
+                        let text_ok = match &want_text {
+                            Some(needle) => match self.observe_text(tab_id, false, None) {
+                                Ok(o) => {
+                                    let ok = o.to_ascii_lowercase().contains(needle);
+                                    last_obs = o;
+                                    ok
+                                }
+                                Err(_) => false,
+                            },
+                            None => true,
+                        };
+                        if url_ok && text_ok {
+                            matched = true;
+                            break;
+                        }
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(WAIT_POLL_MS * 2));
+                    }
+                    let obs = if last_obs.is_empty() || want_text.is_none() {
+                        self.observe_text(tab_id, false, None)?
+                    } else {
+                        last_obs
+                    };
+                    (matched, obs)
+                } else {
+                    let before = self.version_key(tab_id);
+                    let mut current = before.clone();
+                    while current == before && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(WAIT_POLL_MS));
+                        current = self.version_key(tab_id);
+                    }
+                    let changed = current != before;
+                    let mut quiet = 0u32;
+                    let settle_end = Instant::now() + Duration::from_millis(WAIT_SETTLE_MAX_MS);
+                    while changed && quiet < 2 && Instant::now() < settle_end {
+                        thread::sleep(Duration::from_millis(WAIT_POLL_MS));
+                        let next = self.version_key(tab_id);
+                        quiet = if next == current { quiet + 1 } else { 0 };
+                        current = next;
+                    }
+                    let obs = self.observe_text(tab_id, false, None)?;
+                    (changed, obs)
+                };
                 let title = if changed {
                     "The page changed"
                 } else {
@@ -1723,6 +1830,10 @@ impl AgentToolbox {
                 };
                 let prefix = if changed {
                     "The page changed.".to_string()
+                } else if let Some(ref t) = want_text {
+                    format!("Text {} did not appear within {limit} ms.", quote(t))
+                } else if let Some(ref u) = want_url {
+                    format!("URL did not match {} within {limit} ms.", quote(u))
                 } else {
                     format!("The page did not change in {limit} ms.")
                 };
@@ -2035,6 +2146,8 @@ impl AgentToolbox {
                         "action": args.get("action"),
                         "element": args.get("element"),
                         "text": args.get("text"),
+                        "x": args.get("x"),
+                        "y": args.get("y"),
                     })]
                 };
                 let named: String = steps
@@ -2076,17 +2189,33 @@ impl AgentToolbox {
                         let action = step.get("action").and_then(Value::as_str).unwrap_or("");
                         let element = step.get("element").and_then(Value::as_str);
                         let text = step.get("text").and_then(Value::as_str);
+                        let coord_x = step.get("x").and_then(Value::as_f64);
+                        let coord_y = step.get("y").and_then(Value::as_f64);
+                        let before_url = self.tab_info(tab_id).map(|t| t.url).unwrap_or_default();
                         let res = match self
                             .host
-                            .page_act(tab_id, action, element, text, Some(&color), quiet)
+                            .page_act(tab_id, action, element, text, coord_x, coord_y, Some(&color), quiet)
                         {
                             Ok(v) => v,
-                            Err(_) => json!({
-                                "ok": true,
-                                "done": format!("Did {action}; the page navigated"),
-                                "navigated": "document",
-                                "changed": true
-                            }),
+                            Err(err) => {
+                                let after_tab = self.tab_info(tab_id);
+                                let looks_navigated = after_tab
+                                    .as_ref()
+                                    .is_some_and(|t| t.loading || (!before_url.is_empty() && t.url != before_url));
+                                if looks_navigated {
+                                    json!({
+                                        "ok": true,
+                                        "done": format!("Did {action}; the page navigated"),
+                                        "navigated": "document",
+                                        "changed": true
+                                    })
+                                } else {
+                                    json!({
+                                        "ok": false,
+                                        "error": err
+                                    })
+                                }
+                            }
                         };
                         if res.get("ok").and_then(Value::as_bool) != Some(true) {
                             failed_error = Some(
@@ -2265,7 +2394,7 @@ impl AgentToolbox {
                             )),
                         ));
                     }
-                    self.wait_for_address_change(opened.id, "about:blank");
+                    self.wait_for_address_change(opened.id, &opened.url);
                     self.settle_navigation(opened.id);
                     let obs = self.observe_text(opened.id, false, None)?;
                     Ok((
@@ -2593,6 +2722,8 @@ mod tests {
             _: &str,
             _: Option<&str>,
             _: Option<&str>,
+            _: Option<f64>,
+            _: Option<f64>,
             _: Option<&str>,
             _: bool,
         ) -> Result<Value, String> {
@@ -2878,5 +3009,103 @@ mod tests {
         );
         assert!(obs.contains("Media on this page:"));
         assert!(obs.contains("video: playing at 0:08 / 3:33"));
+    }
+
+    #[test]
+    fn observation_formats_nested_frames_dialog_and_control_metadata() {
+        let obs = format_observation(
+            &json!({
+                "title": "Checkout",
+                "url": "https://shop.example/pay",
+                "scroll": { "y": 0, "height": 900, "viewport": 900 },
+                "dialog": {
+                    "kind": "confirm",
+                    "message": "Submit order?"
+                },
+                "elements": [
+                    {
+                        "id": "e1",
+                        "role": "link",
+                        "label": "Privacy",
+                        "href": "https://shop.example/privacy"
+                    },
+                    {
+                        "id": "e2",
+                        "role": "textbox",
+                        "label": "Email",
+                        "inputType": "email",
+                        "placeholder": "you@example.com"
+                    }
+                ],
+                "frames": [
+                    {
+                        "id": "f1",
+                        "page": {
+                            "url": "https://pay.example/card",
+                            "elements": [
+                                { "id": "e1", "role": "textbox", "label": "Card number" }
+                            ],
+                            "frames": [
+                                {
+                                    "id": "f2",
+                                    "page": {
+                                        "url": "https://3ds.example/challenge",
+                                        "elements": [
+                                            { "id": "e5", "role": "button", "label": "Verify" }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "text": "Complete payment"
+            }),
+            Some("t1"),
+        );
+        assert!(obs.contains("OPEN BROWSER DIALOG (confirm)"));
+        assert!(obs.contains("Submit order?"));
+        assert!(obs.contains("href=\"https://shop.example/privacy\""));
+        assert!(obs.contains("type=email"));
+        assert!(obs.contains("placeholder=\"you@example.com\""));
+        assert!(obs.contains("[f1.e1] textbox \"Card number\""));
+        assert!(obs.contains("[f1.f2.e5] button \"Verify\""));
+    }
+
+    #[test]
+    fn normalize_act_map_supports_extended_actions_and_coordinates() {
+        let names = ["page_act", "page_observe"];
+        let (name, args) = normalize_call(
+            "page_act",
+            json!({
+                "steps": [
+                    { "action": "dblclick", "id": "e3" },
+                    { "action": "context_click", "ref": "e4" },
+                    { "action": "mouseover", "target": "e5" },
+                    { "action": "type_text", "value": "hello", "element": "e6" },
+                    { "action": "clear", "element": "e7" },
+                    { "action": "scroll_left" },
+                    { "action": "click", "x": 42, "y": 84 }
+                ]
+            }),
+            &names,
+        );
+        assert_eq!(name, "page_act");
+        let actions = args["actions"].as_array().unwrap();
+        assert_eq!(actions[0]["action"], "double_click");
+        assert_eq!(actions[0]["element"], "e3");
+        assert_eq!(actions[1]["action"], "right_click");
+        assert_eq!(actions[1]["element"], "e4");
+        assert_eq!(actions[2]["action"], "hover");
+        assert_eq!(actions[2]["element"], "e5");
+        assert_eq!(actions[3]["action"], "type");
+        assert_eq!(actions[3]["text"], "hello");
+        assert_eq!(actions[4]["action"], "clear");
+        assert_eq!(actions[4]["element"], "e7");
+        assert_eq!(actions[5]["action"], "scroll");
+        assert_eq!(actions[5]["text"], "left");
+        assert_eq!(actions[6]["action"], "click");
+        assert_eq!(actions[6]["x"], 42);
+        assert_eq!(actions[6]["y"], 84);
     }
 }

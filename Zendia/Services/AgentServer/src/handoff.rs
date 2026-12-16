@@ -58,7 +58,9 @@ pub struct HandoffTracker {
 
 impl HandoffTracker {
     pub fn captcha_holds(&self, tab_id: u64) -> bool {
-        self.states.get(&tab_id).is_some_and(|s| holds_up(&s.state))
+        self.states
+            .get(&tab_id)
+            .is_some_and(|s| holds_up(&s.state) || !cleared_state(&s.state, s.has_detections))
     }
 
     #[cfg(test)]
@@ -138,6 +140,7 @@ impl HandoffTracker {
 
     pub fn take_carry_on_how(&mut self, tab_id: u64) -> String {
         self.held.remove(&tab_id);
+        self.cleared.remove(&tab_id);
         let last = self.states.get(&tab_id);
         if let Some(how) = last.and_then(|s| s.how.clone()).filter(|h| !h.is_empty()) {
             return how;

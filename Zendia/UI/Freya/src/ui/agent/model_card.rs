@@ -533,14 +533,21 @@ impl Component for AgentModelCard {
                     return;
                 }
                 match &e.key {
-                    Key::Named(NamedKey::Escape | NamedKey::ArrowLeft) => {
+                    Key::Named(NamedKey::Escape) => {
+                        if dock_state.is_some_and(|ds| ds.escape_recently_handled()) {
+                            return;
+                        }
                         e.stop_propagation();
                         e.prevent_default();
                         submenu_open.set(false);
-                        // Keep card open if DockFrame's global Escape handler cleared it in the same dispatch.
                         if let Some(mut ds) = dock_state {
-                            ds.model_card_open.set_if_modified(true);
+                            ds.mark_escape_handled();
                         }
+                    }
+                    Key::Named(NamedKey::ArrowLeft) => {
+                        e.stop_propagation();
+                        e.prevent_default();
+                        submenu_open.set(false);
                     }
                     Key::Character(ch) if plain && ch == "h" => {
                         e.stop_propagation();
@@ -658,11 +665,14 @@ impl Component for AgentModelCard {
                 }
                 match &e.key {
                     Key::Named(NamedKey::Escape) => {
+                        if dock_state.is_some_and(|ds| ds.escape_recently_handled()) {
+                            return;
+                        }
                         e.stop_propagation();
                         e.prevent_default();
                         if let Some(mut ds) = dock_state {
                             ds.model_card_list_view.set(false);
-                            ds.model_card_open.set_if_modified(true);
+                            ds.mark_escape_handled();
                         }
                     }
                     Key::Named(NamedKey::ArrowDown) if count > 0 => {
@@ -754,11 +764,15 @@ impl Component for AgentModelCard {
                 .unwrap_or(0);
             match &e.key {
                 Key::Named(NamedKey::Escape) => {
+                    if dock_state.is_some_and(|ds| ds.escape_recently_handled()) {
+                        return;
+                    }
                     e.stop_propagation();
                     e.prevent_default();
                     if let Some(mut ds) = dock_state {
                         ds.model_card_open.set(false);
                         ds.model_card_list_view.set(false);
+                        ds.mark_escape_handled();
                     }
                     composer_id.request_focus();
                 }
@@ -1360,6 +1374,7 @@ impl Component for EffortSlider {
         let mut anim_from_color = use_state(|| target_color);
         let mut last_target_color = use_state(|| target_color);
         let mut slide_seq = use_state(|| 0u64);
+        let mut last_sent_effort = use_state(|| None::<ModelEffort>);
 
         let is_dragging = *dragging.read();
         let static_snap = self.static_snapshot;
@@ -1609,28 +1624,33 @@ impl Component for EffortSlider {
                         .map(|d| d.as_millis())
                         .unwrap_or(0);
                     let prev = *last_click_ms.peek();
-                    last_click_ms.set(now);
                     if now.saturating_sub(prev) < 350 {
+                        last_click_ms.set(0);
                         dragging.set(false);
                         drag_frac.set(None);
+                        last_sent_effort.set(None);
                         core_down.invoke_or_log(Command::AgentSetEffort {
                             agent_id: Some(agent_down.clone()),
                             effort: None,
                         });
                         return;
                     }
+                    last_click_ms.set(now);
                     let (origin_x, width) = *rail_area.peek();
                     let frac = effort_rail_fraction(e.global_location().x as f32 - origin_x, width);
                     dragging.set(true);
                     drag_frac.set(Some(frac));
                     let idx = effort_stop_index(frac, efforts_down.len());
-                    if let Some(&effort) = efforts_down.get(idx)
-                        && (effort != current_eff || was_unset)
-                    {
-                        core_down.invoke_or_log(Command::AgentSetEffort {
-                            agent_id: Some(agent_down.clone()),
-                            effort: Some(effort),
-                        });
+                    if let Some(&effort) = efforts_down.get(idx) {
+                        if effort != current_eff || was_unset {
+                            last_sent_effort.set(Some(effort));
+                            core_down.invoke_or_log(Command::AgentSetEffort {
+                                agent_id: Some(agent_down.clone()),
+                                effort: Some(effort),
+                            });
+                        } else {
+                            last_sent_effort.set(Some(current_eff));
+                        }
                     }
                 })
                 .on_global_pointer_move(move |e: Event<PointerEventData>| {
@@ -1642,8 +1662,9 @@ impl Component for EffortSlider {
                     drag_frac.set(Some(frac));
                     let idx = effort_stop_index(frac, efforts_move.len());
                     if let Some(&effort) = efforts_move.get(idx)
-                        && (effort != current_eff || was_unset)
+                        && *last_sent_effort.peek() != Some(effort)
                     {
+                        last_sent_effort.set(Some(effort));
                         core_move.invoke_or_log(Command::AgentSetEffort {
                             agent_id: Some(agent_move.clone()),
                             effort: Some(effort),
@@ -1654,6 +1675,7 @@ impl Component for EffortSlider {
                     if *dragging.peek() {
                         let released_at = drag_frac.peek().unwrap_or(target_frac);
                         dragging.set(false);
+                        last_sent_effort.set(None);
                         anim_from_frac.set(released_at);
                         last_target_frac.set(target_frac);
                         drag_frac.set(None);

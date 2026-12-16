@@ -277,8 +277,11 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, ()> {
 
 fn is_valid_loopback_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
+    if h == "[::1]" || h.starts_with("[::1]:") {
+        return true;
+    }
     let without_port = h.split(':').next().unwrap_or("");
-    matches!(without_port, "127.0.0.1" | "localhost" | "[::1]")
+    matches!(without_port, "127.0.0.1" | "localhost")
 }
 
 fn handle_connection(mut stream: TcpStream, sessions: &Mutex<HashMap<String, Arc<dyn McpSession>>>) {
@@ -341,10 +344,10 @@ fn handle_connection(mut stream: TcpStream, sessions: &Mutex<HashMap<String, Arc
 
     let auth = headers.get("authorization").map(String::as_str).unwrap_or("");
     let token = auth
-        .strip_prefix("Bearer ")
-        .or_else(|| auth.strip_prefix("bearer "))
-        .unwrap_or("")
-        .trim();
+        .split_once(' ')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, tok)| tok.trim())
+        .unwrap_or("");
     let session = sessions.lock().unwrap_or_else(|e| e.into_inner()).get(token).cloned();
     let Some(session) = session else {
         write_http_response(&mut stream, 401, "Unauthorized", &[], None);

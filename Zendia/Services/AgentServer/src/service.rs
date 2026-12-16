@@ -24,7 +24,7 @@ use crate::network::NetworkLog;
 use crate::tools::{
     AgentToolbox, BrowserHost, HostTabInfo, ToolUiOutput, ToolboxHooks, default_browser_actions, steer_note,
 };
-use crate::ui_tools::{UiPageData, UiTableData, page_height, partial_fields};
+use crate::ui_tools::{UiPageData, UiTableData, page_height, partial_fields, partial_html};
 use crate::work::{WorkList, continue_prompt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,8 +47,11 @@ const MODELS_CACHE_VERSION: u32 = 2;
 const MODELS_SYNC_MS: u64 = 2 * 60 * 1000;
 const MODELS_SYNC_EVERY_SECS: u64 = 30 * 60;
 const DRAFT_REDRAW_MS: u64 = 150;
+const TEXT_EMIT_MS: u64 = 60;
 const STEER_YIELD_MS: u64 = 3000;
 const HOST_CALL_TIMEOUT: Duration = Duration::from_secs(25);
+const HOST_ACT_TIMEOUT: Duration = Duration::from_secs(35);
+const HOST_DOWNLOADS_TIMEOUT: Duration = Duration::from_secs(130);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -271,6 +274,7 @@ struct ConversationState {
     agent_id: String,
     tab_id: Option<u64>,
     tabs: Vec<u64>,
+    active_turn_tabs: BTreeSet<u64>,
     opened_tabs: BTreeSet<u64>,
     title: String,
     model_id: String,
@@ -298,6 +302,7 @@ struct ConversationState {
     agent_notes: Vec<String>,
     drafts: HashMap<u64, DraftEntry>,
     draft_dirty: bool,
+    text_dirty: bool,
     current_response_step: Option<u64>,
     pending_confirms: HashMap<u64, mpsc::Sender<bool>>,
     last_turn_by_user: bool,
@@ -355,6 +360,9 @@ impl ConversationState {
         if self.user_stopped {
             return "stopped";
         }
+        if self.last_turn_error.is_some() {
+            return "stopped";
+        }
         if let Some(ref w) = self.work
             && (!w.blocked().is_empty() || w.paused.is_some())
         {
@@ -372,6 +380,15 @@ struct IpcBrowserHost {
 
 impl IpcBrowserHost {
     fn call(&self, func: &str, args: Value) -> Result<Value, String> {
+        let timeout = match func {
+            "downloads" => HOST_DOWNLOADS_TIMEOUT,
+            "agent_act" | "agent_media_check" => HOST_ACT_TIMEOUT,
+            _ => HOST_CALL_TIMEOUT,
+        };
+        self.call_with_timeout(func, args, timeout)
+    }
+
+    fn call_with_timeout(&self, func: &str, args: Value, timeout: Duration) -> Result<Value, String> {
         let reply = self
             .conn
             .request_sync(
@@ -381,7 +398,7 @@ impl IpcBrowserHost {
                     "args": args,
                 }),
                 Vec::new(),
-                HOST_CALL_TIMEOUT,
+                timeout,
             )
             .map_err(|e| format!("UI host call `{func}` failed: {e}"))?;
         if reply.json.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -454,6 +471,8 @@ impl BrowserHost for IpcBrowserHost {
         action: &str,
         element: Option<&str>,
         text: Option<&str>,
+        x: Option<f64>,
+        y: Option<f64>,
         agent_color: Option<&str>,
         quiet: bool,
     ) -> Result<Value, String> {
@@ -464,6 +483,8 @@ impl BrowserHost for IpcBrowserHost {
                 "action": action,
                 "element": element,
                 "text": text,
+                "x": x,
+                "y": y,
                 "agentColor": agent_color,
                 "quiet": quiet,
             }),
@@ -553,6 +574,7 @@ struct ServiceData {
     active_by_tab: BTreeMap<u64, u64>,
     tab_drivers: BTreeMap<u64, u64>,
     driving_tabs: BTreeMap<u64, String>,
+    refresh_models_in_flight: BTreeSet<String>,
     agy_connected: bool,
     handoff: HandoffTracker,
     next_conv_id: u64,
@@ -578,14 +600,24 @@ impl ServiceData {
     fn save_prefs(&self) {
         let _ = fs::create_dir_all(&self.work_dir);
         if let Ok(json) = serde_json::to_string_pretty(&self.prefs) {
-            let _ = fs::write(self.prefs_path(), json);
+            let path = self.prefs_path();
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &path).is_err() {
+                let _ = fs::write(&path, &json);
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
 
     fn save_models_cache(&self) {
         let _ = fs::create_dir_all(&self.work_dir);
         if let Ok(json) = serde_json::to_string_pretty(&self.models_cache) {
-            let _ = fs::write(self.models_cache_path(), json);
+            let path = self.models_cache_path();
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &path).is_err() {
+                let _ = fs::write(&path, &json);
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
 
@@ -604,7 +636,7 @@ impl ServiceData {
         self.agents.iter().find(|a| a.id == norm)
     }
 
-    fn options_for(&self, agent_id: &str) -> (Option<String>, Option<String>, Option<String>) {
+    fn options_for(&self, agent_id: &str) -> (Option<String>, Option<String>, Option<String>, bool) {
         let sel = self.prefs.selections.get(agent_id);
         let model = sel.and_then(|s| s.model_id.clone()).filter(|s| !s.is_empty());
         let models = self
@@ -614,6 +646,7 @@ impl ServiceData {
             .map(|e| e.models.as_slice())
             .unwrap_or(&[]);
         let entry = model.as_deref().and_then(|mid| models.iter().find(|m| m.id == mid));
+        let effort_in_id = entry.is_some_and(|m| m.effort_in_id);
 
         let picked_effort = sel.and_then(|s| s.effort.clone()).filter(|s| !s.is_empty());
         let effort = if let Some(m) = entry {
@@ -637,7 +670,7 @@ impl ServiceData {
             picked_ctx
         };
 
-        (model, effort, context)
+        (model, effort, context, effort_in_id)
     }
 
     fn inputs_of(&self, agent_id: &str) -> Option<Vec<String>> {
@@ -673,10 +706,8 @@ impl ServiceData {
                 if let Some(tid) = conv.tab_id {
                     map.insert(tid, conv.agent_id.clone());
                 }
-                for (&tid, &owner_cid) in &self.tab_drivers {
-                    if owner_cid == conv.id {
-                        map.insert(tid, conv.agent_id.clone());
-                    }
+                for &tid in &conv.active_turn_tabs {
+                    map.insert(tid, conv.agent_id.clone());
                 }
             }
         }
@@ -709,6 +740,17 @@ impl AgentService {
     ) -> Result<Arc<Self>, String> {
         let work_dir = data_dir.join("zendia").join("agent");
         let _ = fs::create_dir_all(&work_dir);
+        // Prune any stale temporary MCP config files left behind by a previous crashed AgentServer.
+        if let Ok(entries) = fs::read_dir(&work_dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str()
+                    && name.starts_with("claude-mcp-")
+                    && name.ends_with(".json")
+                {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
         let mcp = Arc::new(McpServer::start().map_err(|e| format!("failed to start MCP server: {e}"))?);
         let steal_focus = Arc::new(AtomicBool::new(opts.steal_focus.unwrap_or(false)));
         let host: Arc<dyn BrowserHost> = Arc::new(IpcBrowserHost {
@@ -749,6 +791,7 @@ impl AgentService {
                 active_by_tab: BTreeMap::new(),
                 tab_drivers: BTreeMap::new(),
                 driving_tabs: BTreeMap::new(),
+                refresh_models_in_flight: BTreeSet::new(),
                 agy_connected: false,
                 handoff: HandoffTracker::default(),
                 next_conv_id: opts.min_next_conv_id.max(1),
@@ -925,12 +968,34 @@ impl AgentService {
             .spawn(move || {
                 let work_dir = svc.data.lock().unwrap_or_else(|e| e.into_inner()).work_dir.clone();
                 let res = detect_agents(&work_dir, true);
-                {
+                let migrated_cids: Vec<u64> = {
                     let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
                     st.agents = res.agents;
                     st.child_path = res.path;
-                }
+                    let mut migrated = Vec::new();
+                    if let Some(def_aid) = st.default_agent_id() {
+                        let def_model = st.options_for(&def_aid).0.unwrap_or_default();
+                        let installed: BTreeSet<String> =
+                            st.agents.iter().filter(|a| a.installed).map(|a| a.id.clone()).collect();
+                        for conv in st.conversations.values_mut() {
+                            if !conv.running
+                                && !conv.starting
+                                && conv.steps.is_empty()
+                                && !installed.contains(&conv.agent_id)
+                            {
+                                conv.agent_id = def_aid.clone();
+                                conv.model_id = def_model.clone();
+                                conv.updated_at_ms = now_ms();
+                                migrated.push(conv.id);
+                            }
+                        }
+                    }
+                    migrated
+                };
                 svc.emit_catalog();
+                for cid in migrated_cids {
+                    svc.emit_conversation(cid);
+                }
                 if sync_models {
                     svc.refresh_models_bg(None, false);
                 }
@@ -943,11 +1008,13 @@ impl AgentService {
             .name("zendia-models-fetch".to_string())
             .spawn(move || {
                 let targets: Vec<(String, String, String)> = {
-                    let st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
                     let now = now_ms();
-                    st.agents
+                    let chosen: Vec<(String, String, String)> = st
+                        .agents
                         .iter()
                         .filter(|a| a.installed)
+                        .filter(|a| !st.refresh_models_in_flight.contains(&a.id))
                         .filter(|a| {
                             target_agent
                                 .as_deref()
@@ -964,7 +1031,11 @@ impl AgentService {
                             }
                         })
                         .filter_map(|a| Some((a.id.clone(), a.executable.clone()?, st.child_path.clone())))
-                        .collect()
+                        .collect();
+                    for (aid, _, _) in &chosen {
+                        st.refresh_models_in_flight.insert(aid.clone());
+                    }
+                    chosen
                 };
                 if targets.is_empty() {
                     return;
@@ -972,8 +1043,9 @@ impl AgentService {
                 let mut changed = false;
                 for (aid, exe, path) in targets {
                     let models = fetch_driver_models(&aid, &exe, &path);
+                    let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                    st.refresh_models_in_flight.remove(&aid);
                     if !models.is_empty() {
-                        let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
                         st.models_cache.agents.insert(
                             aid,
                             ModelsCacheEntry {
@@ -1095,9 +1167,33 @@ impl AgentService {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let target_cid = conv_arg.or_else(|| tab_arg.and_then(|tid| st.active_conv_for_tab(tid)));
             if let Some(cid) = target_cid
-                && let Some(conv) = st.conversations.get(&cid)
+                && st.conversations.contains_key(&cid)
             {
-                (cid, conv.running || conv.starting, None)
+                let (is_active_conv, is_empty_idle, cur_aid) = {
+                    let c = &st.conversations[&cid];
+                    (
+                        c.running || c.starting,
+                        c.steps.is_empty() && !c.running && !c.starting,
+                        c.agent_id.clone(),
+                    )
+                };
+                if is_empty_idle {
+                    let cur_installed = st.agent_by_id(&cur_aid).is_some_and(|a| a.installed);
+                    let desired = agent_arg
+                        .filter(|a| st.agent_by_id(a).is_some_and(|ag| ag.installed))
+                        .map(str::to_string)
+                        .or_else(|| if cur_installed { None } else { st.default_agent_id() });
+                    if let Some(new_aid) = desired
+                        && new_aid != cur_aid
+                    {
+                        let new_model = st.options_for(&new_aid).0.unwrap_or_default();
+                        if let Some(conv) = st.conversations.get_mut(&cid) {
+                            conv.agent_id = new_aid;
+                            conv.model_id = new_model;
+                        }
+                    }
+                }
+                (cid, is_active_conv, None)
             } else {
                 let chosen_agent = agent_arg
                     .map(str::to_string)
@@ -1122,6 +1218,7 @@ impl AgentService {
                         agent_id: chosen_agent,
                         tab_id: tab_arg,
                         tabs,
+                        active_turn_tabs: BTreeSet::new(),
                         opened_tabs: BTreeSet::new(),
                         title,
                         model_id,
@@ -1149,6 +1246,7 @@ impl AgentService {
                         agent_notes: Vec::new(),
                         drafts: HashMap::new(),
                         draft_dirty: false,
+                        text_dirty: false,
                         current_response_step: None,
                         pending_confirms: HashMap::new(),
                         last_turn_by_user: true,
@@ -1208,31 +1306,50 @@ impl AgentService {
             }
         }
         let mut copies = Vec::new();
-        for (idx, src) in paths.iter().take(ATTACH_MAX_FILES).enumerate() {
-            let p = Path::new(src);
-            let meta = fs::metadata(p).map_err(|_| format!("could not read `{src}`"))?;
-            if meta.is_dir() {
-                return Err(format!("`{src}` is a folder"));
+        let copy_res: Result<(), String> = (|| {
+            for (idx, src) in paths.iter().take(ATTACH_MAX_FILES).enumerate() {
+                let p = Path::new(src);
+                let meta = fs::metadata(p).map_err(|_| format!("could not read `{src}`"))?;
+                if meta.is_dir() {
+                    return Err(format!("`{src}` is a folder"));
+                }
+                if meta.len() > ATTACH_MAX_BYTES {
+                    return Err(format!("`{src}` is over 25 MB"));
+                }
+                let raw_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                let safe_raw: String = raw_name
+                    .chars()
+                    .map(|c| {
+                        if matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                            '_'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                let safe_tail: String = safe_raw
+                    .chars()
+                    .rev()
+                    .take(120)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let safe_trimmed = safe_tail.trim_matches([' ', '.']).to_string();
+                let safe = if safe_trimmed.is_empty() || safe_trimmed == "." || safe_trimmed == ".." {
+                    "file".to_string()
+                } else {
+                    safe_trimmed
+                };
+                let dest = dir.join(format!("{}-{safe}", idx + 1));
+                fs::copy(p, &dest).map_err(|e| e.to_string())?;
+                copies.push((safe, dest.to_string_lossy().into_owned()));
             }
-            if meta.len() > ATTACH_MAX_BYTES {
-                return Err(format!("`{src}` is over 25 MB"));
-            }
-            let raw_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-            let safe: String = raw_name
-                .chars()
-                .map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c })
-                .collect::<String>()
-                .chars()
-                .rev()
-                .take(120)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            let safe = if safe.is_empty() { "file".to_string() } else { safe };
-            let dest = dir.join(format!("{}-{safe}", idx + 1));
-            fs::copy(p, &dest).map_err(|e| e.to_string())?;
-            copies.push((safe, dest.to_string_lossy().into_owned()));
+            Ok(())
+        })();
+        if let Err(err) = copy_res {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(err);
         }
         Ok(copies)
     }
@@ -1465,6 +1582,10 @@ impl AgentService {
             Ok(a) => a,
             Err(e) => {
                 self.push_note(conv_id, format!("Could not attach the files: {e}"));
+                if text.trim().is_empty() {
+                    self.abort_unstarted(conv_id, format!("Could not attach the files: {e}"));
+                    return;
+                }
                 Vec::new()
             }
         };
@@ -1477,6 +1598,7 @@ impl AgentService {
             work_dir,
             model_opt,
             effort_opt,
+            effort_in_id,
             context_opt,
             resume_opt,
             tab_id_opt,
@@ -1486,6 +1608,7 @@ impl AgentService {
             inputs_opt,
             run_id,
             need_agy_connect,
+            resumed_work_block,
         ) = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(agent) = st.agent_by_id(&agent_id).cloned() else {
@@ -1498,7 +1621,7 @@ impl AgentService {
                 self.abort_unstarted(conv_id, format!("{} is not installed.", agent.name));
                 return;
             };
-            let (model, effort, ctx) = st.options_for(&agent_id);
+            let (model, effort, ctx, effort_in_id) = st.options_for(&agent_id);
             let inputs = st.inputs_of(&agent_id);
             let instr = st.instructions.prompt_block();
             let instr_files = st.instructions.enabled_file_names();
@@ -1518,9 +1641,23 @@ impl AgentService {
                 conv.log = Some(Arc::new(AgentLog::new(&logs_dir, &agent_id, log_en, log_stdout)));
             }
             conv.turns += 1;
+            conv.active_turn_tabs.clear();
             let log = conv.log.clone().unwrap();
             if let Some(ref m) = model {
                 conv.model_id = m.clone();
+            }
+            let mut resumed_work = None;
+            if by_user
+                && let Some(ref mut w) = conv.work
+                && !w.complete()
+                && (w.paused.is_some()
+                    || text.trim().eq_ignore_ascii_case("continue")
+                    || text.trim().eq_ignore_ascii_case("go on")
+                    || text.trim().eq_ignore_ascii_case("resume"))
+            {
+                w.paused = None;
+                w.touched = true;
+                resumed_work = Some(w.text());
             }
             (
                 exe,
@@ -1530,6 +1667,7 @@ impl AgentService {
                 work_dir,
                 model,
                 effort,
+                effort_in_id,
                 ctx,
                 conv.resume.clone(),
                 conv.tab_id,
@@ -1539,6 +1677,7 @@ impl AgentService {
                 inputs,
                 format!("{}-{run_seq}", now_ms()),
                 agent_id == "antigravity" && !agy_conn,
+                resumed_work,
             )
         };
 
@@ -1645,6 +1784,11 @@ impl AgentService {
                 }
             }
         }
+        if let Some(work_block) = resumed_work_block {
+            prompt_parts.push(format!(
+                "Continuing your active work list. Update each item with work_update as you finish it:\n{work_block}"
+            ));
+        }
         prompt_parts.push(format!("The user's request: {text}"));
         let full_prompt = prompt_parts.join("\n\n");
 
@@ -1705,6 +1849,7 @@ impl AgentService {
                 run_id,
                 model: model_opt,
                 effort: effort_opt,
+                effort_in_id,
                 context: context_opt,
             },
             child_path,
@@ -1774,6 +1919,8 @@ impl AgentService {
                     }
                 }
                 conv.current_response_step = None;
+                conv.text_dirty = false;
+                conv.active_turn_tabs.clear();
                 conv.run = None;
                 conv.active_token = None;
                 conv.running = false;
@@ -1781,14 +1928,22 @@ impl AgentService {
                 conv.unseen = true;
                 conv.updated_at_ms = now_ms();
                 conv.last_turn_error = error.clone();
+                if let Some(ref err) = error
+                    && let Some(ref mut w) = conv.work
+                    && !w.complete()
+                {
+                    w.paused = Some(format!("the turn failed: {err}"));
+                }
                 conv.status = conv.effective_status();
-                let tabs_ended = conv.tabs.clone();
-                let primary_tab = conv.tab_id;
-                if tabs_ended.is_empty() {
-                    st.handoff.on_turn_ended(primary_tab);
-                } else {
-                    for tid in tabs_ended {
-                        st.handoff.on_turn_ended(Some(tid));
+                if error.is_none() && !conv.user_stopped {
+                    let tabs_ended = conv.tabs.clone();
+                    let primary_tab = conv.tab_id;
+                    if tabs_ended.is_empty() {
+                        st.handoff.on_turn_ended(primary_tab);
+                    } else {
+                        for tid in tabs_ended {
+                            st.handoff.on_turn_ended(Some(tid));
+                        }
                     }
                 }
             }
@@ -1814,7 +1969,17 @@ impl AgentService {
             if let Some(conv) = st.conversations.get_mut(&conv_id) {
                 conv.starting = false;
                 conv.running = false;
+                conv.active_turn_tabs.clear();
                 conv.updated_at_ms = now_ms();
+                let stranded: Vec<SteerEntry> = std::mem::take(&mut conv.steers);
+                if !stranded.is_empty() {
+                    let mut restored = Vec::new();
+                    for entry in stranded {
+                        restored.push(entry.display_text);
+                        conv.steps.retain(|s| s.id != entry.step_id);
+                    }
+                    conv.unsent = Some(restored.join("\n\n"));
+                }
                 conv.steps
                     .push(ConvStep::simple(sid, ConvStepKind::Error, msg, "failed"));
                 conv.status = "stopped";
@@ -1838,42 +2003,71 @@ impl AgentService {
                 }
             }
             AgentStreamEvent::Text { text, delta, final_msg } => {
-                let should_interrupt = {
+                let (should_interrupt, emit_now, schedule_flush) = {
                     let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
                     let new_sid = st.alloc_step_id();
                     let Some(conv) = st.conversations.get_mut(&conv_id) else {
                         return;
                     };
                     if !conv.yielding.is_empty() {
-                        conv.run.clone()
-                    } else {
-                        if final_msg
-                            && let Some(cur_id) = conv.current_response_step
-                            && let Some(step) = conv.steps.iter_mut().find(|s| s.id == cur_id)
-                        {
-                            step.summary = text;
-                            step.streaming = false;
-                            conv.current_response_step = None;
-                        } else if delta
-                            && let Some(cur_id) = conv.current_response_step
-                            && let Some(step) = conv.steps.iter_mut().find(|s| s.id == cur_id)
-                        {
-                            step.summary.push_str(&text);
-                            step.streaming = true;
+                        (conv.run.clone(), false, false)
+                    } else if final_msg
+                        && let Some(cur_id) = conv.current_response_step
+                        && let Some(step) = conv.steps.iter_mut().find(|s| s.id == cur_id)
+                    {
+                        step.summary = text;
+                        step.streaming = false;
+                        conv.current_response_step = None;
+                        conv.text_dirty = false;
+                        (None, true, false)
+                    } else if delta
+                        && let Some(cur_id) = conv.current_response_step
+                        && let Some(step) = conv.steps.iter_mut().find(|s| s.id == cur_id)
+                    {
+                        step.summary.push_str(&text);
+                        step.streaming = true;
+                        let schedule = if !conv.text_dirty {
+                            conv.text_dirty = true;
+                            true
                         } else {
-                            let mut step = ConvStep::simple(new_sid, ConvStepKind::Response, text, "completed");
-                            step.streaming = delta;
-                            conv.steps.push(step);
-                            conv.current_response_step = if delta { Some(new_sid) } else { None };
-                        }
-                        None
+                            false
+                        };
+                        (None, false, schedule)
+                    } else {
+                        let mut step = ConvStep::simple(new_sid, ConvStepKind::Response, text, "completed");
+                        step.streaming = delta;
+                        conv.steps.push(step);
+                        conv.current_response_step = if delta { Some(new_sid) } else { None };
+                        conv.text_dirty = false;
+                        (None, true, false)
                     }
                 };
                 if let Some(run) = should_interrupt {
                     run.interrupt();
                     return;
                 }
-                self.emit_conversation(conv_id);
+                if emit_now {
+                    self.emit_conversation(conv_id);
+                } else if schedule_flush {
+                    let svc = Arc::clone(self);
+                    let _ = thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(TEXT_EMIT_MS));
+                        let should_emit = {
+                            let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(conv) = st.conversations.get_mut(&conv_id)
+                                && conv.text_dirty
+                            {
+                                conv.text_dirty = false;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_emit {
+                            svc.emit_conversation(conv_id);
+                        }
+                    });
+                }
             }
             AgentStreamEvent::Tool { name, .. } => {
                 let should_interrupt = {
@@ -1992,7 +2186,8 @@ impl AgentService {
                     page.html.clear();
                 } else {
                     page.css = fields.get("css").and_then(Value::as_str).unwrap_or("").to_string();
-                    page.html = fields.get("html").and_then(Value::as_str).unwrap_or("").to_string();
+                    let raw_html = fields.get("html").and_then(Value::as_str).unwrap_or("");
+                    page.html = partial_html(raw_html);
                 }
                 step.summary = title;
                 conv.updated_at_ms = now_ms();
@@ -2099,8 +2294,13 @@ impl AgentService {
                 (None, None, false)
             } else {
                 let max_stalls = st.prefs.loop_stalls;
-                let primary_tab = st.conversations.get(&conv_id).and_then(|c| c.tab_id);
-                let captcha_holds = primary_tab.is_some_and(|tid| st.handoff.captcha_holds(tid));
+                let captcha_holds = st.conversations.get(&conv_id).is_some_and(|c| {
+                    c.tabs
+                        .iter()
+                        .copied()
+                        .chain(c.tab_id)
+                        .any(|tid| st.handoff.captcha_holds(tid))
+                });
                 let Some(conv) = st.conversations.get_mut(&conv_id) else {
                     return;
                 };
@@ -2152,8 +2352,13 @@ impl AgentService {
                     let Some(conv) = st.conversations.get(&conv_id) else {
                         return;
                     };
-                    let primary_holds = conv.tab_id.is_some_and(|tid| st.handoff.captcha_holds(tid));
-                    if conv.discarded || conv.running || conv.starting || conv.user_stopped || primary_holds {
+                    let any_captcha_holds = conv
+                        .tabs
+                        .iter()
+                        .copied()
+                        .chain(conv.tab_id)
+                        .any(|tid| st.handoff.captcha_holds(tid));
+                    if conv.discarded || conv.running || conv.starting || conv.user_stopped || any_captcha_holds {
                         return;
                     }
                     let Some(ref work) = conv.work else {
@@ -2215,6 +2420,16 @@ impl AgentService {
             };
             conv.user_stopped = true;
             conv.updated_at_ms = now_ms();
+            let pending = std::mem::take(&mut conv.pending_confirms);
+            for (sid, tx) in pending {
+                let _ = tx.send(false);
+                if let Some(step) = conv.steps.iter_mut().find(|s| s.id == sid) {
+                    if let ConvStepKind::Confirmation { ref mut resolved, .. } = step.kind {
+                        *resolved = Some(false);
+                    }
+                    step.status = "failed";
+                }
+            }
             if !conv.running && !conv.starting {
                 conv.status = "stopped";
             }
@@ -2236,7 +2451,7 @@ impl AgentService {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(normalize_agent_id);
-        let (cid_opt, active_tid, removed_ids, reused, emit_conv, emit_settings) = {
+        let (cid_opt, active_tid, removed_ids, reused, emit_conv, emit_settings) = 'new_block: {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let mut settings_changed = false;
             if let Some(aid) = requested_agent
@@ -2309,7 +2524,7 @@ impl AgentService {
                     }
                 });
                 let Some(agent_id) = chosen_agent else {
-                    return Ok(json!({ "conversationId": Value::Null }));
+                    break 'new_block (None, tab_id, removed, false, false, settings_changed);
                 };
                 let model_id = st.options_for(&agent_id).0.unwrap_or_default();
                 let cid = st.next_conv_id;
@@ -2321,6 +2536,7 @@ impl AgentService {
                         agent_id,
                         tab_id,
                         tabs: tab_id.into_iter().collect(),
+                        active_turn_tabs: BTreeSet::new(),
                         opened_tabs: BTreeSet::new(),
                         title: String::new(),
                         model_id,
@@ -2348,6 +2564,7 @@ impl AgentService {
                         agent_notes: Vec::new(),
                         drafts: HashMap::new(),
                         draft_dirty: false,
+                        text_dirty: false,
                         current_response_step: None,
                         pending_confirms: HashMap::new(),
                         last_turn_by_user: true,
@@ -3049,11 +3266,18 @@ impl ToolboxHooks for ConversationHooks {
                     page.draft = false;
                     let title = page.title.clone();
 
-                    // Find matching finalized page or latest draft page.
+                    // Find matching finalized page or matching/FIFO draft page.
                     let draft_pos = conv
                         .steps
                         .iter()
-                        .rposition(|s| matches!(&s.kind, ConvStepKind::HtmlPage { page: p, .. } if p.draft));
+                        .position(|s| {
+                            matches!(&s.kind, ConvStepKind::HtmlPage { id: eid, page: p, .. } if p.draft && *eid == id)
+                        })
+                        .or_else(|| {
+                            conv.steps
+                                .iter()
+                                .position(|s| matches!(&s.kind, ConvStepKind::HtmlPage { page: p, .. } if p.draft))
+                        });
                     let existing_pos = conv.steps.iter().rposition(
                         |s| matches!(&s.kind, ConvStepKind::HtmlPage { id: eid, page: p, .. } if !p.draft && *eid == id),
                     );
@@ -3175,10 +3399,11 @@ impl ToolboxHooks for ConversationHooks {
             ));
         }
         st.tab_drivers.insert(tab_id, self.conv_id);
-        if let Some(conv) = st.conversations.get_mut(&self.conv_id)
-            && !conv.tabs.contains(&tab_id)
-        {
-            conv.tabs.push(tab_id);
+        if let Some(conv) = st.conversations.get_mut(&self.conv_id) {
+            conv.active_turn_tabs.insert(tab_id);
+            if !conv.tabs.contains(&tab_id) {
+                conv.tabs.push(tab_id);
+            }
         }
         drop(st);
         self.service.emit_driving_tabs();
@@ -3321,76 +3546,82 @@ pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
     let service_for_cb = Arc::clone(&service_slot);
     let conn_for_cb = Arc::clone(&conn_slot);
 
-    let conn = ServiceConnection::start(
-        ui_stream,
-        "zendia-agent-ipc",
-        move |frame| {
-            let conn = {
-                let guard = conn_for_cb.lock().unwrap_or_else(|e| e.into_inner());
-                guard.clone()
-            };
-            let Some(conn) = conn else {
-                return;
-            };
-            match frame.op() {
-                Some("hello") => {
-                    let reply = Frame::response_ok(
-                        frame.id,
-                        json!({
-                            "service": SERVICE_NAME,
-                            "protocolVersion": PROTOCOL_VERSION,
-                        }),
-                    );
-                    let _ = conn.send(&reply);
-                }
-                Some("init") => {
-                    let data_dir = frame
-                        .json
-                        .get("dataDir")
-                        .and_then(Value::as_str)
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| {
-                            std::env::var_os("HOME")
-                                .map(|h| PathBuf::from(h).join(".local/share/zendia"))
-                                .unwrap_or_else(|| PathBuf::from("/tmp/zendia"))
-                        });
-                    let opts = InitOptions {
-                        min_next_conv_id: frame
+    // Hold `conn_slot` while starting the reader thread so incoming frames (especially the initial `"hello"` handshake)
+    // wait until `conn` is published instead of observing `None` and getting silently dropped.
+    let conn = {
+        let mut conn_guard = conn_slot.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = ServiceConnection::start(
+            ui_stream,
+            "zendia-agent-ipc",
+            move |frame| {
+                let conn = {
+                    let guard = conn_for_cb.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.clone()
+                };
+                let Some(conn) = conn else {
+                    return;
+                };
+                match frame.op() {
+                    Some("hello") => {
+                        let reply = Frame::response_ok(
+                            frame.id,
+                            json!({
+                                "service": SERVICE_NAME,
+                                "protocolVersion": PROTOCOL_VERSION,
+                            }),
+                        );
+                        let _ = conn.send(&reply);
+                    }
+                    Some("init") => {
+                        let data_dir = frame
                             .json
-                            .get("minNextConvId")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(1)
-                            .max(1),
-                        loop_enabled: frame.json.get("loopEnabled").and_then(Value::as_bool),
-                        steal_focus: frame.json.get("stealFocus").and_then(Value::as_bool),
-                    };
-                    match AgentService::new_with_options(Arc::clone(&conn), data_dir, opts) {
-                        Ok(svc) => {
-                            *service_for_cb.lock().unwrap_or_else(|e| e.into_inner()) = Some(svc);
-                            let _ = conn.send(&Frame::response_ok(frame.id, json!({ "ready": true })));
+                            .get("dataDir")
+                            .and_then(Value::as_str)
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| {
+                                std::env::var_os("HOME")
+                                    .map(|h| PathBuf::from(h).join(".local/share/zendia"))
+                                    .unwrap_or_else(|| PathBuf::from("/tmp/zendia"))
+                            });
+                        let opts = InitOptions {
+                            min_next_conv_id: frame
+                                .json
+                                .get("minNextConvId")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(1)
+                                .max(1),
+                            loop_enabled: frame.json.get("loopEnabled").and_then(Value::as_bool),
+                            steal_focus: frame.json.get("stealFocus").and_then(Value::as_bool),
+                        };
+                        match AgentService::new_with_options(Arc::clone(&conn), data_dir, opts) {
+                            Ok(svc) => {
+                                *service_for_cb.lock().unwrap_or_else(|e| e.into_inner()) = Some(svc);
+                                let _ = conn.send(&Frame::response_ok(frame.id, json!({ "ready": true })));
+                            }
+                            Err(err) => {
+                                let _ = conn.send(&Frame::response_err(frame.id, err));
+                            }
                         }
-                        Err(err) => {
-                            let _ = conn.send(&Frame::response_err(frame.id, err));
+                    }
+                    _ => {
+                        let svc = service_for_cb.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(svc) = svc {
+                            let _ = cmd_tx.send((svc, frame));
+                        } else if frame.kind == FrameKind::Request {
+                            let _ = conn.send(&Frame::response_err(frame.id, "AgentServer is not initialized"));
                         }
                     }
                 }
-                _ => {
-                    let svc = service_for_cb.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    if let Some(svc) = svc {
-                        let _ = cmd_tx.send((svc, frame));
-                    } else if frame.kind == FrameKind::Request {
-                        let _ = conn.send(&Frame::response_err(frame.id, "AgentServer is not initialized"));
-                    }
-                }
-            }
-        },
-        move || {
-            let _ = disconnect_tx.send(());
-        },
-    )
-    .map_err(|e| format!("failed to attach UI socket: {e}"))?;
-
-    *conn_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&conn));
+            },
+            move || {
+                let _ = disconnect_tx.send(());
+            },
+        )
+        .map_err(|e| format!("failed to attach UI socket: {e}"))?;
+        *conn_guard = Some(Arc::clone(&conn));
+        conn
+    };
+    let _ = conn;
 
     // Block until the UI process closes the IPC channel.
     let _ = disconnect_rx.recv();

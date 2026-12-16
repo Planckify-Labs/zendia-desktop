@@ -660,17 +660,36 @@ pub fn is_empty_cell(cell: &str) -> bool {
     t.is_empty() || matches!(t, "-" | "—" | "–" | "N/A" | "n/a")
 }
 
-/// Extracts a sortable number from cells like `"1,240"`, `"$42.50"`, `"88%"`, or `"12 ms"`.
+/// Extracts a sortable number from cells like `"1,240"`, `"$42.50"`, `"88%"`, `"12 ms"`, `"500K"`, `"2.4M"`, or `"1.1B"`.
 pub fn parse_numeric_cell(cell: &str) -> Option<f64> {
     let trimmed = cell.trim();
     if is_empty_cell(trimmed) {
         return None;
     }
-    let cleaned = trimmed
-        .trim_start_matches(['$', '€', '£', '¥', '+'])
-        .trim_end_matches(['%', 's', 'm', 'K', 'M', 'B', ' '])
-        .replace(',', "");
-    cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
+    let mut s = trimmed.trim_start_matches(['$', '€', '£', '¥', '+']).trim();
+    let mut multiplier = 1.0_f64;
+    if let Some(rest) = s.strip_suffix("ms").or_else(|| s.strip_suffix("MS")) {
+        s = rest.trim();
+    } else if let Some(rest) = s.strip_suffix('%') {
+        s = rest.trim();
+    } else if let Some(rest) = s.strip_suffix(['K', 'k']) {
+        multiplier = 1e3;
+        s = rest.trim();
+    } else if let Some(rest) = s.strip_suffix('M') {
+        multiplier = 1e6;
+        s = rest.trim();
+    } else if let Some(rest) = s.strip_suffix('B') {
+        multiplier = 1e9;
+        s = rest.trim();
+    } else if let Some(rest) = s.strip_suffix('s') {
+        s = rest.trim();
+    }
+    let cleaned = s.replace(',', "");
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .map(|v| v * multiplier)
+        .filter(|v| v.is_finite())
 }
 
 /// Returns true when every non-empty cell in `column` parses as a number (and at least one non-empty cell exists).
@@ -740,12 +759,13 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Filters `table` rows by substring query and applies optional column sorting (keeping empty cells last).
-pub fn filter_and_sort_rows<'a>(
+/// Filters `table` rows by substring query and applies optional column sorting (keeping empty cells last),
+/// preserving each row's original index in `table.rows`.
+pub fn filter_and_sort_indexed_rows<'a>(
     table: &'a AgentTable,
     filter: &str,
     sort: Option<TableSort>,
-) -> Vec<&'a AgentTableRow> {
+) -> Vec<(usize, &'a AgentTableRow)> {
     let needle = filter.trim().to_ascii_lowercase();
     let mut indexed: Vec<(usize, &'a AgentTableRow)> = table
         .rows
@@ -780,7 +800,19 @@ pub fn filter_and_sort_rows<'a>(
         });
     }
 
-    indexed.into_iter().map(|(_, row)| row).collect()
+    indexed
+}
+
+/// Filters `table` rows by substring query and applies optional column sorting (keeping empty cells last).
+pub fn filter_and_sort_rows<'a>(
+    table: &'a AgentTable,
+    filter: &str,
+    sort: Option<TableSort>,
+) -> Vec<&'a AgentTableRow> {
+    filter_and_sort_indexed_rows(table, filter, sort)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
 }
 
 fn csv_escape(cell: &str) -> String {
@@ -1628,6 +1660,19 @@ impl RosterCounts {
     }
 }
 
+fn conv_has_captcha(model: &crate::model::BrowserModel, conv: &crate::model::Conversation) -> bool {
+    if conv
+        .tab_id
+        .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid))
+    {
+        return true;
+    }
+    model
+        .conversation_tabs
+        .get(&conv.id)
+        .is_some_and(|tabs| tabs.iter().any(|tid| model.tab_captcha_findings.contains_key(tid)))
+}
+
 /// Computes the count badge shown on the Agents toolbar button (`TB-02`): hidden while the Agents panel is open,
 /// amber (`Warning`) when any agent waits on the user, accent when agents are working, capped at `"9+"`.
 pub fn agents_button_badge_for_state(
@@ -1643,16 +1688,26 @@ pub fn agents_button_badge_for_state(
     if !server_running {
         return None;
     }
-    let counts = RosterCounts::from_conversations(&model.conversations);
+    let mut needs_you = 0usize;
+    let mut working = 0usize;
+    for conv in &model.conversations {
+        let captcha = conv_has_captcha(model, conv);
+        let work = model.conversation_work.get(&conv.id);
+        match derive_roster_state_with_work(conv, captcha, work).group {
+            RosterGroup::NeedsYou => needs_you += 1,
+            RosterGroup::Working => working += 1,
+            _ => {}
+        }
+    }
     let format_count = |n: usize| if n > 9 { "9+".to_string() } else { n.to_string() };
-    if counts.needs_you > 0 {
+    if needs_you > 0 {
         Some(crate::contributions::ToolbarBadge {
-            text: format_count(counts.needs_you),
+            text: format_count(needs_you),
             tone: crate::contributions::BadgeTone::Warning,
         })
-    } else if counts.working > 0 {
+    } else if working > 0 {
         Some(crate::contributions::ToolbarBadge {
-            text: format_count(counts.working),
+            text: format_count(working),
             tone: crate::contributions::BadgeTone::Accent,
         })
     } else {
@@ -1673,10 +1728,9 @@ pub fn agents_button_tooltip(model: &crate::model::BrowserModel, agents_panel_op
     let mut waiting = Vec::new();
     let mut working = 0usize;
     for conv in &model.conversations {
-        let captcha = conv
-            .tab_id
-            .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid));
-        let st = derive_roster_state(conv, captcha);
+        let captcha = conv_has_captcha(model, conv);
+        let work = model.conversation_work.get(&conv.id);
+        let st = derive_roster_state_with_work(conv, captcha, work);
         match st.group {
             RosterGroup::NeedsYou => {
                 let name = model
@@ -2198,5 +2252,57 @@ mod tests {
         assert_eq!(agents_button_badge_for_state(&model, true), None);
         let badge = agents_button_badge_for_state(&model, false).expect("badge expected when closed");
         assert_eq!(badge.text, "9+");
+    }
+
+    #[test]
+    fn numeric_cell_scales_k_m_b_suffixes_for_sorting() {
+        assert_eq!(parse_numeric_cell("500K"), Some(500_000.0));
+        assert_eq!(parse_numeric_cell("$1.5M"), Some(1_500_000.0));
+        assert_eq!(parse_numeric_cell("2B"), Some(2_000_000_000.0));
+        assert!(parse_numeric_cell("500K").unwrap() < parse_numeric_cell("2M").unwrap());
+        assert!(parse_numeric_cell("2M").unwrap() < parse_numeric_cell("1B").unwrap());
+    }
+
+    #[test]
+    fn agents_badge_reflects_multi_tab_captcha_and_paused_work() {
+        use crate::contributions::BadgeTone;
+        use crate::model::{
+            AgentId, Conversation, ConversationId, ConversationStatus, ConversationStep, ModelId, StepId, StepKind,
+            StepStatus,
+        };
+        let mut model = crate::stub::sample_model(true);
+        model.conversations.clear();
+        model.tab_captcha_findings.clear();
+        model.conversation_tabs.clear();
+        model.conversation_work.clear();
+
+        let cid = ConversationId(77);
+        let primary_tab = TabId(1);
+        let extra_tab = TabId(2);
+        model.conversations.push(Conversation {
+            id: cid,
+            tab_id: Some(primary_tab),
+            agent_id: AgentId::new("claude"),
+            model_id: ModelId::new("default"),
+            title: "Check".into(),
+            status: ConversationStatus::Idle,
+            steps: vec![ConversationStep::simple(
+                StepId(1),
+                StepKind::UserPrompt,
+                "Check",
+                StepStatus::Completed,
+            )],
+            unseen: false,
+            elapsed_secs: 2,
+        });
+        model.conversation_tabs.insert(cid, vec![primary_tab, extra_tab]);
+        model
+            .tab_captcha_findings
+            .insert(extra_tab, "Cloudflare Turnstile".into());
+        let badge = agents_button_badge_for_state(&model, false).expect("captcha badge expected");
+        assert_eq!(badge.tone, BadgeTone::Warning);
+        assert_eq!(badge.text, "1");
+        let tip = agents_button_tooltip(&model, false).to_ascii_lowercase();
+        assert!(tip.contains("captcha") || tip.contains("verification") || tip.contains("open agents"));
     }
 }

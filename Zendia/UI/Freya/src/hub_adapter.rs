@@ -196,6 +196,9 @@ pub struct HubTabAdapter {
     capabilities: Mutex<HashMap<u64, ViewCapabilities>>,
     view_media: Mutex<HashMap<u64, ViewMediaState>>,
     view_to_tab: Mutex<HashMap<u64, TabId>>,
+    /// Recently closed `(TabId -> view_id)` mappings so multi-window `TabClosed` listeners clean up
+    /// the exact Hub surface view even when `view_id != tab_id.0` (e.g. after discard+reload).
+    closed_tab_views: Mutex<HashMap<TabId, u64>>,
     discarded_tabs: Mutex<HashMap<TabId, (Option<u64>, String)>>,
     restored_session_histories: Mutex<HashMap<TabId, String>>,
     auxiliary_views: Mutex<HashSet<u64>>,
@@ -204,9 +207,9 @@ pub struct HubTabAdapter {
     embedder_focus_reported: Mutex<HashSet<u64>>,
     next_request_id: AtomicU64,
     /// Automation World requests sent without the runtime, kept until answered in case the page has none yet.
-    automation_requests: Mutex<HashMap<u64, (u64, AutomationRequest)>>,
+    automation_requests: Mutex<HashMap<u64, (u64, AutomationRequest, &'static str)>>,
     /// Synchronous callers (e.g. `AgentAdapter` tool invocations) waiting for a specific `request_id` reply.
-    sync_automation_waiters: Mutex<HashMap<u64, std::sync::mpsc::Sender<AutomationResponse>>>,
+    sync_automation_waiters: Mutex<HashMap<u64, (u64, std::sync::mpsc::Sender<AutomationResponse>)>>,
     /// Auxiliary views hosting sandboxed agent `ui_show` HTML pages, mapped to `(conversation_id, page_id)`.
     agent_ui_views: Mutex<HashMap<u64, (u64, String)>>,
     /// Active permission prompts requested by Hub views (`ViewRequestPermission`).
@@ -276,6 +279,7 @@ impl HubTabAdapter {
             capabilities: Mutex::new(HashMap::new()),
             view_media: Mutex::new(HashMap::new()),
             view_to_tab: Mutex::new(HashMap::new()),
+            closed_tab_views: Mutex::new(HashMap::new()),
             discarded_tabs: Mutex::new(HashMap::new()),
             restored_session_histories: Mutex::new(HashMap::new()),
             auxiliary_views: Mutex::new(HashSet::new()),
@@ -480,17 +484,23 @@ impl HubTabAdapter {
             .sync_automation_waiters
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(&request_id);
+            .remove(&request_id)
+            .map(|(_, tx)| tx);
         let response = match zendia_automation::parse_response(result_json) {
             Ok(response) => response,
             Err(error) => {
                 eprintln!("zendia: unreadable automation reply: {error}");
+                if let Some(tx) = waiter {
+                    let _ = tx.send(AutomationResponse::Message {
+                        text: format!("unreadable automation reply: {error}"),
+                    });
+                }
                 return None;
             }
         };
         if response == AutomationResponse::NeedRuntime {
-            if let Some((view_id, request)) = request {
-                self.post_automation_with_waiter(view_id, request, true, waiter);
+            if let Some((view_id, request, world)) = request {
+                self.post_automation_in_world(view_id, request, true, waiter, world);
             }
             return None;
         }
@@ -570,6 +580,14 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.sync_automation_waiters
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _)| *vid != view_id);
+        self.automation_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _, _)| *vid != view_id);
         let tab_id = self.tab_id_for_view(view_id);
         self.clear_view_media_tracking(view_id, tab_id);
         self.core.feed_tab_media_stopped(tab_id, false);
@@ -744,6 +762,10 @@ impl HubTabAdapter {
             Ok(resp) => Ok(resp),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 self.sync_automation_waiters
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&request_id);
+                self.automation_requests
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .remove(&request_id);
@@ -1357,18 +1379,7 @@ impl HubTabAdapter {
         if !self.has_view(view_id) {
             return;
         }
-        let (_, device_pixel_ratio) = self.viewport();
-        let dpr = if device_pixel_ratio > 0.0 {
-            device_pixel_ratio
-        } else {
-            1.0
-        };
-        let zoom = f64::from(self.view_capabilities(view_id).zoom_level.max(0.1));
-        let scale = dpr * zoom;
-        let position = Web_DevicePixelPoint {
-            x: (x * scale).round() as i32,
-            y: (y * scale).round() as i32,
-        };
+        let position = self.css_to_device_point(view_id, x, y);
         for (r#type, held) in [
             (Web_MouseEvent_Type::MouseMove, false),
             (Web_MouseEvent_Type::MouseDown, true),
@@ -1397,17 +1408,33 @@ impl HubTabAdapter {
         request: AutomationRequest,
         timeout: std::time::Duration,
     ) -> Result<AutomationResponse, String> {
+        self.eval_automation_sync_in_world(tab_id, request, zendia_automation::AUTOMATION_WORLD_NAME, timeout)
+    }
+
+    /// Evaluates `request` in `tab_id`'s named isolated world (`AUTOMATION_WORLD_NAME` or
+    /// `AUTOMATION_ACTIVATION_WORLD_NAME`) and blocks until a reply arrives or `timeout` elapses.
+    pub fn eval_automation_sync_in_world(
+        &self,
+        tab_id: TabId,
+        request: AutomationRequest,
+        world: &'static str,
+        timeout: std::time::Duration,
+    ) -> Result<AutomationResponse, String> {
         let view_id = self
             .view_id_for_tab(tab_id, "agent.automation")
             .map_err(|e| e.to_string())?;
         let (tx, rx) = std::sync::mpsc::channel();
         let request_id = self
-            .post_automation_with_waiter(view_id, request, false, Some(tx))
+            .post_automation_in_world(view_id, request, false, Some(tx), world)
             .ok_or_else(|| "failed to build automation script".to_string())?;
         match rx.recv_timeout(timeout) {
             Ok(resp) => Ok(resp),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 self.sync_automation_waiters
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&request_id);
+                self.automation_requests
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .remove(&request_id);
@@ -1418,7 +1445,7 @@ impl HubTabAdapter {
     }
 
     /// Keeps a background tab's Hub view visible while an AI agent is actively driving it, and restores `Hidden`
-    /// when done if the tab is not currently active.
+    /// when done if the tab is not currently visible in any OS window or active split group.
     pub fn set_tab_keep_awake(&self, tab_id: TabId, awake: bool) {
         let Ok(view_id) = self.view_id_for_tab(tab_id, "agent.keep_awake") else {
             return;
@@ -1428,17 +1455,42 @@ impl HubTabAdapter {
                 view_id,
                 visibility_state: Web_HTML_VisibilityState::Visible,
             });
-        } else if self.core.model().active_tab != Some(tab_id) {
-            hub::connection().post_or_log(server::ViewSetSystemVisibilityState {
-                view_id,
-                visibility_state: Web_HTML_VisibilityState::Hidden,
-            });
+        } else {
+            let model = self.core.model();
+            let visible_anywhere = model.active_tab == Some(tab_id)
+                || model.windows.iter().any(|w| {
+                    w.active_tab == Some(tab_id)
+                        || w.active_tab.is_some_and(|act| {
+                            model
+                                .split_groups
+                                .iter()
+                                .any(|g| g.tab_ids.contains(&act) && g.tab_ids.contains(&tab_id))
+                        })
+                });
+            if !visible_anywhere {
+                hub::connection().post_or_log(server::ViewSetSystemVisibilityState {
+                    view_id,
+                    visibility_state: Web_HTML_VisibilityState::Hidden,
+                });
+            }
         }
     }
 
     /// Returns the Hub `view_id` currently backing `tab_id`, if any.
     pub fn view_id_for_tab_opt(&self, tab_id: TabId) -> Option<u64> {
         self.view_id_for_tab(tab_id, "lookup").ok()
+    }
+
+    /// Returns the Hub `view_id` last associated with `tab_id`, checking active views first and
+    /// falling back to recently closed tabs.
+    pub fn closed_view_id_for_tab(&self, tab_id: TabId) -> Option<u64> {
+        self.view_id_for_tab_opt(tab_id).or_else(|| {
+            self.closed_tab_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&tab_id)
+                .copied()
+        })
     }
 
     /// Reads the `Cookie` HTTP header value Hub stores for `url` (scoped to `view_id`'s cookie jar when provided).
@@ -1495,83 +1547,119 @@ impl HubTabAdapter {
         if meta {
             modifiers = modifiers | Web_UIEvents_KeyModifier::Mod_Super;
         }
-        let (key, code_point, should_insert_text) = match key_name {
-            "Enter" => (Web_UIEvents_KeyCode::Key_Return, 0x0d_u32, false),
-            "Escape" => (Web_UIEvents_KeyCode::Key_Escape, 0x1b, false),
-            "Tab" => (Web_UIEvents_KeyCode::Key_Tab, 0x09, false),
-            "Backspace" => (Web_UIEvents_KeyCode::Key_Backspace, 0x08, false),
-            "Delete" => (Web_UIEvents_KeyCode::Key_Delete, 0x7f, false),
-            " " | "Space" => (Web_UIEvents_KeyCode::Key_Space, 0x20, !ctrl && !alt && !meta),
-            "ArrowUp" => (Web_UIEvents_KeyCode::Key_Up, 0, false),
-            "ArrowDown" => (Web_UIEvents_KeyCode::Key_Down, 0, false),
-            "ArrowLeft" => (Web_UIEvents_KeyCode::Key_Left, 0, false),
-            "ArrowRight" => (Web_UIEvents_KeyCode::Key_Right, 0, false),
-            "Home" => (Web_UIEvents_KeyCode::Key_Home, 0, false),
-            "End" => (Web_UIEvents_KeyCode::Key_End, 0, false),
-            "PageUp" => (Web_UIEvents_KeyCode::Key_PageUp, 0, false),
-            "PageDown" => (Web_UIEvents_KeyCode::Key_PageDown, 0, false),
-            "F1" => (Web_UIEvents_KeyCode::Key_F1, 0, false),
-            "F2" => (Web_UIEvents_KeyCode::Key_F2, 0, false),
-            "F3" => (Web_UIEvents_KeyCode::Key_F3, 0, false),
-            "F4" => (Web_UIEvents_KeyCode::Key_F4, 0, false),
-            "F5" => (Web_UIEvents_KeyCode::Key_F5, 0, false),
-            "F6" => (Web_UIEvents_KeyCode::Key_F6, 0, false),
-            "F7" => (Web_UIEvents_KeyCode::Key_F7, 0, false),
-            "F8" => (Web_UIEvents_KeyCode::Key_F8, 0, false),
-            "F9" => (Web_UIEvents_KeyCode::Key_F9, 0, false),
-            "F10" => (Web_UIEvents_KeyCode::Key_F10, 0, false),
-            "F11" => (Web_UIEvents_KeyCode::Key_F11, 0, false),
-            "F12" => (Web_UIEvents_KeyCode::Key_F12, 0, false),
+        let (key, code_point, should_insert_text, implicit_shift) = match key_name {
+            "Enter" => (Web_UIEvents_KeyCode::Key_Return, 0x0d_u32, false, false),
+            "Escape" => (Web_UIEvents_KeyCode::Key_Escape, 0x1b, false, false),
+            "Tab" => (Web_UIEvents_KeyCode::Key_Tab, 0x09, false, false),
+            "Backspace" => (Web_UIEvents_KeyCode::Key_Backspace, 0x08, false, false),
+            "Delete" => (Web_UIEvents_KeyCode::Key_Delete, 0x7f, false, false),
+            "Insert" => (Web_UIEvents_KeyCode::Key_Insert, 0, false, false),
+            " " | "Space" => (Web_UIEvents_KeyCode::Key_Space, 0x20, !ctrl && !alt && !meta, false),
+            "ArrowUp" => (Web_UIEvents_KeyCode::Key_Up, 0, false, false),
+            "ArrowDown" => (Web_UIEvents_KeyCode::Key_Down, 0, false, false),
+            "ArrowLeft" => (Web_UIEvents_KeyCode::Key_Left, 0, false, false),
+            "ArrowRight" => (Web_UIEvents_KeyCode::Key_Right, 0, false, false),
+            "Home" => (Web_UIEvents_KeyCode::Key_Home, 0, false, false),
+            "End" => (Web_UIEvents_KeyCode::Key_End, 0, false, false),
+            "PageUp" => (Web_UIEvents_KeyCode::Key_PageUp, 0, false, false),
+            "PageDown" => (Web_UIEvents_KeyCode::Key_PageDown, 0, false, false),
+            "F1" => (Web_UIEvents_KeyCode::Key_F1, 0, false, false),
+            "F2" => (Web_UIEvents_KeyCode::Key_F2, 0, false, false),
+            "F3" => (Web_UIEvents_KeyCode::Key_F3, 0, false, false),
+            "F4" => (Web_UIEvents_KeyCode::Key_F4, 0, false, false),
+            "F5" => (Web_UIEvents_KeyCode::Key_F5, 0, false, false),
+            "F6" => (Web_UIEvents_KeyCode::Key_F6, 0, false, false),
+            "F7" => (Web_UIEvents_KeyCode::Key_F7, 0, false, false),
+            "F8" => (Web_UIEvents_KeyCode::Key_F8, 0, false, false),
+            "F9" => (Web_UIEvents_KeyCode::Key_F9, 0, false, false),
+            "F10" => (Web_UIEvents_KeyCode::Key_F10, 0, false, false),
+            "F11" => (Web_UIEvents_KeyCode::Key_F11, 0, false, false),
+            "F12" => (Web_UIEvents_KeyCode::Key_F12, 0, false, false),
             single => {
                 let mut chars = single.chars();
-                let ch = chars.next().unwrap_or(' ');
-                let key_code = match ch.to_ascii_uppercase() {
-                    'A' => Web_UIEvents_KeyCode::Key_A,
-                    'B' => Web_UIEvents_KeyCode::Key_B,
-                    'C' => Web_UIEvents_KeyCode::Key_C,
-                    'D' => Web_UIEvents_KeyCode::Key_D,
-                    'E' => Web_UIEvents_KeyCode::Key_E,
-                    'F' => Web_UIEvents_KeyCode::Key_F,
-                    'G' => Web_UIEvents_KeyCode::Key_G,
-                    'H' => Web_UIEvents_KeyCode::Key_H,
-                    'I' => Web_UIEvents_KeyCode::Key_I,
-                    'J' => Web_UIEvents_KeyCode::Key_J,
-                    'K' => Web_UIEvents_KeyCode::Key_K,
-                    'L' => Web_UIEvents_KeyCode::Key_L,
-                    'M' => Web_UIEvents_KeyCode::Key_M,
-                    'N' => Web_UIEvents_KeyCode::Key_N,
-                    'O' => Web_UIEvents_KeyCode::Key_O,
-                    'P' => Web_UIEvents_KeyCode::Key_P,
-                    'Q' => Web_UIEvents_KeyCode::Key_Q,
-                    'R' => Web_UIEvents_KeyCode::Key_R,
-                    'S' => Web_UIEvents_KeyCode::Key_S,
-                    'T' => Web_UIEvents_KeyCode::Key_T,
-                    'U' => Web_UIEvents_KeyCode::Key_U,
-                    'V' => Web_UIEvents_KeyCode::Key_V,
-                    'W' => Web_UIEvents_KeyCode::Key_W,
-                    'X' => Web_UIEvents_KeyCode::Key_X,
-                    'Y' => Web_UIEvents_KeyCode::Key_Y,
-                    'Z' => Web_UIEvents_KeyCode::Key_Z,
-                    '0' => Web_UIEvents_KeyCode::Key_0,
-                    '1' => Web_UIEvents_KeyCode::Key_1,
-                    '2' => Web_UIEvents_KeyCode::Key_2,
-                    '3' => Web_UIEvents_KeyCode::Key_3,
-                    '4' => Web_UIEvents_KeyCode::Key_4,
-                    '5' => Web_UIEvents_KeyCode::Key_5,
-                    '6' => Web_UIEvents_KeyCode::Key_6,
-                    '7' => Web_UIEvents_KeyCode::Key_7,
-                    '8' => Web_UIEvents_KeyCode::Key_8,
-                    '9' => Web_UIEvents_KeyCode::Key_9,
-                    '/' => Web_UIEvents_KeyCode::Key_Slash,
-                    '.' => Web_UIEvents_KeyCode::Key_Period,
-                    ',' => Web_UIEvents_KeyCode::Key_Comma,
-                    '-' => Web_UIEvents_KeyCode::Key_Minus,
-                    '=' => Web_UIEvents_KeyCode::Key_Equal,
-                    _ => Web_UIEvents_KeyCode::Key_Invalid,
+                let raw_ch = chars.next().unwrap_or(' ');
+                let ch = if shift && raw_ch.is_ascii_lowercase() {
+                    raw_ch.to_ascii_uppercase()
+                } else {
+                    raw_ch
                 };
-                (key_code, ch as u32, !ctrl && !alt && !meta)
+                let (key_code, needs_shift) = match ch {
+                    'a' | 'A' => (Web_UIEvents_KeyCode::Key_A, ch.is_ascii_uppercase()),
+                    'b' | 'B' => (Web_UIEvents_KeyCode::Key_B, ch.is_ascii_uppercase()),
+                    'c' | 'C' => (Web_UIEvents_KeyCode::Key_C, ch.is_ascii_uppercase()),
+                    'd' | 'D' => (Web_UIEvents_KeyCode::Key_D, ch.is_ascii_uppercase()),
+                    'e' | 'E' => (Web_UIEvents_KeyCode::Key_E, ch.is_ascii_uppercase()),
+                    'f' | 'F' => (Web_UIEvents_KeyCode::Key_F, ch.is_ascii_uppercase()),
+                    'g' | 'G' => (Web_UIEvents_KeyCode::Key_G, ch.is_ascii_uppercase()),
+                    'h' | 'H' => (Web_UIEvents_KeyCode::Key_H, ch.is_ascii_uppercase()),
+                    'i' | 'I' => (Web_UIEvents_KeyCode::Key_I, ch.is_ascii_uppercase()),
+                    'j' | 'J' => (Web_UIEvents_KeyCode::Key_J, ch.is_ascii_uppercase()),
+                    'k' | 'K' => (Web_UIEvents_KeyCode::Key_K, ch.is_ascii_uppercase()),
+                    'l' | 'L' => (Web_UIEvents_KeyCode::Key_L, ch.is_ascii_uppercase()),
+                    'm' | 'M' => (Web_UIEvents_KeyCode::Key_M, ch.is_ascii_uppercase()),
+                    'n' | 'N' => (Web_UIEvents_KeyCode::Key_N, ch.is_ascii_uppercase()),
+                    'o' | 'O' => (Web_UIEvents_KeyCode::Key_O, ch.is_ascii_uppercase()),
+                    'p' | 'P' => (Web_UIEvents_KeyCode::Key_P, ch.is_ascii_uppercase()),
+                    'q' | 'Q' => (Web_UIEvents_KeyCode::Key_Q, ch.is_ascii_uppercase()),
+                    'r' | 'R' => (Web_UIEvents_KeyCode::Key_R, ch.is_ascii_uppercase()),
+                    's' | 'S' => (Web_UIEvents_KeyCode::Key_S, ch.is_ascii_uppercase()),
+                    't' | 'T' => (Web_UIEvents_KeyCode::Key_T, ch.is_ascii_uppercase()),
+                    'u' | 'U' => (Web_UIEvents_KeyCode::Key_U, ch.is_ascii_uppercase()),
+                    'v' | 'V' => (Web_UIEvents_KeyCode::Key_V, ch.is_ascii_uppercase()),
+                    'w' | 'W' => (Web_UIEvents_KeyCode::Key_W, ch.is_ascii_uppercase()),
+                    'x' | 'X' => (Web_UIEvents_KeyCode::Key_X, ch.is_ascii_uppercase()),
+                    'y' | 'Y' => (Web_UIEvents_KeyCode::Key_Y, ch.is_ascii_uppercase()),
+                    'z' | 'Z' => (Web_UIEvents_KeyCode::Key_Z, ch.is_ascii_uppercase()),
+                    '0' => (Web_UIEvents_KeyCode::Key_0, false),
+                    '1' => (Web_UIEvents_KeyCode::Key_1, false),
+                    '2' => (Web_UIEvents_KeyCode::Key_2, false),
+                    '3' => (Web_UIEvents_KeyCode::Key_3, false),
+                    '4' => (Web_UIEvents_KeyCode::Key_4, false),
+                    '5' => (Web_UIEvents_KeyCode::Key_5, false),
+                    '6' => (Web_UIEvents_KeyCode::Key_6, false),
+                    '7' => (Web_UIEvents_KeyCode::Key_7, false),
+                    '8' => (Web_UIEvents_KeyCode::Key_8, false),
+                    '9' => (Web_UIEvents_KeyCode::Key_9, false),
+                    '!' => (Web_UIEvents_KeyCode::Key_ExclamationPoint, true),
+                    '@' => (Web_UIEvents_KeyCode::Key_AtSign, true),
+                    '#' => (Web_UIEvents_KeyCode::Key_Hashtag, true),
+                    '$' => (Web_UIEvents_KeyCode::Key_Dollar, true),
+                    '%' => (Web_UIEvents_KeyCode::Key_Percent, true),
+                    '^' => (Web_UIEvents_KeyCode::Key_Circumflex, true),
+                    '&' => (Web_UIEvents_KeyCode::Key_Ampersand, true),
+                    '*' => (Web_UIEvents_KeyCode::Key_Asterisk, true),
+                    '(' => (Web_UIEvents_KeyCode::Key_LeftParen, true),
+                    ')' => (Web_UIEvents_KeyCode::Key_RightParen, true),
+                    '-' => (Web_UIEvents_KeyCode::Key_Minus, false),
+                    '_' => (Web_UIEvents_KeyCode::Key_Underscore, true),
+                    '=' => (Web_UIEvents_KeyCode::Key_Equal, false),
+                    '+' => (Web_UIEvents_KeyCode::Key_Plus, true),
+                    '[' => (Web_UIEvents_KeyCode::Key_LeftBracket, false),
+                    '{' => (Web_UIEvents_KeyCode::Key_LeftBrace, true),
+                    ']' => (Web_UIEvents_KeyCode::Key_RightBracket, false),
+                    '}' => (Web_UIEvents_KeyCode::Key_RightBrace, true),
+                    '\\' => (Web_UIEvents_KeyCode::Key_Backslash, false),
+                    '|' => (Web_UIEvents_KeyCode::Key_Pipe, true),
+                    ';' => (Web_UIEvents_KeyCode::Key_Semicolon, false),
+                    ':' => (Web_UIEvents_KeyCode::Key_Colon, true),
+                    '\'' => (Web_UIEvents_KeyCode::Key_Apostrophe, false),
+                    '"' => (Web_UIEvents_KeyCode::Key_DoubleQuote, true),
+                    ',' => (Web_UIEvents_KeyCode::Key_Comma, false),
+                    '<' => (Web_UIEvents_KeyCode::Key_LessThan, true),
+                    '.' => (Web_UIEvents_KeyCode::Key_Period, false),
+                    '>' => (Web_UIEvents_KeyCode::Key_GreaterThan, true),
+                    '/' => (Web_UIEvents_KeyCode::Key_Slash, false),
+                    '?' => (Web_UIEvents_KeyCode::Key_QuestionMark, true),
+                    '`' => (Web_UIEvents_KeyCode::Key_Backtick, false),
+                    '~' => (Web_UIEvents_KeyCode::Key_Tilde, true),
+                    _ => (Web_UIEvents_KeyCode::Key_Invalid, false),
+                };
+                (key_code, ch as u32, !ctrl && !alt && !meta, needs_shift)
             }
         };
+        if implicit_shift {
+            modifiers = modifiers | Web_UIEvents_KeyModifier::Mod_Shift;
+        }
         for r#type in [Web_KeyEvent_Type::KeyDown, Web_KeyEvent_Type::KeyUp] {
             hub::connection().post_or_log(server::ViewEnqueueKeyEvent {
                 view_id,
@@ -1594,15 +1682,113 @@ impl HubTabAdapter {
         }
     }
 
+    /// Sends real trusted keystrokes character-by-character to `tab_id`'s focused element.
+    pub fn type_trusted_text(&self, tab_id: TabId, text: &str) -> CommandResult {
+        let view_id = self.view_id_for_tab(tab_id, "agent.type")?;
+        let mut buf = [0u8; 4];
+        for ch in text.chars() {
+            match ch {
+                '\n' => self.send_trusted_key_to_view(view_id, "Enter", false, false, false, false),
+                '\r' => {}
+                '\t' => self.send_trusted_key_to_view(view_id, "Tab", false, false, false, false),
+                c => {
+                    let s = c.encode_utf8(&mut buf);
+                    self.send_trusted_key_to_view(view_id, s, false, false, false, false);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends a trusted Hub mouse hover (`MouseMove`) at CSS `(x, y)` on `tab_id`.
+    pub fn hover_at(&self, tab_id: TabId, x: f64, y: f64) -> CommandResult {
+        let view_id = self.view_id_for_tab(tab_id, "agent.hover")?;
+        let position = self.css_to_device_point(view_id, x, y);
+        hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
+            view_id,
+            input_id: 0,
+            event: click_event(
+                Web_MouseEvent_Type::MouseMove,
+                position,
+                false,
+                Web_UIEvents_KeyModifier::Mod_None,
+            ),
+        });
+        Ok(())
+    }
+
+    /// Sends a trusted Hub double-click at CSS `(x, y)` on `tab_id`.
+    pub fn double_click_at(&self, tab_id: TabId, x: f64, y: f64) -> CommandResult {
+        let view_id = self.view_id_for_tab(tab_id, "agent.double_click")?;
+        let position = self.css_to_device_point(view_id, x, y);
+        for (r#type, held, click_count) in [
+            (Web_MouseEvent_Type::MouseMove, false, 0),
+            (Web_MouseEvent_Type::MouseDown, true, 1),
+            (Web_MouseEvent_Type::MouseUp, false, 1),
+            (Web_MouseEvent_Type::MouseDown, true, 2),
+            (Web_MouseEvent_Type::MouseUp, false, 2),
+        ] {
+            let mut ev = click_event(r#type, position.clone(), held, Web_UIEvents_KeyModifier::Mod_None);
+            ev.click_count = click_count;
+            hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
+                view_id,
+                input_id: 0,
+                event: ev,
+            });
+        }
+        Ok(())
+    }
+
+    /// Sends a trusted Hub right-click (secondary button) at CSS `(x, y)` on `tab_id`.
+    pub fn right_click_at(&self, tab_id: TabId, x: f64, y: f64) -> CommandResult {
+        let view_id = self.view_id_for_tab(tab_id, "agent.right_click")?;
+        let position = self.css_to_device_point(view_id, x, y);
+        for (r#type, held) in [
+            (Web_MouseEvent_Type::MouseMove, false),
+            (Web_MouseEvent_Type::MouseDown, true),
+            (Web_MouseEvent_Type::MouseUp, false),
+        ] {
+            let mut ev = click_event(r#type, position.clone(), false, Web_UIEvents_KeyModifier::Mod_None);
+            if r#type != Web_MouseEvent_Type::MouseMove {
+                ev.button = Web_UIEvents_MouseButton::Secondary;
+            }
+            if held {
+                ev.buttons = Web_UIEvents_MouseButton::Secondary;
+            }
+            hub::connection().post_or_log(server::ViewEnqueueMouseEvent {
+                view_id,
+                input_id: 0,
+                event: ev,
+            });
+        }
+        Ok(())
+    }
+
+    fn css_to_device_point(&self, view_id: u64, x: f64, y: f64) -> Web_DevicePixelPoint {
+        let (_, device_pixel_ratio) =
+            crate::ui::page::surface_store::viewport_for_view(view_id).unwrap_or_else(|| self.viewport());
+        let dpr = if device_pixel_ratio > 0.0 {
+            device_pixel_ratio
+        } else {
+            1.0
+        };
+        let zoom = f64::from(self.view_capabilities(view_id).zoom_level.max(0.1));
+        let scale = dpr * zoom;
+        Web_DevicePixelPoint {
+            x: (x * scale).round() as i32,
+            y: (y * scale).round() as i32,
+        }
+    }
+
     /// Creates an auxiliary Hub view for a sandboxed agent `ui_show` HTML page, registering `(conversation_id, page_id)`
-    /// so the `window.zendia` bridge and auto-height observer are installed when the document finishes loading.
+    /// *before* loading `url` so `on_load_finish` never races ahead of metadata registration.
     pub fn create_agent_ui_view(&self, url: &str, conversation_id: u64, page_id: String) -> Option<u64> {
-        let view_id = self.create_auxiliary_view(url)?;
-        self.agent_ui_views
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(view_id, (conversation_id, page_id));
-        Some(view_id)
+        self.create_auxiliary_view_with_hook(url, None, |view_id| {
+            self.agent_ui_views
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(view_id, (conversation_id, page_id));
+        })
     }
 
     /// Updates `(conversation_id, page_id)` metadata for an existing agent `ui_show` auxiliary view before reloading.
@@ -1648,7 +1834,7 @@ impl HubTabAdapter {
         request: AutomationRequest,
         with_runtime: bool,
         waiter: Option<std::sync::mpsc::Sender<AutomationResponse>>,
-        world: &str,
+        world: &'static str,
     ) -> Option<u64> {
         let script = match zendia_automation::build_eval_script(&request, with_runtime) {
             Ok(script) => script,
@@ -1662,13 +1848,13 @@ impl HubTabAdapter {
             self.sync_automation_waiters
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .insert(request_id, tx);
+                .insert(request_id, (view_id, tx));
         }
         if !with_runtime {
             self.automation_requests
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .insert(request_id, (view_id, request));
+                .insert(request_id, (view_id, request, world));
         }
         hub::connection().post_or_log(server::ViewEmbedderMessage {
             view_id,
@@ -1689,6 +1875,15 @@ impl HubTabAdapter {
     /// Creates a persistent non-tab Hub view in an optional isolated browsing container (`ZendiaCreateViewInContainer`
     /// when `container` is `Some`, or regular browsing when `None`) and navigates it to `url`.
     pub fn create_auxiliary_view_in_container(&self, url: &str, container: Option<&str>) -> Option<u64> {
+        self.create_auxiliary_view_with_hook(url, container, |_| {})
+    }
+
+    fn create_auxiliary_view_with_hook(
+        &self,
+        url: &str,
+        container: Option<&str>,
+        before_load: impl FnOnce(u64),
+    ) -> Option<u64> {
         let (_, device_pixel_ratio) = self.viewport();
         let created = match create_tab_view(
             Hub_NewViewRequest {
@@ -1727,6 +1922,7 @@ impl HubTabAdapter {
             tab_id: TabId(view_id),
             registered: true,
         }));
+        before_load(view_id);
         load_in_hub(view_id, URL_URL::from_serialization(url.to_string()));
         Some(view_id)
     }
@@ -1810,6 +2006,14 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.sync_automation_waiters
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _)| *vid != view_id);
+        self.automation_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _, _)| *vid != view_id);
         self.capabilities
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -2294,6 +2498,13 @@ impl HubTabAdapter {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id)
             .unwrap_or(TabId(view_id));
+        {
+            let mut closed = self.closed_tab_views.lock().unwrap_or_else(|error| error.into_inner());
+            if closed.len() > 128 {
+                closed.clear();
+            }
+            closed.insert(tab_id, view_id);
+        }
         self.discarded_tabs
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -2310,6 +2521,14 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.sync_automation_waiters
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _)| *vid != view_id);
+        self.automation_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _, _)| *vid != view_id);
         self.clear_view_media_tracking(view_id, tab_id);
         self.core.feed_engine_wake_lock(view_id, false);
         crate::ui::page::surface_store::clear_global_view_mounts(view_id);
@@ -2572,13 +2791,7 @@ impl TabSource for HubTabAdapter {
 
     fn click_at_with_modifiers(&self, tab_id: TabId, x: f64, y: f64, ctrl: bool) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "click")?;
-        let (_, device_pixel_ratio) = self.viewport();
-        let zoom = f64::from(self.view_capabilities(view_id).zoom_level.max(0.1));
-        let scale = device_pixel_ratio * zoom;
-        let position = Web_DevicePixelPoint {
-            x: (x * scale).round() as i32,
-            y: (y * scale).round() as i32,
-        };
+        let position = self.css_to_device_point(view_id, x, y);
         let press_modifiers = if ctrl {
             Web_UIEvents_KeyModifier::Mod_Ctrl
         } else {
@@ -3039,6 +3252,14 @@ impl TabSource for HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.sync_automation_waiters
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _)| *vid != view_id);
+        self.automation_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _, _)| *vid != view_id);
         self.clear_view_media_tracking(view_id, tab_id);
         self.core.feed_engine_wake_lock(view_id, false);
         crate::ui::page::surface_store::clear_global_view_mounts(view_id);
@@ -3282,6 +3503,14 @@ impl TabSource for HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.sync_automation_waiters
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _)| *vid != view_id);
+        self.automation_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, (vid, _, _)| *vid != view_id);
         self.clear_view_media_tracking(view_id, tab_id);
         self.core.feed_engine_wake_lock(view_id, false);
         crate::ui::page::surface_store::clear_global_view_mounts(view_id);

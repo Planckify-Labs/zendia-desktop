@@ -6,10 +6,11 @@
 
 //! How the agent panel's conversation scrolls (`FS-01`, `FS-02`, `FS-03`, `AP-15`).
 //!
-//! Uses [`zendia_browser_core::agent::follow_step`] and [`zendia_browser_core::agent::runway_height`] as the single
-//! source of truth for spring physics and held runway room, reserves a permanent `32 px` foot lane, detects
-//! `landedWhole` jumps (`delta > view / 2`), snaps immediately on initial mount/conversation switch, and shows a
-//! `150 ms`-debounced `"New reply"` / `"Jump to latest"` pill with `180 ms` / `120 ms` fade + slide animation.
+//! Uses [`zendia_browser_core::agent::follow_step`] for spring physics, keeps a compact `32 px` foot lane (never
+//! injecting artificial viewport-sized empty space below short replies), only scrolls to the latest message when real
+//! content actually overflows the viewport, detects `landedWhole` jumps (`delta > view / 2`), snaps immediately on
+//! initial mount/conversation switch, and shows a `150 ms`-debounced `"New reply"` / `"Jump to latest"` pill with
+//! `180 ms` / `120 ms` fade + slide animation.
 
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
@@ -19,7 +20,7 @@ use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
-use zendia_browser_core::agent::{FollowState, follow_step, runway_height};
+use zendia_browser_core::agent::{FollowState, follow_step};
 
 /// How long a sent request takes to glide to the top.
 pub const GLIDE: Duration = Duration::from_millis(380);
@@ -47,10 +48,41 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
-/// Room to hold open below the content so a request at `prompt_top` can sit at the top of a `viewport` tall view,
-/// keeping at least [`FOOT_LANE`] at rest.
-pub fn held_room(viewport: f32, content: f32, prompt_top: f32) -> f32 {
-    runway_height(viewport, (content - prompt_top).max(0.0), FOOT_LANE)
+/// Natural maximum scroll offset for `content` inside a `viewport`-tall view.
+/// Returns `0.0` whenever the content already fits inside the viewport so the view never forces empty space.
+pub fn natural_scroll_end(viewport: f32, content: f32) -> f32 {
+    if viewport <= 0.0 {
+        0.0
+    } else {
+        (content - viewport).max(0.0)
+    }
+}
+
+/// Computes the reading target when a large response lands all at once (`delta > viewport / 2`, `FS-02`).
+/// Returns `Some(target)` (always clamped to `[0, natural_end]`) when auto-follow should pause so the user can
+/// start reading from the top of the new turn instead of jumping past it; returns `None` for normal streaming.
+pub fn landed_whole_target(
+    viewport: f32,
+    prev_content: f32,
+    next_content: f32,
+    prompt_top: Option<f32>,
+    current_offset: f32,
+) -> Option<f32> {
+    if viewport <= 0.0 || prev_content <= 0.0 {
+        return None;
+    }
+    let natural_end = natural_scroll_end(viewport, next_content);
+    if natural_end <= 0.5 {
+        return None;
+    }
+    if (next_content - prev_content) <= viewport * 0.5 {
+        return None;
+    }
+    let anchor = match prompt_top {
+        Some(top) if top < natural_end => top.max(current_offset),
+        _ => current_offset,
+    };
+    Some(anchor.clamp(0.0, natural_end))
 }
 
 /// Whether the jump button wants to be shown, given whether it showed before and how far the view is from the end.
@@ -74,8 +106,8 @@ pub struct ConversationFollow {
     pub room: State<f32>,
     /// Offset of the last request from the top of the content, once measured.
     prompt_top: State<Option<f32>>,
-    /// Content height below the prompt when last measured, for `landedWhole` detection (`FS-02`).
-    held_content: State<f32>,
+    /// Total content height when last measured, for `landedWhole` detection (`FS-02`).
+    last_content_height: State<f32>,
     /// Bumped to cancel a running glide or spring.
     generation: State<u64>,
     /// Whether the spring is running, so more growth keeps it going instead of starting it over.
@@ -84,7 +116,7 @@ pub struct ConversationFollow {
     content: State<Option<(f32, f32)>>,
     /// Window y of the latest request, as last laid out.
     prompt_y: State<Option<f32>>,
-    /// Whether a request was sent and waits to be measured before it glides to the top.
+    /// Whether a request was sent and waits to be measured before smoothly revealing the latest message.
     glide_pending: State<bool>,
     /// Whether an initial mount or conversation switch is waiting for valid bounds to snap immediately to the end.
     snap_pending: State<bool>,
@@ -97,7 +129,7 @@ pub fn use_conversation_follow(controller: ScrollController) -> ConversationFoll
         following: use_state(|| true),
         room: use_state(|| FOOT_LANE),
         prompt_top: use_state(|| None),
-        held_content: use_state(|| 0.0),
+        last_content_height: use_state(|| 0.0),
         generation: use_state(|| 0),
         spring_running: use_state(|| false),
         content: use_state(|| None),
@@ -139,13 +171,14 @@ impl ConversationFollow {
         self.glide_pending.set_if_modified(false);
         self.room.set_if_modified(FOOT_LANE);
         self.prompt_top.set_if_modified(None);
-        self.held_content.set_if_modified(0.0);
+        self.last_content_height.set_if_modified(0.0);
+        self.content.set_if_modified(None);
+        self.prompt_y.set_if_modified(None);
         self.following.set_if_modified(true);
         self.snap_pending.set_if_modified(true);
-        self.try_snap_to_end();
     }
 
-    /// Snaps immediately to the bottom when `snap_pending` is set and viewport bounds are known (`AP-15`).
+    /// Snaps immediately to the natural bottom when `snap_pending` is set and viewport bounds are known (`AP-15`).
     pub fn try_snap_to_end(&mut self) -> bool {
         if !*self.snap_pending.peek() {
             return false;
@@ -156,10 +189,9 @@ impl ConversationFollow {
         if viewport.height <= 0.0 || content.height <= 0.0 {
             return false;
         }
-        let end = (content.height - viewport.height).max(0.0);
-        if end > 0.5 {
-            self.controller.scroll_to_y(-end.round() as i32);
-        }
+        let end = natural_scroll_end(viewport.height, content.height);
+        self.controller.scroll_to_y(-end.round() as i32);
+        self.last_content_height.set_if_modified(content.height);
         self.snap_pending.set_if_modified(false);
         true
     }
@@ -183,16 +215,25 @@ impl ConversationFollow {
         }
     }
 
-    /// A request was sent. It glides to the top once both it and the content are laid out.
+    /// A request was sent. Re-engages follow mode and smoothly brings the latest message into view once laid out
+    /// (only scrolling when real content overflows the viewport).
     pub fn request_glide(&mut self) {
-        self.prompt_y.set(None);
-        self.held_content.set(0.0);
+        self.next_generation();
+        self.room.set_if_modified(FOOT_LANE);
+        self.prompt_y.set_if_modified(None);
+        self.prompt_top.set_if_modified(None);
+        self.following.set_if_modified(true);
         self.glide_pending.set(true);
     }
 
-    /// The content was laid out at window y `y`, `height` tall with the held room.
+    /// The content was laid out at window y `y`, `height` tall (including the `32 px` foot lane).
     pub fn content_sized(&mut self, y: f32, height: f32) {
+        self.room.set_if_modified(FOOT_LANE);
         self.content.set_if_modified(Some((y, height)));
+        if let Some(py) = *self.prompt_y.peek() {
+            let top = (py - y - PROMPT_TOP_GAP).clamp(0.0, height);
+            self.prompt_top.set_if_modified(Some(top));
+        }
         if *self.snap_pending.peek() {
             let _ = self.try_snap_to_end();
             return;
@@ -205,6 +246,10 @@ impl ConversationFollow {
     /// The latest request was laid out at window y `y`.
     pub fn prompt_sized(&mut self, y: f32) {
         self.prompt_y.set_if_modified(Some(y));
+        if let Some((content_y, height)) = *self.content.peek() {
+            let top = (y - content_y - PROMPT_TOP_GAP).clamp(0.0, height);
+            self.prompt_top.set_if_modified(Some(top));
+        }
         self.try_glide();
     }
 
@@ -212,54 +257,61 @@ impl ConversationFollow {
         if !*self.glide_pending.peek() {
             return false;
         }
-        let (Some(prompt_y), Some((content_y, height))) = (*self.prompt_y.peek(), *self.content.peek()) else {
+        let Some((content_y, height)) = *self.content.peek() else {
             return false;
         };
+        let view = self.viewport_height();
+        if view <= 0.0 {
+            return false;
+        }
         self.glide_pending.set(false);
-        let room = *self.room.peek();
-        self.glide_prompt_to_top(prompt_y - content_y, height - room);
+        if let Some(prompt_y) = *self.prompt_y.peek() {
+            let top = (prompt_y - content_y - PROMPT_TOP_GAP).clamp(0.0, height);
+            self.prompt_top.set_if_modified(Some(top));
+        }
+        self.last_content_height.set_if_modified(height);
+        self.following.set_if_modified(true);
+        let natural_end = natural_scroll_end(view, height);
+        let (offset, _) = self.offset_and_end();
+        if natural_end <= 0.5 {
+            if offset > 0.5 {
+                self.controller.scroll_to_y(0);
+            }
+        } else if (natural_end - offset).abs() > 0.5 {
+            self.glide_to(natural_end);
+        }
         true
     }
 
-    /// Holds room below the newly sent prompt and glides it to the top.
-    fn glide_prompt_to_top(&mut self, prompt_top: f32, content: f32) {
-        let top = (prompt_top - PROMPT_TOP_GAP).max(0.0);
-        self.prompt_top.set(Some(top));
-        self.held_content.set((content - top).max(0.0));
-        self.following.set(true);
-        self.room.set(held_room(self.viewport_height(), content, top));
-        self.glide_to(top);
-    }
-
-    /// Shrinks held room as the answer grows; detects `landedWhole` (`delta > view / 2`, `FS-02`).
-    fn content_resized(&mut self, content_with_room: f32) {
-        let room = *self.room.peek();
-        let prompt_top_opt = *self.prompt_top.peek();
-        if let Some(prompt_top) = prompt_top_opt {
-            let view = self.viewport_height();
-            let content_without_room = (content_with_room - room).max(0.0);
-            let under_prompt = (content_without_room - prompt_top).max(0.0);
-            let prev_held = *self.held_content.peek();
-            let landed_whole = view > 0.0 && (under_prompt - prev_held) > (view * 0.5);
-            self.held_content.set(under_prompt);
-
-            let next = held_room(view, content_without_room, prompt_top);
-            if (next - room).abs() > 0.5 {
-                self.room.set(next);
-            }
-            if next <= FOOT_LANE {
-                self.prompt_top.set(None);
-                if landed_whole {
-                    self.following.set(false);
-                    return;
-                }
-            } else {
-                return;
-            }
+    /// Follows natural growth at the bottom when `following` is on, clamps stale overflow when content shrinks, and
+    /// pauses at the start of a huge single-frame reply (`landedWhole`, `FS-02`) without ever creating empty voids.
+    fn content_resized(&mut self, height: f32) {
+        let prev_height = *self.last_content_height.peek();
+        self.last_content_height.set_if_modified(height);
+        let view = self.viewport_height();
+        if view <= 0.0 {
+            return;
         }
-        if *self.following.peek() {
-            self.follow_end();
+        let natural_end = natural_scroll_end(view, height);
+        let (offset, _) = self.offset_and_end();
+        if offset > natural_end + 0.5 {
+            self.next_generation();
+            self.controller.scroll_to_y(-natural_end.round() as i32);
+            return;
         }
+        if !*self.following.peek() || natural_end <= 0.5 {
+            return;
+        }
+        let prompt_top = *self.prompt_top.peek();
+        if let Some(target) = landed_whole_target(view, prev_height, height, prompt_top, offset) {
+            self.prompt_top.set_if_modified(None);
+            self.following.set_if_modified(false);
+            if (target - offset).abs() > 0.5 {
+                self.glide_to(target);
+            }
+            return;
+        }
+        self.follow_end();
     }
 
     /// Smoothly springs to the end and follows it from there, for the jump button (`FS-03`).
@@ -275,6 +327,7 @@ impl ConversationFollow {
         let (from, _) = self.offset_and_end();
         let mut controller = self.controller;
         let generation_state = self.generation;
+        let this = *self;
         let started = Instant::now();
         spawn(async move {
             loop {
@@ -282,10 +335,13 @@ impl ConversationFollow {
                 if *generation_state.peek() != generation {
                     break;
                 }
+                let (_, live_end) = this.offset_and_end();
+                let clamped_to = to.clamp(0.0, live_end);
                 let t = started.elapsed().as_secs_f32() / GLIDE.as_secs_f32();
-                let offset = from + (to - from) * ease_out(t);
-                controller.scroll_to_y(-offset.round() as i32);
+                let offset = from + (clamped_to - from) * ease_out(t);
+                controller.scroll_to_y(-offset.clamp(0.0, live_end).round() as i32);
                 if t >= 1.0 {
+                    controller.scroll_to_y(-clamped_to.round() as i32);
                     break;
                 }
             }
@@ -381,6 +437,7 @@ impl Component for JumpToLatest {
         let mut pending_seq = use_state(|| 0u64);
         let mut mounted = use_state(|| false);
         let mut unmount_seq = use_state(|| 0u64);
+        let mut last_offset = use_state(|| 0.0f32);
         let fb = use_interactive_feedback(true);
         let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
@@ -428,7 +485,16 @@ impl Component for JumpToLatest {
                 });
             }
         }
-        follow.restick_if_near_end();
+        let offset = -position.y;
+        let prev_offset = *last_offset.peek();
+        if (offset - prev_offset).abs() > 0.5 {
+            last_offset.set(offset);
+            // Only re-attach when the user actually scrolled downward toward the end;
+            // re-sticking unconditionally traps small upward wheel ticks near the bottom.
+            if offset > prev_offset + 1.0 {
+                follow.restick_if_near_end();
+            }
+        }
 
         let is_shown = *shown.read();
         let anim = use_animation_with_dependencies(&is_shown, |conf, active| {
@@ -517,13 +583,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn room_lets_a_short_answer_sit_below_a_request_at_the_top() {
-        // A 600 tall view, 1000 of content, and the request starts at 900: 500 + 32 lane.
-        assert_eq!(held_room(600.0, 1000.0, 900.0), 532.0);
-        // The answer grows by 300: the room shrinks by as much, keeping the 32px foot lane.
-        assert_eq!(held_room(600.0, 1300.0, 900.0), 232.0);
-        // Once the answer passes the bottom of the view, the permanent 32px foot lane remains.
-        assert_eq!(held_room(600.0, 1600.0, 900.0), FOOT_LANE);
+    fn natural_scroll_never_forces_scroll_when_content_fits_viewport() {
+        // Short chat (260px content in 750px viewport): plenty of space below -> zero scroll!
+        assert_eq!(natural_scroll_end(750.0, 260.0), 0.0);
+        assert_eq!(natural_scroll_end(750.0, 750.0), 0.0);
+        // Once real content overflows, only scroll by the exact overflow amount.
+        assert_eq!(natural_scroll_end(750.0, 920.0), 170.0);
+    }
+
+    #[test]
+    fn landed_whole_pauses_only_on_overflowing_large_jumps_and_never_overshoots() {
+        // Short reply that still fits in viewport -> never triggers landed_whole or empty scroll.
+        assert_eq!(landed_whole_target(750.0, 200.0, 650.0, Some(188.0), 0.0), None);
+        // Normal incremental streaming growth (<= view / 2) -> keep smooth bottom follow.
+        assert_eq!(landed_whole_target(750.0, 800.0, 900.0, Some(720.0), 50.0), None);
+        // Huge instant reply (> view / 2) that overflows -> anchor at prompt_top, never past natural_end.
+        assert_eq!(landed_whole_target(750.0, 250.0, 1450.0, Some(188.0), 0.0), Some(188.0));
+        // If prompt_top is already past natural_end, clamp to current offset / natural_end (zero empty void).
+        assert_eq!(landed_whole_target(750.0, 250.0, 820.0, Some(220.0), 0.0), Some(0.0));
     }
 
     #[test]
