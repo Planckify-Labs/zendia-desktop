@@ -66,11 +66,6 @@ Other documents already track some areas in detail. This one points to them inst
 
 ## Excluded
 
-- **The CAPTCHA subagent** (user, 2026-12-06). Its files are not described here:
-  `captcha/ZendiaCaptchaAgent.sys.mjs`, `ZendiaCaptchaBoundary.sys.mjs`, `ZendiaChallengeVault.sys.mjs`,
-  `ZendiaSterileChallenge.sys.mjs`, `ZendiaChallengeAdapters.sys.mjs`, and the picture toolbox in
-  `agent/ZendiaAgentTools.sys.mjs` (`ZendiaPictureToolbox`: `picture_view`, `type_keys`, `look_again`). The CAPTCHA
-  watch and the CAPTCHA summary of the main agent are not part of the subagent. They are covered below.
 - **Boosts** (user, 2026-12-06): Zen's site restyling (`~/zendia/src/zen/boosts/*`: colour filters, fonts, per-site CSS,
   zapping elements, sharing). `site.edit_style`, a stub that did nothing, was removed on 2026-12-11. The site panel already leaves the Boosts button out (`SitePanelParity.md`).
 
@@ -167,7 +162,7 @@ rewritable under Xvfb: touchpad gestures, IME and translation downloads (below).
 **Not checked here:** a real camera, a touchpad (swipes and X11 pinch), a real security key or phone for passkeys, Wayland drag and drop live (unit-checked only), translation model downloads from the network,
 a real IBus or Fcitx session, and a real video call.
 
-**Not ported, by decision:** live folders (user, 2026-12-07), Zen mods (user, 2026-12-10), Firefox's AI features (decision 6), Boosts and the CAPTCHA subagent ([Excluded](#excluded)).
+**Not ported, by decision:** live folders (user, 2026-12-07), Zen mods (user, 2026-12-10), Firefox's AI features (decision 6), Boosts ([Excluded](#excluded)).
 
 ## Open decisions
 
@@ -185,7 +180,7 @@ These are the user's to make; everything else in this document can start. Each l
 
 Status (2026-12-15): All open decisions are resolved and ported on Linux: native docked DevTools (`Inspector`, `Console`, `Network`, `Storage`) alongside external Firefox attach (1); multi-account Web Chat via Hub containers (2); no share server (3); Zen mods not ported (4); native Settings (5); no Firefox AI features (6); form history on with a switch (7).
 
-Already decided (user, 2026-12-06): only the CAPTCHA subagent and Boosts are excluded; UI translations wait (English
+Already decided (user, 2026-12-06): Boosts is excluded; UI translations wait (English
 only); Firefox account sign-in reuses Firefox desktop's client first and registers Zendia's own with Mozilla later;
 Linux first, Windows next once Linux is good, then macOS, all behind cross-platform interfaces; the user agent stays
 as it is; must-have features come first; parity is judged on functionality, never on the old UI.
