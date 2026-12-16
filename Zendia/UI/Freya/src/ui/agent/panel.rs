@@ -42,7 +42,8 @@ use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::panels::{
-    DictationState, DockLayoutControls, ResolvedDockPanel, active_agent_accent, try_use_dock_state,
+    DictationState, DockLayoutControls, PanelHeaderButton, ResolvedDockPanel, active_agent_accent,
+    panel_header_divider, try_use_dock_state,
 };
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -603,7 +604,7 @@ impl Component for AgentPanel {
                         agent_accent,
                         is_working,
                         static_snapshot,
-                        max_label_width: (self.resolved.width - if other_convs.is_empty() { 230.0 } else { 276.0 })
+                        max_label_width: (self.resolved.width - if other_convs.is_empty() { 247.0 } else { 293.0 })
                             .clamp(56.0, 160.0),
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
                             e.stop_propagation();
@@ -625,53 +626,48 @@ impl Component for AgentPanel {
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(2.0)
-                    .child(
-                        IconButton::new("agents", "All agents")
-                            .tooltip("All agents")
-                            .size(24.0)
-                            .icon_size(IconSize::Regular)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                core_all_agents.invoke_or_log(Command::AgentList);
-                            }),
-                    )
-                    .child(
-                        IconButton::new("add", "New chat")
-                            .tooltip("New chat")
-                            .size(24.0)
-                            .icon_size(IconSize::Regular)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                core_new.invoke_or_log(Command::AgentNew {
-                                    tab_id: active_tab_id,
-                                    agent_id: None,
-                                });
-                            }),
-                    )
+                    .child(PanelHeaderButton::new(
+                        "agents",
+                        "All agents and chats",
+                        move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            core_all_agents.invoke_or_log(Command::AgentList);
+                        },
+                    ))
+                    .child(PanelHeaderButton::new(
+                        "add",
+                        "New chat",
+                        move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            core_new.invoke_or_log(Command::AgentNew {
+                                tab_id: active_tab_id,
+                                agent_id: None,
+                            });
+                        },
+                    ))
                     .maybe_child(captcha_finding.as_ref().map(|_| {
                         let tab_for_cap = active_tab_id;
-                        IconButton::new("captcha", "Summarize CAPTCHA on this page")
-                            .tooltip("Summarize CAPTCHA on this page")
-                            .size(24.0)
-                            .icon_size(IconSize::Regular)
-                            .role(ThemeRole::Warning)
-                            .on_press(move |e: Event<PressEventData>| {
+                        PanelHeaderButton::new(
+                            "captcha",
+                            "Summarize CAPTCHA on this page",
+                            move |e: Event<PressEventData>| {
                                 e.stop_propagation();
                                 core_captcha.invoke_or_log(Command::AgentSummarizeCaptcha { tab_id: tab_for_cap });
-                            })
+                            },
+                        )
+                        .role(ThemeRole::Warning)
                     }))
-                    .child(
-                        IconButton::new("webchat", "Web chat")
-                            .tooltip("Web chat")
-                            .size(24.0)
-                            .icon_size(IconSize::Regular)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                core_webchat.invoke_or_log(Command::PanelToggle {
-                                    panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
-                                });
-                            }),
-                    )
+                    .child(PanelHeaderButton::new(
+                        "webchat",
+                        "Web chat",
+                        move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            core_webchat.invoke_or_log(Command::PanelToggle {
+                                panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
+                            });
+                        },
+                    ))
+                    .child(panel_header_divider())
                     .child(DockLayoutControls {
                         panel_id: self.resolved.panel_id.clone(),
                         prefs: self.resolved.prefs,
@@ -679,17 +675,13 @@ impl Component for AgentPanel {
                         accent: theme_accent,
                     })
                     .child(
-                        IconButton::new("close", "Close")
-                            .tooltip("Close")
-                            .shortcut("Esc")
-                            .size(24.0)
-                            .icon_size(IconSize::Regular)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                core_close.invoke_or_log(Command::PanelClose {
-                                    panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                                });
-                            }),
+                        PanelHeaderButton::new("close", "Close", move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            core_close.invoke_or_log(Command::PanelClose {
+                                panel_id: SidePanelId::new(AGENT_PANEL_ID),
+                            });
+                        })
+                        .shortcut("Esc"),
                     ),
             );
 

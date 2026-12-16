@@ -263,6 +263,18 @@ pub const ICON_TABLE: &[IconEntry] = &[
         ],
     },
     IconEntry {
+        name: "panel-left",
+        meaning: "A side panel on the left",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/panel-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/panel-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/panel-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/panel-left.svg"),
+        ],
+    },
+    IconEntry {
         name: "float",
         meaning: "A panel floating over the page",
         duotone: false,
@@ -272,6 +284,54 @@ pub const ICON_TABLE: &[IconEntry] = &[
             include_bytes!("../../../../../Base/res/icons/ui/16/float.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/20/float.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/32/float.svg"),
+        ],
+    },
+    IconEntry {
+        name: "float-left",
+        meaning: "A panel floating over the page, on the left",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/float-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/float-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/float-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/float-left.svg"),
+        ],
+    },
+    IconEntry {
+        name: "panel-beside",
+        meaning: "A panel beside the page, taking its own room",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/panel-beside.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/panel-beside.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/panel-beside.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/panel-beside.svg"),
+        ],
+    },
+    IconEntry {
+        name: "panel-beside-left",
+        meaning: "A panel beside the page, on the left, taking its own room",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/panel-beside-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/panel-beside-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/panel-beside-left.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/panel-beside-left.svg"),
+        ],
+    },
+    IconEntry {
+        name: "swap-sides",
+        meaning: "Move to the other side",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/swap-sides.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/swap-sides.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/swap-sides.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/swap-sides.svg"),
         ],
     },
     IconEntry {
@@ -1824,7 +1884,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     },
     IconEntry {
         name: "agent",
-        meaning: "An agent: the agent panel",
+        meaning: "An agent you can chat with: the agent panel",
         duotone: false,
         motion: IconMotion::Activity,
         files: [
@@ -1836,7 +1896,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     },
     IconEntry {
         name: "agents",
-        meaning: "The list of agents",
+        meaning: "All your agents and their chats, running or open",
         duotone: false,
         motion: IconMotion::Still,
         files: [

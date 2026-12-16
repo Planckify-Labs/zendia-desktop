@@ -187,10 +187,17 @@ BRANDS = {
     "discord", "figma", "github", "notion", "obsidian", "slack", "trello", "tuta", "calendar",
 }
 
+# Firefox's container icon names: the icon a synced container carries on the wire (Firefox Sync's identity records).
+# Firefox only shows names from its own set, so these are protocol values, never Zendia icons.
+FIREFOX_CONTAINER_ICONS = {
+    "briefcase", "cart", "chill", "circle", "dollar", "fence", "fingerprint", "food", "fruit", "gift", "pet", "tree",
+    "vacation",
+}
+
 # Calls that ask for an interface meaning: they must name one.
 INTERFACE_USE = re.compile(
     r"""(?x)
-    (?:AnimatedIcon::new|Icon::new|GlassIcon::new|IconButton::new|\.icon|colored_icon|white_icon|Named|action_btn
+    (?:AnimatedIcon::new|Icon::new|GlassIcon::new|IconButton::new|PanelHeaderButton::new|\.icon|colored_icon|white_icon|Named|action_btn
       |MediaButton::new\(\s*session,|TabItem::new\([^)]*?,[^)]*?,)\(?\s*"([a-z0-9/-]+)"
     """
 )
@@ -224,6 +231,9 @@ def check_uses() -> list[str]:
                     problems.append(f"{path.relative_to(ZENDIA)}:{number}: `{name}` is not an interface meaning")
                 for name in loose:
                     if name in names or name in space_names or name in BRANDS:
+                        continue
+                    # A synced container's icon (the sync stub) is Firefox's name for it.
+                    if name in FIREFOX_CONTAINER_ICONS and "sync" in path.name:
                         continue
                     problems.append(f"{path.relative_to(ZENDIA)}:{number}: unknown icon `{name}`")
     return problems

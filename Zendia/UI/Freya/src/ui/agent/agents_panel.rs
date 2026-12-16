@@ -21,7 +21,9 @@ use crate::ui::kit::{
     scroll_item_into_view, use_interactive_feedback,
 };
 use crate::ui::liquid_glass::Corners;
-use crate::ui::panels::{DockLayoutControls, ResolvedDockPanel, try_use_dock_state};
+use crate::ui::panels::{
+    DockLayoutControls, PanelHeaderButton, ResolvedDockPanel, panel_header_divider, try_use_dock_state,
+};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -382,7 +384,6 @@ impl Component for AgentsPanel {
                     .spacing(4.0)
                     .child(AgentsHeaderButton {
                         icon: "add",
-                        icon_size: IconSize::Regular,
                         tooltip: "New agent (a)",
                         active: is_picker_open,
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
@@ -392,6 +393,7 @@ impl Component for AgentsPanel {
                         }),
                         key: DiffKey::from(&"agents-hdr-new"),
                     })
+                    .child(panel_header_divider())
                     .child(DockLayoutControls {
                         panel_id: self.resolved.panel_id.clone(),
                         prefs: self.resolved.prefs,
@@ -400,7 +402,6 @@ impl Component for AgentsPanel {
                     })
                     .child(AgentsHeaderButton {
                         icon: "close",
-                        icon_size: IconSize::Regular,
                         tooltip: "Close (Esc)",
                         active: false,
                         on_press: EventHandler::new(move |e: Event<PressEventData>| {
@@ -888,7 +889,6 @@ impl Component for AgentsPanel {
 #[derive(Clone, PartialEq)]
 struct AgentsHeaderButton {
     icon: &'static str,
-    icon_size: IconSize,
     tooltip: &'static str,
     active: bool,
     on_press: EventHandler<Event<PressEventData>>,
@@ -903,55 +903,7 @@ impl KeyExt for AgentsHeaderButton {
 
 impl Component for AgentsHeaderButton {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
-        let fb = use_interactive_feedback(true);
-        let fb_liquid = use_liquid_press(true);
-        let a11y_id = use_a11y();
-        let focus = use_focus(a11y_id);
-
-        let rest = if self.active {
-            theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color()
-        } else {
-            Color::TRANSPARENT
-        };
-        let bg = fb.background(
-            rest,
-            theme.rgba(ThemeRole::Text).with_alpha(0.10).to_color(),
-            theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(),
-        );
-        let icon_role = if self.active {
-            ThemeRole::Accent
-        } else if fb.is_hovered() {
-            ThemeRole::Text
-        } else {
-            ThemeRole::TextMuted
-        };
-        let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
-        let on_press = self.on_press.clone();
-
-        KitTooltip::new(self.tooltip).child(
-            fb_liquid.attach(
-                rect()
-                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                    .child(fb_liquid.lift(Corners::Fixed(6.0)))
-                    .a11y_id(a11y_id)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt(self.tooltip)
-                    .width(Size::px(24.0))
-                    .height(Size::px(24.0))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .background(bg)
-                    .border(border)
-                    .center()
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(fb.on_pointer_over())
-                    .on_pointer_out(fb.on_pointer_out())
-                    .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                    .child(Icon::new(self.icon).size(self.icon_size).role(icon_role)),
-                Some(fb),
-            ),
-        )
+        PanelHeaderButton::new(self.icon, self.tooltip, self.on_press.clone()).active(self.active)
     }
 
     fn render_key(&self) -> DiffKey {

@@ -166,6 +166,18 @@ not glass (glass never sits on glass, and content is never glass).
   Sticks keep their panel's colour at full strength (an agent's own colour as it is) with a glow of it and a hairline
   rim, light on dark glass and dark on light; a running agent's pulse dips only to half.
 
+## Side panel headers (2026-12-16)
+
+The agent, Agents and web chat panels share one header button, `PanelHeaderButton` (`ui/panels/mod.rs`): a 26px
+circle, muted ink at rest, a soft wash under the pointer, the press lift, green when its popover is open. A hairline
+(`panel_header_divider`) parts a panel's own actions from its window controls. The layout switch
+(`DockLayoutControls`) is a capsule track whose chosen layout sits under a lens of green-tinted glass that glides
+between choices (`SelectionPlate::horizontal`); it turns orange while Split has fallen back. The lens and its icon
+take Zendia's green from the theme as set (`fill_roles`, the deepened tone for the icon on light glass), because inside
+glass the accent role is the glass's own ink. The pictures show the panel on its own side (`float-left`,
+`panel-left`, `panel-beside-left` when docked left), and the side button is `swap-sides`, not an arrow that reads as
+Back. The header's right cluster is 17px wider than before, so the agent chip's label budget shrank by as much.
+
 ## Adding a surface
 
 1. A floating surface: `surface_glass(radius)` around its content; drop its background, border and shadow; move its

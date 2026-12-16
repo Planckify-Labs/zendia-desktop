@@ -34,6 +34,7 @@ use crate::ui::agent::{OrbPhase, WorkingOrb};
 use crate::ui::chrome::sidebar::{SidebarViewState, try_use_sidebar_state};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::selection_plate::SelectionPlate;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{DeclaredUi, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
@@ -269,26 +270,208 @@ fn slide_panel_keep_open(model: &BrowserModel, ds: DockHostState, panel_id: &Sid
     }
 }
 
-/// Focusable `24×24px` icon button used inside [`DockLayoutControls`] so each button carries its own `:focus-visible`
-/// `2px` accent ring (`DF-10`).
+/// Side of a panel header's buttons: round, so a row of them reads as one family on the panel's glass.
+pub const PANEL_HEADER_BUTTON: f32 = 26.0;
+/// Width of one choice in the panel layout switch.
+const LAYOUT_SEGMENT_WIDTH: f32 = 26.0;
+/// Space between the layout switch's choices.
+const LAYOUT_SEGMENT_GAP: f32 = 2.0;
+/// The layout switch's track around its choices.
+const LAYOUT_TRACK_PAD: f32 = 2.0;
+
+/// A side panel header's button (agent, agents and web chat panels): a `26px` circle whose icon sits in the muted ink
+/// at rest, a soft wash under the pointer, the glass press lift, and the theme's green when it's on (its popover is
+/// open). Keyboard focus draws the `2px` accent ring (`DF-10`).
 #[derive(Clone, PartialEq)]
-struct DockControlButton {
-    icon_name: &'static str,
-    icon_role: ThemeRole,
-    a11y_alt: String,
-    bg: Color,
-    hover_bg: Color,
-    on_activate: Callback<(), ()>,
-    key: DiffKey,
+pub struct PanelHeaderButton {
+    pub icon: &'static str,
+    pub label: String,
+    pub shortcut: Option<&'static str>,
+    pub enabled: bool,
+    pub active: bool,
+    /// Ink at rest (the CAPTCHA button uses the warning colour); `TextMuted` for the rest.
+    pub role: ThemeRole,
+    /// Reports the button's left edge in window px (anchors a popover under it).
+    pub on_sized: Option<EventHandler<f32>>,
+    pub on_press: EventHandler<Event<PressEventData>>,
+    pub key: DiffKey,
 }
 
-impl KeyExt for DockControlButton {
+impl KeyExt for PanelHeaderButton {
     fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
     }
 }
 
-impl Component for DockControlButton {
+impl PanelHeaderButton {
+    pub fn new(
+        icon: &'static str,
+        label: impl Into<String>,
+        on_press: impl Into<EventHandler<Event<PressEventData>>>,
+    ) -> Self {
+        Self {
+            icon,
+            label: label.into(),
+            shortcut: None,
+            enabled: true,
+            active: false,
+            role: ThemeRole::TextMuted,
+            on_sized: None,
+            on_press: on_press.into(),
+            key: DiffKey::None,
+        }
+    }
+
+    pub fn shortcut(mut self, shortcut: &'static str) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn role(mut self, role: ThemeRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    pub fn on_sized(mut self, on_sized: Option<EventHandler<f32>>) -> Self {
+        self.on_sized = on_sized;
+        self
+    }
+}
+
+impl Component for PanelHeaderButton {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let increase_contrast = use_glass_appearance().increase_contrast;
+        let enabled = self.enabled;
+        let feedback = use_interactive_feedback(enabled);
+        let liquid = use_liquid_press(enabled);
+        let a11y_id = use_hook(AccessibilityId::new_unique);
+        let focus = use_focus(a11y_id);
+
+        let radius = PANEL_HEADER_BUTTON / 2.0;
+        let (rest_bg, hover_bg, press_bg) = if self.active {
+            (
+                theme.rgba(ThemeRole::Accent).with_alpha(0.20).to_color(),
+                theme.rgba(ThemeRole::Accent).with_alpha(0.27).to_color(),
+                theme.rgba(ThemeRole::Accent).with_alpha(0.34).to_color(),
+            )
+        } else {
+            (
+                Color::TRANSPARENT,
+                theme.rgba(ThemeRole::Text).with_alpha(0.09).to_color(),
+                theme.rgba(ThemeRole::Text).with_alpha(0.15).to_color(),
+            )
+        };
+        let bg = feedback.background(rest_bg, hover_bg, press_bg);
+        let icon_role = if self.active {
+            ThemeRole::Accent
+        } else if enabled && feedback.is_hovered() && self.role == ThemeRole::TextMuted {
+            ThemeRole::Text
+        } else {
+            self.role
+        };
+        let rest_border = if increase_contrast {
+            Border::new()
+                .width(1.0)
+                .alignment(BorderAlignment::Inner)
+                .fill(theme.rgba(ThemeRole::Text).with_alpha(0.6).to_color())
+        } else {
+            Border::new()
+        };
+        let border = focus_ring_border(focus() == Focus::Keyboard, &theme, rest_border);
+        let on_press = self.on_press.clone();
+        let on_sized = self.on_sized.clone();
+
+        let mut tip = KitTooltip::new(self.label.clone()).enabled(enabled);
+        if let Some(shortcut) = self.shortcut {
+            tip = tip.shortcut(shortcut);
+        }
+        tip.child(
+            liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(liquid.lift(Corners::Fixed(radius)))
+                    .a11y_id(a11y_id)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(self.label.clone())
+                    .a11y_focusable(enabled)
+                    .a11y_enabled(enabled)
+                    .width(Size::px(PANEL_HEADER_BUTTON))
+                    .height(Size::px(PANEL_HEADER_BUTTON))
+                    .corner_radius(CornerRadius::new_all(radius))
+                    .background(bg)
+                    .border(border)
+                    .opacity(if enabled { 1.0 } else { 0.4 })
+                    .center()
+                    .cursor(if enabled {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    })
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(cb) = &on_sized {
+                            cb.call(e.area.min_x());
+                        }
+                    })
+                    .on_pointer_over(feedback.on_pointer_over())
+                    .on_pointer_out(feedback.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
+                        if enabled {
+                            on_press.call(e);
+                        }
+                    })
+                    .child(Icon::new(self.icon).size(IconSize::Regular).role(icon_role)),
+                Some(feedback),
+            ),
+        )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+/// A hairline between a panel header's own actions and its window controls (layout, side, close).
+pub fn panel_header_divider() -> Rect {
+    let theme = use_theme();
+    rect()
+        .width(Size::px(1.0))
+        .height(Size::px(16.0))
+        .margin(Gaps::new(0.0, 4.0, 0.0, 4.0))
+        .corner_radius(CornerRadius::new_all(0.5))
+        .background(theme.rgba(ThemeRole::Text).with_alpha(0.14).to_color())
+}
+
+/// One choice in the layout switch: no plate of its own (the switch's lens glides under the chosen one), a wash on
+/// hover, the glass press lift and the `2px` keyboard focus ring (`DF-10`).
+#[derive(Clone, PartialEq)]
+struct LayoutSegment {
+    icon_name: &'static str,
+    /// The chosen layout's ink; the others take the muted ink.
+    icon_colour: Option<Color>,
+    a11y_alt: String,
+    selected: bool,
+    on_activate: Callback<(), ()>,
+    key: DiffKey,
+}
+
+impl KeyExt for LayoutSegment {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl Component for LayoutSegment {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
@@ -296,14 +479,21 @@ impl Component for DockControlButton {
         let a11y_id = use_hook(AccessibilityId::new_unique);
         let focus = use_focus(a11y_id);
 
-        let rest_bg = self.bg;
-        let hover_bg = if self.bg != Color::TRANSPARENT {
-            self.bg
+        let height = PANEL_HEADER_BUTTON - 2.0 * LAYOUT_TRACK_PAD;
+        let radius = height / 2.0;
+        let hover_bg = if self.selected {
+            Color::TRANSPARENT
         } else {
-            self.hover_bg
+            theme.rgba(ThemeRole::Text).with_alpha(0.08).to_color()
         };
-        let press_bg = theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color();
-        let bg = feedback.background(rest_bg, hover_bg, press_bg);
+        let press_bg = theme.rgba(ThemeRole::Text).with_alpha(0.14).to_color();
+        let bg = feedback.background(Color::TRANSPARENT, hover_bg, press_bg);
+        let icon = Icon::new(self.icon_name).size(IconSize::Regular);
+        let icon = match self.icon_colour {
+            Some(colour) => icon.color(colour),
+            None if feedback.is_hovered() => icon.role(ThemeRole::Text),
+            None => icon.role(ThemeRole::TextMuted),
+        };
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
         let on_press_cb = self.on_activate.clone();
         let on_key_cb = self.on_activate.clone();
@@ -311,14 +501,14 @@ impl Component for DockControlButton {
         feedback_liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift(Corners::Fixed(6.0)))
+                .child(feedback_liquid.lift(Corners::Fixed(radius)))
                 .a11y_id(a11y_id)
-                .a11y_role(AccessibilityRole::Button)
+                .a11y_role(AccessibilityRole::RadioButton)
                 .a11y_alt(self.a11y_alt.clone())
                 .a11y_focusable(true)
-                .width(Size::px(24.0))
-                .height(Size::px(24.0))
-                .corner_radius(CornerRadius::new_all(6.0))
+                .width(Size::px(LAYOUT_SEGMENT_WIDTH))
+                .height(Size::px(height))
+                .corner_radius(CornerRadius::new_all(radius))
                 .background(bg)
                 .border(border)
                 .center()
@@ -335,7 +525,7 @@ impl Component for DockControlButton {
                         on_key_cb.call(());
                     }
                 })
-                .child(Icon::new(self.icon_name).size(IconSize::Regular).role(self.icon_role)),
+                .child(icon),
             Some(feedback),
         )
     }
@@ -345,7 +535,37 @@ impl Component for DockControlButton {
     }
 }
 
-/// Segmented Float / Slide / Split layout selector + Left/Right side flip button for side panel headers (`DF-10`, `XPN-07`).
+/// The chosen layout's lens colour and icon ink: Zendia's green (orange while Split has fallen back), as a vivid fill
+/// for the lens (`fill_roles`). Inside glass the theme's accent role is the glass's own ink, not green, so the colours
+/// come from the theme as the user set it: the vivid tone for the icon on dark glass, the deepened one on light.
+fn chosen_layout_colours(
+    settings: &zendia_browser_core::model::ThemeSettings,
+    scheme: ResolvedScheme,
+    fell_back: bool,
+) -> (Color, Color) {
+    let role = if fell_back {
+        ThemeRole::Warning
+    } else {
+        ThemeRole::Accent
+    };
+    let [fill] = crate::ui::theme::fill_roles(settings, scheme, [role]);
+    let ink = match scheme {
+        ResolvedScheme::Dark => fill.to_color(),
+        ResolvedScheme::Light => {
+            let mut light = settings.clone();
+            light.scheme = zendia_browser_core::model::ThemeScheme::Light;
+            crate::ui::theme::ResolvedTheme::resolve(&light, false).color(role)
+        }
+    };
+    (fill.to_color(), ink)
+}
+
+/// A panel header's window controls (`DF-10`, `XPN-07`): the Float / Slide / Split switch and the button that moves
+/// the panel to the other side.
+///
+/// The switch is a capsule track with a lens of green-tinted glass gliding under the chosen layout on glass's
+/// selection spring (orange while Split has fallen back for lack of room). Its pictures show the panel on the side
+/// it's docked on, so they mirror when the panel moves.
 #[derive(Clone, PartialEq)]
 pub struct DockLayoutControls {
     pub panel_id: SidePanelId,
@@ -358,17 +578,16 @@ impl Component for DockLayoutControls {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let increase_contrast = use_glass_appearance().increase_contrast;
 
-        let group_bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(20, 255, 255, 255),
-            ResolvedScheme::Light => Color::from_argb(12, 20, 24, 38),
-        };
-        let active_bg = theme.rgba(ThemeRole::Accent).with_alpha(0.22).to_color();
-        let warning_bg = theme.rgba(ThemeRole::Warning).with_alpha(0.22).to_color();
-        let hover_bg = match theme.scheme {
+        let track_bg = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb(22, 255, 255, 255),
-            ResolvedScheme::Light => Color::from_argb(18, 20, 24, 38),
+            ResolvedScheme::Light => Color::from_argb(14, 20, 24, 38),
         };
+        let track_edge = theme
+            .rgba(ThemeRole::Text)
+            .with_alpha(if increase_contrast { 0.6 } else { 0.07 })
+            .to_color();
 
         let split_tooltip = if self.split_fell_back {
             if self.prefs.split_fallback == SidePanelLayout::Slide {
@@ -380,56 +599,65 @@ impl Component for DockLayoutControls {
             "Side by side with the tab"
         };
 
+        let left = self.prefs.side == SidePanelSide::Left;
         let layouts = [
-            ("float", SidePanelLayout::Float, "float", "Floating over the page"),
+            (
+                "float",
+                SidePanelLayout::Float,
+                if left { "float-left" } else { "float" },
+                "Floating over the page",
+            ),
             (
                 "slide",
                 SidePanelLayout::Slide,
-                "panel-right",
+                if left { "panel-left" } else { "panel-right" },
                 "Slide in from the side, hide when the mouse leaves",
             ),
-            ("split", SidePanelLayout::Split, "split", split_tooltip),
+            (
+                "split",
+                SidePanelLayout::Split,
+                if left { "panel-beside-left" } else { "panel-beside" },
+                split_tooltip,
+            ),
         ];
 
-        // DF-10: Borderless 8px-radius group with 2px padding/gap and 24x24px buttons (14px icons).
-        let mut seg_row = rect()
+        let chosen = layouts.iter().position(|(_, kind, _, _)| *kind == self.prefs.layout);
+        let fell_back = self.prefs.layout == SidePanelLayout::Split && self.split_fell_back;
+        let (lens_colour, chosen_ink) = chosen_layout_colours(&core.model().read().theme, theme.scheme, fell_back);
+        let lens_tint = crate::ui::liquid_glass::tokens::rgba(
+            lens_colour.r() as f32,
+            lens_colour.g() as f32,
+            lens_colour.b() as f32,
+            if theme.scheme == ResolvedScheme::Dark {
+                0.32
+            } else {
+                0.30
+            },
+        );
+        let lens_target = chosen.map(|i| {
+            (
+                LAYOUT_TRACK_PAD + i as f32 * (LAYOUT_SEGMENT_WIDTH + LAYOUT_SEGMENT_GAP),
+                LAYOUT_SEGMENT_WIDTH,
+            )
+        });
+
+        let mut segments = rect()
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
-            .spacing(2.0)
-            .padding(Gaps::new_all(2.0))
-            .margin(Gaps::new(0.0, 2.0, 0.0, 6.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(group_bg);
-
+            .spacing(LAYOUT_SEGMENT_GAP);
         for (key_name, layout_kind, icon_name, tooltip) in layouts {
-            let is_active = self.prefs.layout == layout_kind;
-            let is_fallback_split = layout_kind == SidePanelLayout::Split && is_active && self.split_fell_back;
-            let bg = if is_fallback_split {
-                warning_bg
-            } else if is_active {
-                active_bg
-            } else {
-                Color::TRANSPARENT
-            };
-            let icon_role = if is_fallback_split {
-                ThemeRole::Warning
-            } else if is_active {
-                ThemeRole::Accent
-            } else {
-                ThemeRole::TextMuted
-            };
+            let selected = self.prefs.layout == layout_kind;
+            let icon_colour = selected.then_some(chosen_ink);
             let core_click = core.clone();
             let pid = self.panel_id.clone();
-
-            seg_row = seg_row.child(
+            segments = segments.child(
                 KitTooltip::new(tooltip)
                     .key(format!("{}:{key_name}", self.panel_id.0))
-                    .child(DockControlButton {
+                    .child(LayoutSegment {
                         icon_name,
-                        icon_role,
+                        icon_colour,
                         a11y_alt: tooltip.to_string(),
-                        bg,
-                        hover_bg,
+                        selected,
                         on_activate: Callback::new(move |_| {
                             core_click.invoke_or_log(Command::PanelSetLayout {
                                 panel_id: pid.clone(),
@@ -441,39 +669,57 @@ impl Component for DockLayoutControls {
             );
         }
 
+        let track_width = 2.0 * LAYOUT_TRACK_PAD + 3.0 * LAYOUT_SEGMENT_WIDTH + 2.0 * LAYOUT_SEGMENT_GAP;
+        let track = rect()
+            .a11y_role(AccessibilityRole::RadioGroup)
+            .a11y_alt("Panel layout")
+            .width(Size::px(track_width))
+            .height(Size::px(PANEL_HEADER_BUTTON))
+            .corner_radius(CornerRadius::new_all(PANEL_HEADER_BUTTON / 2.0))
+            .background(track_bg)
+            .border(
+                Border::new()
+                    .width(1.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(track_edge),
+            )
+            .direction(Direction::Horizontal)
+            .main_align(Alignment::center())
+            .cross_align(Alignment::center())
+            .child(
+                SelectionPlate::new(lens_target, Color::TRANSPARENT)
+                    .horizontal()
+                    .glass(lens_tint)
+                    .corner_radius((PANEL_HEADER_BUTTON - 2.0 * LAYOUT_TRACK_PAD) / 2.0)
+                    .inset(LAYOUT_TRACK_PAD)
+                    .key(format!("{}:lens", self.panel_id.0)),
+            )
+            .child(segments);
+
         let next_side = match self.prefs.side {
             SidePanelSide::Right => SidePanelSide::Left,
             SidePanelSide::Left => SidePanelSide::Right,
         };
-        let (side_icon_name, side_tooltip) = match self.prefs.side {
-            SidePanelSide::Right => ("arrow-left", "Move to the left"),
-            SidePanelSide::Left => ("arrow-right", "Move to the right"),
+        let side_tooltip = match self.prefs.side {
+            SidePanelSide::Right => "Move to the left",
+            SidePanelSide::Left => "Move to the right",
         };
         let core_side = core.clone();
         let pid_side = self.panel_id.clone();
-
-        let side_btn = KitTooltip::new(side_tooltip)
-            .key(format!("{}:side", self.panel_id.0))
-            .child(DockControlButton {
-                icon_name: side_icon_name,
-                icon_role: ThemeRole::TextMuted,
-                a11y_alt: side_tooltip.to_string(),
-                bg: Color::TRANSPARENT,
-                hover_bg,
-                on_activate: Callback::new(move |_| {
-                    core_side.invoke_or_log(Command::PanelSetSide {
-                        panel_id: pid_side.clone(),
-                        side: next_side,
-                    });
-                }),
-                key: DiffKey::None,
+        let side_btn = PanelHeaderButton::new("swap-sides", side_tooltip, move |e: Event<PressEventData>| {
+            e.stop_propagation();
+            core_side.invoke_or_log(Command::PanelSetSide {
+                panel_id: pid_side.clone(),
+                side: next_side,
             });
+        })
+        .key(format!("{}:side", self.panel_id.0));
 
         rect()
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
             .spacing(2.0)
-            .child(seg_row)
+            .child(track)
             .child(side_btn)
     }
 }

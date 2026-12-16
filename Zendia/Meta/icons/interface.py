@@ -177,9 +177,55 @@ def panel_right(g):
     ]
 
 
+@icon("panel-left", "A side panel on the left")
+def panel_left(g):
+    x0, y0, x1, y1 = g.snap(2.5), g.snap(4), g.snap(21.5), g.snap(20)
+    t = g.w
+    return [
+        P(g.rect(x0, y0, x1 - x0, y1 - y0, 3.5, snap=False)),
+        H(g.rect(10, y0 + t, x1 - t - 10, y1 - y0 - 2 * t, (1, 2, 2, 1), snap=False)),
+    ]
+
+
+def _floating_card(g, side):
+    t, gap, w = g.w, max(g.g, 1.4), 7.0
+    x = 21.5 - t - gap - w if side == "right" else 2.5 + t + gap
+    return P(g.rect(x, 4 + t + gap, w, 16 - 2 * (t + gap), 1.8))
+
+
 @icon("float", "A panel floating over the page", aliases=("layout-float",))
 def float_(g):
-    return [*_window_frame(g), P(g.rect(10.5, 8.5, 7.5, 8, 2, snap=False))]
+    return [*_window_frame(g), _floating_card(g, "right")]
+
+
+@icon("float-left", "A panel floating over the page, on the left")
+def float_left(g):
+    return [*_window_frame(g), _floating_card(g, "left")]
+
+
+def _beside(g, side):
+    gap, mid = 2.0, 12.0
+    page_w, panel_w = mid - gap / 2 - 2.5, 21.5 - mid - gap / 2
+    if side == "right":
+        return [*frame(g, 2.5, 4, page_w, 16, 3.0), P(g.rect(mid + gap / 2, 4, panel_w, 16, 3.0))]
+    return [P(g.rect(2.5, 4, panel_w, 16, 3.0)), *frame(g, 2.5 + panel_w + gap, 4, page_w, 16, 3.0)]
+
+
+@icon("panel-beside", "A panel beside the page, taking its own room")
+def panel_beside(g):
+    return _beside(g, "right")
+
+
+@icon("panel-beside-left", "A panel beside the page, on the left, taking its own room")
+def panel_beside_left(g):
+    return _beside(g, "left")
+
+
+@icon("swap-sides", "Move to the other side")
+def swap_sides(g):
+    top = g.line((4.5, 8), (18.5, 8)) + head(g, (19.5, 8), 90, 4.6)
+    bottom = g.line((19.5, 16), (5.5, 16)) + head(g, (4.5, 16), 270, 4.6)
+    return [L(top + bottom)]
 
 
 @icon("split", "Split view: pages side by side", aliases=("layout-split",))
@@ -1213,31 +1259,27 @@ def sparkles(g):
     return [P(big), P(small)]
 
 
-@icon("agent", "An agent: the agent panel", motion="Activity")
+@icon("agent", "An agent you can chat with: the agent panel", motion="Activity")
 def agent(g):
     return bot(g)
 
 
-@icon("agents", "The list of agents")
+@icon("agents", "All your agents and their chats, running or open")
 def agents(g):
-    eye = max(1.5, g.w * 0.7)
-
-    def eyes(cx, cy, spread, h):
-        return g.rect(cx - spread - eye / 2, cy - h / 2, eye, h, eye / 2, snap=False) + g.rect(
-            cx + spread - eye / 2, cy - h / 2, eye, h, eye / 2, snap=False
-        )
-
+    eye = max(1.5, g.w * 0.75)
+    back = g.rect(8.5, 2.5, 13, 10, 3.6)
+    front = bubble(g, 2.5, 8, 15, 11, 4.2, 6.5)
     return [
-        S(g.rect(10, 3, 12, 10, 3.6)),
-        H(eyes(16, 7.6, 2.8, 3.2)),
-        F(g.rect(2, 9, 14, 12, 4.2)),
-        H(eyes(9, 15, 3.4, 4.0)),
+        P(back),
+        F(front),
+        H(g.rect(10 - 3.3 - eye / 2, 11.6, eye, 3.8, eye / 2, snap=False), name="eyes"),
+        H(g.rect(10 + 3.3 - eye / 2, 11.6, eye, 3.8, eye / 2, snap=False), name="eyes"),
     ]
 
 
 @icon("new-agent", "Start a new agent")
 def new_agent(g):
-    layers = bot(g, 10.4, 13, 15, 12)
+    layers = bot(g, 10.0, 12.6, 15.5, 11, smile=False)
     return [*layers, *badge(g, "plus", 18.2, 18.2, 5.2)]
 
 

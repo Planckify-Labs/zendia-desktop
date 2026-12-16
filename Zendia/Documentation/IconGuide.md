@@ -431,6 +431,12 @@ spread while sound plays and mute morphs to the slash, media controls morph play
 the Slash variant when blocked (the slash draws on), the site panel's bookmark draws its star in, copy confirms with
 a check, dictation's bars move while it listens, the library button's books lean on hover (the Zen sprite is gone).
 
+Agent icons (2026-12-16): `agent` is a speech bubble with a face (antenna, eyes, smile), so it says "chat with me";
+`new-agent` is the same face without the smile under the plus badge. `agents` is two bubbles, the front one with the
+agent's eyes: all your agents and their chats, running or open. The panel layout pictures come in both sides
+(`float` / `float-left`, `panel-right` / `panel-left`, `panel-beside` / `panel-beside-left`) and `swap-sides` moves a
+panel across; `split` (pages side by side) is a different meaning and keeps its drawing.
+
 ### Menus
 
 Every item at a menu's top level has an icon (user decision, 2026-12-10, over the macOS 27 advice in section 5): the

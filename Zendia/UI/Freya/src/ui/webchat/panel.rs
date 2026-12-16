@@ -22,7 +22,7 @@ use crate::ui::kit::{
 };
 use crate::ui::liquid_glass::{Corners, GlassVariant};
 use crate::ui::page::{PageSurface, PageSurfaceContext};
-use crate::ui::panels::{DockLayoutControls, ResolvedDockPanel, try_use_dock_state};
+use crate::ui::panels::{DockLayoutControls, PanelHeaderButton, ResolvedDockPanel, try_use_dock_state};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use crate::ui::webchat::logos::{chat_site_logo, parse_hex_color};
 use crate::ui::webchat::views::try_use_webchat_views;
@@ -995,81 +995,15 @@ impl KeyExt for WebChatHeaderButton {
 
 impl Component for WebChatHeaderButton {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
-        let fb = use_interactive_feedback(self.enabled);
-        let fb_liquid = use_liquid_press(self.enabled);
-        let a11y_id = use_a11y();
-        let focus = use_focus(a11y_id);
-
-        let rest_bg = if self.active {
-            theme.rgba(ThemeRole::Accent).with_alpha(0.20).to_color()
-        } else {
-            Color::TRANSPARENT
-        };
-        let bg = fb.background(
-            rest_bg,
-            theme.rgba(ThemeRole::Text).with_alpha(0.10).to_color(),
-            theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(),
-        );
-        let icon_role = if self.active {
-            ThemeRole::Accent
-        } else if fb.is_hovered() && self.enabled {
-            ThemeRole::Text
-        } else {
-            ThemeRole::TextMuted
-        };
-        let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
-        let enabled = self.enabled;
-        let on_press = self.on_press.clone();
-        let on_sized = self.on_sized.clone();
-
-        let glyph: Element = match self.icon {
-            WebChatHeaderIcon::Named(name, sz) => Icon::new(name).size(sz).role(icon_role).into_element(),
-        };
-
-        let mut tip = KitTooltip::new(self.tooltip);
-        if let Some(sc) = self.shortcut {
-            tip = tip.shortcut(sc);
+        let WebChatHeaderIcon::Named(name, _) = self.icon;
+        let button = PanelHeaderButton::new(name, self.tooltip, self.on_press.clone())
+            .enabled(self.enabled)
+            .active(self.active)
+            .on_sized(self.on_sized.clone());
+        match self.shortcut {
+            Some(shortcut) => button.shortcut(shortcut),
+            None => button,
         }
-
-        tip.child(
-            fb_liquid.attach(
-                rect()
-                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                    .child(fb_liquid.lift(Corners::Fixed(6.0)))
-                    .a11y_id(a11y_id)
-                    .a11y_focusable(enabled)
-                    .a11y_enabled(enabled)
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt(self.tooltip)
-                    .width(Size::px(24.0))
-                    .height(Size::px(24.0))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .background(bg)
-                    .border(border)
-                    .opacity(if enabled { 1.0 } else { 0.40 })
-                    .center()
-                    .cursor(if enabled {
-                        CursorIcon::Pointer
-                    } else {
-                        CursorIcon::Default
-                    })
-                    .on_sized(move |e: Event<SizedEventData>| {
-                        if let Some(cb) = &on_sized {
-                            cb.call(e.area.min_x());
-                        }
-                    })
-                    .on_pointer_over(fb.on_pointer_over())
-                    .on_pointer_out(fb.on_pointer_out())
-                    .on_press(move |e: Event<PressEventData>| {
-                        if enabled {
-                            on_press.call(e);
-                        }
-                    })
-                    .child(glyph),
-                Some(fb),
-            ),
-        )
     }
 
     fn render_key(&self) -> DiffKey {

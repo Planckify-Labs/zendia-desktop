@@ -163,14 +163,22 @@ def play_shape(g: Grid, cx: float = 12.0, cy: float = 12.0, h: float = 15.0) -> 
     return g.poly([(x0, cy - h / 2), (x0 + w, cy), (x0, cy + h / 2)], [r, r, r])
 
 
-def bot(g: Grid, cx: float = 12.0, cy: float = 13.0, w: float = 17.0, h: float = 13.0) -> list[Layer]:
-    """The agent: a rounded head with an antenna and two eyes cut out."""
+def bot(g: Grid, cx: float = 12.0, cy: float = 12.75, w: float = 19.0, h: float = 12.5, smile: bool = True) -> list[Layer]:
+    """The agent: a speech bubble with a face, so it says "talk to me". An antenna on top marks it as an agent rather
+    than a person; the eyes (named, they look around while the agent works) and a smile are cut out."""
     x, y = cx - w / 2, cy - h / 2
+    tail = x + w * 0.26
     eye = max(1.7, g.w * 0.8)
-    return [
-        P(g.rect(x, y, w, h, 4.5, snap=False)),
-        L(g.line((cx, y - 1.2), (cx, y - 3.6)), "primary"),
-        P(g.circle(cx, y - 4.2, 1.6)),
-        H(g.rect(cx - 4.6 - eye / 2, cy - 2.4, eye, 4.6, eye / 2, snap=False), name="eyes"),
-        H(g.rect(cx + 4.6 - eye / 2, cy - 2.4, eye, 4.6, eye / 2, snap=False), name="eyes"),
+    spread = w * 0.21
+    eye_h = 3.4 if smile else min(4.6, h * 0.36)
+    eye_y = cy - 1.55 if smile else cy
+    layers = [
+        P(bubble(g, x, y, w, h, min(5.0, h * 0.4), tail)),
+        L(g.line((cx, y - 1.0), (cx, y - 2.6)), "primary"),
+        P(g.circle(cx, y - 3.3, 1.7)),
+        H(g.rect(cx - spread - eye / 2, eye_y - eye_h / 2, eye, eye_h, eye / 2, snap=False), name="eyes"),
+        H(g.rect(cx + spread - eye / 2, eye_y - eye_h / 2, eye, eye_h, eye / 2, snap=False), name="eyes"),
     ]
+    if smile:
+        layers.append(L(g.arc(cx, cy - 0.15, h * 0.21, 120, 240), "hole"))
+    return layers

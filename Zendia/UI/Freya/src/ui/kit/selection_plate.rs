@@ -20,8 +20,10 @@ use crate::ui::liquid_glass::spring::{EASE, use_spring_spec, use_transition};
 /// The gliding highlight (see the module's notes).
 #[derive(Clone, PartialEq)]
 pub struct SelectionPlate {
-    /// The highlighted row: its top and height, px from the top of the box the rows are in.
+    /// The highlighted row: its top and height, px from the top of the box the rows are in (with
+    /// [`SelectionPlate::horizontal`], the highlighted item's left and width).
     target: Option<(f32, f32)>,
+    horizontal: bool,
     color: Color,
     radius: f32,
     inset: f32,
@@ -39,6 +41,7 @@ impl SelectionPlate {
     pub fn new(target: Option<(f32, f32)>, color: Color) -> Self {
         Self {
             target,
+            horizontal: false,
             color,
             radius: 6.0,
             inset: 0.0,
@@ -59,7 +62,14 @@ impl SelectionPlate {
         self
     }
 
-    /// Px in from the box's left and right edges.
+    /// Glides along a row of items (a segmented control) instead of down a list: the target is then the item's left
+    /// and width, and the inset is taken from the box's top and bottom.
+    pub fn horizontal(mut self) -> Self {
+        self.horizontal = true;
+        self
+    }
+
+    /// Px in from the box's left and right edges (top and bottom when horizontal).
     pub fn inset(mut self, inset: f32) -> Self {
         self.inset = inset;
         self
@@ -122,14 +132,22 @@ impl Component for SelectionPlate {
             let alpha = (self.color.a() as f32 * opacity).round() as u8;
             Color::from_argb(alpha, self.color.r(), self.color.g(), self.color.b())
         };
-        let plate = rect()
-            .position(Position::new_absolute().top(top).left(squeeze))
-            .width(Size::func_data(
-                move |ctx| Some((ctx.parent - 2.0 * squeeze).max(0.0)),
-                &((squeeze * 64.0) as i32),
-            ))
-            .height(Size::px(height))
-            .interactive(Interactive::No);
+        let across = Size::func_data(
+            move |ctx| Some((ctx.parent - 2.0 * squeeze).max(0.0)),
+            &((squeeze * 64.0) as i32),
+        );
+        let plate = if self.horizontal {
+            rect()
+                .position(Position::new_absolute().left(top).top(squeeze))
+                .width(Size::px(height))
+                .height(across)
+        } else {
+            rect()
+                .position(Position::new_absolute().top(top).left(squeeze))
+                .width(across)
+                .height(Size::px(height))
+        }
+        .interactive(Interactive::No);
         match self.glass {
             None => plate
                 .corner_radius(CornerRadius::new_all(self.radius))
