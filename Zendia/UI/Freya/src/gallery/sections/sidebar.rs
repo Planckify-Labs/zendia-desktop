@@ -160,6 +160,7 @@ fn configure_sidebar_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar
                         index: 0,
                     }),
                     page_drop: None,
+                    panel_drop: None,
                     is_preview: true,
                 }));
             }

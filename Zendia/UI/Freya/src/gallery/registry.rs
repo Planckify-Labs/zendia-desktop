@@ -817,6 +817,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Empty floating panel with Claude Code emblem, prompt suggestions, and composer.",
             },
             GalleryStateSpec {
+                id: "drop-actions",
+                label: "Drop Actions",
+                description: "A sidebar tab over the agent: dashed drop outline and the actions card (Summarize Page, Key Points, Translate Page) with Summarize Page hovered.",
+            },
+            GalleryStateSpec {
                 id: "split-layout",
                 label: "Split Layout",
                 description: "Side panel docked in-flow beside the narrowed page card with 8px gap.",
@@ -963,6 +968,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "drop-image",
                 label: "Drop Image",
                 description: "Image hovering over Claude with dashed terracotta drop frame, Liquid Glass image-attach hint, and drag ghost pill.",
+            },
+            GalleryStateSpec {
+                id: "drop-actions",
+                label: "Drop Actions",
+                description: "Text from a page over ChatGPT: the drop actions card lists Explain, Summarize, Translate and Add to every site, with Summarize hovered.",
             },
         ],
     },

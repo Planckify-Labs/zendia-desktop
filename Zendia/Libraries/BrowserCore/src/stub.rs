@@ -1391,7 +1391,7 @@ impl StubBackend {
 
     /// Updates the attached Hub `view_id` for `tab_id` (used when unloading and restoring discarded tabs, `NAV-14`).
     pub fn set_tab_view_id(&self, tab_id: TabId, view_id: Option<u64>) {
-        let updated = {
+        let (updated, unloaded_changed) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(tab) = state.model.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
                 return;
@@ -1400,9 +1400,21 @@ impl StubBackend {
                 return;
             }
             tab.view_id = view_id;
-            tab.clone()
+            let updated = tab.clone();
+            // A tab given a view is loaded, also when it loads in the background (an extension navigating it).
+            let unloaded_changed = (view_id.is_some() && state.model.unloaded_tabs.remove(&tab_id)).then(|| {
+                state.model.discarded_tabs.remove(&tab_id);
+                (state.model.unloaded_tabs.clone(), state.model.discarded_tabs.clone())
+            });
+            (updated, unloaded_changed)
         };
         self.bus.publish(Event::TabUpdated { tab: updated });
+        if let Some((unloaded_tabs, discarded_tabs)) = unloaded_changed {
+            self.bus.publish(Event::TabUnloadedChanged {
+                unloaded_tabs,
+                discarded_tabs,
+            });
+        }
     }
 
     /// Applies incremental field updates from an attached [`TabSource`] and publishes [`Event::TabUpdated`]
@@ -6425,7 +6437,10 @@ impl BrowserCore for StubBackend {
                     self.handle_stub_tab_new_in_window(wid, url, after, activate)
                 }
             }
-            command @ (Command::TabNewAt { .. } | Command::SpaceOpenUrl { .. } | Command::DndDrop { .. }) => {
+            command @ (Command::TabNewAt { .. }
+            | Command::SpaceOpenUrl { .. }
+            | Command::DndDrop { .. }
+            | Command::DndAsk { .. }) => {
                 self.handle_dnd_command(command, tab_source)
             }
             command @ (Command::PageDialogAnswer { .. } | Command::PageDialogColor { .. }) => {

@@ -373,6 +373,7 @@ impl Component for WebChatPanel {
             .cross_align(Alignment::center())
             .spacing(2.0);
 
+        let drop_site = drag_ctx.as_ref().and_then(|ctx| ctx.hovered_webchat_site());
         for site in &sites {
             let is_active = active_site.as_ref().is_some_and(|a| a.id == site.id);
             let status = site_status.get(&site.id).copied().unwrap_or_default();
@@ -390,6 +391,7 @@ impl Component for WebChatPanel {
                 replying: site_replying,
                 unseen: site_unseen,
                 static_snapshot,
+                drop_target: drop_site.as_ref() == Some(&site.id),
                 on_select: EventHandler::new(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     core_pick.invoke_or_log(Command::WebChatSelectSite { site_id: sid.clone() });
@@ -835,7 +837,11 @@ impl Component for WebChatPanel {
                     .child(waiting_emblem)
                     .into_element()
             })
-            .maybe_child(drop_overlay);
+            .maybe_child(drop_overlay)
+            .maybe_child(has_sites.then(|| {
+                crate::ui::drop_actions::DropActionsOverlay::new(crate::ui::dnd::ActionPanel::WebChat)
+                    .site_name(active_site_name.clone())
+            }));
 
         // --- Floating Accounts dropdown menu (`WC-06`, `P3-04`: anchored, animated, full-contrast, keyboard nav) ---
         let core_refresh = core.clone();
@@ -1020,6 +1026,8 @@ struct WebChatSiteTab {
     replying: bool,
     unseen: bool,
     static_snapshot: bool,
+    /// A drag is over this site's icon: dropping adds it to this site's box.
+    drop_target: bool,
     on_select: EventHandler<Event<PressEventData>>,
     on_remove: EventHandler<Event<PressEventData>>,
     key: DiffKey,
@@ -1038,6 +1046,16 @@ impl Component for WebChatSiteTab {
         let fb_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
+        let drag_ctx = try_use_drag_context();
+        use_drop({
+            let drag_ctx = drag_ctx.clone();
+            let site_id = self.site.id.clone();
+            move || {
+                if let Some(ref ctx) = drag_ctx {
+                    ctx.register_webchat_site_icon(site_id.clone(), String::new(), None);
+                }
+            }
+        });
 
         let snap = self.static_snapshot;
         let active_anim = use_animation_with_dependencies(&self.active, move |conf, is_act| {
@@ -1072,13 +1090,15 @@ impl Component for WebChatSiteTab {
         let p = active_anim.get().value().clamp(0.0, 1.0);
         let accent = parse_hex_color(&self.site.accent_hex, theme.color(ThemeRole::Accent));
         let surface = theme.color(ThemeRole::Surface);
-        let hovered = fb.is_hovered();
+        let hovered = fb.is_hovered() || self.drop_target;
 
         // `zendia.css:4205`: `color-mix(in srgb, var(--zendia-webchat-color) 20%, var(--zendia-agent-surface))`
         let active_bg = mix_color(surface, accent, 0.24);
         let hover_bg = theme.rgba(ThemeRole::Text).with_alpha(0.08).to_color();
         let bg = if self.active {
             active_bg
+        } else if self.drop_target {
+            mix_color(surface, accent, 0.18)
         } else {
             fb.background(Color::TRANSPARENT, hover_bg, hover_bg)
         };
@@ -1197,9 +1217,21 @@ impl Component for WebChatSiteTab {
                 )
         });
 
+        let icon_site_id = self.site.id.clone();
+        let icon_site_name = self.site.name.clone();
         KitTooltip::new(self.site.name.clone()).enabled(!self.active).child(
             fb_liquid.attach(
                 rect()
+                    // A drop target: a drag dropped here goes to this site (`dnd.ask`).
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(ref ctx) = drag_ctx {
+                            ctx.register_webchat_site_icon(
+                                icon_site_id.clone(),
+                                icon_site_name.clone(),
+                                Some(RectBounds::from_area(e.area)),
+                            );
+                        }
+                    })
                     // Lifts into glass while pressed (LiquidGlassEverywhere.md).
                     .child(fb_liquid.lift(Corners::Fixed(0.0)))
                     .on_pointer_over(fb.on_pointer_over())

@@ -152,6 +152,8 @@ impl Component for WindowShell {
         let mut last_compact_mode = use_state(|| false);
         let mut last_browser_fs = use_state(|| false);
         let mut last_pointer_in_sidebar = use_state(|| false);
+        // A sidebar tab drag that has left the floating sidebar: it slides away, so what it covered can take the drop.
+        let mut tab_drag_away = use_state(|| false);
         let mut last_active_tab = use_state(|| None::<TabId>);
         let mut top_controls_revealed = use_state(|| false);
         let mut top_controls_seq = use_state(|| 0u64);
@@ -453,7 +455,7 @@ impl Component for WindowShell {
         // Anchored sidebar/toolbar popups, renames, and drags force the surface open; context menus only keep an
         // already-revealed surface open so right-clicking the page never pops a hidden compact sidebar out.
         let sidebar_force_open = sidebar_renaming
-            || sidebar_dragging
+            || (sidebar_dragging && !*tab_drag_away.read())
             || space_editor_open
             || create_new_open
             || (!layout.has_top_toolbar() && (app_or_ext_menu_open || site_panel_open || extension_popup_open));
@@ -1376,12 +1378,47 @@ impl Component for WindowShell {
         let drag_ctx_move = drag_ctx.clone();
         let drag_core_move = core.clone();
         let drag_page_move = page_ctx.clone();
+        let sidebar_move = crate::ui::chrome::sidebar::try_use_sidebar_state();
         let on_global_pointer_move = move |e: Event<PointerEventData>| {
             let gx = e.global_location().x as f32;
             let gy = e.global_location().y as f32;
             if let Some(ref dnd) = drag_ctx_move {
                 let wid = drag_core_move.window_id();
                 dnd.update_internal_pointer(wid, gx, gy, &drag_core_move, drag_page_move.as_ref());
+                // A sidebar tab dragged over the agent or web chat asks there about its page (or each page).
+                if let Some(state) = sidebar_move {
+                    let dragging = state
+                        .drag_state
+                        .peek()
+                        .as_ref()
+                        .filter(|d| !d.is_preview)
+                        .map(|d| d.tab_id);
+                    if let Some(tab_id) = dragging {
+                        let selected = state.selected_tabs.peek().clone();
+                        let tab_ids = if selected.len() > 1 && selected.contains(&tab_id) {
+                            selected
+                        } else {
+                            vec![tab_id]
+                        };
+                        let payload = zendia_browser_core::dnd::DragPayload::Tabs {
+                            tab_ids: tab_ids.clone(),
+                        };
+                        let next = dnd
+                            .update_tab_panel_hover(gx, gy, tab_ids, &drag_core_move)
+                            .and_then(|hit| crate::ui::dnd::ask_for_hit(&hit, &payload));
+                        let mut drag = state.drag_state;
+                        if drag.peek().as_ref().is_some_and(|d| d.panel_drop != next)
+                            && let Some(current) = drag.write().as_mut()
+                        {
+                            if next.is_some() {
+                                current.page_drop = None;
+                            }
+                            current.panel_drop = next;
+                        }
+                    } else {
+                        dnd.clear_tab_panel_hover();
+                    }
+                }
             }
             let (x0, y0, width, _) = *shell_area.peek();
             let x = gx - x0;
@@ -1391,6 +1428,51 @@ impl Component for WindowShell {
                 SidebarSide::Right => x <= width && x >= width - floating_sidebar_reach,
             };
             last_pointer_in_sidebar.set_if_modified(in_sidebar_zone);
+
+            // A sidebar tab drag: once it leaves the floating sidebar, the sidebar slides away (the panels and page it
+            // covered take drops) and comes back at the screen edge, as on hover. Away from the sidebar no place in
+            // the list holds, so releasing over nothing cancels the drag.
+            if let Some(state) = sidebar_state {
+                let dragging = state.drag_state.peek().as_ref().is_some_and(|d| !d.is_preview);
+                if dragging {
+                    let mut drag = state.drag_state;
+                    // Once away, only the screen edge brings the floating sidebar back (as hovering does), so what it
+                    // covered stays reachable.
+                    let at_edge = match sidebar_side {
+                        SidebarSide::Left => x <= COMPACT_EDGE,
+                        SidebarSide::Right => x >= width - COMPACT_EDGE,
+                    };
+                    let away = compact_sidebar
+                        && if !in_sidebar_zone {
+                            true
+                        } else if at_edge {
+                            false
+                        } else {
+                            *tab_drag_away.peek()
+                        };
+                    tab_drag_away.set_if_modified(away);
+                    if away {
+                        // The hidden sidebar never sees the pointer leave it.
+                        let mut hovered = state.sidebar_hovered;
+                        hovered.set_if_modified(false);
+                    }
+                    let over_list = !away && state.is_over_sidebar(gx, gy) && (!compact_sidebar || in_sidebar_zone);
+                    let stale = drag
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|d| d.pointer_x != gx || d.pointer_y != gy || (!over_list && d.target.is_some()));
+                    // The dragged row may be gone with the hidden sidebar: the window keeps the drag where the pointer is.
+                    if stale && let Some(current) = drag.write().as_mut() {
+                        current.pointer_x = gx;
+                        current.pointer_y = gy;
+                        if !over_list {
+                            current.target = None;
+                        }
+                    }
+                } else {
+                    tab_drag_away.set_if_modified(false);
+                }
+            }
 
             if needs_hover_window_controls {
                 let controls_bottom = card_top + FLOATING_TOP_BAR_TOP_INSET + FLOATING_TOP_BAR_HEIGHT;
@@ -1533,6 +1615,7 @@ impl Component for WindowShell {
             if let Some(ref dnd) = drag_ctx_up {
                 let wid = drag_core_up.window_id();
                 dnd.finish_internal_drag(wid, false, &drag_core_up, drag_page_up.as_ref());
+                dnd.clear_tab_panel_hover();
             }
             // A sidebar tab drag is its row's to drop; one still open a moment after the release lost its row and
             // drops here instead of staying stuck on screen.
@@ -1567,6 +1650,9 @@ impl Component for WindowShell {
                 && state.abort_active_drag()
             {
                 aborted_any = true;
+                if let Some(ref dnd) = drag_ctx_down {
+                    dnd.clear_tab_panel_hover();
+                }
             }
             if is_right && aborted_any {
                 e.stop_propagation();
@@ -1594,6 +1680,7 @@ impl Component for WindowShell {
             {
                 let wid = drag_core_key.window_id();
                 dnd.finish_internal_drag(wid, true, &drag_core_key, drag_page_key.as_ref());
+                dnd.clear_tab_panel_hover();
             }
         };
 
@@ -1658,6 +1745,11 @@ impl Component for WindowShell {
                 None => FullscreenNoticeLayer::new(),
             })
             .child(crate::ui::dnd::DragOverlayLayer)
+            // A floating sidebar's tab drag is drawn here, so it stays with the pointer while the sidebar is away.
+            .child(SidebarTabDragGhost {
+                floating: compact_sidebar,
+                sidebar_width: floating_sidebar_width,
+            })
             .maybe_child((cfg!(target_os = "windows") && self.interactive_window_controls && !dom_fs).then_some(WindowsResizeEdges))
             // Shallow, so it paints under the chrome; last, so mounting it never shifts its siblings.
             .maybe_child(window_glass.then(|| WindowGlass::new(glass_tokens)))
@@ -1815,4 +1907,28 @@ pub fn window_glass_enabled() -> bool {
 pub fn page_shows_window_glass(url: &str) -> bool {
     window_glass_enabled()
         && (url.is_empty() || url == "about:blank" || url == "about:newtab" || url == "about:privatebrowsing")
+}
+
+/// The preview of a tab dragged out of the floating sidebar, drawn by the window (the sidebar slides away during the
+/// drag). Draws nothing otherwise; a docked sidebar draws its own.
+#[derive(Clone, PartialEq)]
+struct SidebarTabDragGhost {
+    floating: bool,
+    sidebar_width: f32,
+}
+
+impl Component for SidebarTabDragGhost {
+    fn render(&self) -> impl IntoElement {
+        let drag = crate::ui::chrome::sidebar::try_use_sidebar_state()
+            .and_then(|state| state.drag_state.read().clone())
+            .filter(|drag| self.floating && !drag.is_preview);
+        match drag {
+            Some(drag) => crate::ui::chrome::sidebar::tab_row::DragGhostOverlay {
+                drag,
+                sidebar_width: self.sidebar_width,
+            }
+            .into_element(),
+            None => rect().into_element(),
+        }
+    }
 }

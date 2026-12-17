@@ -189,9 +189,65 @@ impl Component for WebChatSection {
             if let Some(ref dnd) = drag_ctx
                 && self.state_id != "drop-files"
                 && self.state_id != "drop-image"
+                && self.state_id != "drop-actions"
             {
                 dnd.set_gallery_preview(None);
                 dnd.set_gallery_webchat_hint(None);
+            }
+        }
+
+        // Text from a page hovering the drop actions card's Summarize row (the card lists the prompts that fit, and
+        // "Add to every site").
+        if let Some(ref dnd) = drag_ctx
+            && self.state_id == "drop-actions"
+        {
+            let stage = *shell_bounds.read();
+            let panel_x = stage.x + (stage.width - 256.0 - WEBCHAT_DEFAULT_WIDTH).max(0.0);
+            let measured_stage = RectBounds {
+                x: panel_x,
+                y: stage.y + 104.0,
+                width: WEBCHAT_DEFAULT_WIDTH,
+                height: (stage.height - 116.0).max(200.0),
+            };
+            let row = dnd
+                .rects_snapshot()
+                .drop_actions
+                .into_iter()
+                .find(|r| r.action == crate::ui::dnd::DropAction::Prompt("summarize".into()));
+            let preview = ActiveDragSession {
+                source: DragSourceOrigin::Internal,
+                payload: DragPayload::Text {
+                    text: "Liquid glass bends light through a curved rim, so what is behind it shifts at the edges."
+                        .to_string(),
+                },
+                extra_urls: Vec::new(),
+                is_pending_external: false,
+                pointer_x: row
+                    .as_ref()
+                    .map(|r| r.bounds.x + 40.0)
+                    .unwrap_or(measured_stage.x + 60.0),
+                pointer_y: row
+                    .as_ref()
+                    .map(|r| r.bounds.y + 17.0)
+                    .unwrap_or(measured_stage.y + measured_stage.height - 120.0),
+                hovered: Some(ResolvedDropHit {
+                    target: DropTarget::WebChat {
+                        site_id: Some(ChatSiteId::new("chatgpt")),
+                    },
+                    highlight_rect: row.as_ref().map(|r| r.bounds).unwrap_or(measured_stage),
+                    insertion_line_y: None,
+                    page_view_id: None,
+                    action: Some(crate::ui::dnd::DropAction::Prompt("summarize".into())),
+                    hint: "Summarize".to_string(),
+                }),
+                external_target_accepted: false,
+                outside_source_window: false,
+                is_gallery_preview: true,
+                source_view_id: None,
+                inside_by_compositor: false,
+            };
+            if dnd.session.peek().as_ref() != Some(&preview) {
+                dnd.set_gallery_preview(Some(preview));
             }
         }
 
@@ -233,6 +289,7 @@ impl Component for WebChatSection {
                         highlight_rect: measured_stage,
                         insertion_line_y: None,
                         page_view_id: None,
+                        action: None,
                         hint: drop_hint_files(&site_name),
                     }),
                     external_target_accepted: false,
@@ -268,6 +325,7 @@ impl Component for WebChatSection {
                         highlight_rect: measured_stage,
                         insertion_line_y: None,
                         page_view_id: None,
+                        action: None,
                         hint: drop_hint_image(&site_name),
                     }),
                     external_target_accepted: false,
@@ -301,6 +359,7 @@ impl Component for WebChatSection {
             "unseen-toolbar" => "Closed panel · unseen Claude reply dot on toolbar",
             "drop-files" => "Drop files · site-tinted frame + Liquid Glass attach hint",
             "drop-image" => "Drop image · image icon + attach-to-Claude Liquid Glass hint",
+            "drop-actions" => "Drop text · actions card, Summarize row hovered",
             _ => "Float layout · 8-site strip + waiting emblem",
         };
 

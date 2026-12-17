@@ -744,7 +744,11 @@ impl Component for EssentialTile {
         let (is_being_dragged, is_drop_target) = match sidebar_state.and_then(|s| s.drag_state.read().clone()) {
             Some(d) => (
                 d.tab_id == tab_id,
-                !group_merge_active && d.page_drop.is_none() && d.target == Some(drop_target) && d.tab_id != tab_id,
+                !group_merge_active
+                    && d.page_drop.is_none()
+                    && d.panel_drop.is_none()
+                    && d.target == Some(drop_target)
+                    && d.tab_id != tab_id,
             ),
             None => (false, false),
         };
@@ -883,6 +887,7 @@ impl Component for EssentialTile {
                         pointer_y: py,
                         target: Some(drop_target),
                         page_drop: None,
+                        panel_drop: None,
                         is_preview: false,
                     }));
                 }

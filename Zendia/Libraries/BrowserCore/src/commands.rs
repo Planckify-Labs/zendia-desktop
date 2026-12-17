@@ -147,6 +147,13 @@ pub enum Command {
         payload: crate::dnd::DragPayload,
         in_background: bool,
     },
+    /// Asks the agent or web chat about something dropped on them (`dnd.ask`): with `prompt_id` (a web chat prompt
+    /// such as `summarize`) it is sent at once, without one it is added to the message.
+    DndAsk {
+        payload: crate::dnd::DragPayload,
+        target: crate::dnd::DropAskTarget,
+        prompt_id: Option<String>,
+    },
     /// Answers the dialog a tab is waiting on (`alert`, "Leave page?", a picker): `accepted` is OK, Leave page, Open
     /// Link or Done; `text` is a prompt's text or a picked date; `color` a picked `#rrggbb`; `checked` the dialog's
     /// checkbox.
@@ -2551,6 +2558,7 @@ impl Command {
             Self::TabNewAt { .. } => "tab.new_at",
             Self::SpaceOpenUrl { .. } => "space.open_url",
             Self::DndDrop { .. } => "dnd.drop",
+            Self::DndAsk { .. } => "dnd.ask",
             Self::TabClose { .. } => "tab.close",
             Self::PageDialogAnswer { .. } => "page.dialog.answer",
             Self::HttpAuthAnswer { .. } => "http_auth.answer",
@@ -3225,6 +3233,7 @@ impl Command {
                 activate: parse_bool_arg(name, args, "activate", true)?,
             }),
             "dnd.drop" => parse_dnd_drop_command(name, args),
+            "dnd.ask" => parse_dnd_ask_command(name, args),
             "page.dialog.answer" => Ok(Self::PageDialogAnswer {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
                 accepted: parse_bool_arg(name, args, "accepted", true)?,
@@ -6029,7 +6038,7 @@ fn parse_tab_move_target(command: &str, args: &[(String, String)]) -> Result<Tab
 }
 
 fn parse_dnd_drop_command(name: &str, args: &[(String, String)]) -> Result<Command, CommandError> {
-    use crate::dnd::{DragPayload, DropTarget};
+    use crate::dnd::DropTarget;
 
     let target_name = parse_required_string_arg(name, args, "target")?;
     let target = match target_name.as_str() {
@@ -6074,6 +6083,45 @@ fn parse_dnd_drop_command(name: &str, args: &[(String, String)]) -> Result<Comma
         }
     };
 
+    let payload = parse_dnd_payload(name, args)?;
+
+    Ok(Command::DndDrop {
+        target,
+        payload,
+        in_background: parse_bool_arg(name, args, "in_background", false)?,
+    })
+}
+
+fn parse_dnd_ask_command(name: &str, args: &[(String, String)]) -> Result<Command, CommandError> {
+    use crate::dnd::DropAskTarget;
+    let target_name = parse_required_string_arg(name, args, "target")?;
+    let target = match target_name.as_str() {
+        "agent" => DropAskTarget::Agent,
+        "webchat" => DropAskTarget::WebChat {
+            site_id: find_arg(args, "site_id")
+                .filter(|s| !s.trim().is_empty())
+                .map(ChatSiteId::new),
+            all: parse_bool_arg(name, args, "all", false)?,
+        },
+        other => {
+            return Err(CommandError::InvalidArgument {
+                command: name.to_string(),
+                message: format!("unknown dnd.ask target `{other}`"),
+            });
+        }
+    };
+    Ok(Command::DndAsk {
+        payload: parse_dnd_payload(name, args)?,
+        target,
+        prompt_id: find_arg(args, "prompt_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    })
+}
+
+fn parse_dnd_payload(name: &str, args: &[(String, String)]) -> Result<crate::dnd::DragPayload, CommandError> {
+    use crate::dnd::DragPayload;
     let kind = parse_required_string_arg(name, args, "kind")?;
     let payload = match kind.as_str() {
         "link" => DragPayload::Link {
@@ -6116,19 +6164,20 @@ fn parse_dnd_drop_command(name: &str, args: &[(String, String)]) -> Result<Comma
                 .map(TabId)
                 .collect(),
         },
+        "video" => DragPayload::Video {
+            tab_id: TabId(parse_required_u64_arg(name, args, "tab_id")?),
+            url: find_arg(args, "url").unwrap_or_default().to_string(),
+            title: find_arg(args, "title").map(str::to_string),
+            time_ms: parse_optional_u64_arg(name, args, "time_ms")?,
+        },
         other => {
             return Err(CommandError::InvalidArgument {
                 command: name.to_string(),
-                message: format!("unknown dnd.drop payload kind `{other}`"),
+                message: format!("unknown dnd payload kind `{other}`"),
             });
         }
     };
-
-    Ok(Command::DndDrop {
-        target,
-        payload,
-        in_background: parse_bool_arg(name, args, "in_background", false)?,
-    })
+    Ok(payload)
 }
 
 /// Scalar or identifier type expected for a command argument.
@@ -8023,6 +8072,29 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                     "Split edge (left, right, top, bottom)",
                 ),
                 ArgumentSchema::new("in_background", ArgumentType::Bool, false, "Open without activating"),
+            ],
+        },
+        CommandDescriptor {
+            name: "dnd.ask".to_string(),
+            title: "Ask About a Drop".to_string(),
+            description: "Give the agent or web chat a link, text, image, tab or video frame, and optionally send a prompt about it".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("target", ArgumentType::String, true, "agent or webchat"),
+                ArgumentSchema::new(
+                    "kind",
+                    ArgumentType::String,
+                    true,
+                    "Payload kind (link, text, file, image, tabs, video)",
+                ),
+                ArgumentSchema::new("prompt_id", ArgumentType::String, false, "Web chat prompt to send at once"),
+                ArgumentSchema::new("site_id", ArgumentType::String, false, "Web chat site (the active one if omitted)"),
+                ArgumentSchema::new("all", ArgumentType::Bool, false, "Every web chat site"),
+                ArgumentSchema::new("url", ArgumentType::String, false, "URL for link, image or video drops"),
+                ArgumentSchema::new("text", ArgumentType::String, false, "Text for text drops"),
+                ArgumentSchema::new("path", ArgumentType::String, false, "File path for file drops"),
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Source tab (image, video)"),
+                ArgumentSchema::new("tab_ids", ArgumentType::String, false, "Comma-separated tab ids for tab drops"),
+                ArgumentSchema::new("time_ms", ArgumentType::Integer, false, "Video time in milliseconds"),
             ],
         },
         CommandDescriptor {

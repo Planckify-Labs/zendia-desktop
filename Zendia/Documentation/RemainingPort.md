@@ -204,7 +204,7 @@ stands on 2026-12-10.
 | 10 | Save Page does nothing | App menu, `Ctrl+Shift+Alt+S` | [Print and Save Page](#print-and-save-page) | Ported |
 | 11 | Fullscreen is only half there. F11 makes the window fullscreen but keeps the sidebar, toolbar and card. A video's fullscreen button does nothing to the window | Video sites, F11 | [Fullscreen](#fullscreen) | Ported, keyboard lock too (2026-12-12, `qa_keyboard_lock.py`) |
 | 12 | No picture-in-picture. The context menu's "Picture in Picture" and the media card's PiP button do nothing | Video sites, sidebar media card | [Picture-in-picture](#picture-in-picture) | Ported |
-| 13 | Drag and drop across boundaries is missing: page to agent, page to web chat, page to sidebar, files onto pages and into web chat, and downloads, media or history out to other apps | Agent, web chat, sidebar, library | [Drag and drop](#drag-and-drop) | Ported. Open: selected-text drags (engine), macOS and Windows |
+| 13 | Drag and drop across boundaries is missing: page to agent, page to web chat, page to sidebar, files onto pages and into web chat, and downloads, media or history out to other apps | Agent, web chat, sidebar, library | [Drag and drop](#drag-and-drop) | Ported, plus drop actions, tab and video drops, answers out, image search and uploads to a tab (2026-12-18). Open: macOS and Windows |
 | 14 | No Firefox account and no sync: bookmarks, history, passwords, extensions, open tabs, settings and spaces stay on one device. No Send Tab | Settings, sidebar, menus | [Firefox account and sync](#firefox-account-and-sync) | Phase 1 ported. Open: QR pairing, push, own OAuth client |
 | 15 | No packaging (install, `.desktop`, Flatpak, AppImage, macOS app, Windows installer) and no updater; macOS and Windows get no blurred window backdrop | Installing, macOS, Windows | [macOS, Windows and packaging](#macos-windows-and-packaging) | Linux ported; release server: GitHub Releases with `update-feed.json` (2026-12-12). Open: macOS, Windows (after Linux, user decision) |
 | 16 | Profiles: Zendia's own data ignores `--profile`, so profiles would share it, and there is no profile picker | Startup, `-P` | [Profiles](#profiles) | Ported |
@@ -637,7 +637,63 @@ dropped. A page that waits for an answer stays stuck.
 > **Web chat drops ported (2026-12-08):** files, links and text dropped from other apps over the web chat panel go into
 > the site's own message box on every built-in site and custom sites (10 files, 50 MB each, the old notices, the
 > "Drop to attach to {site}" hint fading 400 ms after the pointer stops); images dragged from Zendia's library media
-> and media preview are fetched and attached. Images dragged out of a page wait for the page drag seam.
+> and media preview are fetched and attached. Images dragged out of a page attach too (2026-12-18), `data:` and `blob:`
+> images included.
+
+> **Drag and drop for productivity (2026-12-18, beyond the old Zendia, user's request):**
+>
+> - **Every page image** goes to the agent and web chat: `http(s)` fetched with the page's cookies, `data:` carried as
+>   its bytes (`payload_from_page_drag`; never as a URL, so it cannot open in a tab), `blob:` and images a server
+>   refuses to an outside fetch drawn by the page itself (`webChatImage`), cross-origin ones cut from the painted page.
+> - **Drop actions card:** while anything is dragged over the agent or web chat panel, a glass card
+>   (`ui/drop_actions.rs`) says what a plain drop does and lists the web chat prompts that fit what is dragged
+>   (`dnd::drop_quick_actions`): text Explain, Summarize, Translate; an image or frame Describe, Extract Text,
+>   Translate, Explain; a page Summarize, Key Points, Translate; several tabs Summarize Each, Compare; a link
+>   Summarize Linked Page. Dropping on a row sends that prompt at once. On the agent the prompt goes with only what
+>   was dropped (`agent.send_with_files`), so a half-written draft stays. Web chat adds "Add to every site" when it
+>   has several sites. The card's rows are drop targets measured where they are drawn (`DropRects::drop_actions`).
+> - **One command:** `dnd.ask` (`Command::DndAsk { payload, target: Agent | WebChat { site_id, all }, prompt_id }`,
+>   `ViewRequest::DndAsk`) carries every such drop, so keys and plugins can do the same. The core refuses a prompt
+>   that does not fit the payload and unknown sites. Web chat reads the drop with the Ask controller's gatherers
+>   (`WebChatController::ask_dropped`); the agent gets text and files (`agent_drop`, `AgentDropReady`).
+> - **Pages and links:** a sidebar tab (or several selected) dropped on the agent attaches its page's readable text as
+>   `<title>.md` and puts its title and address in the message; on web chat the page goes in the box (the "Ask…"
+>   template). An unloaded tab is read by fetching its address. A link dropped on either now brings the linked page's
+>   text (`fetch_link_text`), not only its address. The sidebar's drag pill says where it goes ("Add the page to
+>   ChatGPT", "Summarize Page with the agent"), and its insertion bars hide meanwhile.
+> - **Site icons:** dropping on a web chat site's icon (it lights up) adds the drop to that site's box.
+> - **Video frames:** the sidebar media card, dragged by its title, carries the playing video at that moment
+>   (`DragPayload::Video`): the agent and web chat get the frame (`webChatImage` with the playing-video hint) and a
+>   link at that time (YouTube `t=`, Vimeo `#t=`, `dnd::timestamped_url`); the tab list and other applications get the
+>   link. Audio has no frame: a plain drop gives the link, a prompt says "No video frame to ask about."
+> - **Answers out:** a finished agent answer drags out as its text, a code block in it as its code
+>   (`ui::dnd::use_text_drag_source`): into a page's text field, web chat, the address bar or other applications.
+> - **Text into pages:** text dropped on a page goes to the page's drop handler or the field under the pointer
+>   (`webChatDropData` at the point), as Firefox does; the page's 44 px rim still opens a split view, as for files.
+>   Before, text anywhere on a page only split.
+> - **Image search:** a web image dropped on the address bar searches the web with it (Google Lens, or Bing's and
+>   Yandex's own image search when they are the search engine, `reverse_image_search_url`). Dropped on the tab list
+>   it still opens the image.
+> - **Files on a sidebar tab** go to that page's upload area: the tab is shown, and once its page has loaded the files
+>   are dropped where the page takes drops, else set on its file input (`page_upload_files`). A page with neither
+>   opens them in the tab, as before.
+>
+> - **Pictures in the agent's messages** (2026-12-18, user's request): images sent to the agent show as thumbnails in
+>   the sent message (the agent server keeps the files' paths on the step; the bubble shows names), and an image saved
+>   from an address without an extension is named after its type and recognised by its bytes, so the composer shows
+>   it as a picture too (`file_is_image`, `with_image_extension`).
+> - **Sidebar tab drags** (2026-12-18, user's request): once a tab dragged out of the floating (compact) sidebar leaves
+>   it, the sidebar slides away, so the panels and page it covered take the drop; touching the screen edge brings it
+>   back to drop into the list. Its preview is drawn by the window meanwhile (`SidebarTabDragGhost`). Away from the
+>   list nothing holds a place, so releasing over nothing cancels, and the preview says so ("Release to cancel · Esc");
+>   Escape and a right click cancel anywhere.
+>
+> Checked live under Xvfb (`.rport/qa-harness/qa_dnd_ideas.py`, phases agent, video, webchat, page, search, sidebar;
+> a fake `claude` CLI for the agent with `ZENDIA_RESOLVING_ENVIRONMENT=1` so the login shell's real one is not found,
+> `ZENDIA_WEBCHAT_SITE_OVERRIDES` for local chat sites, a GTK window as the other application, and
+> `ZENDIA_TEST_DROP_LOG=<file>`, which logs where action rows, site icons and drag sources are drawn) and with unit tests
+> (core `dnd`, `stub::dnd`, `ui::dnd`, `ui::drop_actions`). Text dropped on a space icon or a page's split rim
+> searches there (already built, checked again). Not checked here: Wayland, macOS, Windows.
 
 Drags inside Zendia's own UI are ported. **Drags that cross a boundary are not:** from a web page to Zendia's panels,
 from Zendia to a web page, and between Zendia and other apps. The reason is in the engine. Ladybird only takes files
@@ -650,9 +706,9 @@ start a drag that leaves the window.
 | --- | --- | --- |
 | **Files from the OS → agent panel** | Dropped anywhere on the panel, attached to the composer. At most 10 files, 25 MB each (`ATTACH_MAX_FILES`, `ATTACH_MAX_BYTES`), with a notice past that. The panel shows a drag state while hovering | Done (`ui/agent/panel.rs` `on_file_drop`, `stage_attachment_paths`). Check the limits match |
 | **Files from the OS → an instruction card** | Dropped on a card, they become its file. Dropped beside the cards, they go nowhere (the browser does not open them) | Done (`ui/agent/instructions.rs`) |
-| **Image or file from a page → agent panel** | Firefox offers a dragged page image as a file, so it attached like any file | Done: images attach as files, links and text go into the message (`ui/dnd.rs` `drop_on_agent`, `qa_agentdrop.py`) |
+| **Image or file from a page → agent panel** | Firefox offers a dragged page image as a file, so it attached like any file | Done: images attach as files, links and text go into the message (`ui/dnd.rs` `drop_on_agent`). Every image kind: `http(s)` fetched with the page's cookies, `data:` carried as its bytes, `blob:` (or a server that refuses an outside fetch) drawn by the page itself, or cut from the painted page when a cross-origin image taints the canvas (2026-12-18, `qa_page_drops.py`) |
 | **Files from the OS → web chat panel** | Dropped over the chat site, they are attached **to the site's own message box** as files (at most 10, 50 MB each), with the hint "Drop to attach to {site}" that fades 400 ms after the pointer stops. Text and plain links fall through to the site's page as usual. Too large or refused: a toast (`zendia-webchat-no-file-toast`) (`ZendiaWebChatDock.sys.mjs` `#dropped`, `#attachDropped`) | Not working: the panel draws a "Drop to attach to {site}" overlay, but its `drag_over` state is never set and the panel has no drop handler. Attaching into the site also needs [Web chat Ask](#web-chat-ask)'s "attach files" request |
-| **Image from a tab → web chat panel** | The image is fetched with the source page's credentials and attached to the site as a file named after the image's URL. Hint: "Drop to attach the image to {site}". If the site refuses it: `zendia-webchat-no-attach-toast` | Not possible (engine) |
+| **Image from a tab → web chat panel** | The image is fetched with the source page's credentials and attached to the site as a file named after the image's URL. Hint: "Drop to attach the image to {site}". If the site refuses it: `zendia-webchat-no-attach-toast` | Done (2026-12-18): the same image kinds as the agent, attached through the site's own box; selected text goes into the box (`webchat_ask.rs` `resolve_dropped_image_bytes`, `qa_page_drops.py`) |
 | **Link, image or text from a page → sidebar** | Firefox's own: a link dropped on the tab list opens a new tab at that place, dropped on a tab loads it there, dropped on a space icon opens it in that space; text dropped on the address bar or new tab searches it | Not possible (engine) |
 | **Link from a page → split view** | A link (or tab) dropped at a page edge opens split left, right, above or below (`ZenViewSplitter`: "What a tab dropped at each edge of the page does") | Tabs: done (`split::DropZone`, `ui/page/page_area.rs`). Links from pages: not possible (engine) |
 | **Files from the OS → a page** | Upload areas (Gmail, Drive, any `drop` handler) take the files | Not working: `view_enqueue_drag_event` is never sent |

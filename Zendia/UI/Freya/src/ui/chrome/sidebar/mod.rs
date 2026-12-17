@@ -1742,10 +1742,13 @@ impl Component for SidebarFrame {
             })
             .on_mouse_down(on_sidebar_mouse_down);
 
-        let drag_overlay = active_drag.map(|drag| DragGhostOverlay {
-            drag,
-            sidebar_width: displayed_width,
-        });
+        // A floating sidebar's drag preview is drawn by the window, so it stays while the sidebar slides away.
+        let drag_overlay = active_drag
+            .filter(|_| !self.floating_compact)
+            .map(|drag| DragGhostOverlay {
+                drag,
+                sidebar_width: displayed_width,
+            });
 
         if floating_collapsed {
             outer

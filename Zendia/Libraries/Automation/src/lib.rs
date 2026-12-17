@@ -574,6 +574,12 @@ pub enum AutomationRequest {
         way: String,
         files: Vec<WebChatFilePayload>,
     },
+    /// Hands files dropped on a tab to the page's upload area: dropped where the page takes drops (its drop zone or
+    /// document), else set on its file input. Answered with a [`AutomationResponse::WebChatResult`] whose `data.how`
+    /// is `drop`, `input`, or absent when the page has nowhere to upload.
+    PageUploadFiles {
+        files: Vec<WebChatFilePayload>,
+    },
     /// Counts visible attachment previews/chips and whether an upload is still in flight on a chat site.
     WebChatAttachmentsCount {
         site: String,

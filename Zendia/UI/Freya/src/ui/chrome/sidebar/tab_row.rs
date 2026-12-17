@@ -162,6 +162,7 @@ impl Component for VerticalTabRow {
                     drag.tab_id != tab_id
                         && group_merge_target.is_none()
                         && drag.page_drop.is_none()
+                        && drag.panel_drop.is_none()
                         && drag.target == Some(drop_target),
                     !drag.is_preview,
                 ),
@@ -471,6 +472,7 @@ impl Component for VerticalTabRow {
                         pointer_y: py,
                         target: Some(drop_target),
                         page_drop: None,
+                        panel_drop: None,
                         is_preview: false,
                     }));
                 }
@@ -1763,6 +1765,37 @@ fn drop_intent(
             head
         }
     };
+    if let Some((target, prompt_id)) = drag.panel_drop.as_ref() {
+        use zendia_browser_core::dnd::DropAskTarget;
+        let where_to = match target {
+            DropAskTarget::Agent => "the agent".to_string(),
+            DropAskTarget::WebChat { all: true, .. } => "every chat site".to_string(),
+            DropAskTarget::WebChat { site_id, .. } => site_id
+                .as_ref()
+                .and_then(|id| model.chat_sites.iter().find(|s| &s.id == id))
+                .or_else(|| model.active_chat_site())
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "web chat".to_string()),
+        };
+        return Some(match prompt_id {
+            Some(id) => {
+                let label = zendia_browser_core::webchat::builtin_prompts()
+                    .into_iter()
+                    .find(|p| &p.id == id)
+                    .map(|p| {
+                        let lang = model
+                            .webchat_recent_languages
+                            .first()
+                            .map(String::as_str)
+                            .unwrap_or("en");
+                        p.label_for(&zendia_browser_core::webchat::language_name(lang))
+                    })
+                    .unwrap_or_else(|| "Ask".to_string());
+                ("sparkles", format!("{label} with {where_to}"))
+            }
+            None => ("attach", format!("Add the page to {where_to}")),
+        });
+    }
     if let Some(page_drop) = drag.page_drop {
         use zendia_browser_core::split::DropZone;
         let side = match page_drop.zone {
@@ -1778,7 +1811,11 @@ fn drop_intent(
         return Some(("folder", format!("Group with {}", short(title))));
     }
     let dragged = model.tab(drag.tab_id)?;
-    let intent = match drag.target? {
+    // Over nothing that takes it (away from the list, the page and the panels): letting go puts it back.
+    let Some(target) = drag.target else {
+        return Some(("close", "Release to cancel \u{00b7} Esc".to_string()));
+    };
+    let intent = match target {
         TabMoveTarget::Folder { folder_id, .. } => {
             if dragged.folder_id == Some(folder_id) {
                 ("move", "Move here".to_string())

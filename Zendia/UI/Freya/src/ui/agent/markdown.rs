@@ -815,8 +815,15 @@ impl Component for MarkdownCodeBlock {
         let max_line_chars = self.code.lines().map(|l| l.chars().count()).max().unwrap_or(1);
         let code_min_w = (max_line_chars as f32 * 7.2 + 12.0).max(200.0);
         let code_est_h = (line_count as f32 * 17.2 + 4.0).max(20.0);
+        // A finished block drags out as its code (into a page's field, web chat, another app).
+        let drag_source = crate::ui::dnd::use_text_drag_source(if self.streaming {
+            String::new()
+        } else {
+            self.code.clone()
+        });
 
-        rect()
+        drag_source
+            .attach(rect())
             .width(Size::fill())
             .corner_radius(CornerRadius::new_all(10.0))
             .overflow(Overflow::Clip)

@@ -6679,6 +6679,9 @@
         case "web_chat_clear":
           response = { kind: "web_chat_result", data: webChatClear(String(request.site || "")) };
           break;
+        case "page_upload_files":
+          response = { kind: "web_chat_result", data: pageUploadFiles(request.files || []) };
+          break;
         case "web_chat_attach":
           response = {
             kind: "web_chat_result",
@@ -13811,6 +13814,94 @@
     }
   }
 
+  // Files dropped on a sidebar tab: the page's own upload area takes them. A drop goes where a user's drop would
+  // (the drop zone the page shows once a drag enters, else the page itself); when nothing takes it, the page's file
+  // input gets them. `how` says which, or is missing when the page has nowhere to upload.
+  function pageUploadFiles(files) {
+    if (!Array.isArray(files) || !files.length) return { ok: false };
+    // Self-contained (only DOM globals): it runs in the page's world, or here when the page's CSP refuses that.
+    const upload = function (p) {
+        function makeDT(list) {
+          var dt = new DataTransfer();
+          for (var i = 0; i < list.length; i++) {
+            var f = list[i];
+            var bin = atob(f.data_base64 || "");
+            var bytes = new Uint8Array(bin.length);
+            for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+            dt.items.add(new File([bytes], f.name || "file", { type: f.mime || "application/octet-stream" }));
+          }
+          return dt;
+        }
+        var cx = Math.round((window.innerWidth || 800) / 2);
+        var cy = Math.round((window.innerHeight || 600) / 2);
+        function fire(target, type, dt) {
+          var ev = new DragEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clientX: cx,
+            clientY: cy,
+            dataTransfer: dt,
+          });
+          target.dispatchEvent(ev);
+          return ev;
+        }
+        var dt = makeDT(p.files);
+        var first = document.elementFromPoint(cx, cy) || document.body || document.documentElement;
+        fire(first, "dragenter", dt);
+        var over = fire(first, "dragover", dt);
+        // A page that shows a drop zone once a drag enters (mail, drives) wants the drop on it.
+        var zone = document.elementFromPoint(cx, cy) || first;
+        if (zone !== first) {
+          fire(zone, "dragenter", dt);
+          over = fire(zone, "dragover", dt);
+        }
+        if (over.defaultPrevented) {
+          var dropped = fire(zone, "drop", dt);
+          if (dropped.defaultPrevented) return { ok: true, how: "drop" };
+        } else {
+          fire(zone, "dragleave", dt);
+        }
+        var inputs = Array.prototype.slice.call(document.querySelectorAll("input[type='file']")).filter(function (i) {
+          return !i.disabled;
+        });
+        if (!inputs.length) return { ok: false };
+        var allImages = p.files.every(function (f) {
+          return String(f.mime || "").indexOf("image/") === 0;
+        });
+        function score(i) {
+          var acc = String(i.getAttribute("accept") || "").toLowerCase();
+          var s = 0;
+          if (!acc || acc.indexOf("*/*") !== -1) s += 10;
+          else if (allImages && acc.indexOf("image") !== -1) s += 10;
+          if (p.files.length > 1 && i.multiple) s += 4;
+          var r = i.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) s += 2;
+          return s;
+        }
+        inputs.sort(function (a, b) {
+          return score(b) - score(a);
+        });
+        var chosen = inputs[0];
+        var chosenDT = p.files.length > 1 && !chosen.multiple ? makeDT([p.files[0]]) : makeDT(p.files);
+        try {
+          chosen.files = chosenDT.files;
+        } catch (_) {
+          Object.defineProperty(chosen, "files", { configurable: true, value: chosenDT.files });
+        }
+        chosen.dispatchEvent(new Event("input", { bubbles: true }));
+        chosen.dispatchEvent(new Event("change", { bubbles: true }));
+        return { ok: true, how: "input" };
+      };
+    const mw = wcRunInMainWorld(upload.toString(), { files });
+    if (mw.ran && mw.result) return mw.result;
+    try {
+      return upload({ files });
+    } catch (_) {
+      return { ok: false };
+    }
+  }
+
   function webChatAttach(site, way, files) {
     const box = wcFindComposer(site);
     if (!box || !Array.isArray(files) || !files.length) {
@@ -14491,6 +14582,20 @@
         }
       } catch (_) {}
     }
+    if (!el && srcHint === "zendia:playing-video") {
+      // The video a media card stands for: the one playing (the largest, if several), else the largest shown.
+      let bestScore = -1;
+      for (const cand of document.querySelectorAll("video")) {
+        if (cand.readyState < 2) continue;
+        const r = cand.getBoundingClientRect();
+        const score = (!cand.paused && !cand.ended ? 1e12 : 0) + Math.max(0, r.width) * Math.max(0, r.height);
+        if (score > bestScore) {
+          bestScore = score;
+          el = cand;
+        }
+      }
+      srcHint = "";
+    }
     if (!el && srcHint) {
       for (const cand of document.querySelectorAll("img, video")) {
         if (cand.currentSrc === srcHint || cand.src === srcHint) {
@@ -14518,6 +14623,7 @@
       name,
       mime: drawn ? drawn.mime : "image/png",
       data_base64: drawn ? drawn.data_base64 : null,
+      time: isVideo && Number.isFinite(el.currentTime) ? el.currentTime : null,
       rect: { x: r.left, y: r.top, width: r.width, height: r.height },
       view: {
         width: window.innerWidth || document.documentElement.clientWidth || 1,

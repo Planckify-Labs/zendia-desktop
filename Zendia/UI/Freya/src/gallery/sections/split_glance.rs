@@ -138,6 +138,7 @@ fn configure_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar_state: 
                 target_tab: DOCS,
                 zone: DropZone::Right,
             }),
+            panel_drop: None,
             is_preview: true,
         }));
     }

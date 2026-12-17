@@ -130,6 +130,8 @@ pub enum Event {
         glance: Option<Glance>,
         glances: Vec<Glance>,
         transition: GlanceTransition,
+        /// The core's count of these changes, the number `glance_transition` holds in every copy of the model.
+        seq: u64,
     },
     ToastShown {
         toast: Toast,
@@ -831,6 +833,13 @@ pub enum ViewRequest {
         site_id: Option<ChatSiteId>,
         paths: Vec<std::path::PathBuf>,
         image: Option<Box<crate::webchat::WebChatImageAttachment>>,
+    },
+    /// Something dropped on the agent or web chat that asks about itself: `prompt_id` (a web chat prompt) sends it at
+    /// once; without one it is added to the message (a page's or link's content, an image, a video frame).
+    DndAsk {
+        payload: crate::dnd::DragPayload,
+        target: crate::dnd::DropAskTarget,
+        prompt_id: Option<String>,
     },
     /// Deliver dropped plain text or link(s) to a Web Chat site's page.
     WebChatDropData {

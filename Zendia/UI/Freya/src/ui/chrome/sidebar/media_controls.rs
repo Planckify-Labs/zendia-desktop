@@ -384,6 +384,24 @@ impl Component for MediaSessionCard {
             rect().width(Size::fill()).height(Size::px(BUTTON)).into_element()
         };
 
+        // Dragged by its title, the card carries its video at this moment: the frame and a link at the time go to the
+        // agent or web chat; the link alone to the tab list or other applications.
+        let drag_source = {
+            let model = core.model().peek();
+            let tab_url = model.tab(session.tab_id).map(|t| t.url.clone()).unwrap_or_default();
+            let secs = f64::from(session.position_secs);
+            let url = if session.is_live {
+                tab_url
+            } else {
+                zendia_browser_core::dnd::timestamped_url(&tab_url, secs)
+            };
+            crate::ui::dnd::use_drag_source((!url.is_empty()).then(|| zendia_browser_core::dnd::DragPayload::Video {
+                tab_id: session.tab_id,
+                url,
+                title: (!session.title.trim().is_empty()).then(|| session.title.clone()),
+                time_ms: (!session.is_live && secs > 0.0).then(|| (secs * 1000.0) as u64),
+            }))
+        };
         let info = (open > 0.01).then(|| {
             let focus_core = core.clone();
             let session_id = session.id;
@@ -397,7 +415,8 @@ impl Component for MediaSessionCard {
                 .cross_align(Alignment::center())
                 .padding(Gaps::new(0.0, 0.0, 0.0, 4.0))
                 .child(
-                    rect()
+                    drag_source
+                        .attach(rect())
                         .width(Size::flex(1.0))
                         .spacing(2.0)
                         .cursor(CursorIcon::Pointer)

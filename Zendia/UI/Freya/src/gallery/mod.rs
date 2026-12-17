@@ -387,6 +387,7 @@ impl App for GalleryApp {
                     | ViewRequest::WebChatPickImage { .. }
                     | ViewRequest::WebChatAttach { .. }
                     | ViewRequest::WebChatDropData { .. }
+                    | ViewRequest::DndAsk { .. }
                     | ViewRequest::PipWindowOpen { .. }
                     | ViewRequest::PipWindowResize { .. }
                     | ViewRequest::PipWindowHide { .. }

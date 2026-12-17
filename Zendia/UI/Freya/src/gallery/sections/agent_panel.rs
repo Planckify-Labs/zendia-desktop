@@ -325,9 +325,13 @@ impl Component for AgentPanelSection {
         let location = use_state(|| "https://zendia.local/docs".to_string());
         let location_a11y_id = use_hook(AccessibilityId::new_unique);
         let mut applied_state = use_state(String::new);
+        let drag_ctx = crate::ui::dnd::try_use_drag_context();
 
         if *applied_state.peek() != self.state_id {
             applied_state.set(self.state_id.clone());
+            if let Some(ref dnd) = drag_ctx {
+                dnd.set_gallery_preview(None);
+            }
             let fixture = build_fixture_model(&self.state_id);
             self.gallery_core.stub().replace_model(fixture);
             if let Some(mut ds) = dock_state {
@@ -362,6 +366,50 @@ impl Component for AgentPanelSection {
             }
         }
 
+        // A sidebar tab over the agent: the panel's drop outline and actions card, Summarize Page hovered.
+        if self.state_id == "drop-actions"
+            && let Some(ref dnd) = drag_ctx
+        {
+            let rects = dnd.rects_snapshot();
+            let panel = rects.agent_panel.unwrap_or(crate::ui::dnd::RectBounds {
+                x: 40.0,
+                y: 80.0,
+                width: 380.0,
+                height: 600.0,
+            });
+            let row = rects
+                .drop_actions
+                .iter()
+                .find(|r| r.action == crate::ui::dnd::DropAction::Prompt("summarize-page".into()))
+                .map(|r| r.bounds);
+            let preview = crate::ui::dnd::ActiveDragSession {
+                source: crate::ui::dnd::DragSourceOrigin::Internal,
+                payload: zendia_browser_core::dnd::DragPayload::Tabs {
+                    tab_ids: vec![TabId(6)],
+                },
+                extra_urls: Vec::new(),
+                is_pending_external: false,
+                pointer_x: row.map(|r| r.x + 40.0).unwrap_or(panel.x + 80.0),
+                pointer_y: row.map(|r| r.y + 17.0).unwrap_or(panel.y + panel.height - 140.0),
+                hovered: Some(crate::ui::dnd::ResolvedDropHit {
+                    target: zendia_browser_core::dnd::DropTarget::AgentComposer,
+                    highlight_rect: row.unwrap_or(panel),
+                    insertion_line_y: None,
+                    page_view_id: None,
+                    action: Some(crate::ui::dnd::DropAction::Prompt("summarize-page".into())),
+                    hint: "Summarize Page".to_string(),
+                }),
+                external_target_accepted: false,
+                outside_source_window: false,
+                is_gallery_preview: true,
+                source_view_id: None,
+                inside_by_compositor: false,
+            };
+            if dnd.session.peek().as_ref() != Some(&preview) {
+                dnd.set_gallery_preview(Some(preview));
+            }
+        }
+
         let core_toggle = core.clone();
         let core_sample = core.clone();
         let core_service = core.clone();
@@ -378,6 +426,7 @@ impl Component for AgentPanelSection {
             "declared-page-and-media" => "Declared UI + media warning + CAPTCHA",
             "service-down" => "AgentServer stopped · trace preserved",
             "empty-float" => "Float layout · empty state",
+            "drop-actions" => "Drop a tab · outline + actions card",
             _ => "Float layout · Markdown + table + confirm",
         };
 

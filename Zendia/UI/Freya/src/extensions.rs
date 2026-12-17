@@ -463,6 +463,15 @@ impl ExtensionAdapter {
             .unwrap_or((VIEWLESS_TAB_ID_BASE + tab_id.0) as i64)
     }
 
+    /// The answer to a primitive that opened `tab_id`. cgx-webext reads `{ tabId }` and builds the `tabs.Tab` from its
+    /// own snapshot; the tab's fields ride along for anything that reads them directly.
+    fn opened_tab_reply(&self, tab_id: TabId) -> Value {
+        let model = self.core.model();
+        let id = self.extension_tab_id_of(tab_id);
+        let tab = tab_json_of(&model, tab_id, &self.hub_adapter).unwrap_or_else(|| json!({ "id": id }));
+        with_reported_id(tab, "tabId", id)
+    }
+
     /// Shows `ExtensionServer`'s report on an install as the install card.
     fn feed_install_progress(&self, json: &Value) {
         let install_id = json.get("installId").and_then(Value::as_u64).unwrap_or(0);
@@ -575,10 +584,7 @@ impl ExtensionAdapter {
                     let _ = self.core.invoke(Command::TabPin { tab_id: Some(tab_id) });
                 }
                 self.push_browser_state();
-                let model = self.core.model();
-                let tab_json = tab_json_of(&model, tab_id, &self.hub_adapter)
-                    .unwrap_or_else(|| json!({ "id": self.extension_tab_id_of(tab_id) }));
-                Ok(tab_json)
+                Ok(self.opened_tab_reply(tab_id))
             }
             "host.tabs.update" => {
                 let target_id = resolve_tab_id(&self.core, args)?;
@@ -616,10 +622,8 @@ impl ExtensionAdapter {
                     }
                 }
                 self.push_browser_state();
-                let model = self.core.model();
-                let tab_json = tab_json_of(&model, target_id, &self.hub_adapter)
-                    .unwrap_or_else(|| json!({ "id": self.extension_tab_id_of(target_id) }));
-                Ok(tab_json)
+                // Navigating an unloaded tab gives it a view, and with it a new extension id: `tabId` reports it.
+                Ok(self.opened_tab_reply(target_id))
             }
             "host.tabs.remove" => {
                 let mut ids = Vec::new();
@@ -685,10 +689,7 @@ impl ExtensionAdapter {
                     .open_url_tab_returning_id(url, Some(target_id), true)
                     .map_err(|e| e.to_string())?;
                 self.push_browser_state();
-                let model = self.core.model();
-                let tab_json = tab_json_of(&model, new_id, &self.hub_adapter)
-                    .unwrap_or_else(|| json!({ "id": self.extension_tab_id_of(new_id) }));
-                Ok(tab_json)
+                Ok(self.opened_tab_reply(new_id))
             }
             "host.tabs.move" => {
                 let mut ids = Vec::new();
@@ -740,14 +741,7 @@ impl ExtensionAdapter {
             }
             "host.tabs.capture" => Err("tabs.captureVisibleTab is not yet implemented".to_string()),
             "host.windows.create" => {
-                let mut urls = Vec::new();
-                if let Some(url) = args.get("url").and_then(Value::as_str) {
-                    urls.push(url.to_string());
-                } else if let Some(arr) = args.get("url").and_then(Value::as_array) {
-                    for u in arr.iter().filter_map(Value::as_str) {
-                        urls.push(u.to_string());
-                    }
-                }
+                let urls = requested_urls(args);
                 let mut opened = Vec::new();
                 if urls.is_empty() {
                     if let Ok(id) = self.hub_adapter.open_url_tab_returning_id(None, None, true) {
@@ -775,11 +769,13 @@ impl ExtensionAdapter {
                     .and_then(|id| model.window_for_tab(*id))
                     .or(model.focused_window)
                     .and_then(|id| model.window(id));
-                Ok(match window {
+                let reply = match window {
                     Some(window) => window_to_json(&model, window, Some(tab_values)),
                     None => json!({ "id": 1, "focused": true, "incognito": false, "type": "normal", "state": "normal",
                                     "tabs": tab_values }),
-                })
+                };
+                let id = reply["id"].as_i64().unwrap_or(1);
+                Ok(with_reported_id(reply, "windowId", id))
             }
             "host.windows.update" => {
                 let model = self.core.model();
@@ -1170,6 +1166,31 @@ fn extension_tab_id(tab: &Tab) -> i64 {
     tab.view_id.unwrap_or(VIEWLESS_TAB_ID_BASE + tab.id.0) as i64
 }
 
+/// The answer to a primitive that made or renumbered a tab or window: cgx-webext reads `key` (`tabId`, `windowId`) and
+/// builds the `tabs.Tab` / `windows.Window` from its own snapshot (`browser_api.rs`, the primitives table). The object's
+/// own fields ride along. Without `key` an older core rejected every `tabs.create`, and extensions that wait on it (AdGuard's
+/// first-run page) never finished starting.
+fn with_reported_id(mut object: Value, key: &str, id: i64) -> Value {
+    if !object.is_object() {
+        object = json!({ "id": id });
+    }
+    object[key] = json!(id);
+    object
+}
+
+/// The URLs `host.windows.create` should open: cgx-webext sends the resolved list as `urls`; `url` (one or a list) is the
+/// extension-facing spelling.
+fn requested_urls(args: &Value) -> Vec<String> {
+    for key in ["urls", "url"] {
+        match args.get(key) {
+            Some(Value::String(url)) => return vec![url.clone()],
+            Some(Value::Array(list)) => return list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
 fn tab_for_extension_id(model: &BrowserModel, id: u64) -> Option<TabId> {
     if id >= VIEWLESS_TAB_ID_BASE {
         let tab_id = TabId(id - VIEWLESS_TAB_ID_BASE);
@@ -1510,4 +1531,54 @@ fn read_unpacked_directory(root: &Path) -> Result<Map<String, Value>, CommandErr
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod host_reply_tests {
+    use super::*;
+
+    // The answers cgx-webext reads, from the primitives table in its `browser_api.rs`. A change here must match it.
+
+    #[test]
+    fn opened_tabs_report_their_id_as_tab_id() {
+        let tab = json!({ "id": 7, "windowId": 1, "url": "chrome-extension://x/page.html", "active": true });
+        let reply = with_reported_id(tab, "tabId", 7);
+        assert_eq!(
+            reply["tabId"], 7,
+            "host.tabs.create / duplicate / update answer `{{ tabId }}`"
+        );
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["url"], "chrome-extension://x/page.html");
+    }
+
+    #[test]
+    fn a_missing_tab_still_reports_an_id() {
+        assert_eq!(
+            with_reported_id(Value::Null, "tabId", 9),
+            json!({ "id": 9, "tabId": 9 })
+        );
+    }
+
+    #[test]
+    fn created_windows_report_their_id_as_window_id() {
+        let reply = with_reported_id(json!({ "id": 3, "tabs": [] }), "windowId", 3);
+        assert_eq!(reply["windowId"], 3, "host.windows.create answers `{{ windowId }}`");
+    }
+
+    #[test]
+    fn windows_open_the_urls_cgx_webext_sends() {
+        assert_eq!(
+            requested_urls(&json!({ "urls": ["https://a.test/", "https://b.test/"] })),
+            ["https://a.test/", "https://b.test/"]
+        );
+        assert_eq!(
+            requested_urls(&json!({ "url": "https://c.test/" })),
+            ["https://c.test/"]
+        );
+        assert_eq!(
+            requested_urls(&json!({ "urls": [] , "url": "https://ignored.test/" })),
+            Vec::<String>::new()
+        );
+        assert!(requested_urls(&json!({})).is_empty());
+    }
 }

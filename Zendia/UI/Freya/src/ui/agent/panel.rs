@@ -166,6 +166,12 @@ impl Component for AgentPanel {
         let mut hold_active = use_state(|| false);
         let mut panel_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         let mut drag_over = use_state(|| false);
+        let drop_ctx = crate::ui::dnd::try_use_drag_context();
+        // A drag Zendia follows (from a page, a sidebar tab, Zendia's own lists, another application) draws the drop
+        // actions card; the plain outline below is for file drags only Freya reports.
+        let drag_hovers_panel = drop_ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.panel_hover(crate::ui::dnd::ActionPanel::Agent).is_some());
         let mut follow = use_conversation_follow(scroll_controller);
         let mut last_shown = use_state(|| (None::<ConversationId>, None::<StepId>, None::<StepId>));
 
@@ -2057,7 +2063,7 @@ impl Component for AgentPanel {
             .static_snapshot(static_snapshot);
 
         // AP-11: Dashed "Drop to attach" overlay when dragging files over the panel.
-        let drop_overlay = (*drag_over.read()).then(|| {
+        let drop_overlay = (*drag_over.read() && !drag_hovers_panel).then(|| {
             let accent = theme.color(ThemeRole::Accent);
             let bg = mix_color(theme.color(ThemeRole::Surface), accent, 0.16);
             rect()
@@ -2103,22 +2109,29 @@ impl Component for AgentPanel {
             .on_global_file_hover_cancelled(move |_| {
                 drag_over.set_if_modified(false);
             })
-            .on_file_drop(move |e: Event<FileEventData>| {
-                e.stop_propagation();
-                drag_over.set_if_modified(false);
-                if instructions_open || e.file_paths.is_empty() {
-                    return;
-                }
-                if let Some(mut ds) = dock_state {
-                    let existing = ds.staged_attachments.peek().clone();
-                    let (next_files, warn) = stage_attachment_paths(&existing, &e.file_paths);
-                    ds.staged_attachments.set(next_files);
-                    if let Some(msg) = warn {
-                        notice_text.set(Some(msg));
-                    } else {
-                        notice_text.set_if_modified(None);
+            .on_file_drop({
+                let drop_ctx = drop_ctx.clone();
+                move |e: Event<FileEventData>| {
+                    e.stop_propagation();
+                    drag_over.set_if_modified(false);
+                    if instructions_open || e.file_paths.is_empty() {
+                        return;
                     }
-                    composer_a11y_id.request_focus();
+                    // Dropped on an action row: that row's prompt took the files.
+                    if drop_ctx.as_ref().is_some_and(|ctx| ctx.agent_file_drop_taken()) {
+                        return;
+                    }
+                    if let Some(mut ds) = dock_state {
+                        let existing = ds.staged_attachments.peek().clone();
+                        let (next_files, warn) = stage_attachment_paths(&existing, &e.file_paths);
+                        ds.staged_attachments.set(next_files);
+                        if let Some(msg) = warn {
+                            notice_text.set(Some(msg));
+                        } else {
+                            notice_text.set_if_modified(None);
+                        }
+                        composer_a11y_id.request_focus();
+                    }
                 }
             })
             .on_pointer_down(on_panel_press)
@@ -2166,6 +2179,10 @@ impl Component for AgentPanel {
             .child(model_card_overlay)
             .child(instructions_overlay)
             .maybe_child(drop_overlay)
+            .maybe_child(
+                (!instructions_open)
+                    .then(|| crate::ui::drop_actions::DropActionsOverlay::new(crate::ui::dnd::ActionPanel::Agent)),
+            )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -2948,14 +2965,70 @@ impl Component for UserMessageBubble {
             Some(SteerStatus::Delivered) | None => None,
         };
 
+        // Sent pictures show as themselves (a file still on disk that is an image, by its name or its bytes); the
+        // other files as chips below.
+        let (image_files, chip_files): (Vec<&String>, Vec<&String>) = self.files.iter().partition(|raw| {
+            let path = std::path::Path::new(raw.as_str());
+            path.is_absolute()
+                && path.is_file()
+                && (AttachmentKind::from_filename(raw) == AttachmentKind::Image
+                    || crate::ui::agent::attachments::file_is_image(path))
+        });
+        let images_el = (!image_files.is_empty()).then(|| {
+            const SENT_THUMB: f32 = 96.0;
+            let row_budget = self.max_files_width.max(120.0);
+            let per_row = (((row_budget + 6.0) / (SENT_THUMB + 6.0)).floor() as usize).max(1);
+            let mut stack = rect()
+                .spacing(6.0)
+                .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                .cross_align(Alignment::end());
+            for chunk in image_files.chunks(per_row) {
+                let mut row = rect()
+                    .height(Size::px(SENT_THUMB))
+                    .direction(Direction::Horizontal)
+                    .spacing(6.0);
+                for raw in chunk {
+                    let name = std::path::Path::new(raw.as_str())
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(raw.as_str())
+                        .to_string();
+                    row = row.child(
+                        KitTooltip::new(name).child(
+                            rect()
+                                .width(Size::px(SENT_THUMB))
+                                .height(Size::px(SENT_THUMB))
+                                .corner_radius(CornerRadius::new_all(12.0))
+                                .overflow(Overflow::Clip)
+                                .background(chip_bg)
+                                .border(
+                                    Border::new()
+                                        .width(0.5)
+                                        .alignment(BorderAlignment::Inner)
+                                        .fill(bubble_border),
+                                )
+                                .child(crate::ui::agent::attachments::AttachmentImagePreview {
+                                    path: std::path::PathBuf::from(raw.as_str()),
+                                    size: SENT_THUMB,
+                                    static_snapshot: false,
+                                    key: DiffKey::from(&raw.to_string()),
+                                }),
+                        ),
+                    );
+                }
+                stack = stack.child(row);
+            }
+            stack
+        });
+
         // AP-06: Sent files BELOW text (`margin-top: 6px`), packed onto explicit wrapped rows with ellipsized names.
-        let files_el = (!self.files.is_empty()).then(|| {
+        let files_el = (!chip_files.is_empty()).then(|| {
             let row_budget = self.max_files_width.max(120.0);
             let max_single_name_w = (row_budget - 22.0).max(72.0);
             let mut rows: Vec<Vec<String>> = Vec::new();
             let mut cur_row: Vec<String> = Vec::new();
             let mut cur_w = 0.0f32;
-            for raw in &self.files {
+            for raw in chip_files {
                 let display = std::path::Path::new(raw)
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -3121,6 +3194,7 @@ impl Component for UserMessageBubble {
                                     .line_height(1.48)
                                     .color(theme.color(ThemeRole::Text)),
                             )
+                            .maybe_child(images_el)
                             .maybe_child(files_el),
                     )
                     .maybe_child(
@@ -3197,8 +3271,16 @@ impl Component for AnswerMessageView {
         };
         let btn_border = focus_ring_border(matches!(btn_focus(), Focus::Keyboard), &theme, btn_base_border);
         let copy_opacity = opacity_anim.get().value().clamp(rest_opacity, 1.0);
+        // A finished answer drags out as its text (into a page's field, web chat, another app); a code block in it
+        // drags out as its code.
+        let drag_source = crate::ui::dnd::use_text_drag_source(if self.streaming {
+            String::new()
+        } else {
+            self.text.clone()
+        });
 
-        rect()
+        drag_source
+            .attach(rect())
             .width(Size::fill())
             .spacing(4.0)
             .on_pointer_over(move |_| msg_hovered.set_if_modified(true))

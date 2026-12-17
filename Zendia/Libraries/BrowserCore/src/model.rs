@@ -2724,11 +2724,11 @@ impl BrowserModel {
                 glance,
                 glances,
                 transition,
+                seq,
             } => {
                 self.glance = glance.clone();
                 self.glances = glances.clone();
-                let seq = self.glance_transition.map_or(0, |(seq, _)| seq) + 1;
-                self.glance_transition = Some((seq, *transition));
+                self.glance_transition = Some((*seq, *transition));
                 true
             }
             Event::ToastShown { toast } => {

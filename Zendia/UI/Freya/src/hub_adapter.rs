@@ -201,6 +201,9 @@ pub struct HubTabAdapter {
     closed_tab_views: Mutex<HashMap<TabId, u64>>,
     discarded_tabs: Mutex<HashMap<TabId, (Option<u64>, String)>>,
     restored_session_histories: Mutex<HashMap<TabId, String>>,
+    /// Navigations to an unloaded tab that wait for its restored history to finish loading: sent at once, the restore
+    /// wins and the view stays on `about:blank`.
+    loads_after_restore: Mutex<HashMap<u64, URL_URL>>,
     auxiliary_views: Mutex<HashSet<u64>>,
     dictation_views: Mutex<HashSet<u64>>,
     auxiliary_loading: Mutex<HashMap<u64, bool>>,
@@ -281,6 +284,7 @@ impl HubTabAdapter {
             view_to_tab: Mutex::new(HashMap::new()),
             closed_tab_views: Mutex::new(HashMap::new()),
             discarded_tabs: Mutex::new(HashMap::new()),
+            loads_after_restore: Mutex::new(HashMap::new()),
             restored_session_histories: Mutex::new(HashMap::new()),
             auxiliary_views: Mutex::new(HashSet::new()),
             dictation_views: Mutex::new(HashSet::new()),
@@ -2018,6 +2022,10 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.loads_after_restore
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
         let _ = self.core.invoke(Command::Vim(VimCommand::RegisterAuxiliaryPage {
             tab_id: TabId(view_id),
             registered: false,
@@ -2495,6 +2503,10 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.loads_after_restore
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
         self.embedder_focus_reported
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -2598,6 +2610,15 @@ impl HubTabAdapter {
             let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
             media.entry(view_id).or_default().is_loading = is_loading;
         }
+        if !is_loading
+            && let Some(url) = self
+                .loads_after_restore
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&view_id)
+        {
+            load_in_hub(view_id, url);
+        }
         self.core.feed_tab_updated(
             self.tab_id_for_view(view_id),
             TabUpdate {
@@ -2623,6 +2644,100 @@ impl HubTabAdapter {
             command: command.to_string(),
             target: format!("Hub view for tab {}", tab_id.0),
         })
+    }
+
+    /// Gives an unloaded tab its view again, with its session history (sessionStorage, mute, back/forward), without
+    /// bringing it to the front. Loads the tab's own URL when `load_saved` and the history did not restore a page.
+    /// Returns the new view and whether its history was restored; `Ok(None)` when the tab has a view already or does
+    /// not exist.
+    pub(crate) fn wake_tab_view(&self, tab_id: TabId, load_saved: bool) -> Result<Option<(u64, bool)>, CommandError> {
+        let (existing_tab, is_private) = {
+            let model = self.core.model();
+            (model.tab(tab_id).cloned(), model.private_tabs.contains(&tab_id))
+        };
+        if let Some(tab) = existing_tab
+            && tab.view_id.is_none()
+        {
+            let discarded = self
+                .discarded_tabs
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&tab_id);
+            let restored_history_hex = self
+                .restored_session_histories
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&tab_id);
+            let (_, device_pixel_ratio) = self.viewport();
+            let hub = hub::connection();
+            // NB: A tab that loads again does so in its own space's container.
+            let container = if is_private {
+                None
+            } else {
+                tab.space_id
+                    .and_then(|space| container_of_space(&self.core.model(), space))
+            };
+            let created = create_tab_view(
+                Hub_NewViewRequest {
+                    is_private: if is_private {
+                        WebView_IsPrivate::Yes
+                    } else {
+                        WebView_IsPrivate::No
+                    },
+                    device_pixel_ratio,
+                    maximum_frames_per_second: page_frame_rate(),
+                    display_id: page_display_id(),
+                    high_dynamic_range_headroom: None,
+                    system_theme: crate::page_style::system_theme(),
+                    screen_rects: None,
+                    owner_view_id: None,
+                    websites_prefer_dark: false,
+                    is_tab: true,
+                },
+                container,
+            )
+            .map_err(|error| CommandError::Failed(format!("unable to restore discarded tab view: {error}")))?;
+            let new_view_id = created.view_id;
+            self.view_to_tab
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(new_view_id, tab_id);
+            self.core.set_tab_view_id(tab_id, Some(new_view_id));
+            self.set_up_view(new_view_id, !is_private);
+            self.record_capabilities(new_view_id, &created.state);
+            // Restore sessionStorage & mute state first (matching Ladybird `UI/Qt/Tab.cpp::ensure_loaded`),
+            // then restore session history or fall back to loading the preserved URL directly.
+            let (discarded_tab_state_id, saved_url) = match discarded {
+                Some((id, url)) => (id, Some(url)),
+                None => (None, None),
+            };
+            if let Some(discarded_tab_state_id) = discarded_tab_state_id {
+                hub.post_or_log(server::ViewRestoreStateOfDiscardedTab {
+                    view_id: new_view_id,
+                    discarded_tab_state_id,
+                });
+            }
+            let mut restored_from_snapshot = false;
+            if let Some(hex) = restored_history_hex
+                && let Ok(snapshot) = hub_protocol::decode_session_history_snapshot_hex(&hex)
+                && let Ok(reply) = hub.send_sync(server::ViewRestoreSessionHistoryFromSnapshot {
+                    view_id: new_view_id,
+                    snapshot,
+                })
+            {
+                restored_from_snapshot = reply.restored;
+            }
+            if load_saved && !restored_from_snapshot {
+                let target_url = saved_url
+                    .filter(|url| !url.is_empty())
+                    .or_else(|| (!tab.url.is_empty()).then_some(tab.url));
+                if let Some(url) = target_url {
+                    load_in_hub(new_view_id, URL_URL::from_serialization(url));
+                }
+            }
+            return Ok(Some((new_view_id, restored_from_snapshot)));
+        }
+        Ok(None)
     }
 }
 
@@ -3226,6 +3341,10 @@ impl TabSource for HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.loads_after_restore
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
         self.embedder_focus_reported
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -3325,90 +3444,7 @@ impl TabSource for HubTabAdapter {
     }
 
     fn activate_tab(&self, tab_id: TabId) -> CommandResult {
-        let (existing_tab, is_private) = {
-            let model = self.core.model();
-            (model.tab(tab_id).cloned(), model.private_tabs.contains(&tab_id))
-        };
-        if let Some(tab) = existing_tab
-            && tab.view_id.is_none()
-        {
-            let discarded = self
-                .discarded_tabs
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&tab_id);
-            let restored_history_hex = self
-                .restored_session_histories
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&tab_id);
-            let (_, device_pixel_ratio) = self.viewport();
-            let hub = hub::connection();
-            // NB: A tab that loads again does so in its own space's container.
-            let container = if is_private {
-                None
-            } else {
-                tab.space_id
-                    .and_then(|space| container_of_space(&self.core.model(), space))
-            };
-            let created = create_tab_view(
-                Hub_NewViewRequest {
-                    is_private: if is_private {
-                        WebView_IsPrivate::Yes
-                    } else {
-                        WebView_IsPrivate::No
-                    },
-                    device_pixel_ratio,
-                    maximum_frames_per_second: page_frame_rate(),
-                    display_id: page_display_id(),
-                    high_dynamic_range_headroom: None,
-                    system_theme: crate::page_style::system_theme(),
-                    screen_rects: None,
-                    owner_view_id: None,
-                    websites_prefer_dark: false,
-                    is_tab: true,
-                },
-                container,
-            )
-            .map_err(|error| CommandError::Failed(format!("unable to restore discarded tab view: {error}")))?;
-            let new_view_id = created.view_id;
-            self.view_to_tab
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(new_view_id, tab_id);
-            self.core.set_tab_view_id(tab_id, Some(new_view_id));
-            self.set_up_view(new_view_id, !is_private);
-            self.record_capabilities(new_view_id, &created.state);
-            // Restore sessionStorage & mute state first (matching Ladybird `UI/Qt/Tab.cpp::ensure_loaded`),
-            // then restore session history or fall back to loading the preserved URL directly.
-            let (discarded_tab_state_id, saved_url) = match discarded {
-                Some((id, url)) => (id, Some(url)),
-                None => (None, None),
-            };
-            if let Some(discarded_tab_state_id) = discarded_tab_state_id {
-                hub.post_or_log(server::ViewRestoreStateOfDiscardedTab {
-                    view_id: new_view_id,
-                    discarded_tab_state_id,
-                });
-            }
-            let mut restored_from_snapshot = false;
-            if let Some(hex) = restored_history_hex
-                && let Ok(snapshot) = hub_protocol::decode_session_history_snapshot_hex(&hex)
-                && let Ok(reply) = hub.send_sync(server::ViewRestoreSessionHistoryFromSnapshot {
-                    view_id: new_view_id,
-                    snapshot,
-                })
-            {
-                restored_from_snapshot = reply.restored;
-            }
-            if !restored_from_snapshot {
-                let target_url = saved_url
-                    .filter(|url| !url.is_empty())
-                    .or_else(|| (!tab.url.is_empty()).then_some(tab.url));
-                if let Some(url) = target_url {
-                    load_in_hub(new_view_id, URL_URL::from_serialization(url));
-                }
-            }
+        if let Some((new_view_id, _)) = self.wake_tab_view(tab_id, true)? {
             self.activate_view_for_tab(new_view_id, tab_id);
             return Ok(());
         }
@@ -3477,6 +3513,10 @@ impl TabSource for HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
+        self.loads_after_restore
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
         self.embedder_focus_reported
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -3502,6 +3542,10 @@ impl TabSource for HubTabAdapter {
     }
 
     fn reload(&self, tab_id: TabId, bypass_cache: bool) -> CommandResult {
+        // Reloading an unloaded tab is loading it.
+        if self.wake_tab_view(tab_id, true)?.is_some() {
+            return Ok(());
+        }
         let view_id = self.view_id_for_tab(tab_id, "navigation.reload")?;
         hub::connection().post_or_log(server::ViewReload {
             view_id,
@@ -3521,12 +3565,18 @@ impl TabSource for HubTabAdapter {
     }
 
     fn load_url(&self, tab_id: TabId, input: &str) -> CommandResult {
-        let view_id = self.view_id_for_tab(tab_id, "navigation.load_url")?;
         let Some(url) = location::url_for_location(input, &startup().settings.search_url) else {
             return Err(CommandError::InvalidArgument {
                 command: "navigation.load_url".to_string(),
                 message: "location input is empty".to_string(),
             });
+        };
+        // An unloaded tab loads in place, behind the current one, as a discarded tab does in Chrome when an extension
+        // navigates it; its back history is kept.
+        let woken = self.wake_tab_view(tab_id, false)?;
+        let view_id = match woken {
+            Some((view_id, _)) => view_id,
+            None => self.view_id_for_tab(tab_id, "navigation.load_url")?,
         };
         let is_private = self.core.model().private_tabs.contains(&tab_id);
         let upgraded = self.core.apply_https_only_upgrade(url.as_str(), is_private);
@@ -3535,6 +3585,13 @@ impl TabSource for HubTabAdapter {
         } else {
             url
         };
+        if woken.is_some_and(|(_, restored)| restored) {
+            self.loads_after_restore
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(view_id, url);
+            return Ok(());
+        }
         load_in_hub(view_id, url);
         Ok(())
     }

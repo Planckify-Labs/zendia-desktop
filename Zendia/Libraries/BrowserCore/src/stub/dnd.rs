@@ -9,7 +9,7 @@
 use super::StubBackend;
 use crate::BrowserCore;
 use crate::commands::{Command, CommandError, CommandResult};
-use crate::dnd::{self, DragPayload, DropTarget};
+use crate::dnd::{self, DragPayload, DropAskTarget, DropTarget};
 use crate::model::{SpaceId, TabId, TabMoveTarget};
 use crate::tab_source::TabSource;
 use std::sync::Arc;
@@ -30,6 +30,11 @@ impl StubBackend {
                 payload,
                 in_background,
             } => self.handle_dnd_drop(target, payload, in_background),
+            Command::DndAsk {
+                payload,
+                target,
+                prompt_id,
+            } => self.handle_dnd_ask(payload, target, prompt_id),
             other => Err(CommandError::UnknownCommand(other.name().to_string())),
         }
     }
@@ -115,6 +120,55 @@ impl StubBackend {
         self.handle_tab_new_at(Some(url), target, activate, tab_source)
     }
 
+    fn handle_dnd_ask(&self, payload: DragPayload, target: DropAskTarget, prompt_id: Option<String>) -> CommandResult {
+        let refused = |message: &str| CommandError::InvalidArgument {
+            command: "dnd.ask".to_string(),
+            message: message.to_string(),
+        };
+        let accepted = match &target {
+            DropAskTarget::Agent => dnd::accepts_drop(&DropTarget::AgentComposer, &payload),
+            DropAskTarget::WebChat { site_id, .. } => dnd::accepts_drop(
+                &DropTarget::WebChat {
+                    site_id: site_id.clone(),
+                },
+                &payload,
+            ),
+        };
+        if !accepted {
+            return Err(refused("the agent and web chat do not take this payload"));
+        }
+        if let Some(ref id) = prompt_id {
+            let kind = dnd::drop_ask_kind(&payload).ok_or_else(|| refused("this payload takes no prompt"))?;
+            let custom_json = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.model.settings.webchat_custom_prompts_json.clone()
+            };
+            let fits = crate::webchat::find_prompt(id, kind, &custom_json)
+                .is_some_and(|prompt| prompt.on.is_empty() || prompt.on.contains(&kind));
+            if !fits {
+                return Err(refused(&format!("no prompt `{id}` for this payload")));
+            }
+        }
+        if let DropAskTarget::WebChat {
+            site_id: Some(site_id), ..
+        } = &target
+        {
+            let known = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.model.chat_sites.iter().any(|s| &s.id == site_id)
+            };
+            if !known {
+                return Err(refused(&format!("unknown web chat site `{}`", site_id.0)));
+            }
+        }
+        self.request_view(crate::events::ViewRequest::DndAsk {
+            payload,
+            target,
+            prompt_id,
+        });
+        Ok(())
+    }
+
     fn handle_dnd_drop(&self, target: DropTarget, payload: DragPayload, in_background: bool) -> CommandResult {
         if !dnd::accepts_drop(&target, &payload) {
             return Err(CommandError::InvalidArgument {
@@ -140,6 +194,75 @@ mod tests {
     use crate::dnd::{DragPayload, DropTarget};
     use crate::model::{HistoryEntryId, SpaceId, TabMoveTarget};
     use crate::split::DropZone;
+
+    #[test]
+    fn dnd_ask_parses_checks_and_reaches_the_view() {
+        let core = StubBackend::new();
+        let rx = core.subscribe();
+        let site = core.model().chat_sites[0].id.clone();
+        let cmd = Command::from_name_and_args(
+            "dnd.ask",
+            &[
+                ("target".to_string(), "webchat".to_string()),
+                ("site_id".to_string(), site.0.clone()),
+                ("kind".to_string(), "text".to_string()),
+                ("text".to_string(), "hello".to_string()),
+                ("prompt_id".to_string(), "explain".to_string()),
+            ],
+        )
+        .unwrap();
+        core.invoke(cmd).unwrap();
+        let mut seen = false;
+        while let Ok(event) = rx.try_recv() {
+            if let crate::events::Event::ViewRequested {
+                request: crate::events::ViewRequest::DndAsk { prompt_id, target, .. },
+                ..
+            } = event
+            {
+                assert_eq!(prompt_id.as_deref(), Some("explain"));
+                assert_eq!(
+                    target,
+                    DropAskTarget::WebChat {
+                        site_id: Some(site.clone()),
+                        all: false
+                    }
+                );
+                seen = true;
+            }
+        }
+        assert!(seen);
+        // A prompt that does not fit the payload, files with a prompt, and unknown sites are refused.
+        let text = DragPayload::Text { text: "hi".into() };
+        assert!(
+            core.invoke(Command::DndAsk {
+                payload: text.clone(),
+                target: DropAskTarget::Agent,
+                prompt_id: Some("describe".into()),
+            })
+            .is_err()
+        );
+        assert!(
+            core.invoke(Command::DndAsk {
+                payload: DragPayload::Files {
+                    paths: vec!["/tmp/x.pdf".into()]
+                },
+                target: DropAskTarget::Agent,
+                prompt_id: Some("summarize".into()),
+            })
+            .is_err()
+        );
+        assert!(
+            core.invoke(Command::DndAsk {
+                payload: text,
+                target: DropAskTarget::WebChat {
+                    site_id: Some(crate::model::ChatSiteId::new("nope")),
+                    all: false
+                },
+                prompt_id: None,
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn tab_new_at_inserts_at_requested_index_in_space() {

@@ -37,6 +37,9 @@ pub struct SidebarDragState {
     pub target: Option<TabMoveTarget>,
     /// Set by the page area while the pointer is over the page; releasing then splits instead of reordering.
     pub page_drop: Option<PageDrop>,
+    /// Set while the pointer is over the agent or web chat panel: releasing asks there about the tab's page
+    /// (`dnd.ask`) instead of reordering.
+    pub panel_drop: Option<(zendia_browser_core::dnd::DropAskTarget, Option<String>)>,
     /// When true, renders a deterministic static drag preview (used by the UI gallery).
     pub is_preview: bool,
 }
@@ -442,7 +445,13 @@ impl SidebarViewState {
             self.clear_tab_selection();
         }
         let tab_id = drag.tab_id;
-        if detached {
+        if let Some((target, prompt_id)) = drag.panel_drop {
+            core.invoke_or_log(Command::DndAsk {
+                payload: zendia_browser_core::dnd::DragPayload::Tabs { tab_ids: dragged_tabs },
+                target,
+                prompt_id,
+            });
+        } else if detached {
             core.invoke_or_log(Command::TabDetachToNewWindow { tab_id });
         } else if let Some(page_drop) = drag.page_drop {
             core.invoke_or_log(Command::SplitDrop {

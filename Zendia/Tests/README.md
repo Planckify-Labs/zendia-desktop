@@ -2,3 +2,12 @@
 
 Tests that span processes: for example a key typed in the UI process reaching a page through InputServer, or an agent
 command running end to end. Tests of a single crate stay in that crate. The cgx-webext conformance runner goes here too.
+
+## Extensions
+
+- `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,
+  `tabs.update` and `tabs.reload` against the built browser, on a fresh start and on tabs the session restored without
+  views. It guards the `host.*` answers the UI gives cgx-webext (the table at the top of its `browser_api.rs`): when
+  they drifted, every `tabs.create` failed and AdGuard stayed on "Loading extension..." for good. Run it after changing
+  `UI/Freya/src/extensions.rs`, tab views in `hub_adapter.rs`, or cgx-webext. Build every binary first
+  (`cargo build --release --workspace --bins`): `zendia` runs the `zendia-extension-server` beside it.

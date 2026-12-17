@@ -28,6 +28,7 @@ use zendia_automation::{AutomationRequest, AutomationResponse, WebChatFilePayloa
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::SidePanelId;
+use zendia_browser_core::dnd::DragPayload;
 use zendia_browser_core::model::{ChatSite, ChatSiteId, TabId};
 use zendia_browser_core::picker::{PickerItem, PickerLayout, PickerRequest};
 use zendia_browser_core::region::RegionRect;
@@ -76,6 +77,116 @@ struct PreparedAsk {
     remember_put_back: bool,
     lang_code: String,
     default_send: bool,
+}
+
+/// What a drop on the agent becomes ([`WebChatController::agent_drop`]).
+pub struct AgentDropResult {
+    /// The message text: the prompt when one was chosen, else what the drop adds (text, an address).
+    pub text: String,
+    /// Files to attach as `(name, MIME type, bytes)`.
+    pub files: Vec<(String, String, Vec<u8>)>,
+    /// Whether the message goes at once.
+    pub send: bool,
+}
+
+/// A toast when nothing could be read from a drop (an image a page would not give, a video with no frame).
+const TOAST_DROP_UNREADABLE: &str = "Could not read what was dropped.";
+
+/// A toast when a prompt about a video frame finds no picture (audio, or a page that would not give its frame).
+const TOAST_NO_FRAME: &str = "No video frame to ask about.";
+
+/// The source hint the Automation World reads as "the video playing in this page" (`webChatImage`).
+const PLAYING_VIDEO_HINT: &str = "zendia:playing-video";
+
+/// A drop, read: what its prompts fill in and what it attaches.
+#[derive(Clone)]
+struct DropSubject {
+    /// The prompts' kind (`None`: files, which only attach).
+    kind: Option<AskKind>,
+    input: AskTemplateInput,
+    files: Vec<WebChatFilePayload>,
+    page_topic: Option<String>,
+    tab_id: Option<TabId>,
+    /// A page or link with readable text: the title its Markdown file is named after.
+    page_title_for_file: Option<String>,
+}
+
+impl DropSubject {
+    /// What a drop puts in a chat site's box without a prompt: the text itself, or the kind's "Ask…" template (a
+    /// page's or link's title, address and text; each tab's; an image's or frame's source).
+    fn plain_webchat_text(&self) -> String {
+        match self.kind {
+            Some(AskKind::Selection) => self.input.text.clone(),
+            Some(kind) => {
+                let values = template_values(&self.input, DEFAULT_TEXT_LIMIT, DEFAULT_PAGE_LIMIT);
+                render_prompt_template(&ask_prompt(kind).prompt, &values)
+                    .trim_end()
+                    .to_string()
+            }
+            None => String::new(),
+        }
+    }
+
+    /// What a drop puts in the agent's message without a prompt (its content goes as files).
+    fn plain_agent_text(&self) -> String {
+        let input = &self.input;
+        match self.kind {
+            Some(AskKind::Selection) => input.text.clone(),
+            Some(AskKind::Link) => input.url.clone(),
+            Some(AskKind::Page | AskKind::Video) => {
+                if input.title.trim().is_empty() || input.title == input.url {
+                    input.url.clone()
+                } else {
+                    format!("{} \u{2014} {}", input.title, input.url)
+                }
+            }
+            Some(AskKind::Tabs) => input
+                .tabs
+                .iter()
+                .map(|t| format!("{} \u{2014} {}", t.title, t.url))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        }
+    }
+
+    /// The readable text of a dropped page, link or tabs, as Markdown files.
+    fn content_files(&self) -> Vec<(String, String, Vec<u8>)> {
+        let as_file = |title: &str, url: &str, text: &str| {
+            let stem: String = title
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                        c
+                    } else {
+                        ' '
+                    }
+                })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let stem: String = stem.chars().take(60).collect();
+            let stem = if stem.is_empty() { "page".to_string() } else { stem };
+            let body = format!("# {title}\n\n{url}\n\n{}\n", text.trim());
+            (format!("{stem}.md"), "text/markdown".to_string(), body.into_bytes())
+        };
+        match self.kind {
+            Some(AskKind::Link | AskKind::Page) => self
+                .page_title_for_file
+                .as_ref()
+                .map(|title| vec![as_file(title, &self.input.url, &self.input.page)])
+                .unwrap_or_default(),
+            Some(AskKind::Tabs) => self
+                .input
+                .tabs
+                .iter()
+                .filter(|t| !t.text.trim().is_empty())
+                .map(|t| as_file(&t.title, &t.url, &t.text))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -506,6 +617,355 @@ impl WebChatController {
             .spawn(move || {
                 this.execute_drop_data(site_id, text, urls, title, local_x, local_y);
             });
+    }
+
+    /// Something dropped on the web chat panel that asks about itself (`dnd.ask`): with `prompt_id` its prompt is sent
+    /// at once to `target`; without one, its content (a page's or link's text, an image, a video frame, files, text)
+    /// goes into the site's box, unsent.
+    pub fn ask_dropped(self: &Arc<Self>, payload: DragPayload, target: WebChatAskTarget, prompt_id: Option<String>) {
+        let this = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("zendia-webchat-drop-ask".into())
+            .spawn(move || {
+                let Some(subject) = this.resolve_drop_subject(&payload) else {
+                    this.core.show_webchat_toast(TOAST_DROP_UNREADABLE);
+                    return;
+                };
+                if prompt_id.is_some() && subject.kind == Some(AskKind::Video) && subject.files.is_empty() {
+                    this.core.show_webchat_toast(TOAST_NO_FRAME);
+                    return;
+                }
+                match (prompt_id, subject.kind) {
+                    (Some(prompt_id), Some(kind)) => {
+                        let lang_code = this.ask_language();
+                        let prep = PreparedAsk {
+                            target,
+                            tab_id: subject.tab_id,
+                            kind,
+                            input: subject.input,
+                            files: subject.files,
+                            page_topic: subject.page_topic,
+                            remember_put_back: false,
+                            lang_code,
+                            default_send: true,
+                        };
+                        this.dispatch_prepared(prep, &prompt_id, true);
+                    }
+                    _ => {
+                        let text = subject.plain_webchat_text();
+                        this.deliver_to_targets(&target, text, subject.files, false, None, None);
+                    }
+                }
+            });
+    }
+
+    /// What a drop on the agent becomes, off the UI thread: the message text, the files to attach (name, MIME, bytes)
+    /// and whether it sends at once (a prompt was chosen). Page and link content goes as a Markdown file.
+    pub fn agent_drop(&self, payload: &DragPayload, prompt_id: Option<&str>) -> Result<AgentDropResult, &'static str> {
+        let subject = self.resolve_drop_subject(payload).ok_or(TOAST_DROP_UNREADABLE)?;
+        let mut files: Vec<(String, String, Vec<u8>)> = subject
+            .files
+            .iter()
+            .filter_map(|f| {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(&f.data_base64).ok()?;
+                Some((f.name.clone(), f.mime.clone(), bytes))
+            })
+            .collect();
+        if prompt_id.is_some() && subject.kind == Some(AskKind::Video) && subject.files.is_empty() {
+            return Err(TOAST_NO_FRAME);
+        }
+        if let (Some(prompt_id), Some(kind)) = (prompt_id, subject.kind) {
+            let custom_json = self.core.model().settings.webchat_custom_prompts_json.clone();
+            let prompt = find_prompt(prompt_id, kind, &custom_json).ok_or(TOAST_DROP_UNREADABLE)?;
+            let mut input = subject.input.clone();
+            input.lang = language_name(&self.ask_language());
+            let values = template_values(&input, DEFAULT_TEXT_LIMIT, DEFAULT_PAGE_LIMIT);
+            let text = render_prompt_template(&prompt.prompt, &values);
+            return Ok(AgentDropResult {
+                text,
+                files,
+                send: true,
+            });
+        }
+        files.extend(subject.content_files());
+        Ok(AgentDropResult {
+            text: subject.plain_agent_text(),
+            files,
+            send: false,
+        })
+    }
+
+    fn ask_language(&self) -> String {
+        self.core
+            .model()
+            .webchat_recent_languages
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "en".to_string())
+    }
+
+    /// Reads what a drop stands for: the text, a link's page, an image's bytes, a tab's page (or each tab's), the
+    /// frame a video shows with its time, or files.
+    fn resolve_drop_subject(&self, payload: &DragPayload) -> Option<DropSubject> {
+        let model = self.core.model();
+        let lang = language_name(&self.ask_language());
+        let active_tab = model.active_tab;
+        let tab_meta = |tid: TabId| {
+            model
+                .tab(tid)
+                .map(|t| (t.display_title(), t.url.clone()))
+                .unwrap_or_default()
+        };
+        let subject = match payload {
+            DragPayload::Text { text } => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                let (title, url) = active_tab.map(tab_meta).unwrap_or_default();
+                DropSubject {
+                    kind: Some(AskKind::Selection),
+                    page_topic: topic_of(&url),
+                    input: AskTemplateInput {
+                        text,
+                        title,
+                        url,
+                        lang,
+                        ..Default::default()
+                    },
+                    files: Vec::new(),
+                    tab_id: active_tab,
+                    page_title_for_file: None,
+                }
+            }
+            DragPayload::Link { .. } | DragPayload::HistoryEntry { .. } | DragPayload::Bookmark { .. } => {
+                let (url, title) = match payload {
+                    DragPayload::HistoryEntry { url, title, .. } | DragPayload::Bookmark { url, title, .. } => {
+                        (url.clone(), Some(title.clone()))
+                    }
+                    DragPayload::Link { url, title } => (url.clone(), title.clone()),
+                    _ => return None,
+                };
+                let (fetched_title, page) = self.fetch_link_text(active_tab, &url);
+                let title = Some(fetched_title)
+                    .filter(|t| !t.trim().is_empty())
+                    .or(title.filter(|t| !t.trim().is_empty()))
+                    .unwrap_or_else(|| url.clone());
+                DropSubject {
+                    kind: Some(AskKind::Link),
+                    page_topic: topic_of(&url),
+                    page_title_for_file: (!page.trim().is_empty()).then(|| title.clone()),
+                    input: AskTemplateInput {
+                        title,
+                        url,
+                        page,
+                        lang,
+                        ..Default::default()
+                    },
+                    files: Vec::new(),
+                    tab_id: active_tab,
+                }
+            }
+            DragPayload::Image {
+                url,
+                path,
+                title,
+                source_tab_id,
+                bytes,
+                mime,
+            } => {
+                let (name, mime, bytes) = self.resolve_dropped_image_bytes(WebChatImageAttachment {
+                    url: url.clone(),
+                    path: path.clone(),
+                    title: title.clone(),
+                    source_tab_id: *source_tab_id,
+                    bytes: bytes.clone(),
+                    mime: mime.clone(),
+                })?;
+                let tab = source_tab_id.or(active_tab);
+                let (title, url) = tab.map(tab_meta).unwrap_or_default();
+                DropSubject {
+                    kind: Some(AskKind::Image),
+                    page_topic: topic_of(&url),
+                    input: AskTemplateInput {
+                        title,
+                        url,
+                        lang,
+                        ..Default::default()
+                    },
+                    files: vec![WebChatFilePayload {
+                        name,
+                        mime,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    }],
+                    tab_id: tab,
+                    page_title_for_file: None,
+                }
+            }
+            DragPayload::Tabs { tab_ids } if tab_ids.len() == 1 => {
+                let tid = tab_ids[0];
+                let (title, url, page) = self.read_tab_page(tid);
+                DropSubject {
+                    kind: Some(AskKind::Page),
+                    page_topic: topic_of(&url),
+                    page_title_for_file: (!page.trim().is_empty()).then(|| title.clone()),
+                    input: AskTemplateInput {
+                        title,
+                        url,
+                        page,
+                        lang,
+                        ..Default::default()
+                    },
+                    files: Vec::new(),
+                    tab_id: Some(tid),
+                }
+            }
+            DragPayload::Tabs { tab_ids } => {
+                let tabs: Vec<AskTabContent> = tab_ids
+                    .iter()
+                    .take(MAX_ASK_TABS)
+                    .map(|&tid| {
+                        let (title, url, text) = self.read_tab_page(tid);
+                        AskTabContent { title, url, text }
+                    })
+                    .collect();
+                if tabs.is_empty() {
+                    return None;
+                }
+                DropSubject {
+                    kind: Some(AskKind::Tabs),
+                    page_topic: None,
+                    input: AskTemplateInput {
+                        lang,
+                        tabs,
+                        ..Default::default()
+                    },
+                    files: Vec::new(),
+                    tab_id: tab_ids.first().copied(),
+                    page_title_for_file: None,
+                }
+            }
+            DragPayload::Video {
+                tab_id,
+                url,
+                title,
+                time_ms,
+            } => {
+                let data = self
+                    .eval_tab_webchat(
+                        *tab_id,
+                        AutomationRequest::WebChatImage {
+                            click_x: None,
+                            click_y: None,
+                            mark: None,
+                            src: Some(PLAYING_VIDEO_HINT.to_string()),
+                        },
+                    )
+                    .ok()
+                    .filter(|d| d.get("found").and_then(Value::as_bool).unwrap_or(false));
+                // Audio has no picture: the drop is then its link at the time only.
+                let file = data
+                    .as_ref()
+                    .and_then(|d| self.resolve_image_payload(*tab_id, Some(d), None, true));
+                let (tab_title, tab_url) = tab_meta(*tab_id);
+                let secs = data
+                    .as_ref()
+                    .and_then(|d| d.get("time").and_then(Value::as_f64))
+                    .or(time_ms.map(|ms| ms as f64 / 1000.0));
+                let page_url = if tab_url.is_empty() { url.clone() } else { tab_url };
+                let at_url = secs
+                    .map(|secs| zendia_browser_core::dnd::timestamped_url(&page_url, secs))
+                    .unwrap_or(page_url);
+                let name = title.clone().filter(|t| !t.trim().is_empty()).unwrap_or(tab_title);
+                let title = match secs {
+                    Some(secs) => format!("{name} at {}", zendia_browser_core::dnd::format_media_time(secs)),
+                    None => name,
+                };
+                DropSubject {
+                    kind: Some(AskKind::Video),
+                    page_topic: topic_of(&at_url),
+                    input: AskTemplateInput {
+                        title,
+                        url: at_url,
+                        lang,
+                        ..Default::default()
+                    },
+                    files: file.into_iter().collect(),
+                    tab_id: Some(*tab_id),
+                    page_title_for_file: None,
+                }
+            }
+            DragPayload::Files { .. } | DragPayload::Download { .. } => {
+                let files: Vec<WebChatFilePayload> = filter_dropped_files(&payload.local_paths())
+                    .into_iter()
+                    .filter_map(|path| {
+                        let bytes = std::fs::read(&path).ok()?;
+                        let mime = infer_mime_type(&path, &bytes);
+                        let name = path.file_name()?.to_str()?.to_string();
+                        Some(WebChatFilePayload {
+                            name,
+                            mime,
+                            data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        })
+                    })
+                    .collect();
+                if files.is_empty() {
+                    return None;
+                }
+                DropSubject {
+                    kind: None,
+                    page_topic: None,
+                    input: AskTemplateInput {
+                        lang,
+                        ..Default::default()
+                    },
+                    files,
+                    tab_id: None,
+                    page_title_for_file: None,
+                }
+            }
+        };
+        Some(subject)
+    }
+
+    /// A tab's page as `(title, url, text)`: read from its live page, else fetched from its address (an unloaded
+    /// tab), else only its title and address.
+    fn read_tab_page(&self, tab_id: TabId) -> (String, String, String) {
+        let model = self.core.model();
+        let (title, url) = model
+            .tab(tab_id)
+            .map(|t| (t.display_title(), t.url.clone()))
+            .unwrap_or_default();
+        if self.adapter.view_id_for_tab_opt(tab_id).is_some()
+            && let Ok(data) = self.eval_tab_webchat(tab_id, AutomationRequest::WebChatPage)
+        {
+            let text = data.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            if !text.trim().is_empty() {
+                let title = data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or(title);
+                let url = data
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or(url);
+                return (title, url, text);
+            }
+        }
+        if url.starts_with("http://") || url.starts_with("https://") {
+            let (fetched_title, text) = self.fetch_link_text(Some(tab_id), &url);
+            let title = if fetched_title.trim().is_empty() {
+                title
+            } else {
+                fetched_title
+            };
+            return (title, url, text);
+        }
+        (title, url, String::new())
     }
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -1274,25 +1734,57 @@ impl WebChatController {
 
         let is_http = (raw_url.len() >= 7 && raw_url[..7].eq_ignore_ascii_case("http://"))
             || (raw_url.len() >= 8 && raw_url[..8].eq_ignore_ascii_case("https://"));
-        if !is_http {
-            return None;
-        }
         let source_tab = image.source_tab_id.or_else(|| self.core.model().active_tab);
-        let source_view = source_tab.and_then(|tid| self.adapter.view_id_for_tab_opt(tid));
-        let cookies = self
-            .adapter
-            .cookies_for_url(source_view, &raw_url)
-            .or_else(|| source_view.and_then(|_| self.adapter.cookies_for_url(None, &raw_url)));
-        let (bytes, mime) = fetch_url_bytes_with_limit(
-            &raw_url,
-            cookies.as_deref(),
-            MAX_DROPPED_IMAGE_BYTES,
-            IMAGE_FETCH_TIMEOUT,
-        )?;
-        if bytes.is_empty() || bytes.len() > MAX_DROPPED_IMAGE_BYTES || !mime.starts_with("image/") {
+        if is_http {
+            let source_view = source_tab.and_then(|tid| self.adapter.view_id_for_tab_opt(tid));
+            let cookies = self
+                .adapter
+                .cookies_for_url(source_view, &raw_url)
+                .or_else(|| source_view.and_then(|_| self.adapter.cookies_for_url(None, &raw_url)));
+            if let Some((bytes, mime)) = fetch_url_bytes_with_limit(
+                &raw_url,
+                cookies.as_deref(),
+                MAX_DROPPED_IMAGE_BYTES,
+                IMAGE_FETCH_TIMEOUT,
+            ) && !bytes.is_empty()
+                && bytes.len() <= MAX_DROPPED_IMAGE_BYTES
+                && mime.starts_with("image/")
+            {
+                let name = dropped_image_filename(Some(&raw_url), None, image.title.as_deref(), &mime);
+                return Some((name, mime, bytes));
+            }
+        }
+
+        // 4. Only the page can read it (a `blob:` URL, or a server that refuses a fetch from outside the page): the
+        //    page that showed the image draws it.
+        let tab_id = image.source_tab_id?;
+        let data = self
+            .eval_tab_webchat(
+                tab_id,
+                AutomationRequest::WebChatImage {
+                    click_x: None,
+                    click_y: None,
+                    mark: None,
+                    src: Some(raw_url.clone()),
+                },
+            )
+            .ok()?;
+        if !data.get("found").and_then(Value::as_bool).unwrap_or(false) {
             return None;
         }
-        let name = dropped_image_filename(Some(&raw_url), None, image.title.as_deref(), &mime);
+        // Drawn by the page, or (a cross-origin image taints its canvas) cut from the painted page.
+        let file = self.resolve_image_payload(tab_id, Some(&data), None, false)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&file.data_base64)
+            .ok()?;
+        if bytes.is_empty() || bytes.len() > MAX_DROPPED_IMAGE_BYTES {
+            return None;
+        }
+        let mime = Some(file.mime)
+            .filter(|m| m.starts_with("image/"))
+            .or_else(|| sniff_image_mime(&bytes).map(str::to_string))?;
+        // Named by its type: a drawn image is a PNG whatever the URL said.
+        let name = dropped_image_filename(None, None, image.title.as_deref(), &mime);
         Some((name, mime, bytes))
     }
 

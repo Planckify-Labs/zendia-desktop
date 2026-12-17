@@ -200,6 +200,7 @@ impl Component for SplitGroupChip {
                         pointer_y: py,
                         target: None,
                         page_drop: None,
+                        panel_drop: None,
                         is_preview: false,
                     }));
                 }

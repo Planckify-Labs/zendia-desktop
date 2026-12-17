@@ -88,6 +88,145 @@ pub enum DragPayload {
         url: String,
         title: String,
     },
+    /// The video playing in a tab, at the moment it was dragged (from the sidebar's media card): its frame goes to
+    /// the agent or web chat, and `url` is the page's address at that time where the site has one ([`timestamped_url`]).
+    Video {
+        tab_id: TabId,
+        url: String,
+        title: Option<String>,
+        /// Where the video was, in whole milliseconds.
+        time_ms: Option<u64>,
+    },
+}
+
+/// Where a drop that asks something goes ([`crate::commands::Command::DndAsk`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropAskTarget {
+    /// The agent panel's composer, in the window the drop happened in.
+    Agent,
+    /// A web chat site: `site_id` (the active one when `None`), or every site when `all`.
+    WebChat { site_id: Option<ChatSiteId>, all: bool },
+}
+
+/// What a drop on the agent or web chat stands for, so their prompts apply (`None`: files, downloads; they only
+/// attach).
+pub fn drop_ask_kind(payload: &DragPayload) -> Option<crate::webchat::AskKind> {
+    use crate::webchat::AskKind;
+    match payload {
+        DragPayload::Text { text } if !text.trim().is_empty() => Some(AskKind::Selection),
+        DragPayload::Link { url, .. } | DragPayload::HistoryEntry { url, .. } | DragPayload::Bookmark { url, .. }
+            if !is_disallowed_drop_scheme(url) =>
+        {
+            Some(AskKind::Link)
+        }
+        DragPayload::Image { .. } if payload.webchat_attach_kind().is_some() => Some(AskKind::Image),
+        DragPayload::Tabs { tab_ids } => match tab_ids.len() {
+            0 => None,
+            1 => Some(AskKind::Page),
+            _ => Some(AskKind::Tabs),
+        },
+        DragPayload::Video { .. } => Some(AskKind::Video),
+        _ => None,
+    }
+}
+
+/// The prompts a drop on the agent or web chat offers while hovering, in order: each sends at once. Built-in web
+/// chat prompt ids ([`crate::webchat::builtin_prompts`]).
+pub fn drop_quick_actions(kind: crate::webchat::AskKind) -> &'static [&'static str] {
+    use crate::webchat::AskKind;
+    match kind {
+        AskKind::Selection | AskKind::Editable => &["explain", "summarize", "translate"],
+        AskKind::Link => &["summarize-link"],
+        AskKind::Image => &["describe", "ocr", "translate-image"],
+        AskKind::Video => &["describe", "explain-image"],
+        AskKind::Page => &["summarize-page", "key-points", "translate-page"],
+        AskKind::Tabs => &["summarize-tabs", "compare-tabs"],
+        AskKind::Region => &[],
+    }
+}
+
+/// `url` at `secs` into its video, where the site takes a time in the address (YouTube `t=`, Vimeo `#t=`); other
+/// pages keep their address.
+pub fn timestamped_url(url: &str, secs: f64) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    if !secs.is_finite() || secs < 1.0 {
+        return url.to_string();
+    }
+    let whole = secs.floor() as u64;
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches("www.")
+        .trim_start_matches("m.")
+        .to_string();
+    if host == "youtube.com" || host == "youtu.be" || host == "music.youtube.com" {
+        let kept: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| k != "t" && k != "start")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        parsed
+            .query_pairs_mut()
+            .clear()
+            .extend_pairs(kept)
+            .append_pair("t", &format!("{whole}s"));
+        return parsed.to_string();
+    }
+    if host == "vimeo.com" || host == "player.vimeo.com" {
+        parsed.set_fragment(Some(&format!("t={whole}s")));
+        return parsed.to_string();
+    }
+    url.to_string()
+}
+
+/// The address that searches the web with the image at `image_url`, for `engine` (see
+/// [`DragPayload::image_search_url`]).
+pub fn reverse_image_search_url(engine: &SearchEngine, image_url: &str) -> String {
+    let encoded: String = utf8_percent_encode(image_url, QUERY_ENCODE_SET).collect();
+    let host = url::Url::parse(&engine.search_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default();
+    if host.ends_with("bing.com") {
+        format!("https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{encoded}")
+    } else if host.contains("yandex.") {
+        format!("https://yandex.com/images/search?rpt=imageview&url={encoded}")
+    } else {
+        format!("https://lens.google.com/uploadbyurl?url={encoded}")
+    }
+}
+
+/// Bytes percent-encoded when an address goes in another's query string.
+const QUERY_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'&')
+    .add(b'+')
+    .add(b'<')
+    .add(b'=')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
+
+/// `secs` as the clock a player shows (`1:05`, `1:02:09`).
+pub fn format_media_time(secs: f64) -> String {
+    let total = if secs.is_finite() && secs > 0.0 {
+        secs.floor() as u64
+    } else {
+        0
+    };
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
 /// Every surface in Zendia that can accept a drop.
@@ -213,6 +352,21 @@ pub fn payload_from_page_drag(
     let text = get("text/plain").map(str::trim).filter(|t| !t.is_empty());
 
     if let Some(url) = url {
+        // An image drawn from a `data:` URL (thumbnails, pasted pictures, generated images) carries its own bytes:
+        // the drag holds them, never the URL, so nothing can navigate to it.
+        if source == "image"
+            && let Some((bytes, mime)) =
+                crate::webchat::decode_image_data_url(&url, crate::webchat::MAX_DROPPED_IMAGE_BYTES)
+        {
+            return Some(DragPayload::Image {
+                url: None,
+                path: None,
+                title: None,
+                source_tab_id,
+                bytes: Some(bytes),
+                mime: Some(mime),
+            });
+        }
         if is_disallowed_drop_scheme(&url) {
             return None;
         }
@@ -403,15 +557,28 @@ impl DragPayload {
                     title.clone()
                 }
             }
+            Self::Video {
+                title, url, time_ms, ..
+            } => {
+                let name = title
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or(url.as_str());
+                match time_ms {
+                    Some(ms) => format!("{name} at {}", format_media_time(*ms as f64 / 1000.0)),
+                    None => name.to_string(),
+                }
+            }
         }
     }
 
     /// Secondary subtitle (host/path) for drag preview pills.
     pub fn display_subtitle(&self) -> Option<String> {
         match self {
-            Self::Link { url, .. } | Self::HistoryEntry { url, .. } | Self::Bookmark { url, .. } => {
-                Some(crate::address_bar::display_url_for_result(url))
-            }
+            Self::Link { url, .. }
+            | Self::HistoryEntry { url, .. }
+            | Self::Bookmark { url, .. }
+            | Self::Video { url, .. } => Some(crate::address_bar::display_url_for_result(url)),
             Self::Download { path, .. } => path.parent().map(|p| p.display().to_string()),
             Self::Image { path: Some(p), .. } => p.parent().map(|d| d.display().to_string()),
             Self::Image { url: Some(u), .. } => Some(crate::address_bar::display_url_for_result(u)),
@@ -431,6 +598,7 @@ impl DragPayload {
             Self::Download { .. } => "downloads",
             Self::HistoryEntry { .. } => "history",
             Self::Bookmark { .. } => "bookmark",
+            Self::Video { .. } => "video",
         }
     }
 
@@ -452,11 +620,29 @@ impl DragPayload {
         )
     }
 
+    /// For an image on the web (`http(s)`), the address that searches with it: the search engine's own image search
+    /// where it has one that takes an address (Bing, Yandex), else Google Lens. `None` for other payloads and for
+    /// images that have no web address (their bytes only).
+    pub fn image_search_url(&self, engine: &SearchEngine) -> Option<String> {
+        let Self::Image { url: Some(url), .. } = self else {
+            return None;
+        };
+        let url = url.trim();
+        let lower = url.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return None;
+        }
+        Some(reverse_image_search_url(engine, url))
+    }
+
     /// What a drop puts in the agent's message: dropped text, or a link's address.
     pub fn agent_drop_text(&self) -> Option<String> {
         let text = match self {
             Self::Text { text } => text.as_str(),
-            Self::Link { url, .. } | Self::HistoryEntry { url, .. } | Self::Bookmark { url, .. } => {
+            Self::Link { url, .. }
+            | Self::HistoryEntry { url, .. }
+            | Self::Bookmark { url, .. }
+            | Self::Video { url, .. } => {
                 if is_disallowed_drop_scheme(url) {
                     return None;
                 }
@@ -493,11 +679,12 @@ impl DragPayload {
     pub fn extract_urls(&self, engine: &SearchEngine, disallow_inherit: bool) -> Vec<String> {
         match self {
             Self::Tabs { .. } => Vec::new(),
-            Self::Link { url, .. } | Self::HistoryEntry { url, .. } | Self::Bookmark { url, .. } => {
-                validate_url_candidate(url, engine, disallow_inherit)
-                    .into_iter()
-                    .collect()
-            }
+            Self::Link { url, .. }
+            | Self::HistoryEntry { url, .. }
+            | Self::Bookmark { url, .. }
+            | Self::Video { url, .. } => validate_url_candidate(url, engine, disallow_inherit)
+                .into_iter()
+                .collect(),
             Self::Image { url, path, .. } => {
                 if let Some(u) = url.as_deref()
                     && let Some(valid) = validate_url_candidate(u, engine, disallow_inherit)
@@ -525,7 +712,10 @@ impl DragPayload {
     pub fn extract_address_bar_input(&self, disallow_inherit: bool) -> Option<String> {
         match self {
             Self::Tabs { .. } => None,
-            Self::Link { url, .. } | Self::HistoryEntry { url, .. } | Self::Bookmark { url, .. } => {
+            Self::Link { url, .. }
+            | Self::HistoryEntry { url, .. }
+            | Self::Bookmark { url, .. }
+            | Self::Video { url, .. } => {
                 let trimmed = url.trim();
                 if trimmed.is_empty() || (disallow_inherit && is_disallowed_drop_scheme(trimmed)) {
                     None
@@ -637,6 +827,13 @@ impl DragPayload {
                 let display = title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(url);
                 Some(encode_link_wire(url, display))
             }
+            Self::Video { url, .. } => {
+                let url = url.trim();
+                if url.is_empty() || is_disallowed_drop_scheme(url) {
+                    return None;
+                }
+                Some(encode_link_wire(url, &self.display_label()))
+            }
             Self::HistoryEntry { url, title, .. } | Self::Bookmark { url, title, .. } => {
                 let url = url.trim();
                 if url.is_empty() {
@@ -735,9 +932,13 @@ pub fn accepts_drop(target: &DropTarget, payload: &DragPayload) -> bool {
             _ => payload.extract_address_bar_input(true).is_some(),
         },
         // Files and images attach to the request; text and links go into the message, as a text box takes them.
-        DropTarget::AgentComposer => payload.webchat_attach_kind().is_some() || payload.agent_drop_text().is_some(),
+        DropTarget::AgentComposer => {
+            payload.webchat_attach_kind().is_some()
+                || payload.agent_drop_text().is_some()
+                || drop_ask_kind(payload).is_some()
+        }
         DropTarget::WebChat { .. } => {
-            if payload.webchat_attach_kind().is_some() {
+            if payload.webchat_attach_kind().is_some() || drop_ask_kind(payload).is_some() {
                 return true;
             }
             match payload {
@@ -757,7 +958,11 @@ pub fn accepts_drop(target: &DropTarget, payload: &DragPayload) -> bool {
             DragPayload::Download { .. } => false,
             _ => payload.extract_address_bar_input(true).is_some(),
         },
-        DropTarget::Page { .. } => !payload.local_paths().is_empty(),
+        // Files go to the page's upload areas; text into the field under the pointer (or the page's drop handler).
+        DropTarget::Page { .. } => {
+            !payload.local_paths().is_empty()
+                || matches!(payload, DragPayload::Text { text } if !text.trim().is_empty())
+        }
     }
 }
 
@@ -929,8 +1134,10 @@ pub fn commands_for_drop(
                     .collect()
             }
         },
+        // An image from the web searches with itself (reverse image search); anything else navigates or searches.
         DropTarget::AddressBar => payload
-            .extract_address_bar_input(true)
+            .image_search_url(search_engine)
+            .or_else(|| payload.extract_address_bar_input(true))
             .map(|input| vec![Command::AddressBarSubmit { input, new_tab: false }])
             .unwrap_or_default(),
         DropTarget::DownloadsLibrary => {
@@ -1096,6 +1303,34 @@ mod tests {
             None,
         );
         assert_eq!(script, None);
+        let inline = payload_from_page_drag(
+            &strings(&["text/uri-list", "application/x-zendia-drag-source"]),
+            &strings(&["data:image/png;base64,iVBORw0KGgo=", "image"]),
+            Some(TabId(3)),
+        );
+        assert!(matches!(
+            inline,
+            Some(DragPayload::Image { url: None, bytes: Some(ref b), mime: Some(ref m), source_tab_id: Some(TabId(3)), .. })
+                if b.starts_with(b"\x89PNG") && m == "image/png"
+        ));
+        let inline = inline.unwrap();
+        assert!(accepts_drop(&DropTarget::AgentComposer, &inline));
+        assert!(accepts_drop(
+            &DropTarget::WebChat {
+                site_id: Some(ChatSiteId("chatgpt".into()))
+            },
+            &inline
+        ));
+        assert!(!accepts_drop(&DropTarget::AddressBar, &inline));
+        // A `data:` URL dragged as a link or that is no image still carries nothing.
+        assert_eq!(
+            payload_from_page_drag(
+                &strings(&["text/uri-list", "application/x-zendia-drag-source"]),
+                &strings(&["data:text/html,<b>x</b>", "image"]),
+                None
+            ),
+            None
+        );
         assert_eq!(
             payload_from_page_drag(
                 &strings(&["application/x-zendia-drag-source"]),
@@ -1107,6 +1342,105 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn every_quick_action_is_a_prompt_for_its_kind() {
+        use crate::webchat::{AskKind, find_prompt};
+        for &kind in AskKind::ALL {
+            for id in drop_quick_actions(kind) {
+                assert!(find_prompt(id, kind, "").is_some(), "{id} is no prompt for {kind:?}");
+            }
+        }
+        let tab = DragPayload::Tabs {
+            tab_ids: vec![TabId(1)],
+        };
+        assert_eq!(drop_ask_kind(&tab), Some(AskKind::Page));
+        let tabs = DragPayload::Tabs {
+            tab_ids: vec![TabId(1), TabId(2)],
+        };
+        assert_eq!(drop_ask_kind(&tabs), Some(AskKind::Tabs));
+        assert!(accepts_drop(&DropTarget::AgentComposer, &tab));
+        assert!(accepts_drop(&DropTarget::WebChat { site_id: None }, &tabs));
+        assert_eq!(
+            drop_ask_kind(&DragPayload::Files {
+                paths: vec![PathBuf::from("/tmp/a.pdf")]
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn web_images_dropped_on_the_address_bar_search_with_themselves() {
+        let image = DragPayload::Image {
+            url: Some("https://example.org/a b.png?x=1&y=2".into()),
+            path: None,
+            title: None,
+            source_tab_id: None,
+            bytes: None,
+            mime: None,
+        };
+        let cmds = commands_for_drop(&DropTarget::AddressBar, &image, &engine(), false);
+        assert_eq!(
+            cmds,
+            vec![Command::AddressBarSubmit {
+                input: "https://lens.google.com/uploadbyurl?url=https://example.org/a%20b.png%3Fx%3D1%26y%3D2".into(),
+                new_tab: false
+            }]
+        );
+        let bing = SearchEngine::new("Bing", "https://www.bing.com/search?q=%s");
+        assert!(
+            image
+                .image_search_url(&bing)
+                .unwrap()
+                .starts_with("https://www.bing.com/images/search")
+        );
+        // A link still navigates; an image dropped on the tab list still opens the image.
+        let link = DragPayload::Link {
+            url: "https://example.org/".into(),
+            title: None,
+        };
+        assert_eq!(link.image_search_url(&engine()), None);
+        assert_eq!(
+            image.extract_urls(&engine(), true),
+            vec!["https://example.org/a b.png?x=1&y=2".to_string()]
+        );
+    }
+
+    #[test]
+    fn video_frames_carry_a_timestamped_address() {
+        assert_eq!(
+            timestamped_url("https://www.youtube.com/watch?v=abc&t=5s", 83.7),
+            "https://www.youtube.com/watch?v=abc&t=83s"
+        );
+        assert_eq!(
+            timestamped_url("https://vimeo.com/123", 61.0),
+            "https://vimeo.com/123#t=61s"
+        );
+        assert_eq!(timestamped_url("https://example.org/v", 61.0), "https://example.org/v");
+        assert_eq!(
+            timestamped_url("https://www.youtube.com/watch?v=abc", 0.4),
+            "https://www.youtube.com/watch?v=abc"
+        );
+        assert_eq!(format_media_time(83.7), "1:23");
+        assert_eq!(format_media_time(3729.0), "1:02:09");
+        let video = DragPayload::Video {
+            tab_id: TabId(4),
+            url: "https://www.youtube.com/watch?v=abc&t=83s".into(),
+            title: Some("Talk".into()),
+            time_ms: Some(83_700),
+        };
+        assert_eq!(video.display_label(), "Talk at 1:23");
+        assert!(accepts_drop(&DropTarget::AgentComposer, &video));
+        assert!(accepts_drop(
+            &DropTarget::TabList {
+                target: TabMoveTarget::Normal {
+                    space_id: None,
+                    index: 0
+                }
+            },
+            &video
+        ));
+    }
 
     fn engine() -> SearchEngine {
         SearchEngine::new("DuckDuckGo", "https://duckduckgo.com/?q=%s")
@@ -1270,7 +1604,7 @@ mod tests {
     }
 
     #[test]
-    fn page_takes_only_files_and_agent_takes_files_images_text_and_links() {
+    fn page_takes_files_and_text_and_agent_takes_files_images_text_and_links() {
         let link = DragPayload::Link {
             url: "https://example.org".into(),
             title: None,
@@ -1280,6 +1614,15 @@ mod tests {
         };
         assert!(!accepts_drop(&DropTarget::Page { tab_id: TabId(1) }, &link));
         assert!(accepts_drop(&DropTarget::Page { tab_id: TabId(1) }, &files));
+        // Text goes into the page's field under the pointer.
+        assert!(accepts_drop(
+            &DropTarget::Page { tab_id: TabId(1) },
+            &DragPayload::Text { text: "hi".into() }
+        ));
+        assert!(!accepts_drop(
+            &DropTarget::Page { tab_id: TabId(1) },
+            &DragPayload::Text { text: " ".into() }
+        ));
         assert!(accepts_drop(&DropTarget::AgentComposer, &link));
         assert!(accepts_drop(&DropTarget::AgentComposer, &files));
         let image = DragPayload::Image {
@@ -1305,7 +1648,8 @@ mod tests {
             title: None,
         };
         assert!(!accepts_drop(&DropTarget::AgentComposer, &script));
-        assert!(!accepts_drop(
+        // A sidebar tab gives the agent its page (`dnd.ask`).
+        assert!(accepts_drop(
             &DropTarget::AgentComposer,
             &DragPayload::Tabs {
                 tab_ids: vec![TabId(2)]
@@ -1400,9 +1744,10 @@ mod tests {
         };
         assert!(!accepts_drop(&target, &js));
 
+        // A sidebar tab gives the site its page (`dnd.ask`).
         let tabs = DragPayload::Tabs {
             tab_ids: vec![TabId(1)],
         };
-        assert!(!accepts_drop(&target, &tabs));
+        assert!(accepts_drop(&target, &tabs));
     }
 }

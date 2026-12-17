@@ -296,7 +296,9 @@ impl Component for FolderGroup {
                 let group_merge_active = state.group_merge_target.read().is_some();
                 let drag = state.drag_state.read().clone();
                 let is_tab_dragging = drag.as_ref().is_some_and(|d| !d.is_preview);
-                let page_drop_active = drag.as_ref().is_some_and(|d| d.page_drop.is_some());
+                let page_drop_active = drag
+                    .as_ref()
+                    .is_some_and(|d| d.page_drop.is_some() || d.panel_drop.is_some());
                 let suppress_insert_bars = group_merge_active || page_drop_active;
                 let active_drag_target = drag.as_ref().and_then(|d| d.target);
                 let tab_arriving = !suppress_insert_bars && drag.as_ref().is_some_and(|drag| {

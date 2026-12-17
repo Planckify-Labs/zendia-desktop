@@ -1360,16 +1360,8 @@ impl AgentService {
         } else {
             prompt.clone()
         };
-        let file_names: Vec<String> = files
-            .iter()
-            .map(|p| {
-                Path::new(p)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(p)
-                    .to_string()
-            })
-            .collect();
+        // The sent files' full paths: the panel shows their names, and pictures as themselves.
+        let file_names: Vec<String> = files.clone();
 
         let (step_id, log_opt, steer_inputs_opt) = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -1489,16 +1481,8 @@ impl AgentService {
         steered: bool,
     ) {
         let by_user = echo.is_none() || steered;
-        let file_names: Vec<String> = files
-            .iter()
-            .map(|p| {
-                Path::new(p)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(p)
-                    .to_string()
-            })
-            .collect();
+        // The sent files' full paths: the panel shows their names, and pictures as themselves.
+        let file_names: Vec<String> = files.clone();
 
         let (agent_id, tabs_for_handoff) = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());

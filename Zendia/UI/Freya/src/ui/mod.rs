@@ -11,6 +11,7 @@ pub mod chrome;
 pub mod core_view;
 pub mod devtools;
 pub mod dnd;
+pub mod drop_actions;
 pub mod downloads;
 pub mod extensions;
 pub mod identity;

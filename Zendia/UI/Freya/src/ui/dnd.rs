@@ -34,13 +34,13 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::dnd::{
-    DND_SWITCH_SPACE_DELAY, DragActions, DragPayload, DropTarget, PlatformDragBackend, WebChatAttachHintKind,
-    WireDragData, accepts_drop,
+    DND_SWITCH_SPACE_DELAY, DragActions, DragPayload, DropAskTarget, DropTarget, PlatformDragBackend,
+    WebChatAttachHintKind, WireDragData, accepts_drop,
 };
 use zendia_browser_core::model::{ChatSiteId, FolderId, SpaceId, TabId, TabMoveTarget, WindowId};
 use zendia_browser_core::split::{self, DropZone};
 use zendia_browser_core::webchat::{
-    DROP_HINT_IDLE_HIDE_DELAY, DROP_HINT_LEAVE_HIDE_DELAY, drop_hint_files, drop_hint_image,
+    AskKind, DROP_HINT_IDLE_HIDE_DELAY, DROP_HINT_LEAVE_HIDE_DELAY, drop_hint_files, drop_hint_image,
 };
 
 /// Width of the outer edge band of a page pane where file drops offer split-view instead of page drop.
@@ -232,6 +232,45 @@ pub struct DropRects {
     pub webchat_stage: Option<WebChatStageRect>,
     pub library_panel: Option<RectBounds>,
     pub bookmarks_panel: Option<RectBounds>,
+    /// The rows of the agent's and web chat's drop actions cards, while they are shown.
+    pub drop_actions: Vec<DropActionRect>,
+    /// The web chat panel's site icons.
+    pub webchat_site_icons: Vec<WebChatSiteIconRect>,
+}
+
+/// Which panel a drop's action rows belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActionPanel {
+    Agent,
+    WebChat,
+}
+
+/// What a drop on one of a panel's action rows, or a web chat site's icon, does instead of a plain drop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropAction {
+    /// Send this web chat prompt about the drop at once (`summarize`, `explain`, …).
+    Prompt(String),
+    /// Add the drop to this web chat site's box (its icon in the panel's strip).
+    Site(ChatSiteId),
+    /// Add the drop to every web chat site's box.
+    AllSites,
+}
+
+/// A row of a panel's drop actions card, measured where it is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropActionRect {
+    pub panel: ActionPanel,
+    pub action: DropAction,
+    pub label: String,
+    pub bounds: RectBounds,
+}
+
+/// A web chat site's icon in the panel's strip, measured where it is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebChatSiteIconRect {
+    pub site_id: ChatSiteId,
+    pub site_name: String,
+    pub bounds: RectBounds,
 }
 
 /// Resolved drop target plus visual highlight metrics for the active pointer coordinate.
@@ -245,6 +284,8 @@ pub struct ResolvedDropHit {
     pub page_view_id: Option<u64>,
     /// Short human-readable action hint shown inside the floating drag preview pill.
     pub hint: String,
+    /// An action row or site icon under the pointer: the drop does that instead of a plain drop.
+    pub action: Option<DropAction>,
 }
 
 fn next_move_target(target: TabMoveTarget) -> TabMoveTarget {
@@ -262,6 +303,195 @@ fn next_move_target(target: TabMoveTarget) -> TabMoveTarget {
             space_id,
             index: index + 1,
         },
+    }
+}
+
+/// For live tests: with `ZENDIA_TEST_DROP_LOG=<file>`, where drop action rows and web chat site icons are drawn is
+/// appended to that file, one line each, so a test can aim a drag at them.
+fn test_drop_log(line: &str) {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("ZENDIA_TEST_DROP_LOG").map(PathBuf::from)) else {
+        return;
+    };
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Makes an element drag out (an agent answer or code block as its text, the media card as its video): pressed and
+/// moved past [`ITEM_DRAG_THRESHOLD_PX`], it starts a drag Zendia carries onto its targets (a page's text field, the
+/// address bar, web chat, the agent) or out to other applications.
+#[derive(Clone)]
+pub struct DragSource {
+    origin: State<Option<(f32, f32)>>,
+    ctx: Option<DragContextState>,
+    core: CoreView,
+    page: Option<PageSurfaceContext>,
+    payload: Rc<Option<DragPayload>>,
+}
+
+/// The [`DragSource`] for `text` (call it in render, like any hook); empty text drags nothing.
+pub fn use_text_drag_source(text: String) -> DragSource {
+    use_drag_source((!text.trim().is_empty()).then_some(DragPayload::Text { text }))
+}
+
+/// The [`DragSource`] for `payload` (call it in render, like any hook); `None` drags nothing.
+pub fn use_drag_source(payload: Option<DragPayload>) -> DragSource {
+    DragSource {
+        origin: use_state(|| None::<(f32, f32)>),
+        ctx: try_use_drag_context(),
+        core: crate::ui::core_view::use_core(),
+        page: try_consume_context::<PageSurfaceContext>(),
+        payload: Rc::new(payload),
+    }
+}
+
+impl DragSource {
+    /// Gives `el` the handlers: a left press arms the drag (and stops there, so an enclosing source does not arm too),
+    /// a move past the threshold starts it, a release disarms it.
+    pub fn attach(&self, el: Rect) -> Rect {
+        let mut origin = self.origin;
+        let armed = self.payload.is_some();
+        let ctx = self.ctx.clone();
+        let core = self.core.clone();
+        let page = self.page.clone();
+        let payload = Rc::clone(&self.payload);
+        let kind = self.payload.as_ref().as_ref().map(|p| p.icon_name()).unwrap_or("none");
+        el.on_sized(move |e: Event<SizedEventData>| {
+            test_drop_log(&format!(
+                "source {kind} {} {} {} {}",
+                e.area.min_x(),
+                e.area.min_y(),
+                e.area.width(),
+                e.area.height()
+            ));
+        })
+        .on_pointer_down(move |e: Event<PointerEventData>| {
+            if armed && e.button() == Some(MouseButton::Left) {
+                e.stop_propagation();
+                origin.set(Some((e.global_location().x as f32, e.global_location().y as f32)));
+            }
+        })
+        .on_global_pointer_move(move |e: Event<PointerEventData>| {
+            let Some((ox, oy)) = *origin.peek() else {
+                return;
+            };
+            let px = e.global_location().x as f32;
+            let py = e.global_location().y as f32;
+            if ((px - ox).powi(2) + (py - oy).powi(2)).sqrt() < ITEM_DRAG_THRESHOLD_PX {
+                return;
+            }
+            origin.set(None);
+            if let (Some(ctx), Some(payload)) = (ctx.as_ref(), payload.as_ref().as_ref()) {
+                ctx.start_internal_drag(core.window_id(), payload.clone(), px, py, &core, page.as_ref());
+            }
+        })
+        .on_global_pointer_up(move |_: Event<PointerEventData>| {
+            if origin.peek().is_some() {
+                origin.set(None);
+            }
+        })
+    }
+}
+
+/// Drops `text` into the page of `view_id` at (`x`, `y`) in its CSS pixels, as a drop from another application would:
+/// the page's own drop handler takes it, else the text field under the point does (off the UI thread).
+fn drop_text_into_page(view_id: u64, text: String, x: f32, y: f32) {
+    let rt = crate::runtime::runtime();
+    let zoom = rt.hub_adapter.view_capabilities(view_id).zoom_level;
+    let zoom = if zoom > 0.0 { zoom } else { 1.0 };
+    let _ = std::thread::Builder::new()
+        .name("zendia-page-drop-text".into())
+        .spawn(move || {
+            let _ = rt.hub_adapter.eval_automation_view_sync(
+                view_id,
+                zendia_automation::AutomationRequest::WebChatDropData {
+                    site: String::new(),
+                    text: Some(text),
+                    urls: Vec::new(),
+                    title: None,
+                    x: Some((x / zoom) as f64),
+                    y: Some((y / zoom) as f64),
+                },
+                std::time::Duration::from_secs(5),
+            );
+        });
+}
+
+/// What a drop that `hit` resolved to on the agent or web chat asks (`dnd.ask`): where, and which prompt (`None` adds
+/// it unsent). `None` when the hit is elsewhere, or a plain drop there adds the payload as it is.
+pub fn ask_for_hit(hit: &ResolvedDropHit, payload: &DragPayload) -> Option<(DropAskTarget, Option<String>)> {
+    let prompt = match &hit.action {
+        Some(DropAction::Prompt(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let plain_reads = hit.action.is_some() || drop_reads_content(payload);
+    match &hit.target {
+        DropTarget::AgentComposer if plain_reads => Some((DropAskTarget::Agent, prompt)),
+        DropTarget::WebChat { site_id } => match &hit.action {
+            Some(DropAction::Site(id)) => Some((
+                DropAskTarget::WebChat {
+                    site_id: Some(id.clone()),
+                    all: false,
+                },
+                None,
+            )),
+            Some(DropAction::AllSites) => Some((
+                DropAskTarget::WebChat {
+                    site_id: None,
+                    all: true,
+                },
+                None,
+            )),
+            _ if plain_reads => Some((
+                DropAskTarget::WebChat {
+                    site_id: site_id.clone(),
+                    all: false,
+                },
+                prompt,
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a plain drop on the agent or web chat reads what it stands for (a tab's page, a link's page, a video's
+/// frame) rather than adding it as it is.
+pub fn drop_reads_content(payload: &DragPayload) -> bool {
+    matches!(
+        zendia_browser_core::dnd::drop_ask_kind(payload),
+        Some(AskKind::Page | AskKind::Tabs | AskKind::Link | AskKind::Video)
+    )
+}
+
+/// What a plain drop on a web chat site does, for the drag pill and the panel's drop card.
+pub fn webchat_drop_hint(payload: &DragPayload, site_name: &str) -> String {
+    match (
+        payload.webchat_attach_kind(),
+        zendia_browser_core::dnd::drop_ask_kind(payload),
+    ) {
+        (Some(WebChatAttachHintKind::Files), _) => drop_hint_files(site_name),
+        (Some(WebChatAttachHintKind::Image), _) => drop_hint_image(site_name),
+        (None, Some(AskKind::Page)) => format!("Add the page to {site_name}"),
+        (None, Some(AskKind::Tabs)) => format!("Add the pages to {site_name}"),
+        (None, Some(AskKind::Link)) => format!("Add the linked page to {site_name}"),
+        (None, Some(AskKind::Video)) => format!("Add the frame to {site_name}"),
+        _ => format!("Drop in {site_name}"),
+    }
+}
+
+/// What a plain drop on the agent panel does, for the drag pill.
+pub fn agent_drop_hint(payload: &DragPayload) -> &'static str {
+    match zendia_browser_core::dnd::drop_ask_kind(payload) {
+        Some(AskKind::Page) => "Attach the page",
+        Some(AskKind::Tabs) => "Attach the pages",
+        Some(AskKind::Link) => "Attach the linked page",
+        Some(AskKind::Video) => "Attach the frame",
+        Some(AskKind::Image) => "Attach to agent",
+        _ if payload.webchat_attach_kind().is_some() => "Attach to agent",
+        _ => "Add to message",
     }
 }
 
@@ -285,7 +515,13 @@ pub fn hit_test_drop_target(
             highlight_rect: r,
             insertion_line_y: None,
             page_view_id: None,
-            hint: "Navigate or search".to_string(),
+            action: None,
+            hint: if matches!(payload, DragPayload::Image { url: Some(u), .. } if u.starts_with("http")) {
+                "Search with this image"
+            } else {
+                "Navigate or search"
+            }
+            .to_string(),
         });
     }
 
@@ -300,8 +536,56 @@ pub fn hit_test_drop_target(
             highlight_rect: r,
             insertion_line_y: None,
             page_view_id: None,
+            action: None,
             hint: "Add to downloads".to_string(),
         });
+    }
+
+    // 2b. A drop actions card's row (over the agent or web chat panel): send that prompt, or add to every site.
+    if let Some(row) = rects.drop_actions.iter().find(|row| row.bounds.contains(px, py)) {
+        let target = match row.panel {
+            ActionPanel::Agent => DropTarget::AgentComposer,
+            ActionPanel::WebChat => DropTarget::WebChat {
+                site_id: rects.webchat_stage.as_ref().and_then(|s| s.site_id.clone()),
+            },
+        };
+        let fits = accepts_drop(&target, payload)
+            && match &row.action {
+                DropAction::Prompt(id) => zendia_browser_core::dnd::drop_ask_kind(payload)
+                    .is_some_and(|kind| zendia_browser_core::dnd::drop_quick_actions(kind).contains(&id.as_str())),
+                DropAction::Site(_) | DropAction::AllSites => true,
+            };
+        if fits {
+            return Some(ResolvedDropHit {
+                target,
+                highlight_rect: row.bounds,
+                insertion_line_y: None,
+                page_view_id: None,
+                hint: row.label.clone(),
+                action: Some(row.action.clone()),
+            });
+        }
+    }
+
+    // 2c. A web chat site's icon: add the drop to that site's box.
+    if let Some(icon) = rects
+        .webchat_site_icons
+        .iter()
+        .find(|icon| icon.bounds.contains(px, py))
+    {
+        let target = DropTarget::WebChat {
+            site_id: Some(icon.site_id.clone()),
+        };
+        if accepts_drop(&target, payload) {
+            return Some(ResolvedDropHit {
+                target,
+                highlight_rect: icon.bounds,
+                insertion_line_y: None,
+                page_view_id: None,
+                hint: format!("Add to {}", icon.site_name),
+                action: Some(DropAction::Site(icon.site_id.clone())),
+            });
+        }
     }
 
     // 3. Agent composer panel.
@@ -314,12 +598,8 @@ pub fn hit_test_drop_target(
             highlight_rect: r,
             insertion_line_y: None,
             page_view_id: None,
-            hint: if payload.webchat_attach_kind().is_some() {
-                "Attach to agent"
-            } else {
-                "Add to message"
-            }
-            .to_string(),
+            action: None,
+            hint: agent_drop_hint(payload).to_string(),
         });
     }
 
@@ -331,16 +611,13 @@ pub fn hit_test_drop_target(
             site_id: stage.site_id.clone(),
         };
         if accepts_drop(&target, payload) {
-            let hint = match payload.webchat_attach_kind() {
-                Some(WebChatAttachHintKind::Files) => drop_hint_files(&stage.site_name),
-                Some(WebChatAttachHintKind::Image) => drop_hint_image(&stage.site_name),
-                None => format!("Drop in {}", stage.site_name),
-            };
+            let hint = webchat_drop_hint(payload, &stage.site_name);
             return Some(ResolvedDropHit {
                 target,
                 highlight_rect: stage.bounds,
                 insertion_line_y: None,
                 page_view_id: stage.view_id,
+                action: None,
                 hint,
             });
         }
@@ -370,6 +647,7 @@ pub fn hit_test_drop_target(
                 highlight_rect: r,
                 insertion_line_y: None,
                 page_view_id: None,
+                action: None,
                 hint: format!("Open in {name}"),
             });
         }
@@ -397,6 +675,7 @@ pub fn hit_test_drop_target(
                     highlight_rect: r,
                     insertion_line_y: Some(r.y),
                     page_view_id: None,
+                    action: None,
                     hint: "Open new tab here".to_string(),
                 });
             }
@@ -410,6 +689,7 @@ pub fn hit_test_drop_target(
                     highlight_rect: r,
                     insertion_line_y: Some(r.y + r.height),
                     page_view_id: None,
+                    action: None,
                     hint: "Open new tab here".to_string(),
                 });
             }
@@ -418,6 +698,8 @@ pub fn hit_test_drop_target(
         if accepts_drop(&target, payload) {
             let hint = if matches!(payload, DragPayload::Tabs { .. }) {
                 "Group into folder"
+            } else if !payload.local_paths().is_empty() {
+                "Upload to this page"
             } else {
                 "Load in tab"
             };
@@ -426,6 +708,7 @@ pub fn hit_test_drop_target(
                 highlight_rect: r,
                 insertion_line_y: None,
                 page_view_id: None,
+                action: None,
                 hint: hint.to_string(),
             });
         }
@@ -441,6 +724,7 @@ pub fn hit_test_drop_target(
                     highlight_rect: r,
                     insertion_line_y: None,
                     page_view_id: None,
+                    action: None,
                     hint: "Open in folder".to_string(),
                 });
             }
@@ -458,6 +742,7 @@ pub fn hit_test_drop_target(
                 highlight_rect: r,
                 insertion_line_y: None,
                 page_view_id: None,
+                action: None,
                 hint: "Add to Essentials".to_string(),
             });
         }
@@ -479,6 +764,7 @@ pub fn hit_test_drop_target(
                 highlight_rect: r,
                 insertion_line_y: Some(r.y),
                 page_view_id: None,
+                action: None,
                 hint: "Open in new tab".to_string(),
             });
         }
@@ -505,6 +791,7 @@ pub fn hit_test_drop_target(
                 highlight_rect: r,
                 insertion_line_y: Some(bottom_of_tabs),
                 page_view_id: None,
+                action: None,
                 hint: "Open in new tab".to_string(),
             });
         }
@@ -520,6 +807,9 @@ pub fn hit_test_drop_target(
 
     // 10. Page panes: split edges vs page file drop interior.
     let has_local_files = !payload.local_paths().is_empty();
+    // Text drops into the page like files do (into the field under the pointer); its rim still splits.
+    let is_text = matches!(payload, DragPayload::Text { .. });
+    let drops_into_page = has_local_files || is_text;
     for pane in &rects.page_panes {
         let r = pane.bounds;
         if !r.contains(px, py) {
@@ -529,7 +819,7 @@ pub fn hit_test_drop_target(
         let rel_y = ((py - r.y) / r.height.max(1.0)).clamp(0.0, 1.0);
         let zone = split::drop_zone_at(rel_x, rel_y);
 
-        if has_local_files {
+        if drops_into_page {
             let near_edge = (px - r.x) <= PAGE_FILE_SPLIT_RIM_PX
                 || (r.x + r.width - px) <= PAGE_FILE_SPLIT_RIM_PX
                 || (py - r.y) <= PAGE_FILE_SPLIT_RIM_PX
@@ -545,6 +835,7 @@ pub fn hit_test_drop_target(
                         highlight_rect: r,
                         insertion_line_y: None,
                         page_view_id: pane.view_id,
+                        action: None,
                         hint: drop_zone_label(zone).to_string(),
                     });
                 }
@@ -552,7 +843,9 @@ pub fn hit_test_drop_target(
             let page_target = DropTarget::Page { tab_id: pane.tab_id };
             if accepts_drop(&page_target, payload) {
                 let count = payload.local_paths().len();
-                let hint = if count > 1 {
+                let hint = if is_text {
+                    "Drop into the page".to_string()
+                } else if count > 1 {
                     format!("Drop {count} files on page")
                 } else {
                     "Drop file on page".to_string()
@@ -562,6 +855,7 @@ pub fn hit_test_drop_target(
                     highlight_rect: r,
                     insertion_line_y: None,
                     page_view_id: pane.view_id,
+                    action: None,
                     hint,
                 });
             }
@@ -576,6 +870,7 @@ pub fn hit_test_drop_target(
                     highlight_rect: r,
                     insertion_line_y: None,
                     page_view_id: pane.view_id,
+                    action: None,
                     hint: drop_zone_label(zone).to_string(),
                 });
             }
@@ -643,6 +938,11 @@ pub struct DragContextState {
     primary_held: Rc<std::cell::Cell<bool>>,
     /// A drag a page runs by itself, with nothing Zendia can carry (its view): only that page can take its drop.
     page_only_drag: Rc<std::cell::Cell<Option<u64>>>,
+    /// A sidebar tab drag over the agent or web chat panel (the sidebar runs that drag itself): what it would do.
+    tab_panel_hover: State<Option<(DragPayload, ResolvedDropHit)>>,
+    /// When an external file drop on the agent was already taken by an action row, so the panel's own file drop
+    /// handler (Freya's `on_file_drop`, which fires for the same drop) leaves it.
+    agent_file_drop_taken: Rc<std::cell::Cell<Option<std::time::Instant>>>,
 }
 
 impl PartialEq for DragContextState {
@@ -671,6 +971,8 @@ pub fn use_provide_drag_context(use_live_backend: bool) -> DragContextState {
     let drag_seq = use_hook(|| Rc::new(std::cell::Cell::new(0u64)));
     let primary_held = use_hook(|| Rc::new(std::cell::Cell::new(false)));
     let page_only_drag = use_hook(|| Rc::new(std::cell::Cell::new(None::<u64>)));
+    let tab_panel_hover = use_state(|| None::<(DragPayload, ResolvedDropHit)>);
+    let agent_file_drop_taken = use_hook(|| Rc::new(std::cell::Cell::new(None::<std::time::Instant>)));
 
     let state = DragContextState {
         session,
@@ -686,6 +988,8 @@ pub fn use_provide_drag_context(use_live_backend: bool) -> DragContextState {
         drag_seq,
         primary_held,
         page_only_drag,
+        tab_panel_hover,
+        agent_file_drop_taken,
     };
     provide_context(state.clone());
     state
@@ -697,6 +1001,118 @@ pub fn try_use_drag_context() -> Option<DragContextState> {
 
 impl DragContextState {
     // -- Geometry registration ------------------------------------------------
+
+    /// Records the rows of `panel`'s drop actions card (replacing its earlier rows).
+    pub fn register_drop_actions(&self, panel: ActionPanel, rows: Vec<DropActionRect>) {
+        let mut rects = self.rects.borrow_mut();
+        rects.drop_actions.retain(|row| row.panel != panel);
+        rects.drop_actions.extend(rows);
+    }
+
+    /// Records one row of `panel`'s drop actions card, measured where it is drawn.
+    pub fn register_drop_action(&self, row: DropActionRect) {
+        test_drop_log(&format!(
+            "row {:?} {:?} {} {} {} {}",
+            row.panel, row.action, row.bounds.x, row.bounds.y, row.bounds.width, row.bounds.height
+        ));
+        let mut rects = self.rects.borrow_mut();
+        rects
+            .drop_actions
+            .retain(|r| !(r.panel == row.panel && r.action == row.action));
+        rects.drop_actions.push(row);
+    }
+
+    /// Forgets `panel`'s drop actions card (it is gone).
+    pub fn clear_drop_actions(&self, panel: ActionPanel) {
+        self.rects.borrow_mut().drop_actions.retain(|row| row.panel != panel);
+    }
+
+    /// Records where one web chat site's icon is (`None` bounds: it is gone).
+    pub fn register_webchat_site_icon(&self, site_id: ChatSiteId, site_name: String, bounds: Option<RectBounds>) {
+        if let Some(b) = bounds {
+            test_drop_log(&format!("site {} {} {} {} {}", site_id.0, b.x, b.y, b.width, b.height));
+        }
+        let mut rects = self.rects.borrow_mut();
+        rects.webchat_site_icons.retain(|icon| icon.site_id != site_id);
+        if let Some(bounds) = bounds {
+            rects.webchat_site_icons.push(WebChatSiteIconRect {
+                site_id,
+                site_name,
+                bounds,
+            });
+        }
+    }
+
+    /// What a drag over `panel` would do there, for its drop overlay: a drag running now (from a page, Zendia's UI
+    /// or another application) or a sidebar tab drag. Reactive.
+    pub fn panel_hover(&self, panel: ActionPanel) -> Option<(DragPayload, ResolvedDropHit)> {
+        let on_panel = |hit: &ResolvedDropHit| match panel {
+            ActionPanel::Agent => matches!(hit.target, DropTarget::AgentComposer),
+            ActionPanel::WebChat => {
+                matches!(hit.target, DropTarget::WebChat { .. }) && !matches!(hit.action, Some(DropAction::Site(_)))
+            }
+        };
+        if let Some(session) = self.session.read().as_ref()
+            && !session.outside_source_window
+            && let Some(hit) = session.hovered.as_ref()
+            && on_panel(hit)
+        {
+            return Some((session.payload.clone(), hit.clone()));
+        }
+        self.tab_panel_hover
+            .read()
+            .as_ref()
+            .filter(|(_, hit)| on_panel(hit))
+            .cloned()
+    }
+
+    /// A sidebar tab drag moved to (`px`, `py`): over the agent or web chat panel (or an action row, or a site icon)
+    /// it would ask there. Returns what it would do.
+    pub fn update_tab_panel_hover(
+        &self,
+        px: f32,
+        py: f32,
+        tab_ids: Vec<TabId>,
+        core: &CoreView,
+    ) -> Option<ResolvedDropHit> {
+        let payload = DragPayload::Tabs { tab_ids };
+        let hit = self
+            .compute_hit(px, py, &payload, None, core)
+            .filter(|hit| matches!(hit.target, DropTarget::AgentComposer | DropTarget::WebChat { .. }));
+        let next = hit.clone().map(|hit| (payload, hit));
+        let mut hover = self.tab_panel_hover;
+        if *hover.peek() != next {
+            hover.set(next);
+        }
+        hit
+    }
+
+    /// Ends a sidebar tab drag's panel hover.
+    pub fn clear_tab_panel_hover(&self) {
+        let mut hover = self.tab_panel_hover;
+        hover.set_if_modified(None);
+    }
+
+    /// The web chat site whose icon a drag is over (it lights up). Reactive.
+    pub fn hovered_webchat_site(&self) -> Option<ChatSiteId> {
+        let site_of = |hit: &ResolvedDropHit| match &hit.action {
+            Some(DropAction::Site(id)) => Some(id.clone()),
+            _ => None,
+        };
+        if let Some(session) = self.session.read().as_ref()
+            && let Some(id) = session.hovered.as_ref().and_then(site_of)
+        {
+            return Some(id);
+        }
+        self.tab_panel_hover.read().as_ref().and_then(|(_, hit)| site_of(hit))
+    }
+
+    /// Whether an external file drop on the agent was just taken by an action row (so its file handler skips it).
+    pub fn agent_file_drop_taken(&self) -> bool {
+        self.agent_file_drop_taken
+            .get()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1500))
+    }
 
     /// Connects drops on the agent panel to its composer.
     pub fn set_agent_sink(&self, sink: AgentDropSink) {
@@ -1617,6 +2033,19 @@ impl DragContextState {
         page_ctx: Option<&PageSurfaceContext>,
     ) {
         match &hit.target {
+            DropTarget::Page { .. } if matches!(payload, DragPayload::Text { .. }) => {
+                if let Some(page_ctx) = page_ctx {
+                    page_ctx.tracker().borrow_mut().send_drag_leave();
+                }
+                if let (DragPayload::Text { text }, Some(view_id)) = (payload, hit.page_view_id) {
+                    drop_text_into_page(
+                        view_id,
+                        text.clone(),
+                        px - hit.highlight_rect.x,
+                        py - hit.highlight_rect.y,
+                    );
+                }
+            }
             DropTarget::Page { .. } => {
                 if let (Some(page_ctx), Some(view_id)) = (page_ctx, hit.page_view_id) {
                     let paths = payload.local_paths();
@@ -1639,6 +2068,21 @@ impl DragContextState {
                 }
                 if let Some(page_ctx) = page_ctx {
                     page_ctx.tracker().borrow_mut().send_drag_leave();
+                }
+            }
+            DropTarget::AgentComposer | DropTarget::WebChat { .. } if ask_for_hit(hit, payload).is_some() => {
+                if let Some(page_ctx) = page_ctx {
+                    page_ctx.tracker().borrow_mut().send_drag_leave();
+                }
+                if is_external && !payload.local_paths().is_empty() && hit.target == DropTarget::AgentComposer {
+                    self.agent_file_drop_taken.set(Some(std::time::Instant::now()));
+                }
+                if let Some((target, prompt_id)) = ask_for_hit(hit, payload) {
+                    core.invoke_or_log(Command::DndAsk {
+                        payload: payload.clone(),
+                        target,
+                        prompt_id,
+                    });
                 }
             }
             DropTarget::AgentComposer if !(is_external && !payload.local_paths().is_empty()) => {
@@ -1692,6 +2136,14 @@ impl DragContextState {
                         });
                     }
                 }
+            }
+            // Files dropped on a sidebar tab go to that page's upload area (it is shown first); a page with none
+            // opens them, as before.
+            DropTarget::Tab { tab_id } if !payload.local_paths().is_empty() => {
+                if let Some(page_ctx) = page_ctx {
+                    page_ctx.tracker().borrow_mut().send_drag_leave();
+                }
+                crate::runtime::runtime().upload_files_to_tab(*tab_id, payload.clone());
             }
             target => {
                 if let Some(page_ctx) = page_ctx {
@@ -2126,6 +2578,115 @@ mod tests {
                 zone: DropZone::Right
             }
         );
+    }
+
+    #[test]
+    fn text_drops_into_the_page_and_its_rim_still_splits() {
+        let (rects, names) = sample_rects();
+        let text = DragPayload::Text { text: "hello".into() };
+        let inside = hit_test_drop_target(700.0, 350.0, &text, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(inside.target, DropTarget::Page { tab_id: TabId(10) });
+        assert_eq!(inside.hint, "Drop into the page");
+        let rim = hit_test_drop_target(1190.0, 350.0, &text, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert!(matches!(rim.target, DropTarget::SplitEdge { .. }));
+    }
+
+    #[test]
+    fn action_rows_and_site_icons_ask_instead_of_a_plain_drop() {
+        let (mut rects, names) = sample_rects();
+        let panel = RectBounds {
+            x: 900.0,
+            y: 60.0,
+            width: 300.0,
+            height: 600.0,
+        };
+        rects.agent_panel = Some(panel);
+        rects.drop_actions = vec![
+            DropActionRect {
+                panel: ActionPanel::Agent,
+                action: DropAction::Prompt("summarize".into()),
+                label: "Summarize".into(),
+                bounds: RectBounds {
+                    x: 920.0,
+                    y: 500.0,
+                    width: 260.0,
+                    height: 34.0,
+                },
+            },
+            DropActionRect {
+                panel: ActionPanel::Agent,
+                action: DropAction::Prompt("describe".into()),
+                label: "Describe".into(),
+                bounds: RectBounds {
+                    x: 920.0,
+                    y: 534.0,
+                    width: 260.0,
+                    height: 34.0,
+                },
+            },
+        ];
+        let text = DragPayload::Text { text: "hello".into() };
+        let row = hit_test_drop_target(1000.0, 510.0, &text, &rects, None, &names, false).unwrap();
+        assert_eq!(row.target, DropTarget::AgentComposer);
+        assert_eq!(row.action, Some(DropAction::Prompt("summarize".into())));
+        assert_eq!(
+            ask_for_hit(&row, &text),
+            Some((DropAskTarget::Agent, Some("summarize".to_string())))
+        );
+        // A row whose prompt doesn't fit the payload is only the panel.
+        let stale = hit_test_drop_target(1000.0, 540.0, &text, &rects, None, &names, false).unwrap();
+        assert_eq!(stale.target, DropTarget::AgentComposer);
+        assert_eq!(stale.action, None);
+        // Plain text on the panel is added as it is; a tab's page is read.
+        assert_eq!(ask_for_hit(&stale, &text), None);
+        let tab = DragPayload::Tabs {
+            tab_ids: vec![TabId(3)],
+        };
+        let tab_hit = hit_test_drop_target(1000.0, 200.0, &tab, &rects, None, &names, false).unwrap();
+        assert_eq!(tab_hit.hint, "Attach the page");
+        assert_eq!(ask_for_hit(&tab_hit, &tab), Some((DropAskTarget::Agent, None)));
+
+        // A web chat site's icon adds to that site.
+        rects.agent_panel = None;
+        rects.drop_actions.clear();
+        rects.webchat_site_icons = vec![WebChatSiteIconRect {
+            site_id: ChatSiteId::new("gemini"),
+            site_name: "Gemini".into(),
+            bounds: RectBounds {
+                x: 950.0,
+                y: 64.0,
+                width: 30.0,
+                height: 30.0,
+            },
+        }];
+        let icon = hit_test_drop_target(960.0, 70.0, &text, &rects, None, &names, false).unwrap();
+        assert_eq!(icon.hint, "Add to Gemini");
+        assert_eq!(
+            ask_for_hit(&icon, &text),
+            Some((
+                DropAskTarget::WebChat {
+                    site_id: Some(ChatSiteId::new("gemini")),
+                    all: false
+                },
+                None
+            ))
+        );
+    }
+
+    #[test]
+    fn web_images_over_the_address_bar_offer_an_image_search() {
+        let (rects, names) = sample_rects();
+        let image = DragPayload::Image {
+            url: Some("https://example.org/a.png".into()),
+            path: None,
+            title: None,
+            source_tab_id: None,
+            bytes: None,
+            mime: None,
+        };
+        let bar = hit_test_drop_target(100.0, 20.0, &image, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(bar.target, DropTarget::AddressBar);
+        assert_eq!(bar.hint, "Search with this image");
     }
 
     #[test]

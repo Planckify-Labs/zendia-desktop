@@ -171,6 +171,12 @@ pub enum WindowInboxMsg {
     AgentAttachFile {
         path: String,
     },
+    /// A drop on the agent panel, read (`dnd.ask`): files to stage, text for the message, and whether it sends now.
+    AgentDropReady {
+        text: String,
+        paths: Vec<String>,
+        send: bool,
+    },
     /// An incoming external drag-and-drop event from another OS application (X11 XDND / Wayland wl_data_device).
     ExternalDnd(freya_winit::dnd::ExternalDndEvent),
     /// Live status update for an outgoing OS drag session originating from this window.
@@ -260,6 +266,24 @@ pub struct BrowserRuntime {
 }
 
 static RUNTIME: OnceLock<Arc<BrowserRuntime>> = OnceLock::new();
+
+/// `name` with the extension its image `mime` type has, unless it already ends in an image extension: an image saved
+/// from an address without one (`.../photo?w=454`) is then seen as a picture by the agent panel and the agent.
+fn with_image_extension(name: &str, mime: &str) -> String {
+    let mime = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if !mime.starts_with("image/") {
+        return name.to_string();
+    }
+    let lower = name.to_ascii_lowercase();
+    let known = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".svg"];
+    if known.iter().any(|ext| lower.ends_with(ext)) {
+        return name.to_string();
+    }
+    format!(
+        "{name}.{}",
+        zendia_browser_core::webchat::extension_for_image_mime(&mime)
+    )
+}
 static LAST_DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
 static LAST_DISPLAY_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
 
@@ -1586,6 +1610,24 @@ impl BrowserRuntime {
                 }
             }
             CoreEvent::ViewRequested { window, request } => match request {
+                ViewRequest::DndAsk {
+                    payload,
+                    target,
+                    prompt_id,
+                } => match target {
+                    zendia_browser_core::dnd::DropAskTarget::WebChat { site_id, all } => {
+                        let target = if *all {
+                            zendia_browser_core::webchat::WebChatAskTarget::All
+                        } else {
+                            zendia_browser_core::webchat::WebChatAskTarget::Site(site_id.clone())
+                        };
+                        self.webchat_controller
+                            .ask_dropped(payload.clone(), target, prompt_id.clone());
+                    }
+                    zendia_browser_core::dnd::DropAskTarget::Agent => {
+                        self.ask_agent_dropped(*window, payload.clone(), prompt_id.clone());
+                    }
+                },
                 ViewRequest::SavePage { tab_id } => {
                     crate::save_page::save_page(Arc::clone(&self.hub_adapter), Arc::clone(&self.core), *tab_id);
                 }
@@ -1814,6 +1856,165 @@ impl BrowserRuntime {
         }
     }
 
+    /// A drop on the agent panel that asks about itself (`dnd.ask`): read off the UI thread (a page's or link's text, an
+    /// image, a video frame), its files saved with the agent's attachments, then staged in `window`'s composer with
+    /// its text, and sent when a prompt was chosen.
+    fn ask_agent_dropped(
+        self: &Arc<Self>,
+        window: Option<zendia_browser_core::model::WindowId>,
+        payload: zendia_browser_core::dnd::DragPayload,
+        prompt_id: Option<String>,
+    ) {
+        let this = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("zendia-agent-drop-ask".into())
+            .spawn(move || {
+                // Files and downloads are staged as they are (the core gives them no prompt).
+                let local = payload.local_paths();
+                let result = if !local.is_empty() && zendia_browser_core::dnd::drop_ask_kind(&payload).is_none() {
+                    let staged = crate::webchat_ask::AgentDropResult {
+                        text: String::new(),
+                        files: Vec::new(),
+                        send: false,
+                    };
+                    Ok((staged, local))
+                } else {
+                    this.webchat_controller
+                        .agent_drop(&payload, prompt_id.as_deref())
+                        .map(|r| (r, Vec::new()))
+                };
+                let (result, mut paths) = match result {
+                    Ok(read) => read,
+                    Err(message) => {
+                        this.core.show_webchat_toast(message);
+                        return;
+                    }
+                };
+                let dir = startup().data_directory.join("agent").join("attachments");
+                if !result.files.is_empty()
+                    && let Err(err) = std::fs::create_dir_all(&dir)
+                {
+                    eprintln!("zendia: failed to create agent attachments dir: {err}");
+                    return;
+                }
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                for (idx, (name, mime, bytes)) in result.files.iter().enumerate() {
+                    let safe: String = name
+                        .chars()
+                        .map(|c| {
+                            if c == '/' || c == '\\' || c.is_control() {
+                                '_'
+                            } else {
+                                c
+                            }
+                        })
+                        .collect();
+                    let safe = safe.trim_start_matches('.');
+                    let safe = if safe.is_empty() { "file" } else { safe };
+                    let safe = with_image_extension(safe, mime);
+                    let path = dir.join(format!("drop-{ts}-{idx}-{safe}"));
+                    if let Err(err) = std::fs::write(&path, bytes) {
+                        eprintln!("zendia: failed to save a dropped file: {err}");
+                        continue;
+                    }
+                    paths.push(path);
+                }
+                this.send_agent_drop(window, result.text, paths, result.send);
+            });
+    }
+
+    /// Files dropped on a sidebar tab: the tab is shown, and once its page has loaded its upload area takes them
+    /// (`page_upload_files`). A page with nowhere to upload opens them in the tab, as a drop on a tab did before.
+    pub fn upload_files_to_tab(self: &Arc<Self>, tab_id: TabId, payload: zendia_browser_core::dnd::DragPayload) {
+        let _ = self.core.invoke(Command::TabActivate { tab_id });
+        let this = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("zendia-tab-upload".into())
+            .spawn(move || {
+                let open_instead = |this: &Arc<Self>| {
+                    let _ = this.core.invoke(Command::DndDrop {
+                        payload: payload.clone(),
+                        target: zendia_browser_core::dnd::DropTarget::Tab { tab_id },
+                        in_background: false,
+                    });
+                };
+                // The page must be there: an unloaded tab loads when shown.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                loop {
+                    let ready = this.hub_adapter.view_id_for_tab_opt(tab_id).is_some()
+                        && this.core.model().tab(tab_id).is_some_and(|t| !t.is_loading);
+                    if ready {
+                        break;
+                    }
+                    if std::time::Instant::now() > deadline {
+                        open_instead(&this);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+                let files: Vec<zendia_automation::WebChatFilePayload> =
+                    zendia_browser_core::webchat::filter_dropped_files(&payload.local_paths())
+                        .into_iter()
+                        .filter_map(|path| {
+                            use base64::Engine as _;
+                            let bytes = std::fs::read(&path).ok()?;
+                            Some(zendia_automation::WebChatFilePayload {
+                                name: path.file_name()?.to_str()?.to_string(),
+                                mime: zendia_browser_core::webchat::infer_mime_type(&path, &bytes),
+                                data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                            })
+                        })
+                        .collect();
+                if files.is_empty() {
+                    open_instead(&this);
+                    return;
+                }
+                let uploaded = matches!(
+                    this.hub_adapter.eval_automation_sync(
+                        tab_id,
+                        zendia_automation::AutomationRequest::PageUploadFiles { files },
+                        std::time::Duration::from_secs(10),
+                    ),
+                    Ok(zendia_automation::AutomationResponse::WebChatResult { ref data })
+                        if data.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+                );
+                if !uploaded {
+                    open_instead(&this);
+                }
+            });
+    }
+
+    /// Opens the agent panel in `window` (the focused one when `None`) and hands it a drop's text and files.
+    fn send_agent_drop(
+        &self,
+        window: Option<zendia_browser_core::model::WindowId>,
+        text: String,
+        paths: Vec<std::path::PathBuf>,
+        send: bool,
+    ) {
+        let _ = self.core.invoke(Command::PanelOpen {
+            panel_id: zendia_browser_core::contributions::SidePanelId::new(zendia_browser_core::agent::AGENT_PANEL_ID),
+            focus: true,
+        });
+        let target_win = window.or_else(|| self.core.model().focused_window());
+        let tx = {
+            let wins = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+            target_win
+                .and_then(|wid| wins.get(&wid).and_then(|w| w.tx.clone()))
+                .or_else(|| wins.values().find_map(|w| w.tx.clone()))
+        };
+        if let Some(tx) = tx {
+            let _ = tx.try_send(WindowInboxMsg::AgentDropReady {
+                text,
+                paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+                send,
+            });
+        }
+    }
+
     /// Opens the agent panel and stages `path` in its composer, in the focused window (or every window).
     fn send_agent_attachment(&self, path: &std::path::Path) {
         let path_str = path.to_string_lossy().into_owned();
@@ -1844,7 +2045,7 @@ impl BrowserRuntime {
         let _ = std::thread::Builder::new()
             .name("zendia-agent-drop-image".into())
             .spawn(move || {
-                let Some((name, _mime, bytes)) = this.webchat_controller.resolve_dropped_image_bytes(image) else {
+                let Some((name, mime, bytes)) = this.webchat_controller.resolve_dropped_image_bytes(image) else {
                     eprintln!("zendia: the dropped image could not be read");
                     return;
                 };
@@ -1870,6 +2071,7 @@ impl BrowserRuntime {
                     .collect();
                 let safe = safe.trim_start_matches('.');
                 let safe = if safe.is_empty() { "image" } else { safe };
+                let safe = with_image_extension(safe, &mime);
                 let path = dir.join(format!("drop-{ts}-{safe}"));
                 if let Err(err) = std::fs::write(&path, &bytes) {
                     eprintln!("zendia: failed to save the dropped image: {err}");

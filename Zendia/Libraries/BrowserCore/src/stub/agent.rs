@@ -244,16 +244,8 @@ impl StubBackend {
             return self.send_via_source(&source, conversation_id, tab_id, agent_id, prompt, files);
         }
 
-        let display_files: Vec<String> = files
-            .into_iter()
-            .map(|p| {
-                std::path::Path::new(&p)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&p)
-                    .to_string()
-            })
-            .collect();
+        // The sent files' full paths: the panel shows their names, and pictures as themselves.
+        let display_files: Vec<String> = files;
 
         let (updated, active_changed) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

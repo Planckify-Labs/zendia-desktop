@@ -499,14 +499,19 @@ impl StubBackend {
 
     /// Publishes the shown Glance and every open one.
     pub(super) fn publish_glances(&self, transition: GlanceTransition) {
-        let (glance, glances) = {
-            let state = self.lock();
-            (state.model.glance.clone(), state.model.glances.clone())
+        // NB: The transition is kept in the core's model: views replace their copy of the model on events such as
+        //     `TabClosed`, which would drop a transition only their copy had, and Glance would stay on screen.
+        let (glance, glances, seq) = {
+            let mut state = self.lock();
+            let seq = state.model.glance_transition.map_or(0, |(seq, _)| seq) + 1;
+            state.model.glance_transition = Some((seq, transition));
+            (state.model.glance.clone(), state.model.glances.clone(), seq)
         };
         self.bus.publish(Event::GlanceChanged {
             glance,
             glances,
             transition,
+            seq,
         });
     }
 
@@ -931,6 +936,24 @@ mod tests {
         // As in Zen, the Glance commands do nothing when there is no Glance.
         assert!(core.invoke(Command::GlanceClose { has_focused: false }).is_ok());
         assert!(core.invoke(Command::GlanceExpand).is_ok());
+    }
+
+    #[test]
+    fn glance_transitions_survive_a_replaced_model() {
+        let (core, ids) = core_with_tabs(1);
+        core.invoke(Command::GlanceOpen {
+            url: "https://example.org/glance".to_string(),
+            parent_tab_id: Some(ids[0]),
+            origin: None,
+        })
+        .unwrap();
+        let (opened_seq, _) = core.model().glance_transition.unwrap();
+
+        // Closing also closes the tab, after which a window's view takes the core's model again.
+        core.invoke(Command::GlanceClose { has_focused: false }).unwrap();
+        let (seq, transition) = core.model().glance_transition.unwrap();
+        assert_eq!(transition, crate::split::GlanceTransition::Closed);
+        assert!(seq > opened_seq);
     }
 
     #[test]

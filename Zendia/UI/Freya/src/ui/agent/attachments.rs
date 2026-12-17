@@ -46,13 +46,29 @@ pub fn validate_file_path(path: &Path) -> Result<InstructionAttachment, String> 
         return Err(format!("{label} is over 25 MB."));
     }
     let full_path = path.to_string_lossy().into_owned();
-    let kind = AttachmentKind::from_filename(&label);
+    let kind = match AttachmentKind::from_filename(&label) {
+        // A name without an image extension (an image saved from a page whose address had none) is still shown as
+        // the picture it is.
+        AttachmentKind::Document if file_is_image(path) => AttachmentKind::Image,
+        kind => kind,
+    };
     Ok(InstructionAttachment {
         name: label,
         path: full_path,
         size_bytes: meta.len(),
         kind,
     })
+}
+
+/// Whether the file at `path` starts like an image (PNG, JPEG, GIF, WebP, BMP, AVIF, SVG), whatever its name says.
+pub fn file_is_image(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 512];
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let n = file.read(&mut head).unwrap_or(0);
+    zendia_browser_core::webchat::sniff_image_mime(&head[..n]).is_some()
 }
 
 /// Validates and stages `incoming` paths onto `existing` composer attachments, enforcing the 10-file limit, 25 MB per

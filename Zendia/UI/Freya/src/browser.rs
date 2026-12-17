@@ -604,6 +604,54 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                         WindowInboxMsg::ExtensionServiceDisconnected => {
                             extension_popup_state.request_close();
                         }
+                        WindowInboxMsg::AgentDropReady { text, paths, send } => {
+                            let core_view = core_slot.borrow().clone();
+                            if send {
+                                // A quick action goes at once with only what was dropped; the draft stays.
+                                if let Some(core_view) = core_view {
+                                    let command = if paths.is_empty() {
+                                        zendia_browser_core::commands::Command::AgentSend {
+                                            conversation_id: None,
+                                            agent_id: None,
+                                            prompt: text,
+                                        }
+                                    } else {
+                                        zendia_browser_core::commands::Command::AgentSendWithFiles {
+                                            conversation_id: None,
+                                            agent_id: None,
+                                            prompt: text,
+                                            files: paths,
+                                        }
+                                    };
+                                    if let Err(err) = core_view.invoke(command) {
+                                        stub_core.show_webchat_toast(&err.to_string());
+                                    }
+                                }
+                            } else {
+                                if !paths.is_empty() {
+                                    let existing = dock_state.staged_attachments.peek().clone();
+                                    let incoming: Vec<std::path::PathBuf> =
+                                        paths.iter().map(std::path::PathBuf::from).collect();
+                                    let (next_files, _) =
+                                        crate::ui::agent::attachments::stage_attachment_paths(&existing, &incoming);
+                                    let mut staged = dock_state.staged_attachments;
+                                    staged.set(next_files);
+                                }
+                                let text = text.trim();
+                                if !text.is_empty() {
+                                    let mut composer = dock_state.composer_text;
+                                    let current = composer.peek().clone();
+                                    let joined = if current.trim().is_empty() {
+                                        text.to_string()
+                                    } else if current.ends_with(char::is_whitespace) {
+                                        format!("{current}{text}")
+                                    } else {
+                                        format!("{current} {text}")
+                                    };
+                                    composer.set(joined);
+                                }
+                            }
+                        }
                         WindowInboxMsg::AgentAttachFile { path } => {
                             let existing = dock_state.staged_attachments.peek().clone();
                             let (next_files, _) = crate::ui::agent::attachments::stage_attachment_paths(
@@ -1144,6 +1192,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 | ViewRequest::WebChatPickImage { .. }
                 | ViewRequest::WebChatAttach { .. }
                 | ViewRequest::WebChatDropData { .. }
+                | ViewRequest::DndAsk { .. }
                 | ViewRequest::WebChatAccountRemoved { .. } => {
                     let mut wv = webchat_views;
                     wv.notify_changed();
