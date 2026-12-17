@@ -30,6 +30,7 @@ pub mod popup_presence;
 pub mod pressable;
 pub mod reveal;
 pub mod selection_plate;
+pub mod smooth_scroll;
 pub mod text_field;
 pub mod tooltip;
 pub mod transitions;
@@ -62,6 +63,7 @@ pub use popup_presence::{
 };
 pub use pressable::Pressable;
 pub use selection_plate::SelectionPlate;
+pub use smooth_scroll::{SmoothScroll, use_smooth_scroll};
 pub use text_field::{
     TextField, TextFocusTracker, delete_line_back_range, delete_word_back_range, is_text_editing_key,
     try_use_text_focus, use_provide_text_focus,

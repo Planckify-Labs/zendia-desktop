@@ -246,6 +246,7 @@ pub struct BrowserRuntime {
     page_ime_states: Mutex<HashMap<u64, zendia_browser_core::ime::PageImeState>>,
     page_a11y_trees: Mutex<HashMap<u64, zendia_browser_core::accessibility::PageAccessibilityTree>>,
     windows: Mutex<HashMap<WindowId, RegisteredWindow>>,
+    restore_once: bool,
     startup_session: Mutex<Option<SessionFile>>,
     rich_clipboard: Mutex<Option<Web_Clipboard_SystemClipboardItem>>,
     tasks_started: AtomicBool,
@@ -646,6 +647,7 @@ impl BrowserRuntime {
             page_a11y_trees: Mutex::new(HashMap::new()),
             windows: Mutex::new(HashMap::new()),
             startup_session: Mutex::new(startup_session),
+            restore_once,
             rich_clipboard: Mutex::new(None),
             tasks_started: AtomicBool::new(false),
             initial_tabs_opened: AtomicBool::new(false),
@@ -724,7 +726,14 @@ impl BrowserRuntime {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take()
-            .map(|file| self.core.restore_session_file(&file));
+            .map(|file| {
+                // NB: A restart after an update carries on where it was; opening the browser starts on the empty tab.
+                if self.restore_once {
+                    self.core.restore_session_file(&file)
+                } else {
+                    self.core.restore_session_at_startup(&file)
+                }
+            });
         self.hub_adapter.open_initial_tabs(restored);
     }
 

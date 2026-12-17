@@ -390,6 +390,7 @@ pub enum Command {
     },
     TabNext,
     TabPrevious,
+    TabSwitchRecent,
     LocationFocus,
     AddressBarOpen {
         new_tab: bool,
@@ -2606,6 +2607,7 @@ impl Command {
             Self::TabActivate { .. } => "tab.activate",
             Self::TabNext => "tab.next",
             Self::TabPrevious => "tab.previous",
+            Self::TabSwitchRecent => "tab.switch_recent",
             Self::LocationFocus => "location.focus",
             Self::AddressBarOpen { .. } => "address_bar.open",
             Self::AddressBarSubmit { .. } => "address_bar.submit",
@@ -3483,6 +3485,7 @@ impl Command {
             }),
             "tab.next" => Ok(Self::TabNext),
             "tab.previous" => Ok(Self::TabPrevious),
+            "tab.switch_recent" => Ok(Self::TabSwitchRecent),
             "location.focus" => Ok(Self::LocationFocus),
             "address_bar.open" => {
                 let filter = match find_arg(args, "filter") {
@@ -6724,6 +6727,12 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             name: "tab.next".to_string(),
             title: "Next Tab".to_string(),
             description: "Switch to the next tab in the strip".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "tab.switch_recent".to_string(),
+            title: "Switch to Recent Tab".to_string(),
+            description: "Switch between the two tabs used last, or to the next tab if that is turned off".to_string(),
             arguments: Vec::new(),
         },
         CommandDescriptor {

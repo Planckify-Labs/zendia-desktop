@@ -17,6 +17,7 @@ use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_GAP, TAB_ROW_HEIGHT, TAB_
 use crate::ui::chrome::menus::{AnchorRect, open_folder_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::rename::{RenameTarget, commit_rename};
+use crate::ui::chrome::sidebar::row_places::try_use_row_places;
 use crate::ui::chrome::sidebar::state::{FolderDrag, FolderDrop, SidebarFlyout, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::{DropIndicatorBar, InlineRenameField, VerticalTabRow};
 use crate::ui::core_view::use_core;
@@ -1127,7 +1128,11 @@ impl Component for FolderHeaderRow {
 
         let on_sized = {
             let drag_ctx = drag_ctx.clone();
+            let row_places = try_use_row_places();
             move |e: Event<SizedEventData>| {
+                if let Some(ref places) = row_places {
+                    places.set_row(FocusTarget::Folder(folder_id), e.area);
+                }
                 let rect = AnchorRect::from_area(e.area);
                 header_anchor.set_if_modified(rect);
                 if let Some(state) = sidebar_state {

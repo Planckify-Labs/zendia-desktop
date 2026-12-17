@@ -15,6 +15,7 @@ pub mod media_controls;
 pub mod notification;
 pub mod pinned_separator;
 pub mod rename;
+pub mod row_places;
 pub mod sharing_card;
 pub mod spaces;
 pub mod split_group;
@@ -39,6 +40,7 @@ use crate::ui::chrome::sidebar::folder::{FolderGroup, build_folder_tree, folder_
 use crate::ui::chrome::sidebar::media_controls::SidebarMediaControls;
 use crate::ui::chrome::sidebar::notification::SidebarNotificationCard;
 use crate::ui::chrome::sidebar::pinned_separator::PinnedSeparator;
+use crate::ui::chrome::sidebar::row_places::RowPlaces;
 use crate::ui::chrome::sidebar::spaces::{SpaceHeader, SpaceSwitcher};
 use crate::ui::chrome::sidebar::split_group::SplitGroupRow;
 use crate::ui::chrome::sidebar::tab_row::{DragGhostOverlay, NewTabRow, VerticalTabRow};
@@ -49,7 +51,7 @@ use crate::ui::chrome::toolbar::{
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KitTooltip, scroll_item_into_view, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, use_interactive_feedback, use_smooth_scroll};
 use crate::ui::liquid_glass::{Corners, SoftClip, use_provide_glass_presence};
 use crate::ui::spaces::{
     SpaceAddSwipeOverlay, SpaceCreationForm, SpaceLibrarySwipeOverlay, SpaceSwipeMode, handle_sidebar_wheel,
@@ -71,6 +73,8 @@ use zendia_browser_core::shell_layout::{
 
 /// Space above and below the tab list inside its scroll view.
 const TAB_LIST_PADDING_Y: f32 = 4.0;
+/// How far the soft edges of the expanded tab list reach over its rows.
+const TAB_LIST_EDGE_FADE: f32 = 28.0;
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(350);
 
@@ -282,7 +286,9 @@ impl Component for SidebarFrame {
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let create_form_open = space_editing.is_some_and(|s| *s.create_form_open.read());
         let swipe = space_editing.map(|s| s.swipe.read().clone()).unwrap_or_default();
-        let mut tab_scroll = use_scroll_controller(ScrollConfig::default);
+        let tab_scroll = use_scroll_controller(ScrollConfig::default);
+        let mut tab_glide = use_smooth_scroll(tab_scroll);
+        let row_places = use_provide_context(RowPlaces::default);
         let mut tab_viewport_h = use_state(|| 420.0f32);
         // Height of the rows themselves, so the empty space below them can be sized to what's left.
         let mut tab_rows_h = use_state(|| 0.0f32);
@@ -846,24 +852,40 @@ impl Component for SidebarFrame {
         let total_tab_content_h = cursor_y + 6.0;
 
         let viewport_h = (*tab_viewport_h.peek()).max(120.0);
+        // Scrolls once this render is laid out, so a row that just moved or appeared is where it will stay. The sum of
+        // row heights above stands in for a row that reports no place.
+        let edge = if is_collapsed_visual { 0.0 } else { TAB_LIST_EDGE_FADE };
+        let reveal = |target: FocusTarget, expected_top: f32| {
+            let target_is_first = scroll_target_ys.first().is_some_and(|(first, _)| *first == target);
+            let places = row_places.clone();
+            let mut glide = tab_glide;
+            spawn(async move {
+                timer(Duration::from_millis(16)).await;
+                let (top, height) = places.row(&target).unwrap_or((expected_top, TAB_ROW_HEIGHT));
+                // The first row also brings back what sits above it.
+                // The row stops clear of the faded edges, whichever way the list moves. The first row also brings
+                // back what sits above it.
+                let bottom = top + height + edge;
+                let top = if target_is_first { 0.0 } else { (top - edge).max(0.0) };
+                let content_h = places.content_height().unwrap_or(total_tab_content_h);
+                glide.reveal(top, bottom - top, viewport_h, content_h);
+            });
+        };
         if *last_scrolled_focus.peek() != explorer_cursor {
             last_scrolled_focus.set(explorer_cursor.clone());
-            if let Some(row_top) = explorer_focus_y {
-                scroll_item_into_view(
-                    &mut tab_scroll,
-                    row_top,
-                    TAB_ROW_HEIGHT,
-                    viewport_h,
-                    total_tab_content_h,
-                );
+            if let Some(target) = explorer_cursor.clone()
+                && let Some(row_top) = explorer_focus_y
+            {
+                reveal(target, row_top);
             }
         }
         if *last_scrolled_tab.peek() != active_tab_id {
             last_scrolled_tab.set(active_tab_id);
             if explorer_focus_y.is_none()
                 && let Some(item_y) = active_tab_y
+                && let Some((target, _)) = scroll_target_ys.iter().find(|(_, y)| *y == item_y)
             {
-                scroll_item_into_view(&mut tab_scroll, item_y, TAB_ROW_HEIGHT, viewport_h, total_tab_content_h);
+                reveal(target.clone(), item_y);
             }
         }
 
@@ -919,11 +941,13 @@ impl Component for SidebarFrame {
             }
         };
         let scroll_alt_core = core.clone();
-        let on_scroll_alt_wheel = move |e: Event<WheelEventData>| {
+        let on_tab_list_wheel = move |e: Event<WheelEventData>| {
             if sidebar_state.is_some_and(|s| s.handle_alt_space_scroll(&e, &scroll_alt_core)) {
                 e.stop_propagation();
                 e.prevent_default();
+                return;
             }
+            tab_glide.wheel(&e);
         };
 
         // XSB-07: Partition bottom bar items into visible + overflow (`»`) while keeping Agents & Chat whole at 186px.
@@ -1252,7 +1276,7 @@ impl Component for SidebarFrame {
         // dissolves scrolled rows/borders directly to transparent so the live Liquid Glass behind the list shows
         // through seamlessly with zero color mismatch or backdrop-layer black flash. Collapsed rails keep their clean
         // concentric capsule clip without edge fade.
-        let scroll_fade_max = if is_collapsed_visual { 0.0 } else { 28.0 };
+        let scroll_fade_max = if is_collapsed_visual { 0.0 } else { TAB_LIST_EDGE_FADE };
         let top_scroll_fade = scroll_fade_max * (scroll_top / 20.0).clamp(0.0, 1.0);
         let measured_rows_h = *tab_rows_h.read();
         let measured_vp_h = *tab_viewport_h.read();
@@ -1294,8 +1318,7 @@ impl Component for SidebarFrame {
                                     .cursor(CursorIcon::Pointer)
                                     .on_press(move |e: Event<PressEventData>| {
                                         e.stop_propagation();
-                                        scroll_item_into_view(
-                                            &mut tab_scroll,
+                                        tab_glide.reveal(
                                             target_scroll_y,
                                             TAB_ROW_HEIGHT,
                                             viewport_h,
@@ -1527,9 +1550,13 @@ impl Component for SidebarFrame {
                                                 .child(
                                                     rect()
                                                         .width(Size::fill())
-                                                        // Intercept Alt+Scroll before the ScrollView so the tab list does not
-                                                        // scroll vertically while snapping between spaces.
-                                                        .on_wheel(on_scroll_alt_wheel)
+                                                        // Ahead of the ScrollView: Alt+Scroll snaps between spaces without
+                                                        // scrolling the list, and wheel notches glide.
+                                                        .on_wheel(on_tab_list_wheel)
+                                                        .on_sized({
+                                                            let places = row_places.clone();
+                                                            move |e: Event<SizedEventData>| places.set_content(e.area)
+                                                        })
                                                         // The empty space below the tabs (`empty_below`) fills the rest of
                                                         // the sidebar, so it is all one drop target and window-draggable.
                                                         // No `min_height` here: on this auto-height box Freya added it to

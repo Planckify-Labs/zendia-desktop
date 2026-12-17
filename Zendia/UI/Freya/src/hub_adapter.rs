@@ -2110,31 +2110,9 @@ impl HubTabAdapter {
                 ordered.push(*first);
             }
             for (window_id, active_tab) in ordered {
-                let target_tab = active_tab.or_else(|| {
-                    let model = self.core.model().project_for_window(window_id);
-                    model
-                        .tabs
-                        .iter()
-                        .find(|tab| tab.space_id == model.active_space)
-                        .or(model.tabs.first())
-                        .map(|tab| tab.id)
-                });
-                if let Some(tab_id) = target_tab {
+                if let Some(tab_id) = active_tab {
                     let _ = self.core.invoke_in(window_id, Command::TabActivate { tab_id });
                 }
-            }
-        } else {
-            let front = {
-                let model = self.core.model();
-                model
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.space_id == model.active_space)
-                    .or(model.tabs.first())
-                    .map(|tab| tab.id)
-            };
-            if let Some(tab_id) = front {
-                let _ = self.activate_tab(tab_id);
             }
         }
         let urls = startup().initial_urls.clone();

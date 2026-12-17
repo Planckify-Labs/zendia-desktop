@@ -10,10 +10,13 @@
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::chrome::menus::{open_space_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::rename::{RenameTarget, commit_rename};
-use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
+use crate::ui::chrome::sidebar::state::{alt_scroll_space_step, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::InlineRenameField;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon};
+use crate::ui::liquid_glass::motion::SpringSpec;
+use crate::ui::liquid_glass::spring::use_spring_spec;
+use crate::ui::liquid_glass::use_glass_appearance;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_border, is_explorer_cursor};
 use freya::animation::*;
@@ -23,6 +26,7 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::focus::FocusTarget;
 use zendia_browser_core::model::{Space, SpaceId};
 
+const SLIDE: SpringSpec = SpringSpec::new(0.3, 0.0);
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 const SPACE_DRAG_THRESHOLD_PX: f32 = 5.0;
 
@@ -384,66 +388,117 @@ impl Component for SpaceSwitcher {
             layout
         };
 
+        // Where the shown window starts, sliding between spaces instead of jumping.
+        let (start, end) = layout.window;
+        let mut slide = use_spring_spec(start as f32, SLIDE);
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        if slide.peek().target != start as f32 {
+            slide.set(start as f32, reduce_motion, None);
+        }
+        let position = slide.value().clamp(0.0, count.saturating_sub(end - start) as f32);
+        let sliding = position != start as f32;
+        // Mid slide, the spaces leaving and arriving are both drawn.
+        let first = (position.floor() as usize).min(start);
+        let last = (position.ceil() as usize + (end - start)).clamp(end, count);
+        let step = layout.dot + layout.gap;
+        let shift = (first as f32 - position) * step;
+        // The strip's size at rest, hovered dot and all, so the bar around it holds still while it slides.
+        let mut rest_size = use_state(|| 0.0f32);
+        let held_size = match *rest_size.peek() {
+            size if size > 0.0 => size,
+            _ => layout.full + (end - start).saturating_sub(1) as f32 * step,
+        };
+
         let wheel_core = core.clone();
+        let mut wheel_travel = use_state(|| 0.0f64);
         let on_wheel = move |e: Event<WheelEventData>| {
-            // SPC-02: Wheel gesture over space switcher steps through spaces smoothly.
+            e.stop_propagation();
+            if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                wheel_travel.set(0.0);
+                return;
+            }
+            // SPC-02: One space per wheel notch; a touchpad's fine deltas add up to a notch first.
             let delta = if e.delta_x.abs() >= e.delta_y.abs() {
                 e.delta_x
             } else {
                 e.delta_y
             };
-            if delta.abs() >= 0.2 {
-                e.stop_propagation();
-                if delta < 0.0 {
-                    wheel_core.invoke_or_log(Command::SpaceNext);
+            let mut travel = *wheel_travel.peek();
+            let step = alt_scroll_space_step(delta, e.source, &mut travel);
+            wheel_travel.set(travel);
+            if let Some(direction) = step {
+                wheel_core.invoke_or_log(if direction < 0 {
+                    Command::SpacePrevious
                 } else {
-                    wheel_core.invoke_or_log(Command::SpacePrevious);
-                }
+                    Command::SpaceNext
+                });
             }
         };
 
+        let direction = if self.vertical {
+            Direction::Vertical
+        } else {
+            Direction::Horizontal
+        };
+        let track = rect()
+            .direction(direction)
+            .cross_align(Alignment::center())
+            .spacing(layout.gap);
+        let track = if self.vertical {
+            track.offset_y(shift)
+        } else {
+            track.offset_x(shift)
+        };
+        // Only a sliding strip is held to its size and clipped: at rest a hovered dot may grow it.
+        let vertical = self.vertical;
+        let viewport = match (sliding, vertical) {
+            (false, _) => rect(),
+            (true, true) => rect().height(Size::px(held_size)).overflow(Overflow::Clip),
+            (true, false) => rect().width(Size::px(held_size)).overflow(Overflow::Clip),
+        };
+        let viewport = viewport.on_sized(move |e: Event<SizedEventData>| {
+            if !sliding {
+                rest_size.set_if_modified(if vertical { e.area.height() } else { e.area.width() });
+            }
+        });
+        // The foot row's switcher is not clipped: a hovered dot grows into the gaps beside it rather than being cut.
         let container = if self.vertical {
-            rect()
-                .direction(Direction::Vertical)
-                .cross_align(Alignment::center())
-                .spacing(layout.gap)
+            rect().cross_align(Alignment::center())
         } else {
             rect()
                 .width(Size::flex(1.0))
-                .overflow(Overflow::Clip)
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::center())
                 .main_align(Alignment::center())
-                .spacing(layout.gap)
         };
 
-        let vertical = self.vertical;
         let floating = self.floating;
-        let (start, end) = layout.window;
-        container
-            .on_wheel(on_wheel)
-            .children(
-                self.spaces
-                    .iter()
-                    .enumerate()
-                    .skip(start)
-                    .take(end - start)
-                    .map(|(idx, space)| {
-                        SpaceSwitcherButton {
-                            space: space.clone(),
-                            index: idx,
-                            active: active_space == Some(space.id),
-                            compact,
-                            vertical,
-                            floating,
-                            overflow_mode: layout.overflow,
-                            active_w: layout.full,
-                            dot_w: layout.dot,
-                            key: DiffKey::from(&space.id.0),
-                        }
-                        .into_element()
-                    }),
-            )
+        container.on_wheel(on_wheel).child(
+            viewport.child(
+                track.children(
+                    self.spaces
+                        .iter()
+                        .enumerate()
+                        .skip(first)
+                        .take(last - first)
+                        .map(|(idx, space)| {
+                            SpaceSwitcherButton {
+                                space: space.clone(),
+                                index: idx,
+                                active: active_space == Some(space.id),
+                                compact,
+                                vertical,
+                                floating,
+                                overflow_mode: layout.overflow,
+                                active_w: layout.full,
+                                dot_w: layout.dot,
+                                key: DiffKey::from(&space.id.0),
+                            }
+                            .into_element()
+                        }),
+                ),
+            ),
+        )
     }
 }
 

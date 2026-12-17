@@ -42,7 +42,12 @@ command = "tab.reopen_closed"
 description = "Reopen closed tab"
 
 [[bindings]]
-keys = ["<C-Tab>", "<C-PageDown>"]
+keys = ["<C-Tab>"]
+command = "tab.switch_recent"
+description = "Recent tab"
+
+[[bindings]]
+keys = ["<C-PageDown>"]
 command = "tab.next"
 description = "Next tab"
 

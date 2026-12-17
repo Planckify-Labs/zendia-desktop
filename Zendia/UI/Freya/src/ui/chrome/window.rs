@@ -843,10 +843,8 @@ impl Component for WindowShell {
         // An empty tab shows the glass through its card; a shadow under a see-through card would show through too.
         let glass_page = !dom_fs && !active_in_split && {
             let model = core.model().read();
-            model
-                .active_tab
-                .and_then(|tab| model.tab(tab))
-                .is_some_and(|tab| page_shows_window_glass(&tab.url))
+            let shown = model.active_tab.and_then(|tab| model.tab(tab));
+            page_shows_window_glass(shown.map_or("", |tab| tab.url.as_str()))
         };
         let page_card_inner = rect()
             .width(Size::flex(1.0))

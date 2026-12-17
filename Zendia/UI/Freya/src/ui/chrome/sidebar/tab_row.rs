@@ -12,6 +12,7 @@ use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
 use crate::ui::chrome::menus::{open_tab_context_menu, open_tab_context_menu_for_tabs, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::rename::{RenameTarget, commit_rename, use_inline_rename_presence};
+use crate::ui::chrome::sidebar::row_places::try_use_row_places;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
@@ -243,6 +244,7 @@ impl Component for VerticalTabRow {
             TabKind::Essential => FocusTarget::Essential(tab_id),
             _ => FocusTarget::Tab(tab_id),
         };
+        let row_places = try_use_row_places();
         let (
             bg,
             explorer_hint_badge,
@@ -700,7 +702,12 @@ impl Component for VerticalTabRow {
                 .cursor(CursorIcon::Pointer)
                 .on_sized({
                     let drag_ctx = drag_ctx.clone();
+                    let row_places = row_places.clone();
+                    let row_target = focus_target.clone();
                     move |e: Event<SizedEventData>| {
+                        if let Some(ref places) = row_places {
+                            places.set_row(row_target.clone(), e.area);
+                        }
                         row_height.set_if_modified(e.area.height().max(1.0));
                         if let Some(state) = sidebar_state {
                             state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));
@@ -1022,7 +1029,11 @@ impl Component for VerticalTabRow {
             })
             .on_sized({
                 let drag_ctx = drag_ctx.clone();
+                let row_target = focus_target.clone();
                 move |e: Event<SizedEventData>| {
+                    if let Some(ref places) = row_places {
+                        places.set_row(row_target.clone(), e.area);
+                    }
                     row_height.set_if_modified(e.area.height().max(1.0));
                     if let Some(state) = sidebar_state {
                         state.set_tab_anchor(tab_id, crate::ui::chrome::menus::AnchorRect::from_area(e.area));

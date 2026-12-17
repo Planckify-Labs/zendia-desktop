@@ -78,6 +78,13 @@ impl Component for TabManagementGroup {
             .key("tabs-close-back")
             .into_element(),
             SettingsCheckboxRow::new(
+                "Ctrl+Tab switches between your two most recent tabs",
+                settings.ctrl_tab_switches_recent,
+                toggle_cmd("tabs.ctrl_tab_switches_recent"),
+            )
+            .key("tabs-switch-recent")
+            .into_element(),
+            SettingsCheckboxRow::new(
                 "Ignore Pending tabs when cycling with Ctrl+Tab",
                 settings.ctrl_tab_ignore_pending_tabs,
                 toggle_cmd("tabs.ctrl_tab_ignore_pending"),

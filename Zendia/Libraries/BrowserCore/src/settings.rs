@@ -376,6 +376,7 @@ pub struct BrowserSettings {
     pub hide_default_container_indicator: bool,
     pub force_container_workspace: bool,
     pub close_on_back_with_no_history: bool,
+    pub ctrl_tab_switches_recent: bool,
     pub ctrl_tab_ignore_pending_tabs: bool,
     pub ctrl_tab_cycle_by_attribute: bool,
     pub select_recently_used_on_close: bool,
@@ -601,6 +602,7 @@ impl Default for BrowserSettings {
             hide_default_container_indicator: true,
             force_container_workspace: false,
             close_on_back_with_no_history: true,
+            ctrl_tab_switches_recent: true,
             ctrl_tab_ignore_pending_tabs: false,
             ctrl_tab_cycle_by_attribute: false,
             select_recently_used_on_close: true,
@@ -1143,6 +1145,15 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingControl::Toggle,
         )
         .keywords(&["back", "history", "close", "owner"]),
+        SettingEntry::new(
+            "tabs.ctrl_tab_switches_recent",
+            SettingsGroupId::TabManagement,
+            "Workspaces",
+            "Ctrl+Tab switches between your two most recent tabs",
+            "Turn off to have Ctrl+Tab go to the next tab in the list.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["ctrl+tab", "recent", "mru", "last used", "cycle"]),
         SettingEntry::new(
             "tabs.ctrl_tab_ignore_pending",
             SettingsGroupId::TabManagement,
@@ -2098,6 +2109,7 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "workspaces.hide_default_container_indicator" => Some(s.hide_default_container_indicator),
         "workspaces.force_container_workspace" => Some(s.force_container_workspace),
         "tabs.close_on_back_with_no_history" => Some(s.close_on_back_with_no_history),
+        "tabs.ctrl_tab_switches_recent" => Some(s.ctrl_tab_switches_recent),
         "tabs.ctrl_tab_ignore_pending" => Some(s.ctrl_tab_ignore_pending_tabs),
         "tabs.ctrl_tab_cycle_by_attribute" => Some(s.ctrl_tab_cycle_by_attribute),
         "tabs.select_recently_used_on_close" => Some(s.select_recently_used_on_close),
@@ -2491,6 +2503,7 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         "workspaces.hide_default_container_indicator" => settings.hide_default_container_indicator = bool_val(value)?,
         "workspaces.force_container_workspace" => settings.force_container_workspace = bool_val(value)?,
         "tabs.close_on_back_with_no_history" => settings.close_on_back_with_no_history = bool_val(value)?,
+        "tabs.ctrl_tab_switches_recent" => settings.ctrl_tab_switches_recent = bool_val(value)?,
         "tabs.ctrl_tab_ignore_pending" => settings.ctrl_tab_ignore_pending_tabs = bool_val(value)?,
         "tabs.ctrl_tab_cycle_by_attribute" => settings.ctrl_tab_cycle_by_attribute = bool_val(value)?,
         "tabs.select_recently_used_on_close" => settings.select_recently_used_on_close = bool_val(value)?,
@@ -2772,6 +2785,7 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.warn_on_close_tabs = defaults.warn_on_close_tabs;
             settings.warn_on_quit_shortcut = defaults.warn_on_quit_shortcut;
             settings.max_windows_undo = defaults.max_windows_undo;
+            settings.ctrl_tab_switches_recent = defaults.ctrl_tab_switches_recent;
             settings.ctrl_tab_ignore_pending_tabs = defaults.ctrl_tab_ignore_pending_tabs;
             settings.ctrl_tab_cycle_by_attribute = defaults.ctrl_tab_cycle_by_attribute;
             settings.select_recently_used_on_close = defaults.select_recently_used_on_close;

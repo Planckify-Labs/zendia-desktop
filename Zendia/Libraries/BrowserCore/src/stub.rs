@@ -576,14 +576,42 @@ impl StubBackend {
         &self,
         file: &crate::session_store::SessionFile,
     ) -> crate::session_store::RestoredSession {
+        self.restore_session(file, true)
+    }
+
+    /// The restore of a fresh start: every window opens on the empty tab, and no tab loads until it is chosen.
+    pub fn restore_session_at_startup(
+        &self,
+        file: &crate::session_store::SessionFile,
+    ) -> crate::session_store::RestoredSession {
+        self.restore_session(file, false)
+    }
+
+    fn restore_session(
+        &self,
+        file: &crate::session_store::SessionFile,
+        load_front: bool,
+    ) -> crate::session_store::RestoredSession {
         let (summary, restored_histories, extra_windows) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             // NB: Tabs with live views are named by their view ids (1, 2, ...); restored tabs have none yet, so they
             //     take ids from a range views never reach.
             let next_tab = state.next_tab_id.max(RESTORED_TAB_IDS);
             let (next_folder, next_split) = (state.next_folder_id, state.next_split_id);
-            let (summary, next_tab, next_folder, next_split) =
+            let (mut summary, next_tab, next_folder, next_split) =
                 crate::session_store::restore(&mut state.model, file, next_tab, next_folder, next_split);
+            if !load_front {
+                let model = &mut state.model;
+                model.active_tab = None;
+                for window in &mut model.windows {
+                    window.active_tab = None;
+                }
+                model.unloaded_tabs = model.tabs.iter().map(|tab| tab.id).collect();
+                summary.primary_active_tab = None;
+                for (_, active_tab) in &mut summary.windows {
+                    *active_tab = None;
+                }
+            }
             state.next_tab_id = next_tab;
             state.next_folder_id = next_folder;
             state.next_split_id = next_split;
@@ -1833,35 +1861,14 @@ impl StubBackend {
             }
             state.model.media_sessions.retain(|session| session.tab_id != tab_id);
             let focused_wid = state.model.focused_window();
-            let pick_next_for_window = |model: &BrowserModel, wid: WindowId| -> Option<TabId> {
+            let pick_next_for_window = |model: &BrowserModel, recency: &[TabId], wid: WindowId| -> Option<TabId> {
+                let space = model.window(wid).and_then(|w| w.active_space).or(closed_space);
                 first_remaining_in_split
-                    .filter(|id| model.tab(*id).is_some_and(|t| model.is_tab_visible_in_window(t, wid)))
-                    .or_else(|| {
-                        let target_space = model.window(wid).and_then(|w| w.active_space).or(closed_space);
-                        target_space.and_then(|space_id| {
-                            model
-                                .tabs
-                                .iter()
-                                .find(|tab| {
-                                    model.is_tab_visible_in_window(tab, wid)
-                                        && (tab.space_id == Some(space_id) || tab.kind == TabKind::Essential)
-                                        && !orphan_glances.contains(&tab.id)
-                                        && !model.is_glance_tab(tab.id)
-                                })
-                                .map(|tab| tab.id)
-                        })
+                    .filter(|id| {
+                        !model.is_tab_unloaded(*id)
+                            && model.tab(*id).is_some_and(|t| model.is_tab_visible_in_window(t, wid))
                     })
-                    .or_else(|| {
-                        model
-                            .tabs
-                            .iter()
-                            .find(|tab| {
-                                model.is_tab_visible_in_window(tab, wid)
-                                    && !orphan_glances.contains(&tab.id)
-                                    && !model.is_glance_tab(tab.id)
-                            })
-                            .map(|tab| tab.id)
-                    })
+                    .or_else(|| loaded_list_tab(model, recency, wid, space, &orphan_glances))
             };
 
             let affected_windows: Vec<WindowId> = state
@@ -1874,7 +1881,7 @@ impl StubBackend {
             let was_active = state.model.active_tab == Some(tab_id) || !affected_windows.is_empty();
             let mut next_tab = None;
             for wid in affected_windows {
-                let replacement = pick_next_for_window(&state.model, wid);
+                let replacement = pick_next_for_window(&state.model, &state.vim.tab_recency, wid);
                 if let Some(window) = state.model.window_mut(wid) {
                     window.active_tab = replacement;
                 }
@@ -2067,6 +2074,28 @@ impl StubBackend {
             .copied()
             .unwrap_or(next[0]);
         Some(last_used)
+    }
+
+    /// The loaded tab used before the one on screen, so that going there twice comes back. A tab opened but never shown
+    /// has no place in that order; the first one in the list stands in for it.
+    fn last_used_tab_id(&self) -> Option<TabId> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let model = &state.model;
+        let ordered = model.tabs_in_active_space_order();
+        let on_screen: Vec<TabId> = model
+            .active_tab
+            .and_then(|id| model.split_group_for_tab(id))
+            .map(|group| group.tab_ids.clone())
+            .unwrap_or_else(|| model.active_tab.into_iter().collect());
+        let is_candidate = |id: &TabId| ordered.contains(id) && !on_screen.contains(id) && !model.is_tab_unloaded(*id);
+        state
+            .vim
+            .tab_recency
+            .iter()
+            .rev()
+            .copied()
+            .find(is_candidate)
+            .or_else(|| ordered.iter().copied().find(is_candidate))
     }
 
     /// Updates a child service's reported health state.
@@ -3236,11 +3265,12 @@ impl StubBackend {
                 state.model.active_space = Some(space_id);
             }
 
-            // Restore this window's last active tab in `space_id` (if visible in this window), or its first tab.
+            // Restore this window's last active tab in `space_id`, or its first tab, if loaded; else the empty tab.
             let is_visible_in_space = |model: &BrowserModel, tid: TabId| -> bool {
                 model
                     .tab(tid)
                     .is_some_and(|tab| tab.space_id == Some(space_id) && model.is_tab_visible_in_window(tab, wid))
+                    && !model.is_tab_unloaded(tid)
             };
             let remembered = state
                 .model
@@ -3260,7 +3290,7 @@ impl StubBackend {
                     .model
                     .pinned_tabs_in_space(space_id)
                     .into_iter()
-                    .find(|tab| state.model.is_tab_visible_in_window(tab, wid))
+                    .find(|tab| state.model.is_tab_visible_in_window(tab, wid) && !state.model.is_tab_unloaded(tab.id))
                     .map(|tab| tab.id)
                     .or_else(|| {
                         state
@@ -3268,7 +3298,9 @@ impl StubBackend {
                             .folders_in_space(space_id)
                             .into_iter()
                             .flat_map(|folder| state.model.folder_tabs(folder.id))
-                            .find(|tab| state.model.is_tab_visible_in_window(tab, wid))
+                            .find(|tab| {
+                                state.model.is_tab_visible_in_window(tab, wid) && !state.model.is_tab_unloaded(tab.id)
+                            })
                             .map(|tab| tab.id)
                     })
                     .or_else(|| {
@@ -3276,7 +3308,9 @@ impl StubBackend {
                             .model
                             .normal_tabs_in_space(space_id)
                             .into_iter()
-                            .find(|tab| state.model.is_tab_visible_in_window(tab, wid))
+                            .find(|tab| {
+                                state.model.is_tab_visible_in_window(tab, wid) && !state.model.is_tab_unloaded(tab.id)
+                            })
                             .map(|tab| tab.id)
                     })
             });
@@ -4423,35 +4457,16 @@ impl StubBackend {
             }
 
             let focused_wid = state.model.focused_window();
-            let pick_next_loaded_for_window = |model: &BrowserModel, wid: WindowId| -> Option<TabId> {
-                let is_candidate = |t: &Tab| {
-                    t.id != tab_id
-                        && !model.unloaded_tabs.contains(&t.id)
-                        && model.is_tab_visible_in_window(t, wid)
-                        && !model.is_glance_tab(t.id)
+            let pick_next_loaded_for_window =
+                |model: &BrowserModel, recency: &[TabId], wid: WindowId| -> Option<TabId> {
+                    let space = model.window(wid).and_then(|w| w.active_space).or(unloaded_space);
+                    first_remaining_in_split
+                        .filter(|id| {
+                            !model.unloaded_tabs.contains(id)
+                                && model.tab(*id).is_some_and(|t| model.is_tab_visible_in_window(t, wid))
+                        })
+                        .or_else(|| loaded_list_tab(model, recency, wid, space, &[tab_id]))
                 };
-                first_remaining_in_split
-                    .filter(|id| model.tab(*id).is_some_and(is_candidate))
-                    .or_else(|| {
-                        let target_space = model.window(wid).and_then(|w| w.active_space).or(unloaded_space);
-                        // Prefer another loaded tab in the same space first, then another loaded Essential tab.
-                        target_space
-                            .and_then(|space_id| {
-                                model
-                                    .tabs
-                                    .iter()
-                                    .find(|t| is_candidate(t) && t.space_id == Some(space_id))
-                                    .map(|t| t.id)
-                            })
-                            .or_else(|| {
-                                model
-                                    .tabs
-                                    .iter()
-                                    .find(|t| is_candidate(t) && t.kind == TabKind::Essential)
-                                    .map(|t| t.id)
-                            })
-                    })
-            };
 
             let affected_windows: Vec<WindowId> = state
                 .model
@@ -4463,7 +4478,7 @@ impl StubBackend {
             let any_window_changed = !affected_windows.is_empty();
             let focused_active_changed = state.model.active_tab == Some(tab_id);
             for wid in affected_windows {
-                let replacement = pick_next_loaded_for_window(&state.model, wid);
+                let replacement = pick_next_loaded_for_window(&state.model, &state.vim.tab_recency, wid);
                 if let Some(window) = state.model.window_mut(wid) {
                     window.active_tab = replacement;
                 }
@@ -4481,7 +4496,8 @@ impl StubBackend {
                             t.id != tab_id
                                 && !state.model.unloaded_tabs.contains(&t.id)
                                 && !state.model.is_glance_tab(t.id)
-                                && (t.space_id == space_id || t.kind == TabKind::Essential)
+                                && t.space_id == space_id
+                                && t.kind != TabKind::Essential
                         })
                         .map(|t| t.id)
                 };
@@ -4577,6 +4593,26 @@ impl StubBackend {
         Ok(())
     }
 
+    /// Leaves `tab_id` for another loaded tab of the list, or for the empty tab when there is none.
+    fn switch_away_from(&self, tab_id: TabId, tab_source: Option<&Arc<dyn TabSource>>) -> CommandResult {
+        let next = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.active_tab != Some(tab_id) {
+                return Ok(());
+            }
+            let wid = Self::resolve_window_locked(&state.model);
+            let space = state.model.active_space;
+            loaded_list_tab(&state.model, &state.vim.tab_recency, wid, space, &[tab_id])
+        };
+        match (next, tab_source) {
+            (Some(next_id), Some(source)) => source.activate_tab(next_id),
+            _ => {
+                self.feed_tab_activated(next);
+                Ok(())
+            }
+        }
+    }
+
     fn handle_tab_pinned_close_action(&self, tab_id: TabId, tab_source: Option<&Arc<dyn TabSource>>) -> CommandResult {
         use crate::settings::PinnedTabCloseBehavior;
         let (behavior, already_unloaded) = {
@@ -4601,29 +4637,9 @@ impl StubBackend {
             PinnedTabCloseBehavior::UnloadSwitch => self.handle_tab_unload(tab_id),
             PinnedTabCloseBehavior::ResetSwitch => {
                 self.handle_tab_reset_pin(tab_id, tab_source)?;
-                if let Some(next_id) = self.adjacent_tab_id(1)
-                    && next_id != tab_id
-                {
-                    if let Some(source) = tab_source {
-                        source.activate_tab(next_id)?;
-                    } else {
-                        self.feed_tab_activated(Some(next_id));
-                    }
-                }
-                Ok(())
+                self.switch_away_from(tab_id, tab_source)
             }
-            PinnedTabCloseBehavior::Switch => {
-                if let Some(next_id) = self.adjacent_tab_id(1)
-                    && next_id != tab_id
-                {
-                    if let Some(source) = tab_source {
-                        source.activate_tab(next_id)?;
-                    } else {
-                        self.feed_tab_activated(Some(next_id));
-                    }
-                }
-                Ok(())
-            }
+            PinnedTabCloseBehavior::Switch => self.switch_away_from(tab_id, tab_source),
             PinnedTabCloseBehavior::Reset => self.handle_tab_reset_pin(tab_id, tab_source),
             PinnedTabCloseBehavior::Close => Ok(()),
         }
@@ -6487,14 +6503,27 @@ impl BrowserCore for StubBackend {
                     return self.handle_page_layout_command(Command::GlanceClose { has_focused: false }, tab_source);
                 }
                 if tab_id.is_none() {
-                    let (wid, has_active_tab) = {
+                    let (wid, has_active_tab, has_list_tabs) = {
                         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                        let wid = Self::resolve_window_locked(&state.model);
-                        let has = state.model.window(wid).and_then(|w| w.active_tab).is_some();
-                        (wid, has)
+                        let model = &state.model;
+                        let wid = Self::resolve_window_locked(model);
+                        let window = model.window(wid);
+                        let has_active_tab = window.and_then(|w| w.active_tab).is_some();
+                        let space = window.and_then(|w| w.active_space);
+                        let has_list_tabs = model.tabs.iter().any(|tab| {
+                            tab.kind != TabKind::Essential
+                                && space.zip(tab.space_id).is_none_or(|(wanted, own)| wanted == own)
+                                && model.is_tab_visible_in_window(tab, wid)
+                                && !model.is_glance_tab(tab.id)
+                        });
+                        (wid, has_active_tab, has_list_tabs)
                     };
                     if !has_active_tab {
-                        // Zen `zen.tabs.close-window-with-empty = true`: pressing Ctrl+W on an empty space closes the window.
+                        // Zen `zen.tabs.close-window-with-empty = true`: pressing Ctrl+W on an empty space closes the
+                        // window. On the empty tab of a space that still lists tabs, there is nothing to close.
+                        if has_list_tabs {
+                            return Ok(());
+                        }
                         return self.request_window_close(Some(wid));
                     }
                 }
@@ -6529,6 +6558,23 @@ impl BrowserCore for StubBackend {
             Command::TabNext | Command::TabPrevious => {
                 let delta = if matches!(command, Command::TabNext) { 1 } else { -1 };
                 let Some(next_id) = self.adjacent_tab_id(delta) else {
+                    return Ok(());
+                };
+                if let Some(source) = tab_source {
+                    source.activate_tab(next_id)
+                } else {
+                    self.feed_tab_activated(Some(next_id));
+                    Ok(())
+                }
+            }
+            Command::TabSwitchRecent => {
+                let recent = self.model().settings.ctrl_tab_switches_recent;
+                let next = if recent {
+                    self.last_used_tab_id()
+                } else {
+                    self.adjacent_tab_id(1)
+                };
+                let Some(next_id) = next else {
                     return Ok(());
                 };
                 if let Some(source) = tab_source {
@@ -7961,6 +8007,37 @@ impl BrowserCore for StubBackend {
     fn commands(&self) -> Vec<CommandDescriptor> {
         builtin_command_descriptors()
     }
+}
+
+/// The tab `wid` shows once the one in front leaves the screen: a loaded tab of `space`'s list (pinned, foldered or
+/// normal, never an Essential), the one used last or else the first. `None` is the empty tab.
+fn loaded_list_tab(
+    model: &BrowserModel,
+    recency: &[TabId],
+    wid: WindowId,
+    space: Option<SpaceId>,
+    skip: &[TabId],
+) -> Option<TabId> {
+    let is_candidate = |tab: &Tab| {
+        tab.kind != TabKind::Essential
+            && space.zip(tab.space_id).is_none_or(|(wanted, own)| wanted == own)
+            && !model.unloaded_tabs.contains(&tab.id)
+            && !skip.contains(&tab.id)
+            && !model.is_glance_tab(tab.id)
+            && model.is_tab_visible_in_window(tab, wid)
+    };
+    let last_used = model
+        .settings
+        .select_recently_used_on_close
+        .then(|| {
+            recency
+                .iter()
+                .rev()
+                .copied()
+                .find(|id| model.tab(*id).is_some_and(&is_candidate))
+        })
+        .flatten();
+    last_used.or_else(|| model.tabs.iter().find(|tab| is_candidate(tab)).map(|tab| tab.id))
 }
 
 fn normalize_essential_orders(essentials: &mut [Essential]) {
@@ -11816,6 +11893,109 @@ mod tests {
                 .iter()
                 .any(|c| c == &format!("activate_tab:{}", tab_id.0))
         );
+    }
+
+    fn open_tab(core: &StubBackend, url: &str) -> TabId {
+        core.invoke(Command::TabNew {
+            url: Some(url.to_string()),
+            after: None,
+            activate: true,
+        })
+        .unwrap();
+        core.model().active_tab.unwrap()
+    }
+
+    fn close_active_tab(core: &StubBackend) {
+        core.invoke(Command::TabClose {
+            tab_id: None,
+            force: false,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn closing_a_tab_shows_only_a_loaded_list_tab_or_the_empty_tab() {
+        let core = StubBackend::new_for_external_tabs();
+        let essential = open_tab(&core, "https://essential.example/");
+        core.invoke(Command::TabAddToEssentials {
+            tab_id: Some(essential),
+        })
+        .unwrap();
+        let unloaded = open_tab(&core, "https://unloaded.example/");
+        let older = open_tab(&core, "https://older.example/");
+        let newer = open_tab(&core, "https://newer.example/");
+        let current = open_tab(&core, "https://current.example/");
+        core.invoke(Command::TabUnload { tab_id: Some(unloaded) }).unwrap();
+
+        // The tab used last wins over the first in the list.
+        core.invoke(Command::TabActivate { tab_id: newer }).unwrap();
+        core.invoke(Command::TabActivate { tab_id: current }).unwrap();
+        close_active_tab(&core);
+        assert_eq!(core.model().active_tab, Some(newer));
+        close_active_tab(&core);
+        assert_eq!(core.model().active_tab, Some(older));
+
+        // Neither the loaded Essential nor the unloaded tab takes over.
+        close_active_tab(&core);
+        assert_eq!(core.model().active_tab, None);
+        assert!(!core.model().is_tab_unloaded(essential));
+        assert!(core.model().is_tab_unloaded(unloaded));
+
+        // Closing again on the empty tab keeps the window, as the list still holds a tab.
+        let windows = core.model().windows.len();
+        close_active_tab(&core);
+        assert_eq!(core.model().windows.len(), windows);
+        assert_eq!(core.model().active_tab, None);
+        assert!(core.model().tab(unloaded).is_some());
+    }
+
+    #[test]
+    fn ctrl_tab_returns_to_the_last_used_tab_unless_turned_off() {
+        let core = StubBackend::new_for_external_tabs();
+        let first = open_tab(&core, "https://first.example/");
+        let second = open_tab(&core, "https://second.example/");
+        let third = open_tab(&core, "https://third.example/");
+        core.invoke(Command::TabActivate { tab_id: first }).unwrap();
+
+        core.invoke(Command::TabSwitchRecent).unwrap();
+        assert_eq!(core.model().active_tab, Some(third));
+        core.invoke(Command::TabSwitchRecent).unwrap();
+        assert_eq!(core.model().active_tab, Some(first));
+
+        // An unloaded tab is not loaded again just to go back to it.
+        core.invoke(Command::TabUnload { tab_id: Some(third) }).unwrap();
+        core.invoke(Command::TabSwitchRecent).unwrap();
+        assert_eq!(core.model().active_tab, Some(second));
+
+        core.invoke(Command::SettingsSet {
+            key: "tabs.ctrl_tab_switches_recent".to_string(),
+            value: "false".to_string(),
+        })
+        .unwrap();
+        core.invoke(Command::TabActivate { tab_id: first }).unwrap();
+        core.invoke(Command::TabSwitchRecent).unwrap();
+        assert_eq!(core.model().active_tab, Some(second));
+        core.invoke(Command::TabSwitchRecent).unwrap();
+        assert_eq!(core.model().active_tab, Some(third));
+    }
+
+    #[test]
+    fn startup_restore_opens_on_the_empty_tab_with_nothing_loaded() {
+        let previous = StubBackend::new_for_external_tabs();
+        open_tab(&previous, "https://one.example/");
+        open_tab(&previous, "https://two.example/");
+        let file = previous.session_file();
+
+        let core = StubBackend::new_for_external_tabs();
+        let restored = core.restore_session_at_startup(&file);
+
+        let model = core.model();
+        assert_eq!(model.tabs.len(), 2);
+        assert_eq!(model.active_tab, None);
+        assert!(model.windows.iter().all(|window| window.active_tab.is_none()));
+        assert!(model.tabs.iter().all(|tab| model.is_tab_unloaded(tab.id)));
+        assert_eq!(restored.primary_active_tab, None);
+        assert!(restored.windows.iter().all(|(_, active)| active.is_none()));
     }
 
     #[test]

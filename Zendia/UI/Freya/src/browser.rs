@@ -2548,6 +2548,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     } else if is_private_window {
         PrivateWindowEmptySurface.into_element()
     } else {
+        // No tab is shown: it looks like an empty tab, whether or not the list has tabs waiting to be loaded.
         let glass = crate::ui::chrome::page_shows_window_glass("");
         rect()
             .width(Size::fill())
@@ -2557,14 +2558,6 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             } else {
                 theme.color(ThemeRole::Surface)
             })
-            .main_align(Alignment::center())
-            .cross_align(Alignment::center())
-            .child(
-                label()
-                    .text("No tabs open in this space")
-                    .font_size(theme.font_sizes.md)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            )
             .into_element()
     };
 

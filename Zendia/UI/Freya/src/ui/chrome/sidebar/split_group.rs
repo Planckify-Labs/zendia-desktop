@@ -9,6 +9,7 @@
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
+use crate::ui::chrome::sidebar::row_places::try_use_row_places;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize, use_interactive_feedback};
@@ -106,7 +107,16 @@ impl Component for SplitGroupRow {
             .background(bg)
             .border(border)
             .a11y_role(AccessibilityRole::Group)
-            .a11y_alt("Split view");
+            .a11y_alt("Split view")
+            .on_sized({
+                let row_places = try_use_row_places();
+                let group_id = self.group.id;
+                move |e: Event<SizedEventData>| {
+                    if let Some(ref places) = row_places {
+                        places.set_row(FocusTarget::SplitGroup(group_id), e.area);
+                    }
+                }
+            });
         if self.collapsed {
             row.cross_align(Alignment::center())
                 .children(chips)
