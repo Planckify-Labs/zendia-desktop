@@ -1127,7 +1127,7 @@ impl StubBackend {
         let moved_carry = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(carry) = state.model.focus.window_carry.as_mut() {
-                carry.selected = focus::step_landing_target(&carry.targets, carry.selected, direction);
+                carry.selected = focus::step_landing_side(&carry.targets, carry.selected, direction);
                 Some(state.model.focus.clone())
             } else {
                 None

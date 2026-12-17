@@ -52,6 +52,7 @@ pub mod library;
 pub mod library_media;
 pub mod markdown;
 pub mod media;
+pub mod mention;
 pub mod menus;
 pub mod model;
 pub mod modules;

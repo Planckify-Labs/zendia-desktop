@@ -382,7 +382,7 @@ pub struct SplitGroup {
     pub ratios: Vec<f32>,
     /// Recursive split layout tree (`nsSplitNode` / `nsSplitLeafNode`, `WIN-10`, `WIN-17`).
     pub tree: Option<crate::split::SplitNode>,
-    /// Tab currently filling the split view (`wm` / chip zoom, `WIN-09`, `WIN-14`).
+    /// Tab currently filling the split view (`wf` / chip zoom, `WIN-09`, `WIN-14`).
     pub zoomed_tab: Option<TabId>,
 }
 

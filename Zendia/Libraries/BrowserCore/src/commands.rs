@@ -782,6 +782,11 @@ pub enum Command {
     AgentDismiss {
         conversation_id: ConversationId,
     },
+    /// Writes `@name` tokens for `tab_ids` (the active tab when empty) into the agent composer
+    /// (`Documentation/TabMentions.md`).
+    AgentMention {
+        tab_ids: Vec<TabId>,
+    },
     /// Starts the screen region picker to capture and attach a cropped screenshot to the Agent composer.
     AgentCaptureRegion {
         tab_id: Option<TabId>,
@@ -2733,6 +2738,7 @@ impl Command {
             Self::AgentExtract { .. } => "agent.extract",
             Self::AgentFetch { .. } => "agent.fetch",
             Self::AgentVersion => "agent.version",
+            Self::AgentMention { .. } => "agent.mention",
             Self::AgentCaptureRegion { .. } => "agent.capture_region",
             Self::DebugSampleAgent => "debug.sample_agent",
             Self::DebugToggleAgentService => "debug.toggle_agent_service",
@@ -4028,6 +4034,19 @@ impl Command {
             }),
             "agent.list" | "zendia.agents.toggle" => Ok(Self::AgentList),
             "agent.refresh" => Ok(Self::AgentRefresh),
+            "agent.mention" => Ok(Self::AgentMention {
+                tab_ids: if find_arg(args, "tab_ids").is_some() {
+                    parse_u64_list_arg(name, args, "tab_ids")?
+                        .into_iter()
+                        .map(TabId)
+                        .collect()
+                } else {
+                    parse_optional_u64_arg(name, args, "tab_id")?
+                        .map(TabId)
+                        .into_iter()
+                        .collect()
+                },
+            }),
             "agent.dismiss" => Ok(Self::AgentDismiss {
                 conversation_id: ConversationId(parse_required_u64_arg(name, args, "conversation_id")?),
             }),
@@ -10276,6 +10295,15 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             title: "Open Agent Trace Log".to_string(),
             description: "Open the conversation log for the active tab".to_string(),
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "agent.mention".to_string(),
+            title: "Mention Tabs in Agent".to_string(),
+            description: "Point the agent at tabs by writing them into its composer".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab to mention (the active tab by default)"),
+                ArgumentSchema::new("tab_ids", ArgumentType::String, false, "Comma-separated tab ids"),
+            ],
         },
         CommandDescriptor {
             name: "agent.list".to_string(),

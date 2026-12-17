@@ -63,27 +63,27 @@ pub enum SplitAction {
     WindowEscape,
     /// Cycle to the next pane in reading order (`<leader>ww`, `w` mode `w`, `WIN-23`).
     Next,
-    /// Switch to the most recently used other pane in the active split group (`<leader>wp`, `w` mode `p`).
+    /// Switch to the most recently used other pane in the active split group (unbound by default).
     Last,
-    /// Label every pane chip for quick focus or carry-target jump (`<leader>wf`, `w` mode `f`, `WIN-05`).
+    /// Label every pane chip for quick focus or carry-target jump (`<leader>wp`, `w` mode `p`, `WIN-05`).
     Pick,
     /// Move the active pane out of its split group into its own tab (`<leader>wt`, `w` mode `t` without `tab_id`, `WIN-19`).
     RemoveActiveTab,
-    /// Toggle filling the split view with `tab_id` (active pane by default) (`<leader>wm`, `w` mode `m`, chip zoom, `WIN-09`).
+    /// Toggle filling the split view with `tab_id` (active pane by default) (`<leader>wf`, `w` mode `f`, chip zoom, `WIN-09`).
     Zoom { tab_id: Option<TabId> },
     /// Reset all panes in the active split group to equal sizes (`<leader>w=`, `w` mode `=`).
     Equalize,
-    /// Resize the active pane by `RESIZE_STEP * count` (`<C-Up/Down/Left/Right>`, `<leader>w+/-/>/<`, `WIN-18`).
+    /// Resize the active pane by `RESIZE_STEP * count` (`<C-Up/Down/Left/Right>`, `w` mode `+ - > <`, `WIN-18`).
     Resize { kind: ResizeKind, count: Option<u32> },
     /// Commit an updated [`SplitNode`] layout tree (e.g. after splitter handle drag or double-click equalize).
     UpdateTree { group_id: SplitGroupId, tree: SplitNode },
-    /// Preview a swap of the active pane with the last-used other pane (`<leader>wx`, `w` mode `x`, `WIN-03`).
+    /// Preview a swap of the active pane with the last-used other pane (`w` mode `x`, `WIN-03`).
     Swap,
-    /// Rotate panes forward (`<leader>wr`) or backward (`<leader>wR`) while keeping slot sizes (`WIN-17`).
+    /// Rotate panes forward (`w` mode `r`) or backward (`w` mode `R`) while keeping slot sizes (`WIN-17`).
     Rotate { reverse: bool },
-    /// Preview moving the active pane (or jump the active carry) to an outer edge (`<leader>wH/J/K/L`, `w` mode `H/J/K/L`, `WIN-03`, `WIN-13`).
+    /// Preview moving the active pane (or jump the active carry) to an outer edge (`w` mode `H/J/K/L`, `WIN-03`, `WIN-13`).
     Edge { direction: PaneDirection },
-    /// Enter carry/grab mode for the active pane (`<leader>wg`, `w` mode `g`, `WIN-03`, `WIN-07`, `WIN-22`).
+    /// Enter carry/grab mode for the active pane (`<leader>wm`, `w` mode `m`, `WIN-03`, `WIN-07`, `WIN-22`).
     Grab,
 }
 

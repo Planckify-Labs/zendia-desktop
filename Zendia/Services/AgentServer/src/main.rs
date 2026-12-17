@@ -17,6 +17,7 @@ mod instructions;
 mod log;
 mod loop_ctrl;
 mod mcp_server;
+mod mentions;
 mod network;
 mod service;
 mod tools;

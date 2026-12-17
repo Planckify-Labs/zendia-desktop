@@ -1126,6 +1126,12 @@ impl AgentSource for AgentAdapter {
         prompt: String,
         files: Vec<String>,
     ) -> CommandResult {
+        // A mentioned tab is one the agent is asked to work on: an unloaded one loads now, behind the page on screen.
+        for tab in zendia_browser_core::mention::mentioned_tabs(&prompt) {
+            if let Err(err) = self.hub_adapter.wake_tab_view(tab, true) {
+                eprintln!("zendia: failed to load a mentioned tab: {err}");
+            }
+        }
         self.send_op(json!({
             "op": "agent_send",
             "conversationId": conversation_id.map(|c| c.0),

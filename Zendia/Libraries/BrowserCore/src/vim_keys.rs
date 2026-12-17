@@ -668,15 +668,10 @@ mod tests {
         check_desc("n", "yy", "Copy URL");
         check_desc("n", "<leader><Tab>i", "Change Space Icon");
         check_desc("n", "<leader>ww", "Go to Next Window");
-        check_desc("n", "<leader>wp", "Go to Last Used Window");
-        check_desc("n", "<leader>wm", "Fill View with Window");
+        check_desc("n", "<leader>wp", "Pick Window");
+        check_desc("n", "<leader>wf", "Fill View with Window");
         check_desc("n", "<leader>w=", "Make Windows Equal");
-        check_desc("n", "<leader>wR", "Rotate Windows Back");
-        check_desc("n", "<leader>wH", "Move Window to Far Left");
-        check_desc("n", "<leader>wJ", "Move Window to Bottom");
-        check_desc("n", "<leader>wK", "Move Window to Top");
-        check_desc("n", "<leader>wL", "Move Window to Far Right");
-        check_desc("n", "<leader>wg", "Move Window…");
+        check_desc("n", "<leader>wm", "Move Window…");
         check_desc("n", "<leader>wa", "Add Tab to Split…");
         check_desc("v", "<leader>ae", "Explain the Selection");
         check_desc("v", "<leader>as", "Summarize the Selection");

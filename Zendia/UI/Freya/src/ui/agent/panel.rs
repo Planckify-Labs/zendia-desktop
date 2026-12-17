@@ -20,6 +20,7 @@ use crate::ui::agent::dictation_ui::try_use_dictation_ui;
 use crate::ui::agent::follow::{ConversationFollow, JumpToLatest, use_conversation_follow};
 use crate::ui::agent::instructions::{AgentInstructionsPage, estimate_autogrow_height};
 use crate::ui::agent::markdown::{MarkdownView, copy_to_clipboard};
+use crate::ui::agent::mentions::{MentionChip, MentionPicker, MentionRow, TabFace, chip_rows};
 use crate::ui::agent::model_card::{AgentModelCard, short_model_name};
 use crate::ui::agent::motion::{
     AgentAvatarOrbit, OrbPhase, RollingText, StepCardLiveOverlay, StreamingCursorOrb, WorkingComposerAura,
@@ -58,6 +59,10 @@ use zendia_browser_core::agent::{
 };
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout};
+use zendia_browser_core::mention::{
+    MentionBook, Segment, display_text, insert_mentions, mention_candidates, query_at, remove_mention, segments,
+    token_ending_at,
+};
 use zendia_browser_core::model::{
     Agent, AgentId, Conversation, ConversationId, ConversationStatus, ConversationStep, ModelEffort, ModelId,
     ModelInfo, ServiceId, ServiceStatus, StepId, StepKind, StepStatus, TabId,
@@ -172,6 +177,53 @@ impl Component for AgentPanel {
         let drag_hovers_panel = drop_ctx
             .as_ref()
             .is_some_and(|ctx| ctx.panel_hover(crate::ui::dnd::ActionPanel::Agent).is_some());
+        // Tab mentions (`Documentation/TabMentions.md`).
+        let fallback_book = use_state(MentionBook::default);
+        let mention_book = dock_state.map(|ds| ds.mention_book).unwrap_or(fallback_book);
+        let fallback_caret = use_state(|| None::<usize>);
+        let mut mention_caret = dock_state.map(|ds| ds.composer_caret).unwrap_or(fallback_caret);
+        let mut mention_cursor = use_state(|| 0usize);
+        let mut mention_dismissed = use_state(|| None::<usize>);
+        let mut mention_query_seen = use_state(String::new);
+        let mut shown_tabs = use_state(|| (None::<TabId>, None::<TabId>));
+        let mut composer_card_h = use_state(|| 0.0f32);
+        // Tabs dropped on the panel, or mentioned from a menu, go in at the caret.
+        use_side_effect({
+            let core = core.clone();
+            move || {
+                let Some(mut ds) = dock_state else { return };
+                if ds.pending_mentions.read().is_empty() {
+                    return;
+                }
+                let tabs = std::mem::take(&mut *ds.pending_mentions.write());
+                let mut text = composer_text;
+                let current = text.peek().clone();
+                let mut book = mention_book;
+                let labels: Vec<String> = {
+                    let model = core.model().peek();
+                    let mut book = book.write();
+                    let written: Vec<TabId> = book.spans(&current).iter().map(|span| span.tab_id).collect();
+                    tabs.iter()
+                        .filter(|id| !written.contains(id))
+                        .filter_map(|id| model.tab(*id).map(|tab| book.bind(*id, &tab.display_title(), &tab.url)))
+                        .collect()
+                };
+                composer_a11y_id.request_focus();
+                if labels.is_empty() {
+                    return;
+                }
+                // A draft swapped in since the last keystroke has no caret yet: the end of it.
+                let at = composer_selection.peek().1;
+                let at = if at == 0 || !current.is_char_boundary(at) {
+                    current.len()
+                } else {
+                    at
+                };
+                let (next, caret) = insert_mentions(&current, at..at, &labels);
+                text.set(next);
+                mention_caret.set(Some(caret));
+            }
+        });
         let mut follow = use_conversation_follow(scroll_controller);
         let mut last_shown = use_state(|| (None::<ConversationId>, None::<StepId>, None::<StepId>));
 
@@ -384,6 +436,8 @@ impl Component for AgentPanel {
                 last_restored_unsent.set(Some((cid, text.clone())));
                 let mut ct = composer_text;
                 if ct.peek().trim().is_empty() {
+                    let mut book = mention_book;
+                    let text = book.write().adopt(&text);
                     ct.set(text);
                 }
             }
@@ -467,6 +521,108 @@ impl Component for AgentPanel {
             .as_ref()
             .is_some_and(|c| c.status == ConversationStatus::Working);
         let is_stoppable = is_working || pending_confirm.is_some();
+
+        if shown_tabs.peek().0 != active_tab_id {
+            let last = shown_tabs.peek().0;
+            shown_tabs.set((active_tab_id, last));
+        }
+        let typed_text = composer_text.read().clone();
+        let typed_caret = Some(composer_selection.read().1)
+            .filter(|at| typed_text.is_char_boundary(*at))
+            .unwrap_or(typed_text.len());
+        let typed_query = (!instructions_open)
+            .then(|| query_at(&typed_text, typed_caret, &mention_book.read()))
+            .flatten();
+        if typed_query.is_none() {
+            mention_dismissed.set_if_modified(None);
+        }
+        let typed_query = typed_query.filter(|q| *mention_dismissed.read() != Some(q.start));
+        if let Some(q) = &typed_query
+            && *mention_query_seen.peek() != q.query
+        {
+            mention_query_seen.set(q.query.clone());
+            mention_cursor.set(0);
+        }
+        // The chat being written to holding a tab is no conflict with itself.
+        let writing_agent = is_working.then(|| active_agent_id.0.clone());
+        let mention_rows: Vec<MentionRow> = typed_query
+            .as_ref()
+            .map(|q| {
+                let model = core.model().read();
+                mention_candidates(&model, &q.query, active_tab_id, shown_tabs.peek().1)
+                    .into_iter()
+                    .take(50)
+                    .map(|candidate| {
+                        let mut face = TabFace::of(&model, candidate.tab_ids[0], writing_agent.as_deref());
+                        if candidate.group {
+                            face.holder = None;
+                        }
+                        MentionRow { candidate, face }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let picker_start = typed_query
+            .as_ref()
+            .map(|q| q.start)
+            .filter(|_| !mention_rows.is_empty());
+        let picker_len = mention_rows.len();
+        let pick_mention = EventHandler::new({
+            let core = core.clone();
+            let rows = mention_rows.clone();
+            move |index: usize| {
+                let (Some(start), Some(row)) = (picker_start, rows.get(index)) else {
+                    return;
+                };
+                let mut book = mention_book;
+                let labels: Vec<String> = {
+                    let model = core.model().peek();
+                    let mut book = book.write();
+                    row.candidate
+                        .tab_ids
+                        .iter()
+                        .filter_map(|id| model.tab(*id).map(|tab| book.bind(*id, &tab.display_title(), &tab.url)))
+                        .collect()
+                };
+                let mut text = composer_text;
+                let current = text.peek().clone();
+                let end = Some(composer_selection.peek().1)
+                    .filter(|at| *at >= start && current.is_char_boundary(*at))
+                    .unwrap_or(current.len());
+                let (next, caret) = insert_mentions(&current, start..end, &labels);
+                text.set(next);
+                mention_caret.set(Some(caret));
+                mention_cursor.set(0);
+                composer_a11y_id.request_focus();
+            }
+        });
+        let mention_spans = mention_book.read().spans(&typed_text);
+        let marked_ranges: Vec<std::ops::Range<usize>> = mention_spans.iter().map(|span| span.range.clone()).collect();
+        let mut mentioned: Vec<(TabId, String)> = Vec::new();
+        for span in &mention_spans {
+            if !mentioned.iter().any(|(id, _)| *id == span.tab_id) {
+                mentioned.push((span.tab_id, span.label.clone()));
+            }
+        }
+        let mention_faces: Vec<(TabId, String, TabFace)> = {
+            let model = core.model().read();
+            mentioned
+                .into_iter()
+                .map(|(id, label)| {
+                    let face = TabFace::of(&model, id, writing_agent.as_deref());
+                    (id, label, face)
+                })
+                .collect()
+        };
+        // Said before sending: a tab another agent is working in can only be read until that agent is done.
+        let held_hint = mention_faces.iter().find_map(|(_, label, face)| {
+            face.holder.as_ref().map(|holder| {
+                format!(
+                    "{} is working in @{label} \u{00b7} read only until it is done",
+                    holder.name
+                )
+            })
+        });
 
         // Compute 4-state dictation phase (`DC-01`).
         let hold_key_spec = core.model().read().settings.dictation_hold_key.clone();
@@ -906,7 +1062,7 @@ impl Component for AgentPanel {
                     rect().width(Size::fill()).max_width(Size::px(300.0)).child(
                         label()
                             .width(Size::fill())
-                            .text("It reads the page, clicks, types and moves between pages for you, and asks before anything you have to allow.")
+                            .text("It reads the page, clicks, types and moves between pages for you, and asks before anything you have to allow. Type @ or drag tabs here to point it at others.")
                             .font_size(13.0)
                             .line_height(1.48)
                             .text_align(TextAlign::Center)
@@ -1125,7 +1281,7 @@ impl Component for AgentPanel {
             let service_reason_send = service_reason.clone();
             let has_available_agents_send = !available_agents.is_empty();
             move || {
-                let text = composer_text.peek().trim().to_string();
+                let text = mention_book.peek().encode(composer_text.peek().trim());
                 let files = dock_state
                     .map(|ds| ds.staged_attachments.peek().clone())
                     .unwrap_or_default();
@@ -1388,7 +1544,7 @@ impl Component for AgentPanel {
         } else if is_working {
             format!("{active_agent_name} is working… type to steer it")
         } else {
-            format!("Ask {active_agent_name} to do something on this tab")
+            format!("Ask {active_agent_name} about this tab, or @ another")
         };
 
         // AP-09: Dynamic auto-grow height from 24px up to 160px (`14px` font, `20px` line-height).
@@ -1407,6 +1563,7 @@ impl Component for AgentPanel {
             Some(Preference::Specific(c)) => c,
             _ => fallback,
         };
+        let pick_key = pick_mention.clone();
         let composer_input = rect()
             .width(Size::fill())
             .height(Size::px(input_height))
@@ -1423,6 +1580,8 @@ impl Component for AgentPanel {
                     .auto_focus(true)
                     .read_only(dictation_active)
                     .selection_state(composer_selection)
+                    .caret_request(mention_caret)
+                    .marked(marked_ranges, theme.color(ThemeRole::Accent))
                     .multiline(true)
                     .placeholder(placeholder_str)
                     .width(Size::fill())
@@ -1449,6 +1608,53 @@ impl Component for AgentPanel {
                         let meta = e.modifiers.contains(Modifiers::META);
                         let plain = !ctrl && !alt && !meta;
                         let empty = composer_text.peek().trim().is_empty();
+
+                        if let Some(start) = picker_start {
+                            let step = match &e.key {
+                                Key::Named(NamedKey::ArrowDown) if plain && !shift => Some(1),
+                                Key::Named(NamedKey::ArrowUp) if plain && !shift => Some(picker_len - 1),
+                                Key::Character(c) if ctrl && !alt && !meta && c == "n" => Some(1),
+                                Key::Character(c) if ctrl && !alt && !meta && c == "p" => Some(picker_len - 1),
+                                _ => None,
+                            };
+                            let accepts =
+                                matches!(&e.key, Key::Named(NamedKey::Enter | NamedKey::Tab)) && plain && !shift;
+                            let closes = matches!(&e.key, Key::Named(NamedKey::Escape));
+                            if step.is_some() || accepts || closes {
+                                e.stop_propagation();
+                                e.prevent_default();
+                                let cursor = (*mention_cursor.peek()).min(picker_len - 1);
+                                if let Some(step) = step {
+                                    mention_cursor.set((cursor + step) % picker_len);
+                                } else if accepts {
+                                    pick_key.call(cursor);
+                                } else {
+                                    mention_dismissed.set(Some(start));
+                                    if let Some(mut ds) = dock_state {
+                                        ds.mark_escape_handled();
+                                    }
+                                }
+                                return false;
+                            }
+                        } else if matches!(&e.key, Key::Named(NamedKey::Backspace)) && plain && !shift {
+                            // A mention goes as a whole, not letter by letter.
+                            let (from, to) = *composer_selection.peek();
+                            let text = composer_text.peek().clone();
+                            let token = (from == to)
+                                .then(|| token_ending_at(&text, to, &mention_book.peek()))
+                                .flatten();
+                            if let Some(token) = token {
+                                e.stop_propagation();
+                                e.prevent_default();
+                                let caret = token.start;
+                                let mut next = text;
+                                next.replace_range(token, "");
+                                let mut ct = composer_text;
+                                ct.set(next);
+                                mention_caret.set(Some(caret));
+                                return false;
+                            }
+                        }
 
                         match &e.key {
                             Key::Named(NamedKey::Enter) if !shift => {
@@ -1672,6 +1878,13 @@ impl Component for AgentPanel {
             (dmsg, if is_warn { ThemeRole::Warning } else { ThemeRole::Accent })
         } else if let Some(dmsg) = fallback_dictation_hint {
             (dmsg, ThemeRole::Accent)
+        } else if picker_start.is_some() {
+            (
+                "\u{2191}\u{2193} choose \u{00b7} Enter or Tab add \u{00b7} Esc close".to_string(),
+                ThemeRole::TextMuted,
+            )
+        } else if let Some(held) = held_hint {
+            (held, ThemeRole::Warning)
         } else {
             (default_hint, ThemeRole::TextMuted)
         };
@@ -1721,9 +1934,34 @@ impl Component for AgentPanel {
         // AP-09 & AP-12: Composer card (`radius: 22px`, `padding: 12 10 8 14`, `margin: 0 10 10`, `32x32` buttons, `gap: 8`).
         // The animated `WorkingComposerAura` sits inside the zero-padding outer card so its sweeping rim aligns
         // pixel-for-pixel with the 22px rounded card border.
+        let mention_chips = (!mention_faces.is_empty()).then(|| {
+            let chips: Vec<MentionChip> = mention_faces
+                .iter()
+                .map(|(tab_id, label, face)| {
+                    let tab_id = *tab_id;
+                    MentionChip {
+                        label: label.clone(),
+                        face: face.clone(),
+                        on_remove: Some(EventHandler::new(move |_: ()| {
+                            let mut text = composer_text;
+                            let next = remove_mention(&text.peek(), &mention_book.peek(), tab_id);
+                            let end = next.len();
+                            text.set(next);
+                            mention_caret.set(Some(end));
+                            composer_a11y_id.request_focus();
+                        })),
+                        on_press: None,
+                        key: DiffKey::None,
+                    }
+                    .key(tab_id.0)
+                })
+                .collect();
+            chip_rows(chips, (composer_width() - 8.0).max(180.0), false)
+        });
         let composer_card = rect()
             .width(Size::fill())
             .padding(Gaps::new(0.0, 10.0, 10.0, 10.0))
+            .on_sized(move |e: Event<SizedEventData>| composer_card_h.set_if_modified(e.area.height()))
             .child(
                 rect()
                     .width(Size::fill())
@@ -1745,34 +1983,40 @@ impl Component for AgentPanel {
                             .width(Size::fill())
                             .padding(Gaps::new(11.0, 10.0, 8.0, 14.0))
                             .spacing(6.0)
+                            // Everything above the box sits in one child, so a row appearing there never moves the box
+                            // among its siblings: Freya would rebuild it, and its caret would go to the start.
                             .child(
                                 rect()
                                     .width(Size::fill())
-                                    .direction(Direction::Horizontal)
-                                    .content(Content::Flex)
-                                    .cross_align(Alignment::center())
-                                    .spacing(5.0)
-                                    .padding(Gaps::new(0.0, 6.0, 0.0, 0.0))
+                                    .spacing(6.0)
                                     .child(
                                         rect()
-                                            .opacity(0.65)
-                                            .child(Icon::new("globe").size(IconSize::Small).role(ThemeRole::TextMuted)),
+                                            .width(Size::fill())
+                                            .direction(Direction::Horizontal)
+                                            .content(Content::Flex)
+                                            .cross_align(Alignment::center())
+                                            .spacing(5.0)
+                                            .padding(Gaps::new(0.0, 6.0, 0.0, 0.0))
+                                            .child(rect().opacity(0.65).child(
+                                                Icon::new("globe").size(IconSize::Small).role(ThemeRole::TextMuted),
+                                            ))
+                                            .child(
+                                                rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
+                                                    label()
+                                                        .width(Size::fill())
+                                                        .text(active_tab_title)
+                                                        .font_size(11.0)
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .color(theme.color(ThemeRole::TextMuted))
+                                                        .max_lines(1)
+                                                        .text_overflow(TextOverflow::Ellipsis),
+                                                ),
+                                            ),
                                     )
-                                    .child(
-                                        rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
-                                            label()
-                                                .width(Size::fill())
-                                                .text(active_tab_title)
-                                                .font_size(11.0)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .color(theme.color(ThemeRole::TextMuted))
-                                                .max_lines(1)
-                                                .text_overflow(TextOverflow::Ellipsis),
-                                        ),
-                                    ),
+                                    .maybe_child(mention_chips)
+                                    .maybe_child(attachments_row)
+                                    .maybe_child(media_warning_banner),
                             )
-                            .maybe_child(attachments_row)
-                            .maybe_child(media_warning_banner)
                             .child(composer_input)
                     .child(
                         // Bottom controls row: attach left; model + instructions + mic + send/stop grouped right.
@@ -2082,6 +2326,22 @@ impl Component for AgentPanel {
                 )
         });
 
+        let mention_overlay = picker_start.map(|_| {
+            let panel_w = Some(panel_area.read().2)
+                .filter(|w| *w > 1.0)
+                .unwrap_or(self.resolved.width);
+            rect()
+                .layer(Layer::OverlayLevel(crate::ui::theme::POPUP_OVERLAY_LEVEL))
+                .position(Position::new_absolute().bottom(*composer_card_h.read()).left(10.0))
+                .child(MentionPicker {
+                    rows: mention_rows,
+                    cursor: mention_cursor,
+                    sectioned: typed_query.as_ref().is_some_and(|q| q.query.is_empty()),
+                    width: (panel_w - 20.0).max(240.0),
+                    on_pick: pick_mention,
+                })
+        });
+
         // DC-01 & AGK-03: Configurable hold-to-dictate keyboard handler (`model.settings.dictation_hold_key`).
         let core_dict_key = core.clone();
         rect()
@@ -2175,6 +2435,7 @@ impl Component for AgentPanel {
             .child(body)
             .child(composer_card)
             .child(agent_picker_overlay)
+            .maybe_child(mention_overlay)
             .child(others_picker_overlay)
             .child(model_card_overlay)
             .child(instructions_overlay)
@@ -2913,6 +3174,7 @@ impl KeyExt for UserMessageBubble {
 impl Component for UserMessageBubble {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let core = use_core();
         let mut hovered = use_state(|| false);
         let mut copied = use_state(|| false);
         let copy_fb = use_interactive_feedback(true);
@@ -3094,7 +3356,8 @@ impl Component for UserMessageBubble {
 
         let copy_opacity = copy_fade.get().value().clamp(0.0, 1.0);
         let is_copied = *copied.read();
-        let copy_text = self.text.clone();
+        let shown_text = display_text(&self.text);
+        let copy_text = shown_text.clone();
         let copy_bg = copy_fb.background(
             theme
                 .rgba(ThemeRole::SurfaceRaised)
@@ -3157,6 +3420,68 @@ impl Component for UserMessageBubble {
                 )
         });
 
+        // Mentions read as `@name` in the request, with each tab's chip below to go to it.
+        let pieces = segments(&self.text);
+        let has_mentions = pieces.iter().any(|piece| matches!(piece, Segment::Mention { .. }));
+        let (request_el, mention_el) = if has_mentions {
+            let accent = theme.color(ThemeRole::Accent);
+            let mut request = paragraph()
+                .font_size(13.0)
+                .line_height(1.48)
+                .color(theme.color(ThemeRole::Text));
+            let mut chips: Vec<MentionChip> = Vec::new();
+            let mut seen: Vec<TabId> = Vec::new();
+            let model = core.model().read();
+            for piece in pieces {
+                match piece {
+                    Segment::Text(text) => request = request.span(text.to_string()),
+                    Segment::Mention { label, tab_id } => {
+                        request = request.span(
+                            Span::new(format!("@{label}"))
+                                .color(accent)
+                                .font_weight(FontWeight::SEMI_BOLD),
+                        );
+                        if seen.contains(&tab_id) {
+                            continue;
+                        }
+                        seen.push(tab_id);
+                        let mut face = TabFace::of(&model, tab_id, None);
+                        // Who holds a tab now says nothing about a request already sent.
+                        face.holder = None;
+                        let on_press = (!face.closed).then(|| {
+                            let core = core.clone();
+                            EventHandler::new(move |_: ()| {
+                                core.invoke_or_log(Command::TabActivate { tab_id });
+                            })
+                        });
+                        chips.push(
+                            MentionChip {
+                                label: label.to_string(),
+                                face,
+                                on_remove: None,
+                                on_press,
+                                key: DiffKey::None,
+                            }
+                            .key(tab_id.0),
+                        );
+                    }
+                }
+            }
+            let chips = rect().margin(Gaps::new(6.0, 0.0, 0.0, 0.0)).child(chip_rows(
+                chips,
+                self.max_files_width.max(120.0),
+                true,
+            ));
+            (request.into_element(), Some(chips.into_element()))
+        } else {
+            let request = label()
+                .text(self.text.clone())
+                .font_size(13.0)
+                .line_height(1.48)
+                .color(theme.color(ThemeRole::Text));
+            (request.into_element(), None)
+        };
+
         let base_opacity = if is_pending_steer { 0.55 } else { 1.0 };
 
         rect()
@@ -3187,13 +3512,8 @@ impl Component for UserMessageBubble {
                                     .alignment(BorderAlignment::Inner)
                                     .fill(bubble_border),
                             )
-                            .child(
-                                label()
-                                    .text(self.text.clone())
-                                    .font_size(13.0)
-                                    .line_height(1.48)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
+                            .child(request_el)
+                            .maybe_child(mention_el)
                             .maybe_child(images_el)
                             .maybe_child(files_el),
                     )
@@ -3986,7 +4306,7 @@ impl Component for OtherChatsPopover {
             let title = if !conv.title.trim().is_empty() {
                 conv.title.clone()
             } else if let Some(first_user) = conv.steps.iter().find(|s| s.kind == StepKind::UserPrompt) {
-                first_user.summary.clone()
+                display_text(&first_user.summary)
             } else {
                 "New conversation".to_string()
             };

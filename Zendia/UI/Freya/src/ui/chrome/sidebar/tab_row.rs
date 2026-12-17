@@ -1793,6 +1793,7 @@ fn drop_intent(
                     .unwrap_or_else(|| "Ask".to_string());
                 ("sparkles", format!("{label} with {where_to}"))
             }
+            None if *target == DropAskTarget::Agent => ("agent", "Mention in the agent".to_string()),
             None => ("attach", format!("Add the page to {where_to}")),
         });
     }

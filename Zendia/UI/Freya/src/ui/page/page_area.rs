@@ -13,7 +13,8 @@
 use crate::ui::agent::AgentPageControlGlow;
 use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
-use crate::ui::chrome::sidebar::{PageDrop, try_use_sidebar_state};
+use crate::ui::chrome::sidebar::tab_row::DragGhostOverlay;
+use crate::ui::chrome::sidebar::{PageDrop, SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize};
@@ -42,6 +43,8 @@ use zendia_browser_core::split_actions::SplitAction;
 pub const SPLIT_GAP: f32 = 6.0;
 /// Px along the page's edges where a dragged tab offers no split.
 const PAGE_SPLIT_MARGIN: f32 = 32.0;
+/// The sidebar width a carried pane's drag preview is sized for, the same as a tab's from a sidebar this wide.
+const CARRIED_PANE_WIDTH: f32 = 236.0;
 /// A split pane's corners: rounder than a lone page's, so panes read as cards side by side.
 const PANE_RADIUS: f32 = 12.0;
 const ACTIVE_RING_WIDTH: f32 = 2.0;
@@ -122,6 +125,19 @@ fn zone_pixels(pane: (f32, f32, f32, f32), zone: DropZone) -> (f32, f32, f32, f3
         DropZone::Top => (x, y, w, h / 2.0),
         DropZone::Bottom => (x, y + h / 2.0, w, h / 2.0),
     }
+}
+
+/// The pane side a tab carried to `point` (in the page area's own pixels) would land on. Its own pane takes no drop.
+fn pane_drop_at(panes: &[Pane], size: (f32, f32), point: (f32, f32), carried: TabId) -> Option<PageDrop> {
+    let (px, py) = point;
+    panes.iter().find_map(|pane| {
+        let (x, y, w, h) = pane_pixels(pane.rect, size, panes.len() > 1);
+        let hit = px >= x && px <= x + w && py >= y && py <= y + h;
+        (hit && pane.tab_id != carried).then(|| PageDrop {
+            target_tab: pane.tab_id,
+            zone: split::drop_zone_at((px - x) / w.max(1.0), (py - y) / h.max(1.0)),
+        })
+    })
 }
 
 /// Directional label shown in the accent drop-zone pill (matching Zen's split preview).
@@ -239,6 +255,8 @@ impl Component for PageArea {
         let mut last_pip_hover = use_state(|| None::<zendia_browser_core::pip::PipHoverToggle>);
         let resize_preview = use_state(|| None::<(SplitGroupId, SplitNode)>);
         let rearrange_drag = use_state(|| None::<TabId>);
+        // Where a pane carried by its handle is: the pointer, and the pane side it would land on. Unset until it moves.
+        let rearrange_over = use_state(|| None::<((f32, f32), Option<PageDrop>)>);
         let mut last_key = use_state(|| None::<(bool, u64)>);
         let mut last_active = use_state(|| None::<TabId>);
         let mut last_space = use_state(|| None::<SpaceId>);
@@ -602,16 +620,7 @@ impl Component for PageArea {
             let m = PAGE_SPLIT_MARGIN;
             let inside = w > 2.0 * m && h > 2.0 * m && (m..=w - m).contains(&px) && (m..=h - m).contains(&py);
             let next = inside
-                .then(|| {
-                    drag_panes.iter().find_map(|pane| {
-                        let (x, y, pw, ph) = pane_pixels(pane.rect, (w, h), drag_panes.len() > 1);
-                        let hit = px >= x && px <= x + pw && py >= y && py <= y + ph;
-                        (hit && pane.tab_id != current.tab_id).then(|| PageDrop {
-                            target_tab: pane.tab_id,
-                            zone: split::drop_zone_at((px - x) / pw.max(1.0), (py - y) / ph.max(1.0)),
-                        })
-                    })
-                })
+                .then(|| pane_drop_at(&drag_panes, (w, h), (px, py), current.tab_id))
                 .flatten();
             if next.is_some() {
                 state.clear_group_merge();
@@ -635,28 +644,41 @@ impl Component for PageArea {
             }
         };
 
-        // Finish a pane-rearrange drag by swapping the source pane with whichever pane the pointer released over.
-        let swap_panes = panes.clone();
-        let swap_group = group.clone();
-        let swap_core = core.clone();
-        let on_global_pointer_up = move |e: Event<PointerEventData>| {
-            let mut drag_src = rearrange_drag;
-            let Some(source_id) = drag_src.write().take() else {
+        // A pane carried by its handle previews and lands as a sidebar tab dragged onto the page does.
+        let carry_panes = panes.clone();
+        let carry_zoomed = active_zoom.is_some();
+        let on_global_pointer_move = move |e: Event<PointerEventData>| {
+            let mut over = rearrange_over;
+            let Some(source) = *rearrange_drag.peek() else {
                 return;
             };
-            let Some(grp) = &swap_group else {
-                return;
-            };
+            let (gx, gy) = (e.global_location().x as f32, e.global_location().y as f32);
             let (ox, oy, w, h) = *area.peek();
-            let px = e.global_location().x as f32 - ox;
-            let py = e.global_location().y as f32 - oy;
-            if let Some(target) = swap_panes.iter().find(|pane| {
-                let (x, y, pw, ph) = pane_pixels(pane.rect, (w, h), true);
-                pane.tab_id != source_id && px >= x && px <= x + pw && py >= y && py <= y + ph
-            }) && let Some(mut tree) = split::effective_group_tree(grp)
-                && split::swap_leaves(&mut tree, source_id, target.tab_id)
-            {
-                swap_core.invoke_or_log(Command::Splits(SplitAction::UpdateTree { group_id: grp.id, tree }));
+            let covered = carry_zoomed || sidebar_state.is_some_and(|state| state.is_over_sidebar(gx, gy));
+            let drop = (!covered)
+                .then(|| pane_drop_at(&carry_panes, (w, h), (gx - ox, gy - oy), source))
+                .flatten();
+            over.set_if_modified(Some(((gx, gy), drop)));
+        };
+        let drop_core = core.clone();
+        let on_global_pointer_up = move |_: Event<PointerEventData>| {
+            let (mut source, mut over) = (rearrange_drag, rearrange_over);
+            let Some(tab_id) = source.write().take() else {
+                return;
+            };
+            if let Some((_, Some(drop))) = over.write().take() {
+                drop_core.invoke_or_log(Command::SplitDrop {
+                    tab_id,
+                    target_tab_id: drop.target_tab,
+                    zone: drop.zone,
+                });
+            }
+        };
+        let on_global_key_down = move |e: Event<KeyboardEventData>| {
+            let (mut source, mut over) = (rearrange_drag, rearrange_over);
+            if matches!(e.key, Key::Named(NamedKey::Escape)) && source.peek().is_some() {
+                source.set(None);
+                over.set(None);
             }
         };
 
@@ -763,6 +785,7 @@ impl Component for PageArea {
             .and_then(|state| state.drag_state.read().clone())
             .and_then(|drag| drag.page_drop)
             .or(dnd_split_drop)
+            .or_else(|| (*rearrange_over.read()).and_then(|(_, drop)| drop))
             .and_then(|drop| {
                 let pane = panes.iter().find(|pane| pane.tab_id == drop.target_tab)?;
                 Some((
@@ -771,6 +794,28 @@ impl Component for PageArea {
                 ))
             });
         let drop_overlay = drop_target.map(|(bounds, zone)| SplitDropZoneOverlay { bounds, zone }.into_element());
+
+        // The carried pane follows the pointer as a dragged sidebar tab does, saying what releasing will do.
+        let carried_pane = (*rearrange_over.read()).and_then(|((pointer_x, pointer_y), page_drop)| {
+            let tab_id = (*rearrange_drag.read())?;
+            let model = core.model().read();
+            let tab = model.tab(tab_id)?;
+            Some(DragGhostOverlay {
+                drag: SidebarDragState {
+                    tab_id,
+                    tab_title: tab.display_title(),
+                    tab_favicon: tab.favicon.clone(),
+                    tab_favicon_image: tab.favicon_image.clone(),
+                    pointer_x,
+                    pointer_y,
+                    target: None,
+                    page_drop,
+                    panel_drop: None,
+                    is_preview: false,
+                },
+                sidebar_width: CARRIED_PANE_WIDTH,
+            })
+        });
 
         // Keep DragContextState updated with global logical bounds of every visible pane (and its live Hub view_id).
         if let Some(ref dnd) = drag_ctx {
@@ -938,7 +983,9 @@ impl Component for PageArea {
             .on_pointer_over(on_pointer_over)
             .on_pointer_move(on_pointer_move)
             .on_pointer_out(on_pointer_out)
+            .on_global_pointer_move(on_global_pointer_move)
             .on_global_pointer_up(on_global_pointer_up)
+            .on_global_key_down(on_global_key_down)
             .child(content)
             .maybe_child((!in_dom_fullscreen).then_some(drop_overlay).flatten())
             .maybe_child((!in_dom_fullscreen).then_some(WindowModeOverlay { area: size }))
@@ -946,6 +993,7 @@ impl Component for PageArea {
             .child(RegionPickerOverlay)
             .maybe_child((!in_dom_fullscreen).then_some(media_button).flatten())
             .maybe_child((!in_dom_fullscreen).then_some(pip_toggle).flatten())
+            .maybe_child(carried_pane)
     }
 
     fn render_key(&self) -> DiffKey {

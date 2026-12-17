@@ -283,7 +283,8 @@ impl App for GalleryApp {
                     | ViewRequest::PanelClose { .. }
                     | ViewRequest::PanelToggle { .. }
                     | ViewRequest::AgentModelCard
-                    | ViewRequest::AgentInstructions => {
+                    | ViewRequest::AgentInstructions
+                    | ViewRequest::AgentMention { .. } => {
                         dock_state.apply_request(request);
                     }
                     ViewRequest::PanelFocusChanged { panel_id } => {

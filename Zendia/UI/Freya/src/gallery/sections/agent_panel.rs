@@ -18,6 +18,7 @@ use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use std::sync::Arc;
+use std::time::Duration;
 use zendia_browser_core::agent::{
     AGENT_PANEL_ID, AgentInstruction, AgentSelection, AttachmentKind, InstructionAttachment, SidePanelPrefs,
     SteerStatus,
@@ -112,7 +113,35 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
         set_agent_server_status(&mut model, ServiceStatus::Running);
     }
 
+    // Another agent at work in one tab, so mentions show who holds it.
+    if matches!(state_id, "mention-picker" | "mention-chips") {
+        model.driving_tabs.insert(TabId(2), AgentId::new("codex"));
+        model.unloaded_tabs.insert(TabId(3));
+    }
+
     match state_id {
+        "mention-picker" | "mention-chips" => {
+            // No chat yet: the composer with its picker or chips.
+        }
+        "mention-sent" => {
+            let mut conv = build_rich_sample_conversation(ConversationId(40), 400, Some(TabId(6)));
+            conv.steps = vec![
+                ConversationStep::simple(
+                    StepId(401),
+                    StepKind::UserPrompt,
+                    "Copy the price from @[GitHub](zendia-tab:1) into @[Docs](zendia-tab:2)",
+                    StepStatus::Completed,
+                ),
+                ConversationStep::simple(
+                    StepId(402),
+                    StepKind::Response,
+                    "Copied it across.",
+                    StepStatus::Completed,
+                ),
+            ];
+            model.conversations.push(conv);
+            model.active_conversations.insert(TabId(6), ConversationId(40));
+        }
         "empty-float" => {
             // Empty idle conversation so the empty state renders cleanly.
         }
@@ -353,6 +382,21 @@ impl Component for AgentPanelSection {
                 ));
                 ds.freeze_motion.set(true);
                 ds.composer_text.set(String::new());
+                ds.pending_mentions.set(Vec::new());
+                if matches!(self.state_id.as_str(), "mention-picker" | "mention-chips") {
+                    // After the panel has swapped in its draft for this chat.
+                    let picker = self.state_id == "mention-picker";
+                    spawn(async move {
+                        timer(Duration::from_millis(60)).await;
+                        if picker {
+                            ds.composer_text.set("Compare @".to_string());
+                            ds.composer_caret.set(Some("Compare @".len()));
+                        } else {
+                            ds.composer_text.set("Copy the price into ".to_string());
+                            ds.pending_mentions.set(vec![TabId(1), TabId(2)]);
+                        }
+                    });
+                }
                 if self.state_id == "declared-page-and-media" {
                     ds.staged_attachments.set(vec![InstructionAttachment {
                         name: "capture-1.png".to_string(),
@@ -427,6 +471,9 @@ impl Component for AgentPanelSection {
             "service-down" => "AgentServer stopped · trace preserved",
             "empty-float" => "Float layout · empty state",
             "drop-actions" => "Drop a tab · outline + actions card",
+            "mention-picker" => "Mentions · @ picker",
+            "mention-chips" => "Mentions · chips, one tab held",
+            "mention-sent" => "Mentions · in a sent request",
             _ => "Float layout · Markdown + table + confirm",
         };
 

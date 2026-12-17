@@ -755,20 +755,21 @@ Creating and arranging:
   the focus. At most 4 panes: "Can't add more panels to the split view!". Mixing pinned and unpinned pins the new tab:
   "Tab pinned to join this split."
 - `wa`, `w a`: picker "Add to Split", then **carry** the tab.
-- `wh wj wk wl` focus the pane sharing that edge (most overlap, then last used). `ww` next in reading order, `wp` last
-  used, `wf` a label on each pane chip.
+- `wh wj wk wl` focus the pane sharing that edge (most overlap, then last used). `ww` next in reading order, `wp` a label
+  on each pane chip (the fork's `wf`; its last-used `wp` is not bound).
 - On the empty tab, splitting is refused. A picker's choice is dropped if the selected tab changed meanwhile.
 - Window mode numbers the panes on their chips and closes on a click outside the chips and menus. Picking a pane up
   needs at least two panes.
-- `wt` moves the pane to its own tab and focuses the last used pane. `wo` unsplits. `wm` makes the pane fill the view,
-  again to undo. `w=` equalize. `wr` `wR` rotate.
-- `w+ w- w> w<`, `<C-arrows>`: resize by 5% times the count, minimum pane 7%.
-- **Preview before moving:** `wg` picks up the pane over the last used one; `wx` does the same for a swap; `wH wJ wK wL`
-  pick it up at that edge. While carrying, `h j k l` move the landing place, `H J K L` jump to an edge, `f` picks a pane,
-  `<CR>` drops, `<Esc>` cancels (the mode stays). Labels: "Move here", "Swap", "Move to left edge", "Move to right
-  edge", "Move to top", "Move to bottom"; when adding: "Split left", "Split right", "Split above", "Split below",
-  "Split at left edge", "Split at right edge", "Split at top", "Split at bottom". A mode opened only to carry closes
-  after the drop.
+- `wt` moves the pane to its own tab and focuses the last used pane. `wo` unsplits. `wf` makes the pane fill the view (the fork's `wm`),
+  again to undo. `w=` equalize. Rotate (`r` `R`) is in window mode only.
+- `<C-arrows>`, and `+ - > <` in window mode: resize by 5% times the count, minimum pane 7%.
+- **Preview before moving (one key, unlike the fork):** `wm` (the fork's `wg`) picks up the pane over the last used one. While carrying,
+  `h j k l` choose the side of that pane it lands on, as dragging it there would; with three or more panes the same key
+  again takes it to that edge of the view and `w` aims at the next pane. `x` selects a swap, `H J K L` jump to an edge,
+  `p` picks a pane, `<CR>` drops, `<Esc>` cancels (the mode stays). A line at the bottom lists these keys. Labels:
+  "Split left", "Split right", "Split above", "Split below", "Swap", "Move to left edge", "Move to right edge", "Move to
+  top", "Move to bottom" (when adding, the edges read "Split at …"). A mode opened only to carry closes after the drop.
+  The fork's `<leader>wH wJ wK wL` and `wx` are not bound (their commands remain for `zendia.json`).
 - Outside window mode, a changed pane's chip opens for 1.2 s.
 
 Sizes, closing and the empty pane:
@@ -892,10 +893,9 @@ Its **descriptions** differ:
 | `<leader>ff` | Find Tabs, History and Bookmarks | Open URL Bar (see decisions) |
 | `yy` | Copy URL | Yank Page URL |
 | `<leader><Tab>i` | Change Space Icon | Space Icon |
-| `ww`, `wp` | Go to Next Window, Go to Last Used Window | Next Window, Last Window |
-| `wm`, `w=`, `wR` | Fill View with Window, Make Windows Equal, Rotate Windows Back | Maximize Window, Equalize Windows, Rotate Windows Backward |
-| `wH wJ wK wL` | Move Window to Far Left, to Bottom, to Top, to Far Right | Move Window to Left, Bottom, Top, Right Edge |
-| `wg`, `wa` | Move Window…, Add Tab to Split… | the same with three dots |
+| `ww` | Go to Next Window | Next Window |
+| `wf`, `w=` (the fork's `wm`, `w=`) | Fill View with Window, Make Windows Equal | Maximize Window, Equalize Windows |
+| `wm`, `wa` (the fork's `wg`, `wa`) | Move Window…, Add Tab to Split… | the same with three dots |
 | `v <leader>ae as at ad` | Explain, Summarize, Translate, Define the Selection | … Selection |
 | `v <leader>af`, `aa` | Fact-Check the Selection, Ask About the Selection… | Fact Check Selection, Ask About Selection |
 | `e j`, `k` | Down, Up | Next Row, Prev Row |
@@ -1413,24 +1413,12 @@ windows, prev, next, goto, fold, around, inside, ask web chat) must be kept too.
 | `<leader>wk` | `splits.focusUp` | `split.focus_up` | WIN-08 |
 | `<leader>wl` | `splits.focusRight` | `split.focus_right` | WIN-08 |
 | `<leader>ww` | `splits.next` | `split.next` | WIN-23 |
-| `<leader>wp` | `splits.last` | `split.last` | — |
-| `<leader>wf` | `splits.pick` | `split.pick` | WIN-05 |
+| `<leader>wp` | `splits.pick` | `split.pick` | WIN-05 |
 | `<leader>wt` | `splits.close` | `split.remove_tab` | WIN-17, WIN-19, WIN-20 |
 | `<leader>wo` | `splits.only` | `split.unsplit` | WIN-20 |
-| `<leader>wm` | `splits.zoom` | `split.zoom` | WIN-09, WIN-11, WIN-14 |
+| `<leader>wf` | `splits.zoom` | `split.zoom` | WIN-09, WIN-11, WIN-14 |
 | `<leader>w=` | `splits.equalize` | `split.equalize` | WIN-10 |
-| `<leader>wx` | `splits.swap` | `split.swap` | WIN-03, WIN-17 |
-| `<leader>wr` | `splits.rotate` | `split.rotate` | WIN-10, WIN-17 |
-| `<leader>wR` | `splits.rotateBack` | `split.rotate_back` | WIN-10, WIN-17 |
-| `<leader>wH` | `splits.edgeLeft` | `split.edge_left` | WIN-03, WIN-13, WIN-17 |
-| `<leader>wJ` | `splits.edgeDown` | `split.edge_down` | WIN-03, WIN-13, WIN-17 |
-| `<leader>wK` | `splits.edgeUp` | `split.edge_up` | WIN-03, WIN-13, WIN-17 |
-| `<leader>wL` | `splits.edgeRight` | `split.edge_right` | WIN-03, WIN-13, WIN-17 |
-| `<leader>w+` | `splits.growHeight` | `split.grow_height` | WIN-10, WIN-18 |
-| `<leader>w-` | `splits.shrinkHeight` | `split.shrink_height` | WIN-10, WIN-18 |
-| `<leader>w>` | `splits.growWidth` | `split.grow_width` | WIN-10, WIN-18 |
-| `<leader>w<lt>` | `splits.shrinkWidth` | `split.shrink_width` | WIN-10, WIN-18 |
-| `<leader>wg` | `splits.grab` | `split.grab` | WIN-07, WIN-22 |
+| `<leader>wm` | `splits.grab` | `split.grab` | WIN-07, WIN-22 |
 | `<leader>wa` | `splits.add` | `split.new_empty` | WIN-02, WIN-16, WIN-20 |
 | `<leader>w<Space>` | `window.mode` | `window.mode` | WIN-21 |
 | `<leader>oo` | `library.toggle` | `library.toggle` | LIB-02 |

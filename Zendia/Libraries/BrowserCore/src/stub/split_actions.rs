@@ -60,7 +60,13 @@ impl StubBackend {
             SplitAction::Equalize => self.handle_split_equalize(),
             SplitAction::Resize { kind, count } => self.handle_split_resize(kind, count),
             SplitAction::UpdateTree { group_id, tree } => self.handle_split_update_tree(group_id, tree),
-            SplitAction::Swap => self.start_window_carry(None),
+            SplitAction::Swap => {
+                if self.retarget_window_carry(focus::swap_landing_target) {
+                    Ok(())
+                } else {
+                    self.start_window_carry(None)
+                }
+            }
             SplitAction::Rotate { reverse } => self.handle_split_rotate(reverse),
             SplitAction::Edge { direction } => self.handle_split_edge(direction),
             SplitAction::Grab => self.start_window_carry(None),
@@ -581,7 +587,24 @@ impl StubBackend {
         Ok(())
     }
 
-    /// Starts carrying the active pane (`wg`, `wx`, or `wH/J/K/L` when not already carrying) (`grab` in
+    /// Moves the landing place of a carry in progress with `pick`. False when nothing is carried.
+    fn retarget_window_carry(&self, pick: fn(&[focus::LandingTarget], usize) -> usize) -> bool {
+        let focus = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.focus.surface != Some(FocusSurface::Window) {
+                return false;
+            }
+            let Some(carry) = state.model.focus.window_carry.as_mut() else {
+                return false;
+            };
+            carry.selected = pick(&carry.targets, carry.selected);
+            state.model.focus.clone()
+        };
+        self.publish_focus(focus);
+        true
+    }
+
+    /// Starts carrying the active pane (`wm`, or a bound `split.swap` / `split.edge_*`) (`grab` in
     /// `ZendiaWindowMode.sys.mjs:205-221`, `WIN-03`, `WIN-07`, `WIN-22`).
     pub(super) fn start_window_carry(&self, edge: Option<DropZone>) -> CommandResult {
         if !self.vim_enabled() {
@@ -593,7 +616,7 @@ impl StubBackend {
                 return Ok(());
             };
             let Some(group) = state.model.active_split_group() else {
-                // `WIN-22`: without a split of at least 2 panes, `wg`/`wx`/`wH/J/K/L` do nothing.
+                // `WIN-22`: without a split of at least 2 panes, `wm` does nothing.
                 return Ok(());
             };
             let panes = split::panes_in_reading_order(group);
@@ -751,7 +774,7 @@ impl StubBackend {
             if state.model.focus.surface == Some(FocusSurface::Window)
                 && let Some(carry) = state.model.focus.window_carry.as_mut()
             {
-                carry.selected = focus::step_landing_target(&carry.targets, carry.selected, direction);
+                carry.selected = focus::step_landing_side(&carry.targets, carry.selected, direction);
                 Some(state.model.focus.clone())
             } else {
                 None
@@ -981,6 +1004,9 @@ impl StubBackend {
 
     /// `ww` (`split.next`): cycles panes in reading order (`panesInOrder`, `WIN-23`) and flashes chip outside Window mode (`WIN-11`).
     fn handle_split_next(&self) -> CommandResult {
+        if self.retarget_window_carry(focus::next_landing_pane) {
+            return Ok(());
+        }
         let next = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(active) = state.model.active_tab else {
@@ -1002,7 +1028,7 @@ impl StubBackend {
         Ok(())
     }
 
-    /// `wp` (`split.last`): focuses last-used other pane and flashes chip outside Window mode (`WIN-11`).
+    /// `split.last`: focuses last-used other pane and flashes chip outside Window mode (`WIN-11`).
     fn handle_split_last(&self) -> CommandResult {
         let target = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -1021,7 +1047,7 @@ impl StubBackend {
         Ok(())
     }
 
-    /// `wf` (`split.pick`): puts `HintSession` labels directly on pane chips (`ZendiaWindowMode.sys.mjs:397-431`, `WIN-05`).
+    /// `wp` (`split.pick`): puts `HintSession` labels directly on pane chips (`ZendiaWindowMode.sys.mjs:397-431`, `WIN-05`).
     fn handle_split_pick(&self) -> CommandResult {
         if !self.vim_enabled() {
             return Ok(());
@@ -1078,7 +1104,7 @@ impl StubBackend {
         Ok(())
     }
 
-    /// `wm` (`split.zoom`) and pane chip zoom button: toggles `group.zoomed_tab` so the zoomed pane fills 100% of the
+    /// `wf` (`split.zoom`) and pane chip zoom button: toggles `group.zoomed_tab` so the zoomed pane fills 100% of the
     /// view while keeping underlying pane sizes intact (`togglePaneZoom`, `WIN-09`, `WIN-11`, `WIN-14`).
     fn handle_split_zoom(&self, explicit_tab: Option<TabId>) -> CommandResult {
         let target_tab = {
@@ -1410,7 +1436,7 @@ mod tests {
         let ids: Vec<TabId> = core.model().tabs.iter().map(|t| t.id).collect();
         core.invoke(Command::TabActivate { tab_id: ids[0] }).unwrap();
 
-        // `WIN-22`: `wg` without a split does nothing.
+        // `WIN-22`: `wm` without a split does nothing.
         core.invoke(Command::from_name_and_args("split.grab", &[]).unwrap())
             .unwrap();
         assert_eq!(core.model().input_mode, InputMode::Normal);

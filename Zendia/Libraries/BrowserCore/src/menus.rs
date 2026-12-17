@@ -2025,6 +2025,15 @@ pub fn builtin_tab_context_entries_for_site(
             "manage",
             10,
         ),
+        menu_entry(
+            "zendia.tab.mention",
+            loc,
+            "Mention in Agent",
+            None,
+            "agent.mention",
+            "manage",
+            15,
+        ),
         submenu_entry("zendia.tab.move", loc, "Move Tab", None, "manage", 20),
         submenu_entry(
             "zendia.tab.send_to_device",
@@ -2583,6 +2592,18 @@ pub fn build_tab_context_menu_for_tabs(
                 } else {
                     item.label = "Mute Tab".to_string();
                 }
+            }
+            "zendia.tab.mention" => {
+                let ids = if tab_ids.is_empty() {
+                    vec![tab_id]
+                } else {
+                    tab_ids.to_vec()
+                };
+                if ids.len() > 1 {
+                    item.label = format!("Mention {} Tabs in Agent", ids.len());
+                }
+                let csv = ids.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(",");
+                item.command_args.push(("tab_ids".to_string(), csv));
             }
             "zendia.tab.rename" => {
                 if tab.is_some_and(|t| t.kind == TabKind::Essential) {

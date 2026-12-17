@@ -20,6 +20,7 @@ use crate::instructions::InstructionStore;
 use crate::log::AgentLog;
 use crate::loop_ctrl::{DEFAULT_STALLS, LoopAction, NEXT_TURN_MS, TurnOutcome, decide_next};
 use crate::mcp_server::McpServer;
+use crate::mentions;
 use crate::network::NetworkLog;
 use crate::tools::{
     AgentToolbox, BrowserHost, HostTabInfo, ToolUiOutput, ToolboxHooks, default_browser_actions, steer_note,
@@ -276,6 +277,8 @@ struct ConversationState {
     tabs: Vec<u64>,
     active_turn_tabs: BTreeSet<u64>,
     opened_tabs: BTreeSet<u64>,
+    /// The tabs the user's request mentions, this conversation's for each turn of that request.
+    handed_tabs: BTreeSet<u64>,
     title: String,
     model_id: String,
     status: &'static str,
@@ -699,16 +702,63 @@ impl ServiceData {
             .map(|c| c.id)
     }
 
+    /// The other running conversation holding `tab_id`: the one that claimed or was handed it in its turn.
+    fn holder_of(&self, tab_id: u64, conv_id: u64) -> Option<u64> {
+        let &owner = self.tab_drivers.get(&tab_id)?;
+        let other = self.conversations.get(&owner)?;
+        (owner != conv_id
+            && (other.running || other.starting)
+            && (other.active_turn_tabs.contains(&tab_id) || other.tab_id == Some(tab_id)))
+        .then_some(owner)
+    }
+
+    /// The other running conversation in `tab_id`: its holder, or one working from it.
+    fn busy_in(&self, tab_id: u64, conv_id: u64) -> Option<u64> {
+        self.holder_of(tab_id, conv_id).or_else(|| {
+            self.conversations
+                .values()
+                .find(|c| c.id != conv_id && (c.running || c.starting) && c.tab_id == Some(tab_id))
+                .map(|c| c.id)
+        })
+    }
+
+    /// Gives `conv_id` the tabs its request mentions. One another agent is in stays that agent's; returns those, each
+    /// with the agent's name.
+    fn hand_tabs(&mut self, conv_id: u64) -> BTreeMap<u64, String> {
+        let mut held = BTreeMap::new();
+        let Some(handed) = self.conversations.get(&conv_id).map(|c| c.handed_tabs.clone()) else {
+            return held;
+        };
+        for tab_id in handed {
+            let holder = self.busy_in(tab_id, conv_id);
+            let owner = holder.unwrap_or(conv_id);
+            self.tab_drivers.insert(tab_id, owner);
+            if let Some(conv) = self.conversations.get_mut(&owner) {
+                conv.active_turn_tabs.insert(tab_id);
+                if !conv.tabs.contains(&tab_id) {
+                    conv.tabs.push(tab_id);
+                }
+            }
+            if let Some(other) = holder.and_then(|id| self.conversations.get(&id)) {
+                let name = spec_by_id(&other.agent_id).map(|s| s.name).unwrap_or(&other.agent_id);
+                held.insert(tab_id, name.to_string());
+            }
+        }
+        held
+    }
+
     fn recompute_driving_tabs(&mut self) -> BTreeMap<u64, String> {
         let mut map = BTreeMap::new();
-        for conv in self.conversations.values() {
-            if conv.running || conv.starting {
-                if let Some(tid) = conv.tab_id {
-                    map.insert(tid, conv.agent_id.clone());
-                }
-                for &tid in &conv.active_turn_tabs {
-                    map.insert(tid, conv.agent_id.clone());
-                }
+        let running = || self.conversations.values().filter(|c| c.running || c.starting);
+        for conv in running() {
+            if let Some(tid) = conv.tab_id {
+                map.insert(tid, conv.agent_id.clone());
+            }
+        }
+        // A tab an agent holds shows that agent, whoever else is looking at it.
+        for conv in running() {
+            for &tid in &conv.active_turn_tabs {
+                map.insert(tid, conv.agent_id.clone());
             }
         }
         self.driving_tabs = map.clone();
@@ -1209,7 +1259,7 @@ impl AgentService {
                 let title = if prompt.is_empty() {
                     "Attached files".to_string()
                 } else {
-                    prompt.chars().take(120).collect()
+                    mentions::for_people(&prompt).chars().take(120).collect()
                 };
                 st.conversations.insert(
                     cid,
@@ -1220,6 +1270,7 @@ impl AgentService {
                         tabs,
                         active_turn_tabs: BTreeSet::new(),
                         opened_tabs: BTreeSet::new(),
+                        handed_tabs: BTreeSet::new(),
                         title,
                         model_id,
                         status: "idle",
@@ -1362,8 +1413,9 @@ impl AgentService {
         };
         // The sent files' full paths: the panel shows their names, and pictures as themselves.
         let file_names: Vec<String> = files.clone();
+        let mentioned = mentions::mentions(&prompt);
 
-        let (step_id, log_opt, steer_inputs_opt) = {
+        let (step_id, log_opt, steer_inputs_opt, held) = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let sid = st.alloc_step_id();
             let Some(aid) = st.conversations.get(&conv_id).map(|c| c.agent_id.clone()) else {
@@ -1378,9 +1430,21 @@ impl AgentService {
             step.steer = Some("steering");
             conv.steps.push(step);
             conv.updated_at_ms = now_ms();
-            (sid, conv.log.clone(), steer_inputs)
+            let running = conv.running || conv.starting;
+            if !running {
+                conv.handed_tabs.clear();
+            }
+            conv.handed_tabs.extend(mentioned.iter().map(|m| m.tab_id));
+            let log = conv.log.clone();
+            let held = if running {
+                st.hand_tabs(conv_id)
+            } else {
+                BTreeMap::new()
+            };
+            (sid, log, steer_inputs, held)
         };
         self.emit_conversation(conv_id);
+        self.emit_driving_tabs();
 
         if files.len() > ATTACH_MAX_FILES {
             self.push_note(
@@ -1388,7 +1452,12 @@ impl AgentService {
                 format!("Only the first {ATTACH_MAX_FILES} files were attached."),
             );
         }
-        let mut body = display.clone();
+        let mut body = mentions::for_agent(&display);
+        if !mentioned.is_empty()
+            && let Some(block) = mentions::prompt_block(&mentioned, &self.host.tabs_list().unwrap_or_default(), &held)
+        {
+            body.push_str(&format!("\n\n{block}"));
+        }
         match self.attach_files(&files) {
             Ok(attached) if !attached.is_empty() => {
                 let list = attached
@@ -1508,7 +1577,10 @@ impl AgentService {
                 w.paused = None;
             }
             if conv.title.is_empty() && !text.is_empty() && echo.is_none() {
-                conv.title = text.chars().take(120).collect();
+                conv.title = mentions::for_people(&text).chars().take(120).collect();
+            }
+            if echo.is_none() {
+                conv.handed_tabs = mentions::mentions(&text).iter().map(|m| m.tab_id).collect();
             }
             match &echo {
                 None => {
@@ -1695,6 +1767,19 @@ impl AgentService {
             }
         }
 
+        let held = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.hand_tabs(conv_id)
+        };
+        self.emit_driving_tabs();
+        let mentioned = mentions::mentions(&text);
+        let mention_block = if mentioned.is_empty() {
+            None
+        } else {
+            mentions::prompt_block(&mentioned, &self.host.tabs_list().unwrap_or_default(), &held)
+        };
+        let request = mentions::for_agent(&text);
+
         // Resolve tab title & url for prompt context.
         let (tab_title, tab_url) = if let Some(tid) = tab_id_opt {
             self.host
@@ -1773,7 +1858,8 @@ impl AgentService {
                 "Continuing your active work list. Update each item with work_update as you finish it:\n{work_block}"
             ));
         }
-        prompt_parts.push(format!("The user's request: {text}"));
+        prompt_parts.extend(mention_block);
+        prompt_parts.push(format!("The user's request: {request}"));
         let full_prompt = prompt_parts.join("\n\n");
 
         let turn_num = self
@@ -1805,7 +1891,7 @@ impl AgentService {
             service: Arc::clone(self),
             conv_id,
             agent_id: agent_id.clone(),
-            user_request: text.clone(),
+            user_request: request.clone(),
         });
         let toolbox = Arc::new(AgentToolbox::new(
             Arc::clone(&self.host),
@@ -2522,6 +2608,7 @@ impl AgentService {
                         tabs: tab_id.into_iter().collect(),
                         active_turn_tabs: BTreeSet::new(),
                         opened_tabs: BTreeSet::new(),
+                        handed_tabs: BTreeSet::new(),
                         title: String::new(),
                         model_id,
                         status: "idle",
@@ -2967,6 +3054,7 @@ impl AgentService {
                 let before = conv.tabs.len();
                 conv.tabs.retain(|&t| t != tab_id);
                 conv.opened_tabs.remove(&tab_id);
+                conv.handed_tabs.remove(&tab_id);
                 if conv.tab_id == Some(tab_id) {
                     conv.tab_id = conv.tabs.first().copied();
                 }
@@ -3108,9 +3196,11 @@ impl ToolboxHooks for ConversationHooks {
     }
 
     fn retarget(&self, tab_id: u64) {
-        let dropped = {
+        let (dropped, shown) = {
             let mut st = self.service.data.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = st.active_by_tab.get(&tab_id).copied();
+            // Another agent in the tab keeps its chat there: this one only works from it.
+            let busy = st.busy_in(tab_id, self.conv_id);
+            let prev = busy.is_none().then(|| st.active_by_tab.get(&tab_id).copied()).flatten();
             let mut drop_id = None;
             if let Some(prev_cid) = prev
                 && prev_cid != self.conv_id
@@ -3130,8 +3220,9 @@ impl ToolboxHooks for ConversationHooks {
                     conv.tabs.push(tab_id);
                 }
             }
-            st.active_by_tab.insert(tab_id, self.conv_id);
-            drop_id
+            let shown = busy.unwrap_or(self.conv_id);
+            st.active_by_tab.insert(tab_id, shown);
+            (drop_id, shown)
         };
         if let Some(removed_id) = dropped {
             self.service.send_ui_event(json!({
@@ -3142,7 +3233,7 @@ impl ToolboxHooks for ConversationHooks {
         self.service.send_ui_event(json!({
             "event": "active_conversation_changed",
             "tabId": tab_id,
-            "conversationId": self.conv_id,
+            "conversationId": shown,
         }));
         self.service.emit_conversation(self.conv_id);
         self.service.emit_driving_tabs();
@@ -3372,10 +3463,9 @@ impl ToolboxHooks for ConversationHooks {
 
     fn claim_tab(&self, tab_id: u64) -> Option<String> {
         let mut st = self.service.data.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&owner_cid) = st.tab_drivers.get(&tab_id)
-            && owner_cid != self.conv_id
-            && let Some(other) = st.conversations.get(&owner_cid)
-            && (other.running || other.starting)
+        if let Some(other) = st
+            .holder_of(tab_id, self.conv_id)
+            .and_then(|owner| st.conversations.get(&owner))
         {
             let name = spec_by_id(&other.agent_id).map(|s| s.name).unwrap_or(&other.agent_id);
             return Some(format!(
@@ -3402,7 +3492,7 @@ impl ToolboxHooks for ConversationHooks {
         }
         let other = st.conversations.get(&cid)?;
         let name = spec_by_id(&other.agent_id).map(|s| s.name).unwrap_or(&other.agent_id);
-        if other.running || other.starting {
+        if st.holder_of(tab_id, self.conv_id).is_some() {
             Some(format!("{name} is working on it now"))
         } else {
             Some(format!("{name}'s chat"))
@@ -3630,6 +3720,102 @@ pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conversation(id: u64, tab_id: u64, running: bool) -> ConversationState {
+        ConversationState {
+            id,
+            agent_id: "codex".to_string(),
+            tab_id: Some(tab_id),
+            tabs: vec![tab_id],
+            active_turn_tabs: BTreeSet::new(),
+            opened_tabs: BTreeSet::new(),
+            handed_tabs: BTreeSet::new(),
+            title: String::new(),
+            model_id: String::new(),
+            status: "idle",
+            steps: Vec::new(),
+            unseen: false,
+            started_at: None,
+            elapsed_secs: 0,
+            updated_at_ms: 0,
+            resume: None,
+            discarded: false,
+            user_stopped: false,
+            running,
+            starting: false,
+            run: None,
+            active_token: None,
+            turns: 0,
+            ui_count: 0,
+            log: None,
+            work: None,
+            unsent: None,
+            steers: Vec::new(),
+            native_steers: Vec::new(),
+            yielding: Vec::new(),
+            agent_notes: Vec::new(),
+            drafts: HashMap::new(),
+            draft_dirty: false,
+            text_dirty: false,
+            current_response_step: None,
+            pending_confirms: HashMap::new(),
+            last_turn_by_user: true,
+            last_turn_error: None,
+        }
+    }
+
+    fn data(conversations: Vec<ConversationState>) -> ServiceData {
+        ServiceData {
+            work_dir: PathBuf::new(),
+            agents: Vec::new(),
+            child_path: String::new(),
+            prefs: AgentPrefsDisk::default(),
+            models_cache: ModelsCacheDisk::default(),
+            instructions: InstructionStore::load(std::path::Path::new("/nonexistent")),
+            conversations: conversations.into_iter().map(|c| (c.id, c)).collect(),
+            active_by_tab: BTreeMap::new(),
+            tab_drivers: BTreeMap::new(),
+            driving_tabs: BTreeMap::new(),
+            refresh_models_in_flight: BTreeSet::new(),
+            agy_connected: false,
+            handoff: HandoffTracker::default(),
+            next_conv_id: 1,
+            next_step_id: 1,
+            next_run_id: 1,
+        }
+    }
+
+    #[test]
+    fn mentioned_tabs_are_handed_over_unless_another_agent_is_in_them() {
+        let mut first = conversation(1, 10, true);
+        first.handed_tabs.insert(11);
+        let mut second = conversation(2, 20, true);
+        second.handed_tabs.extend([10, 11, 12]);
+        let mut st = data(vec![first, second]);
+
+        assert!(st.hand_tabs(1).is_empty());
+        let held = st.hand_tabs(2);
+        // Tab 10 is the one the first agent works from, 11 the one handed to it; 12 is free.
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), vec![10, 11]);
+        assert_eq!(st.holder_of(11, 2), Some(1));
+        assert_eq!(st.holder_of(10, 2), Some(1));
+        assert_eq!(st.holder_of(12, 1), Some(2));
+        assert_eq!(st.holder_of(12, 2), None);
+        let driving = st.recompute_driving_tabs();
+        assert_eq!(driving.keys().copied().collect::<Vec<_>>(), vec![10, 11, 12, 20]);
+
+        // Once the first agent's turn ends its tabs are free again, whatever it claimed before.
+        let first = st.conversations.get_mut(&1).expect("conversation 1");
+        first.running = false;
+        first.active_turn_tabs.clear();
+        assert_eq!(st.holder_of(11, 2), None);
+        assert!(st.hand_tabs(2).is_empty());
+        assert_eq!(st.holder_of(11, 1), Some(2));
+        // A later turn that did not take the tab does not hold it from an old claim.
+        st.conversations.get_mut(&1).expect("conversation 1").running = true;
+        st.tab_drivers.insert(12, 1);
+        assert_eq!(st.holder_of(12, 2), None);
+    }
 
     #[test]
     fn agent_prefs_disk_default_enables_network_logging_loop_and_handoff() {

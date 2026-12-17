@@ -14,6 +14,7 @@ pub mod dictation_ui;
 pub mod follow;
 pub mod instructions;
 pub mod markdown;
+pub mod mentions;
 pub mod model_card;
 pub mod motion;
 pub mod panel;

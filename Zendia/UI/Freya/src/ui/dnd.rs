@@ -485,8 +485,9 @@ pub fn webchat_drop_hint(payload: &DragPayload, site_name: &str) -> String {
 /// What a plain drop on the agent panel does, for the drag pill.
 pub fn agent_drop_hint(payload: &DragPayload) -> &'static str {
     match zendia_browser_core::dnd::drop_ask_kind(payload) {
+        Some(AskKind::Page) if matches!(payload, DragPayload::Tabs { .. }) => "Mention this tab",
+        Some(AskKind::Tabs) => "Mention these tabs",
         Some(AskKind::Page) => "Attach the page",
-        Some(AskKind::Tabs) => "Attach the pages",
         Some(AskKind::Link) => "Attach the linked page",
         Some(AskKind::Video) => "Attach the frame",
         Some(AskKind::Image) => "Attach to agent",
@@ -2643,7 +2644,7 @@ mod tests {
             tab_ids: vec![TabId(3)],
         };
         let tab_hit = hit_test_drop_target(1000.0, 200.0, &tab, &rects, None, &names, false).unwrap();
-        assert_eq!(tab_hit.hint, "Attach the page");
+        assert_eq!(tab_hit.hint, "Mention this tab");
         assert_eq!(ask_for_hit(&tab_hit, &tab), Some((DropAskTarget::Agent, None)));
 
         // A web chat site's icon adds to that site.

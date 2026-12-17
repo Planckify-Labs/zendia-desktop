@@ -799,6 +799,26 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_pane_on_its_neighbour_moves_it_to_that_side() {
+        let (core, ids) = core_with_tabs(2);
+        core.invoke(Command::SplitTabs {
+            tab_ids: ids.clone(),
+            direction: SplitDirection::Horizontal,
+        })
+        .unwrap();
+        core.invoke(Command::SplitDrop {
+            tab_id: ids[0],
+            target_tab_id: ids[1],
+            zone: DropZone::Bottom,
+        })
+        .unwrap();
+        let model = core.model();
+        assert_eq!(model.split_groups.len(), 1);
+        assert_eq!(model.split_groups[0].tab_ids, vec![ids[1], ids[0]]);
+        assert_eq!(model.split_groups[0].direction, SplitDirection::Vertical);
+    }
+
+    #[test]
     fn a_group_holds_at_most_four_tabs() {
         let (core, ids) = core_with_tabs(5);
         assert!(

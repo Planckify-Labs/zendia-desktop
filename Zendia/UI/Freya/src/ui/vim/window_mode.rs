@@ -438,6 +438,24 @@ fn render_carry_layer(
         );
     }
 
+    // 3. The keys a carry takes, so none of them has to be remembered.
+    let several = panes.iter().filter(|(id, _)| *id != carry.carried_tab).count() > 1;
+    let mut keys = "h j k l  side".to_string();
+    if several {
+        keys.push_str("   \u{00b7}   again  edge   \u{00b7}   w  next pane");
+    }
+    if !carry.adding {
+        keys.push_str("   \u{00b7}   x  swap");
+    }
+    keys.push_str("   \u{00b7}   Enter  drop   \u{00b7}   Esc  cancel");
+    layer = layer.child(
+        rect()
+            .position(Position::new_absolute().left(0.0).top((height - 40.0).max(0.0)))
+            .width(Size::px(width))
+            .cross_align(Alignment::center())
+            .child(landing_pill(&keys, theme)),
+    );
+
     layer.into_element()
 }
 

@@ -142,7 +142,7 @@ pub enum HintMatchAction {
     MoveCursor,
     /// Activate the matched sidebar row's last-used tab and close any transient sidebar (`<leader>bj` `tab.pick`).
     ActivateTabAndClose,
-    /// Focus the matched split pane (`wf` / pane hints).
+    /// Focus the matched split pane (`wp` / pane hints).
     ActivatePane,
 }
 
@@ -288,7 +288,7 @@ pub struct FocusState {
     pub close_after_carry: bool,
     /// True when toolbar focus was entered directly from explorer so compact mode keeps the sidebar out (`VimParity.md:658`).
     pub toolbar_from_sidebar: bool,
-    /// True when explorer or window mode was opened transiently for hints (`<leader>bj` or `wf`) and closes once done (`NAV-04`, `WIN-05`).
+    /// True when explorer or window mode was opened transiently for hints (`<leader>bj` or `wp`) and closes once done (`NAV-04`, `WIN-05`).
     pub transient_for_hints: bool,
     /// Visible row capacity reported by `SidebarFrame` for dynamic `<C-d>` / `<C-u>` half-page jumps (`EXP-15`).
     pub explorer_visible_rows: Option<usize>,
@@ -755,7 +755,7 @@ pub fn compute_landing_targets_with_mode(model: &BrowserModel, carried_tab: TabI
                     width: rect.width * 0.5,
                     height: rect.height,
                 },
-                if adding { "Split left" } else { "Move here" },
+                "Split left",
             ),
             (
                 DropZone::Right,
@@ -765,7 +765,7 @@ pub fn compute_landing_targets_with_mode(model: &BrowserModel, carried_tab: TabI
                     width: rect.width * 0.5,
                     height: rect.height,
                 },
-                if adding { "Split right" } else { "Move here" },
+                "Split right",
             ),
             (
                 DropZone::Top,
@@ -775,7 +775,7 @@ pub fn compute_landing_targets_with_mode(model: &BrowserModel, carried_tab: TabI
                     width: rect.width,
                     height: rect.height * 0.5,
                 },
-                if adding { "Split above" } else { "Move here" },
+                "Split above",
             ),
             (
                 DropZone::Bottom,
@@ -785,7 +785,7 @@ pub fn compute_landing_targets_with_mode(model: &BrowserModel, carried_tab: TabI
                     width: rect.width,
                     height: rect.height * 0.5,
                 },
-                if adding { "Split below" } else { "Move here" },
+                "Split below",
             ),
         ];
         for (zone, half_rect, label) in sides {
@@ -872,40 +872,79 @@ pub fn compute_landing_targets_with_mode(model: &BrowserModel, carried_tab: TabI
     targets
 }
 
-fn rect_center(rect: PaneRect) -> (f32, f32) {
-    (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)
+/// The pane a landing target is on or beside; an outer edge names none.
+fn landing_pane(kind: &LandingKind) -> Option<TabId> {
+    match *kind {
+        LandingKind::PaneSide { target_tab, .. } | LandingKind::PaneSwap { target_tab } => Some(target_tab),
+        LandingKind::SplitEdge { .. } => None,
+    }
 }
 
-/// Finds the nearest inner landing target in `direction` using Zendia's directional score (`along + 2 * across`,
-/// `ZendiaWindowMode.sys.mjs:361-390`). Outer edges are targeted explicitly via `H`, `J`, `K`, `L`
-/// ([`target_edge_index`]).
-pub fn step_landing_target(targets: &[LandingTarget], current: usize, direction: PaneDirection) -> usize {
+/// The panes a carried tab can be aimed at, in reading order.
+fn landing_panes(targets: &[LandingTarget]) -> Vec<TabId> {
+    let mut panes: Vec<TabId> = targets.iter().filter_map(|target| landing_pane(&target.kind)).collect();
+    panes.dedup();
+    panes
+}
+
+fn side_index(targets: &[LandingTarget], pane: TabId, zone: DropZone) -> Option<usize> {
+    let side = LandingKind::PaneSide { target_tab: pane, zone };
+    targets.iter().position(|target| target.kind == side)
+}
+
+/// `h j k l` while carrying: the direction is the side of the aimed pane the carried tab lands on, as dragging it
+/// there would. With more than one pane to aim at, the same direction again takes it to that edge of the whole view.
+pub fn step_landing_side(targets: &[LandingTarget], current: usize, direction: PaneDirection) -> usize {
     let Some(origin) = targets.get(current) else {
         return 0;
     };
-    let (ox, oy) = rect_center(origin.rect);
-    let (dx, dy) = direction.delta();
-    let mut best = None;
-    let mut best_score = f32::INFINITY;
-
-    for (i, target) in targets.iter().enumerate() {
-        if matches!(target.kind, LandingKind::SplitEdge { .. }) || i == current {
-            continue;
+    let zone = direction.drop_zone();
+    let panes = landing_panes(targets);
+    match origin.kind {
+        LandingKind::SplitEdge { zone: edge } if edge == zone => return current,
+        LandingKind::PaneSide { zone: side, .. } if side == zone && panes.len() > 1 => {
+            return target_edge_index(targets, zone).unwrap_or(current);
         }
-        let (tx, ty) = rect_center(target.rect);
-        let along = if dx != 0.0 { (tx - ox) * dx } else { (ty - oy) * dy };
-        let across = if dx != 0.0 { (ty - oy).abs() } else { (tx - ox).abs() };
-        if along <= 0.005 {
-            continue;
-        }
-        let score = along + 2.0 * across;
-        if score < best_score {
-            best_score = score;
-            best = Some(i);
-        }
+        _ => {}
     }
+    landing_pane(&origin.kind)
+        .or_else(|| panes.first().copied())
+        .and_then(|pane| side_index(targets, pane, zone))
+        .unwrap_or(current)
+}
 
-    best.unwrap_or(current)
+/// `w` while carrying: aims at the next pane, keeping the side (or the swap).
+pub fn next_landing_pane(targets: &[LandingTarget], current: usize) -> usize {
+    let Some(origin) = targets.get(current) else {
+        return 0;
+    };
+    let panes = landing_panes(targets);
+    if panes.is_empty() {
+        return current;
+    }
+    let next = landing_pane(&origin.kind)
+        .and_then(|aimed| panes.iter().position(|&pane| pane == aimed))
+        .map_or(0, |index| (index + 1) % panes.len());
+    let pane = panes[next];
+    let kind = match origin.kind {
+        LandingKind::PaneSide { zone, .. } | LandingKind::SplitEdge { zone } => {
+            LandingKind::PaneSide { target_tab: pane, zone }
+        }
+        LandingKind::PaneSwap { .. } => LandingKind::PaneSwap { target_tab: pane },
+    };
+    targets.iter().position(|target| target.kind == kind).unwrap_or(current)
+}
+
+/// `x` while carrying: trades places with the aimed pane.
+pub fn swap_landing_target(targets: &[LandingTarget], current: usize) -> usize {
+    let aimed = targets
+        .get(current)
+        .and_then(|target| landing_pane(&target.kind))
+        .or_else(|| landing_panes(targets).first().copied());
+    targets
+        .iter()
+        .position(|target| matches!(target.kind, LandingKind::PaneSwap { target_tab } if Some(target_tab) == aimed))
+        .unwrap_or(current)
 }
 
 /// Finds the landing target index for outer `zone` (`H`, `J`, `K`, `L` while carrying).
@@ -1220,21 +1259,42 @@ mod tests {
         assert_eq!(neighbor_pane(&group, TabId(12), PaneDirection::Right), Some(TabId(10)));
         assert_eq!(neighbor_pane(&group, TabId(12), PaneDirection::Down), Some(TabId(11)));
 
-        // `hjkl` steps among inner pane targets while `H/J/K/L` (`target_edge_index`) jumps onto outer edges (`WIN-03`).
-        let mut cur = targets
+        // `hjkl` picks a side of the aimed pane, the same side again the outer edge; `w` changes the pane (`WIN-03`).
+        let kind = |index: usize| targets[index].kind.clone();
+        let swap = targets
             .iter()
             .position(|t| matches!(t.kind, LandingKind::PaneSwap { .. }))
             .unwrap();
-        for _ in 0..7 {
-            cur = step_landing_target(&targets, cur, PaneDirection::Right);
-        }
-        assert!(!matches!(targets[cur].kind, LandingKind::SplitEdge { .. }));
+        let LandingKind::PaneSwap { target_tab: first } = kind(swap) else {
+            unreachable!()
+        };
+        let below = step_landing_side(&targets, swap, PaneDirection::Down);
+        assert_eq!(
+            kind(below),
+            LandingKind::PaneSide {
+                target_tab: first,
+                zone: DropZone::Bottom
+            }
+        );
+        let bottom_edge = step_landing_side(&targets, below, PaneDirection::Down);
+        assert_eq!(kind(bottom_edge), LandingKind::SplitEdge { zone: DropZone::Bottom });
+        assert_eq!(
+            step_landing_side(&targets, bottom_edge, PaneDirection::Down),
+            bottom_edge
+        );
+        let other = next_landing_pane(&targets, below);
+        assert!(matches!(
+            kind(other),
+            LandingKind::PaneSide { target_tab, zone: DropZone::Bottom } if target_tab != first
+        ));
+        assert_eq!(next_landing_pane(&targets, other), below);
+        assert_eq!(swap_landing_target(&targets, below), swap);
         let right_edge = target_edge_index(&targets, DropZone::Right).expect("right edge");
         assert!(matches!(
             targets[right_edge].kind,
             LandingKind::SplitEdge { zone: DropZone::Right }
         ));
-        let back = step_landing_target(&targets, right_edge, PaneDirection::Left);
+        let back = step_landing_side(&targets, right_edge, PaneDirection::Left);
         assert!(!matches!(targets[back].kind, LandingKind::SplitEdge { .. }));
 
         // Adding mode omits Swap and uses Split labels (`WIN-02`).

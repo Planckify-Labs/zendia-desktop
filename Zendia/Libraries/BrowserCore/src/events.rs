@@ -790,6 +790,8 @@ pub enum ViewRequest {
     FolderRename { folder_id: FolderId },
     /// Slide the compact mode sidebar out or back (Zen's `toggleSidebar`).
     CompactSidebarReveal,
+    /// Write `@name` tokens for these tabs into the agent composer.
+    AgentMention { tab_ids: Vec<TabId> },
     /// Open a side panel if it is closed, close it if it is the one in front.
     PanelToggle { panel_id: SidePanelId },
     /// Open a side panel, focusing its primary input when `focus` is set.

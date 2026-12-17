@@ -822,6 +822,21 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "A sidebar tab over the agent: dashed drop outline and the actions card (Summarize Page, Key Points, Translate Page) with Summarize Page hovered.",
             },
             GalleryStateSpec {
+                id: "mention-picker",
+                label: "Mention Picker",
+                description: "Typing @ lists the tabs: this tab first, one held by another agent and one unloaded.",
+            },
+            GalleryStateSpec {
+                id: "mention-chips",
+                label: "Mention Chips",
+                description: "Two tabs mentioned in a draft, highlighted in the text and shown as chips, one held by another agent.",
+            },
+            GalleryStateSpec {
+                id: "mention-sent",
+                label: "Mentions Sent",
+                description: "A sent request with mentions: the names highlighted and a chip that goes to each tab.",
+            },
+            GalleryStateSpec {
                 id: "split-layout",
                 label: "Split Layout",
                 description: "Side panel docked in-flow beside the narrowed page card with 8px gap.",

@@ -288,6 +288,9 @@ pub struct TextField {
     enabled: bool,
     read_only: bool,
     selection_out: Option<State<(usize, usize)>>,
+    caret_request: Option<State<Option<usize>>>,
+    marked: Vec<Range<usize>>,
+    marked_color: Color,
     width: Size,
     height: Size,
     padding: Gaps,
@@ -329,6 +332,9 @@ impl TextField {
             enabled: true,
             read_only: false,
             selection_out: None,
+            caret_request: None,
+            marked: Vec::new(),
+            marked_color: Color::TRANSPARENT,
             width: Size::fill(),
             height: Size::Inner,
             padding: Gaps::new(2.0, 4.0, 2.0, 4.0),
@@ -405,6 +411,19 @@ impl TextField {
     /// Mirrors the field's live `(start, end)` UTF-8 byte selection range into `selection`.
     pub fn selection_state(mut self, selection: State<(usize, usize)>) -> Self {
         self.selection_out = Some(selection);
+        self
+    }
+
+    /// Draws the byte ranges `marked` of the value in `color` and heavier, as the agent composer marks mentions.
+    pub fn marked(mut self, marked: Vec<Range<usize>>, color: Color) -> Self {
+        self.marked = marked;
+        self.marked_color = color;
+        self
+    }
+
+    /// Where to put the caret next, as a UTF-8 byte offset: set together with a new value, taken once.
+    pub fn caret_request(mut self, request: State<Option<usize>>) -> Self {
+        self.caret_request = Some(request);
         self
     }
 
@@ -552,6 +571,36 @@ impl CursorFollower {
     }
 }
 
+/// Brings the editor up to a value written from outside, and puts the caret where one was asked for.
+fn take_external(
+    value: State<String>,
+    mut editable: UseEditable,
+    caret_request: Option<State<Option<usize>>>,
+    selection_out: Option<State<(usize, usize)>>,
+) {
+    let external_text = value.peek().clone();
+    if external_text != editable.editor().peek().committed_text() {
+        let mut editor = editable.editor_mut().write();
+        editor.clear_preedit();
+        editor.set(&external_text);
+        editor.editor_history_mut().clear();
+        editor.clear_selection();
+    }
+    let Some(mut request) = caret_request else { return };
+    let Some(byte) = ({ *request.peek() }) else { return };
+    request.set(None);
+    let utf16 = external_text
+        .get(..byte)
+        .unwrap_or(&external_text)
+        .encode_utf16()
+        .count();
+    *editable.editor_mut().write().selection_mut() = TextSelection::Cursor(utf16);
+    if let Some(mut out) = selection_out {
+        let end = byte.min(external_text.len());
+        out.set_if_modified((end, end));
+    }
+}
+
 impl Component for TextField {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
@@ -595,13 +644,10 @@ impl Component for TextField {
 
         // Sync external state writes into RopeEditor.
         let external_text = value.read().clone();
-        if external_text != editable.editor().peek().committed_text() {
-            let mut editor = editable.editor_mut().write();
-            editor.clear_preedit();
-            editor.set(&external_text);
-            editor.editor_history_mut().clear();
-            editor.clear_selection();
-        }
+        let caret_request = self.caret_request;
+        // Read here so a caret asked for without new text redraws the field too.
+        let _ = caret_request.map(|request| *request.read());
+        take_external(value, editable, caret_request, self.selection_out);
 
         // Programmatic select-all & auto-focus on mount or when select_all_seq advances.
         let needs_open_init = *applied_seq.peek() != Some(self.select_all_seq);
@@ -726,6 +772,9 @@ impl Component for TextField {
             if read_only {
                 return;
             }
+            // A value written since the last frame (a mention just picked, a draft cleared on send) is what this key
+            // edits; without this it would be overwritten by the text from before.
+            take_external(value, editable, caret_request, selection_out);
 
             // 1. Enter on single-line submits.
             if matches!(&key, Key::Named(NamedKey::Enter)) && !multiline {
@@ -951,6 +1000,9 @@ impl Component for TextField {
         } else {
             AccessibilityRole::TextInput
         };
+        let marked = self.marked.clone();
+        let marked_color = self.marked_color;
+
         let a11y_alt: String = if display_placeholder {
             self.placeholder.as_deref().unwrap_or_default().to_string()
         } else {
@@ -1036,7 +1088,24 @@ impl Component for TextField {
                                         .span(Span::new(p).text_decoration(TextDecoration::Underline))
                                         .span(a)
                                 } else {
-                                    el.span(editor.rope().to_string())
+                                    let text = editor.rope().to_string();
+                                    let mut el = el;
+                                    let mut from = 0;
+                                    for range in &marked {
+                                        // A range from before the latest keystroke is left out.
+                                        let (Some(before), Some(piece)) =
+                                            (text.get(from..range.start), text.get(range.clone()))
+                                        else {
+                                            continue;
+                                        };
+                                        el = el.span(before.to_string()).span(
+                                            Span::new(piece.to_string())
+                                                .color(marked_color)
+                                                .font_weight(FontWeight::SEMI_BOLD),
+                                        );
+                                        from = range.end;
+                                    }
+                                    el.span(text[from..].to_string())
                                 }
                             }),
                     ),

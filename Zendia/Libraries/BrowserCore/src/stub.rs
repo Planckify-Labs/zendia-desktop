@@ -7580,6 +7580,7 @@ impl BrowserCore for StubBackend {
             | Command::AgentExtract { .. }
             | Command::AgentFetch { .. }
             | Command::AgentVersion
+            | Command::AgentMention { .. }
             | Command::AgentCaptureRegion { .. }
             | Command::DebugSampleAgent
             | Command::DebugToggleAgentService) => self.handle_panel_or_agent_command(command),

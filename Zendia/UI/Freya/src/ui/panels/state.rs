@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID, InstructionAttachment};
 use zendia_browser_core::contributions::{SidePanelId, SidePanelSide};
 use zendia_browser_core::events::ViewRequest;
+use zendia_browser_core::mention::MentionBook;
+use zendia_browser_core::model::TabId;
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 
 /// Microphone dictation state inside the agent composer.
@@ -84,6 +86,12 @@ pub struct DockHostState {
     pub composer_text: State<String>,
     /// Optional sample attachments currently staged in the composer.
     pub staged_attachments: State<Vec<InstructionAttachment>>,
+    /// The tabs behind the `@name` tokens of every composer draft in this window.
+    pub mention_book: State<MentionBook>,
+    /// Tabs asked to be mentioned (a drop, the tab menu), written into the composer by the agent panel.
+    pub pending_mentions: State<Vec<TabId>>,
+    /// Where the composer's caret goes next (a byte offset), set with new composer text and taken by the field.
+    pub composer_caret: State<Option<usize>>,
     /// Timestamp of the last Escape key consumed by a side-panel overlay or dock frame, preventing
     /// multiple Escape handlers from dismissing two layers in a single keypress.
     pub last_escape_handled: State<Option<std::time::Instant>>,
@@ -386,6 +394,13 @@ impl DockHostState {
                 }
                 false
             }
+            ViewRequest::AgentMention { tab_ids } => {
+                let agent_id = SidePanelId::new(AGENT_PANEL_ID);
+                self.open_panel_with_focus(agent_id, true);
+                self.instructions_open.set_if_modified(false);
+                self.pending_mentions.write().extend(tab_ids.iter().copied());
+                false
+            }
             ViewRequest::AgentInstructions => {
                 let agent_id = SidePanelId::new(AGENT_PANEL_ID);
                 if !self.is_open(&agent_id) {
@@ -444,6 +459,9 @@ pub fn use_provide_dock_state() -> DockHostState {
         freeze_motion: use_state(|| false),
         composer_text: use_state(String::new),
         staged_attachments: use_state(Vec::new),
+        mention_book: use_state(MentionBook::default),
+        pending_mentions: use_state(Vec::new),
+        composer_caret: use_state(|| None),
         last_escape_handled: use_state(|| None),
     };
     use_provide_context(move || state);

@@ -161,6 +161,15 @@ impl StubBackend {
                 return Err(refused(&format!("unknown web chat site `{}`", site_id.0)));
             }
         }
+        // Tabs dropped on the agent are mentioned, not read: the agent works on the live tab.
+        if target == DropAskTarget::Agent
+            && prompt_id.is_none()
+            && let DragPayload::Tabs { tab_ids } = &payload
+        {
+            return self.invoke(Command::AgentMention {
+                tab_ids: tab_ids.clone(),
+            });
+        }
         self.request_view(crate::events::ViewRequest::DndAsk {
             payload,
             target,

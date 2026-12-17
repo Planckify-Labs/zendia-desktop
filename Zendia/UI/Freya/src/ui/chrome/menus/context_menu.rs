@@ -184,6 +184,7 @@ fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
         "tab.start_rename" => "edit",
         "tab.duplicate" => "duplicate-tab",
         "tab.unload" => "moon",
+        "agent.mention" => "agent",
         "tab.select_all" => "check",
         "tab.reopen_closed" => "put-back",
         "space_routing.add_domain" => "space-routing",

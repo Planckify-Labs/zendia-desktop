@@ -811,25 +811,25 @@ description = "Go to Last Window"
 
 [[bindings]]
 mode = "n"
-keys = ["<C-Up>", "<leader>w+"]
+keys = "<C-Up>"
 command = "split.grow_height"
 description = "Increase Window Height"
 
 [[bindings]]
 mode = "n"
-keys = ["<C-Down>", "<leader>w-"]
+keys = "<C-Down>"
 command = "split.shrink_height"
 description = "Decrease Window Height"
 
 [[bindings]]
 mode = "n"
-keys = ["<C-Right>", "<leader>w>"]
+keys = "<C-Right>"
 command = "split.grow_width"
 description = "Increase Window Width"
 
 [[bindings]]
 mode = "n"
-keys = ["<C-Left>", "<leader>w<lt>"]
+keys = "<C-Left>"
 command = "split.shrink_width"
 description = "Decrease Window Width"
 
@@ -854,12 +854,6 @@ description = "Go to Next Window"
 [[bindings]]
 mode = "n"
 keys = "<leader>wp"
-command = "split.last"
-description = "Go to Last Used Window"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wf"
 command = "split.pick"
 description = "Pick Window"
 
@@ -877,7 +871,7 @@ description = "Close Other Windows"
 
 [[bindings]]
 mode = "n"
-keys = "<leader>wm"
+keys = "<leader>wf"
 command = "split.zoom"
 description = "Fill View with Window"
 
@@ -889,49 +883,7 @@ description = "Make Windows Equal"
 
 [[bindings]]
 mode = "n"
-keys = "<leader>wx"
-command = "split.swap"
-description = "Swap with Last Used Window"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wr"
-command = "split.rotate"
-description = "Rotate Windows"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wR"
-command = "split.rotate_back"
-description = "Rotate Windows Back"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wH"
-command = "split.edge_left"
-description = "Move Window to Far Left"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wJ"
-command = "split.edge_down"
-description = "Move Window to Bottom"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wK"
-command = "split.edge_up"
-description = "Move Window to Top"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wL"
-command = "split.edge_right"
-description = "Move Window to Far Right"
-
-[[bindings]]
-mode = "n"
-keys = "<leader>wg"
+keys = "<leader>wm"
 command = "split.grab"
 description = "Move Window…"
 
@@ -3516,12 +3468,6 @@ description = "Go to Next Window"
 [[bindings]]
 mode = "w"
 keys = "p"
-command = "split.last"
-description = "Go to Last Used Window"
-
-[[bindings]]
-mode = "w"
-keys = "f"
 command = "split.pick"
 description = "Pick Window"
 
@@ -3551,7 +3497,7 @@ description = "Close Other Windows"
 
 [[bindings]]
 mode = "w"
-keys = "m"
+keys = "f"
 command = "split.zoom"
 description = "Fill View with Window"
 
@@ -3629,7 +3575,7 @@ description = "Decrease Window Width"
 
 [[bindings]]
 mode = "w"
-keys = "g"
+keys = "m"
 command = "split.grab"
 description = "Move Window…"
 

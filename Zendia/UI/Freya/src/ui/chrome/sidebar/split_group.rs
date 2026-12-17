@@ -133,7 +133,8 @@ impl Component for SplitGroupRow {
     }
 
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&self.group.id.0)
+        // Group ids and tab ids count separately and these rows are siblings, so the key says which this is.
+        DiffKey::from(&("split-group", self.group.id.0))
     }
 }
 

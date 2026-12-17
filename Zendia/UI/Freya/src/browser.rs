@@ -613,13 +613,13 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                         zendia_browser_core::commands::Command::AgentSend {
                                             conversation_id: None,
                                             agent_id: None,
-                                            prompt: text,
+                                            prompt: zendia_browser_core::mention::neutralize(&text),
                                         }
                                     } else {
                                         zendia_browser_core::commands::Command::AgentSendWithFiles {
                                             conversation_id: None,
                                             agent_id: None,
-                                            prompt: text,
+                                            prompt: zendia_browser_core::mention::neutralize(&text),
                                             files: paths,
                                         }
                                     };
@@ -1154,6 +1154,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 | ViewRequest::PanelToggle { .. }
                 | ViewRequest::AgentModelCard
                 | ViewRequest::AgentInstructions
+                | ViewRequest::AgentMention { .. }
                 | ViewRequest::WebChatAccountsToggle => {
                     if dock_state.apply_request(request) {
                         page_ctx.request_focus_active_surface();

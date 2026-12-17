@@ -90,6 +90,7 @@ impl StubBackend {
             Command::AgentList => self.handle_panel_toggle(SidePanelId::new(AGENTS_PANEL_ID)),
             Command::AgentRefresh => self.handle_agent_refresh(),
             Command::AgentDismiss { conversation_id } => self.handle_agent_dismiss(conversation_id),
+            Command::AgentMention { tab_ids } => self.handle_agent_mention(tab_ids),
             Command::AgentCaptureRegion { tab_id } => {
                 self.start_region_pick(tab_id, crate::region::RegionCaptureTarget::Agent)
             }
@@ -102,6 +103,27 @@ impl StubBackend {
             Command::DebugToggleAgentService => self.handle_debug_toggle_agent_service(),
             other => Err(CommandError::UnknownCommand(other.name().to_string())),
         }
+    }
+
+    /// Opens the agent panel and has its composer write `@name` tokens for the tabs.
+    fn handle_agent_mention(&self, mut tab_ids: Vec<TabId>) -> CommandResult {
+        {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if tab_ids.is_empty() {
+                tab_ids.extend(Self::active_tab_for_invoking_window_locked(&state.model));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            tab_ids.retain(|id| seen.insert(*id) && state.model.tab(*id).is_some());
+        }
+        if tab_ids.is_empty() {
+            return Err(CommandError::InvalidArgument {
+                command: "agent.mention".to_string(),
+                message: "there is no such tab".to_string(),
+            });
+        }
+        self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true)?;
+        self.request_view(ViewRequest::AgentMention { tab_ids });
+        Ok(())
     }
 
     fn ensure_known_panel(&self, panel_id: &SidePanelId, command: &str) -> CommandResult {
@@ -413,7 +435,7 @@ impl StubBackend {
                     title: if trimmed.is_empty() {
                         "Attached files".to_string()
                     } else {
-                        trimmed.to_string()
+                        crate::mention::display_text(trimmed)
                     },
                     model_id: chosen_model,
                     status,
